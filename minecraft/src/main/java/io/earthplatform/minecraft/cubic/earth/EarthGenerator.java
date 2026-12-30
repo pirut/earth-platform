@@ -10,6 +10,7 @@ import io.earthplatform.geography.globe.CopernicusSource;
 import io.earthplatform.geography.globe.GaLidarElevation;
 import io.earthplatform.geography.globe.GlobalElevation;
 import io.earthplatform.geography.globe.IslandsDemElevation;
+import io.earthplatform.geography.globe.MapterhornElevation;
 import io.earthplatform.geography.globe.Dgm5Elevation;
 import io.earthplatform.geography.globe.SwissAlti3dElevation;
 import io.earthplatform.geography.globe.EstonianRivers;
@@ -758,6 +759,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof SwissAlti3dElevation) ? ". " + SwissAlti3dElevation.ATTRIBUTION : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof GaLidarElevation) ? ". " + GaLidarElevation.ATTRIBUTION : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof IslandsDemElevation) ? ". " + IslandsDemElevation.ATTRIBUTION : "")
+                + (tiles.layers().stream().anyMatch(layer -> layer instanceof MapterhornElevation) ? ". " + MapterhornElevation.CREDIT : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof Dgm5Elevation) ? ". " + Dgm5Elevation.ATTRIBUTION : "")
                 + (cover == null ? "" : ". Land cover: " + WorldCoverSource.ATTRIBUTION)
                 + (climate == null ? "" : ". Climate: " + ClimateSource.ATTRIBUTION)

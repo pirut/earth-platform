@@ -127,6 +127,37 @@ public final class WorldCoverSource implements AutoCloseable {
     }
 
     /**
+     * As {@link #code(double, double, int)}, but missing where it has no data only because the server refused the file, as a
+     * filtered network does. Such a file is asked for again later. For what is kept once it is made.
+     */
+    int certainCode(double latitude, double longitude, int overview) {
+        int code = code(latitude, longitude, overview);
+        if (code != NO_DATA) return code;
+        int south = Math.min(90 - SQUARE, Math.floorDiv((int) Math.floor(latitude), SQUARE) * SQUARE);
+        int west = Math.floorDiv((int) Math.floor(wrap(longitude)), SQUARE) * SQUARE, square = square(south, west);
+        Header header = header(square);
+        if (header == Header.REFUSED) {
+            CompletableFuture<Header> refused = headers.get(square);
+            if (refused != null && refused.isDone() && !refused.isCompletedExceptionally() && refused.join() == Header.REFUSED) headers.remove(square, refused);
+            recent.remove();
+            throw new MissingTerrainException("Land cover " + name(south, west) + " was refused");
+        }
+        if (header == Header.MISSING) return NO_DATA;
+        // An earlier refusal may be what this thread's last blocks hold: such a block is empty.
+        for (byte[] block : recent.get().blocks) if (block != null && block.length == 0) {
+            recent.remove();
+            return code(latitude, longitude, overview);
+        }
+        return NO_DATA;
+    }
+
+    /** Whether a place is water, as it also is off the coast where the map ends; missing, rather than either, while the land cover cannot be read. */
+    public boolean water(double latitude, double longitude, int overview) {
+        int code = certainCode(latitude, longitude, overview);
+        return code == WATER || code == NO_DATA;
+    }
+
+    /**
      * Vectorized raw-block scan over a geographic box at one overview: returns {@code stopCode} as
      * soon as any pixel equals it, the uniform class code ({@code >= 0}) if every pixel in the box
      * has that same class, {@code -1} if multiple non-{@code stopCode} classes appear, or
@@ -242,6 +273,8 @@ public final class WorldCoverSource implements AutoCloseable {
     private record Level(int width, int height, int tileWidth, int tileHeight, long[] offsets, long[] counts) {}
     private record Header(Level[] levels, boolean deflate) {
         static final Header MISSING = new Header(new Level[0], false);
+        /** Nothing for now: the server refused the file, which it may well have. */
+        static final Header REFUSED = new Header(new Level[0], false);
     }
 
     private static int square(int south, int west) { return (south + 90) * 1000 + (west + 180); }
@@ -311,7 +344,7 @@ public final class WorldCoverSource implements AutoCloseable {
         int size = HEADER_BYTES;
         while (true) {
             byte[] bytes = files.fetchOrMark(base.resolve(name), 0, size, missing);
-            if (bytes == null) return Header.MISSING;
+            if (bytes == null) return missing == null || RangeFiles.settledMissing(missing, true) ? Header.MISSING : Header.REFUSED;
             try {
                 Header header = parse(bytes);
                 if (cached != null) DiskCache.save(cached, bytes);

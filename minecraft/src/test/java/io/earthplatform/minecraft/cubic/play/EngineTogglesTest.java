@@ -337,6 +337,7 @@ class EngineTogglesTest {
             Map.entry("earth.offline", "already a setting of its own (offline): see EarthConfig"),
             Map.entry("earth.imagery", "already a setting of its own (satelliteImagery): see EarthConfig"),
             Map.entry("earth.copernicus", ELEVATION_LAYER),
+            Map.entry("earth.mapterhorn", ELEVATION_LAYER),
             Map.entry("earth.3dep", ELEVATION_LAYER),
             Map.entry("earth.hrdem", ELEVATION_LAYER),
             Map.entry("earth.rema", ELEVATION_LAYER),

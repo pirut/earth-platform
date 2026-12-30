@@ -25,10 +25,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /** The Mapterhorn layer over a local server: real tiles of Saxony and Finland, and a made one. */
-class MapterhornElevationTest {
+public class MapterhornElevationTest {
     private static final int SIZE = 256, SOURCE = 512;
     /** The zoom-14 tile of the Bastei in Saxon Switzerland. */
     private static final int X = 8837, Y = 5486;
+    /** Land cover without water. */
+    private static final MapterhornElevation.Water GROUND = (latitude, longitude, overview) -> false;
 
     @TempDir Path cache;
     private final Map<String, byte[]> tiles = new ConcurrentHashMap<>();
@@ -72,7 +74,7 @@ class MapterhornElevationTest {
     private MapterhornElevation layer(boolean network) throws IOException { return layer(network, Duration.ofSeconds(5)); }
 
     private MapterhornElevation layer(boolean network, Duration timeout) throws IOException {
-        return new MapterhornElevation(base, cache, network, 8, 2, timeout);
+        return new MapterhornElevation(base, GROUND, cache, network, 8, 2, timeout);
     }
 
     private static float[] today() {
@@ -157,7 +159,7 @@ class MapterhornElevationTest {
     }
 
     /** A tile's bytes as Mapterhorn makes them, but uncompressed: a lossless WebP of 512 pixels, each the literal of its codes. */
-    private static byte[] webp(Height height) {
+    public static byte[] webp(Height height) {
         // One group of codes: green, red and blue of eight bits each, alpha of one symbol, and one distance symbol.
         var bits = new Object() {
             final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
@@ -200,7 +202,7 @@ class MapterhornElevationTest {
         return file.array();
     }
 
-    private interface Height { double at(int i, int j); }
+    public interface Height { double at(int i, int j); }
 
     private static float[] tileOf(float metres) {
         float[] tile = new float[SIZE * SIZE];
@@ -256,7 +258,7 @@ class MapterhornElevationTest {
             Height survey = coast.getValue();
             boolean open = coast.getKey().startsWith("open sea");
             tiles.put("/14/" + X + "/" + Y + ".webp", webp(survey));
-            try (var layer = new MapterhornElevation(base, null, true, 8, 2, Duration.ofSeconds(5))) {
+            try (var layer = new MapterhornElevation(base, GROUND, null, true, 8, 2, Duration.ofSeconds(5))) {
                 float[] today = new float[SIZE * SIZE], deep = tileOf(-14.5f);
                 for (int at = 0; at < today.length; at++) today[at] = open || at % SIZE < 128 ? 0 : 12;
                 float[] laid = today.clone();
@@ -286,7 +288,7 @@ class MapterhornElevationTest {
     @Test void aMendedZeroIsNoPillarOnTheSeaBed() throws Exception {
         for (double ground : new double[] {-.6, -1, -1.4, -3}) {
             tiles.put("/14/" + X + "/" + Y + ".webp", webp((i, j) -> i == 13 && j == 248 ? 0 : ground));
-            try (var layer = new MapterhornElevation(base, null, true, 8, 2, Duration.ofSeconds(5))) {
+            try (var layer = new MapterhornElevation(base, GROUND, null, true, 8, 2, Duration.ofSeconds(5))) {
                 for (float today : new float[] {-9.73f, -2, 0, 5}) {
                     float[] tile = tileOf(today);
                     layer.refine(15, 2 * X, 2 * Y, tile);
@@ -296,7 +298,7 @@ class MapterhornElevationTest {
         }
         // Over an old pit of the composite's, with ground at -2 m near by, both are ground.
         tiles.put("/14/" + X + "/" + Y + ".webp", webp((i, j) -> i == 13 && j == 248 ? 0 : i < 30 ? -1 : -2));
-        try (var layer = new MapterhornElevation(base, null, true, 8, 2, Duration.ofSeconds(5))) {
+        try (var layer = new MapterhornElevation(base, GROUND, null, true, 8, 2, Duration.ofSeconds(5))) {
             float[] tile = tileOf(-130);
             layer.refine(15, 2 * X, 2 * Y, tile);
             assertEquals(-1, tile[248 * SIZE + 13], 0);
@@ -315,25 +317,100 @@ class MapterhornElevationTest {
         for (double[] land : new double[][] {{300, 299, 0}, {0, 0, 0}, {3, 3, 0}, {300, 2, 1}, {0, -1, 1}, {0, 1, 1}, {0, -2, 1}}) {
             asked.clear();
             tiles.put("/11/" + x + "/" + y + ".webp", webp((i, j) -> i >= 200 && i < 220 && j >= 200 && j < 220 ? land[1] : land[0]));
-            try (var layer = new MapterhornElevation(base, null, true, 8, 4, Duration.ofSeconds(5))) {
+            try (var layer = new MapterhornElevation(base, GROUND, null, true, 8, 4, Duration.ofSeconds(5))) {
                 float[] tile = tileOf(0);
                 layer.refine(11, x, y, tile);
                 List<String> own = asked.stream().filter(path -> path.startsWith("/12/") || path.equals("/11/" + x + "/" + y + ".webp")).toList();
-                assertEquals(land[2] == 1 ? 5 : 1, own.size(), land[0] + " and " + land[1] + ": " + own);
+                assertEquals(land[2] == 1 ? 2 : 1, own.size(), land[0] + " and " + land[1] + ": " + own);
                 assertEquals(land[2] == 1 || land[0] == 0 ? 0 : land[0], tile[0], 0);
             }
         }
         // A quarter the server lacks leaves today's ground, as at the edge of the list.
+        tiles.put("/11/" + x + "/" + y + ".webp", webp((i, j) -> 2));
         tiles.remove("/12/" + (2 * x + 1) + "/" + 2 * y + ".webp");
-        try (var layer = new MapterhornElevation(base, null, true, 8, 4, Duration.ofSeconds(5))) {
+        try (var layer = new MapterhornElevation(base, GROUND, null, true, 8, 4, Duration.ofSeconds(5))) {
             float[] tile = tileOf(40);
             layer.refine(11, x, y, tile);
             assertEquals(40, tile[SIZE - 1], 0);
             assertEquals(1.5, tile[0], 0);
         }
         otherwise = 500;
-        try (var layer = new MapterhornElevation(base, null, true, 8, 4, Duration.ofSeconds(5))) {
+        try (var layer = new MapterhornElevation(base, GROUND, null, true, 8, 4, Duration.ofSeconds(5))) {
             assertThrows(io.earthplatform.geography.MissingTerrainException.class, () -> layer.refine(11, x, y, tileOf(40)));
+        }
+    }
+
+    /** What lies beside a tile is read only where a height near 0 reaches past its edge, and there only the part it needs. */
+    @Test void onlyTheNeighboursAShoreReachesAreAskedFor() throws Exception {
+        otherwise = 404;
+        record Case(int i, int j, String wanted) {}
+        for (Case c : List.of(new Case(100, 100, ""), new Case(3, 100, "-1,0"), new Case(100, 4, "0,-1"), new Case(3, 4, "-1,-1 -1,0 0,-1"))) {
+            asked.clear();
+            tiles.put("/14/" + X + "/" + Y + ".webp", webp((i, j) -> i == c.i && j == c.j ? .25 : 40));
+            try (var layer = new MapterhornElevation(base, GROUND, null, true, 8, 2, Duration.ofSeconds(5))) { layer.plan(15, 2 * X, 2 * Y); }
+            String beside = asked.stream().map(path -> path.split("[/.]")).map(at -> Integer.parseInt(at[2]) - X + "," + (Integer.parseInt(at[3]) - Y))
+                    .filter(at -> !at.equals("0,0")).sorted().collect(java.util.stream.Collectors.joining(" "));
+            assertEquals(c.wanted, beside, c.toString());
+        }
+        // At zoom 11 the neighbour's finer tiles too: only the quarter the shore reaches, not all four.
+        int x = 1074, y = 652;
+        asked.clear();
+        for (int dx = -1; dx <= 0; dx++) {
+            int side = dx;
+            tiles.put("/11/" + (x + dx) + "/" + y + ".webp", webp((i, j) -> side < 0 ? 1 : i < 4 && j > 300 && j < 340 ? 0 : 40));
+        }
+        try (var layer = new MapterhornElevation(base, GROUND, null, true, 8, 2, Duration.ofSeconds(5))) { layer.plan(11, x, y); }
+        assertEquals(List.of("/12/" + (2 * x - 1) + "/" + (2 * y + 1) + ".webp"), asked.stream().filter(path -> path.startsWith("/12/")).toList());
+    }
+
+    /** Where the composite has the sea or its bed, land cover parts a harbour's water from low ground on both sides of 1.5 m and of -1.5 m. */
+    @Test void aHarboursWaterStaysSeaAndItsQuaysAreGround() throws Exception {
+        // Survey height; then what it becomes over today's sea and over a bed at -8 m, on water and on ground.
+        double[][] cases = {
+            {-10.25, -10.25, -10.25, -10.25, -10.25}, {-9.75, 0, -9.75, -9.75, -9.75}, {-1.625, 0, -1.625, -1.625, -1.625}, {.25, 0, -8, 0, -8}, {-.25, 0, -8, 0, -8}, {-1.375, 0, -1.6597, 0, -1.6597}, {-1.5, 0, -1.5, -1.5, -1.5},
+            {1, 0, -8, 0, -3.5}, {1.375, 0, -8, 0, .9722}, {1.5, 0, -8, 0, 1.5}, {1.625, 0, -8, 1.625, 1.625},
+            {3, 0, -8, 3, 3}, {5, 0, -8, 5, 5}, {5.125, 5.125, 5.125, 5.125, 5.125},
+        };
+        for (double[] c : cases) {
+            tiles.put("/14/" + X + "/" + Y + ".webp", webp((i, j) -> c[0]));
+            boolean[] wet = new boolean[1];
+            try (var layer = new MapterhornElevation(base, (latitude, longitude, overview) -> wet[0], null, true, 8, 2, Duration.ofSeconds(5))) {
+                Object plan = layer.plan(15, 2 * X, 2 * Y);
+                assertEquals(c[0] < -10 || c[0] > 5, layer.replaces(() -> plan), "whole at " + c[0]);
+                for (int column = 1; column <= 4; column++) {
+                    wet[0] = column <= 2;
+                    float today = column % 2 == 1 ? 0 : -8;
+                    String what = c[0] + " m over " + today + ", water " + wet[0];
+                    float[] tile = tileOf(today);
+                    layer.refine(15, 2 * X, 2 * Y, tile, plan);
+                    float got = tile[128 * SIZE + 128];
+                    if (c[column] == today) assertEquals(Float.floatToRawIntBits(today), Float.floatToRawIntBits(got), what);
+                    else assertEquals(c[column], got, 1e-3, what);
+                    // The composite's own land is the survey's, whatever the land cover says.
+                    float[] land = tileOf(12);
+                    layer.refine(15, 2 * X, 2 * Y, land, plan);
+                    if (Math.abs(c[0]) > 1.5) assertEquals(c[0], land[128 * SIZE + 128], 0, what);
+                }
+            }
+        }
+    }
+
+    /** Each place is asked of the land cover at its own latitude and longitude, and at a pixel as fine as the tile's. */
+    @Test void theLandCoverIsAskedWhereThePixelIs() throws Exception {
+        for (int zoom = 11; zoom <= 15; zoom++) {
+            int tx = X << 1 >> 15 - zoom, ty = Y << 1 >> 15 - zoom, z = zoom;
+            tiles.put("/" + Math.max(12, zoom - 1) + "/" + (zoom > 12 ? tx >> 1 : tx) + "/" + (zoom > 12 ? ty >> 1 : ty) + ".webp", webp((i, j) -> 3));
+            tiles.put("/11/" + tx + "/" + ty + ".webp", webp((i, j) -> 3));
+            List<double[]> places = new java.util.ArrayList<>();
+            try (var layer = new MapterhornElevation(base, (latitude, longitude, overview) -> places.add(new double[] {latitude, longitude, overview}), null, true, 8, 2, Duration.ofSeconds(5))) {
+                layer.refine(zoom, tx, ty, tileOf(0));
+            }
+            assertEquals(SIZE * SIZE, places.size());
+            for (int at : new int[] {0, 255, 40_000, 65_535}) {
+                int[] back = tileOf(places.get(at)[0], places.get(at)[1], zoom + 8);
+                assertArrayEquals(new int[] {tx * SIZE + at % SIZE, ty * SIZE + at / SIZE}, back, "zoom " + z + " pixel " + at);
+                assertEquals(Math.max(0, 14 - zoom), places.get(at)[2], 0);
+            }
         }
     }
 
@@ -444,13 +521,106 @@ class MapterhornElevationTest {
         }
     }
 
+    /**
+     * A harbour, and shores that cross tile and source-tile borders: every tile is the same whichever is asked for first, with
+     * a source tile that fails once, or with the land cover away for a while. No source tile is asked for twice.
+     */
+    @Test void aCoastIsTheSameInAnyOrderAndAfterAFailure(@TempDir Path finished) throws Exception {
+        byte[] sea = TerrariumTileSource.encode(tileOf(0));
+        for (int zoom = 0; zoom <= 15; zoom++) for (int dy = -3; dy <= 6; dy++) for (int dx = -3; dx <= 6; dx++)
+            tiles.put("/terrarium/" + zoom + "/" + ((2 * X >> 15 - zoom) + dx) + "/" + ((2 * Y >> 15 - zoom) + dy) + ".png", sea);
+        // Water at 0 to the west and at 2 m in a basin, a quay at 3 m, and a dredged pit across the corner of four source tiles.
+        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+            int ox = dx * SOURCE, oy = dy * SOURCE;
+            tiles.put("/14/" + (X + dx) + "/" + (Y + dy) + ".webp", webp((i, j) -> {
+                int u = i + ox, v = j + oy;
+                return Math.hypot(u - 505, v - 507) < 6 ? -12 : Math.hypot(u - 508, v - 505) < 40 ? 0 : u < 100 ? (v % 9 == 0 ? .25 : 0) : u < 300 ? 2 : 3;
+            }));
+        }
+        double west = X * 360.0 / (1 << 14) - 180, pixel = 360.0 / (1 << 14) / SOURCE;
+        int[] away = {0};
+        MapterhornElevation.Water basin = (latitude, longitude, overview) -> {
+            if (away[0] > 0) throw new MissingTerrainException("land cover away");
+            double u = (longitude - west) / pixel;
+            return u < 300;
+        };
+        List<int[]> places = new java.util.ArrayList<>();
+        for (int dy = 0; dy < 3; dy++) for (int dx = 0; dx < 3; dx++) places.add(new int[] {2 * X + dx, 2 * Y + dy});
+        Map<String, float[]> first = new java.util.HashMap<>();
+        for (String how : List.of("in order", "backwards", "all at once", "a tile fails once", "land cover away")) {
+            asked.clear();
+            Path kept = finished.resolve(how.replace(' ', '-'));
+            String path = "/14/" + (X + 1) + "/" + Y + ".webp";
+            byte[] late = tiles.get(path);
+            try (var layer = new MapterhornElevation(base, basin, kept.resolve("source"), true, 16, 4, Duration.ofSeconds(5));
+                 var source = new TerrariumTileSource(base.resolve("terrarium/"), null, true, 64, 4, Duration.ofSeconds(5), List.of(layer), true)) {
+                source.withProcessedCache(kept.resolve("made"), how);
+                if (how.equals("a tile fails once")) {
+                    otherwise = 403;
+                    tiles.remove(path);
+                    // The tile west of it needs its strip, and waits as it does.
+                    for (int dx : new int[] {1, 2}) {
+                        assertThrows(MissingTerrainException.class, () -> source.tile(15, 2 * X + dx, 2 * Y + 1));
+                        assertFalse(Files.exists(kept.resolve("made/15/" + (2 * X + dx) + "/" + (2 * Y + 1) + ".ptile")));
+                    }
+                    tiles.put(path, late);
+                    layer.forgetRefusals();
+                    asked.removeIf(path::equals);
+                } else if (how.equals("land cover away")) {
+                    away[0] = 1;
+                    assertThrows(MissingTerrainException.class, () -> source.tile(15, 2 * X, 2 * Y));
+                    away[0] = 0;
+                }
+                List<int[]> order = new java.util.ArrayList<>(places);
+                if (how.equals("backwards")) java.util.Collections.reverse(order);
+                Map<String, float[]> made = new ConcurrentHashMap<>();
+                var pool = Executors.newFixedThreadPool(how.equals("all at once") ? 9 : 1);
+                try (pool) { for (int[] at : order) pool.submit(() -> made.put(at[0] + "," + at[1], source.tile(15, at[0], at[1]))); }
+                assertEquals(9, made.size(), how);
+                if (first.isEmpty()) first.putAll(made);
+                made.forEach((at, tile) -> assertArrayEquals(first.get(at), tile, how + ", tile " + at));
+                List<String> survey = asked.stream().filter(file -> file.endsWith(".webp")).toList();
+                assertEquals(java.util.Set.copyOf(survey).size(), survey.size(), how + ": " + survey);
+            } finally { otherwise = 404; }
+        }
+        float[] corner = first.get(2 * X + "," + 2 * Y);
+        assertEquals(0f, corner[10 * SIZE + 50], "open sea");
+        assertEquals(0f, corner[10 * SIZE + 200], "the basin");
+        assertEquals(3f, first.get((2 * X + 1) + "," + 2 * Y)[10 * SIZE + 100], "the quay");
+    }
+
+    /** The basin and the quay of a harbour are the same at every zoom the far view and the blocks read. */
+    @Test void aHarbourIsTheSameAtEveryZoom() throws Exception {
+        int x = 1074, y = 652;
+        // The north-west corner of the zoom-11 tile, water in its west at 2.25 m, quay in its east at 3.25 m.
+        for (int zoom = 11; zoom <= 14; zoom++) {
+            double round = Math.scalb(1.0, 11 - zoom);
+            for (int ty = 0; ty <= 1; ty++) for (int tx = 0; tx < 1 << (zoom - 11); tx++) {
+                double from = tx, step = Math.scalb(1.0, 11 - zoom);
+                tiles.put("/" + zoom + "/" + ((x << (zoom - 11)) + tx) + "/" + ((y << (zoom - 11)) + ty) + ".webp",
+                        webp((i, j) -> Math.round(((from + (i + .5) / SOURCE) * step < .5 ? 2.25 : 3.25) / round) * round));
+            }
+        }
+        double middle = (x + .5) * 360 / (1 << 11) - 180;
+        try (var layer = new MapterhornElevation(base, (latitude, longitude, overview) -> longitude < middle, null, true, 32, 4, Duration.ofSeconds(5))) {
+            for (float today : new float[] {0, -6}) for (int zoom = 11; zoom <= 15; zoom++) {
+                int across = 1 << (zoom - 11);
+                float[] wet = tileOf(today), dry = tileOf(today);
+                layer.refine(zoom, x << (zoom - 11), y << (zoom - 11), wet);
+                layer.refine(zoom, (x << (zoom - 11)) + across - 1, y << (zoom - 11), dry);
+                assertEquals(today, wet[20 * SIZE + 20], "water at zoom " + zoom);
+                assertEquals(3.25, dry[20 * SIZE + 235], .26, "quay at zoom " + zoom);
+            }
+        }
+    }
+
     /** Copenhagen's quay: zeros on both sides of a source tile's border get the same answer, whichever tile is asked for. */
     @Test void zerosAcrossASourceTilesBorderAgree() throws Exception {
         // North tile: ground at 0.5 m that ends in two rows of zeros; south tile: a row of zeros, then a hole or ground.
         for (double below : new double[] {.5, 0, 6}) for (float today : new float[] {8, 30, 200}) {
             tiles.put("/14/" + X + "/" + Y + ".webp", webp((i, j) -> j >= 510 ? 0 : i < 200 ? .5 : 6));
             tiles.put("/14/" + X + "/" + (Y + 1) + ".webp", webp((i, j) -> j < 1 ? 0 : below));
-            try (var layer = new MapterhornElevation(base, null, true, 8, 2, Duration.ofSeconds(5))) {
+            try (var layer = new MapterhornElevation(base, GROUND, null, true, 8, 2, Duration.ofSeconds(5))) {
                 float[] north = tileOf(today), south = tileOf(today);
                 layer.refine(15, 2 * X, 2 * Y + 1, north);
                 layer.refine(15, 2 * X, 2 * Y + 2, south);
@@ -484,12 +654,12 @@ class MapterhornElevationTest {
             Object lone = layer.plan(15, 2 * X + 1, 2 * Y + 1);
             assertFalse(layer.replaces(() -> lone), "a pixel at sea level");
             // Ground clearly below the sea needs nothing under it either.
-            tiles.put("/14/" + (X + 1) + "/" + Y + ".webp", webp((i, j) -> -1.75 - i / 256));
+            tiles.put("/14/" + (X + 1) + "/" + Y + ".webp", webp((i, j) -> -11.75 - i / 256));
             Object low = layer.plan(15, 2 * X + 2, 2 * Y);
             assertTrue(layer.replaces(() -> low));
             float[] tile = tileOf(0);
             layer.refine(15, 2 * X + 2, 2 * Y, tile, low);
-            for (float metres : tile) assertEquals(-1.75, metres, 1e-6);
+            for (float metres : tile) assertEquals(-11.75, metres, 1e-6);
         }
     }
 

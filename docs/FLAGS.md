@@ -13,7 +13,7 @@ The frame rate to hold (`targetFrameRate` in the client settings file, off by de
 Every other on/off flag in the tables below is also a toggle in the settings files and on the config screen (Mods → Earth Platform → Config), under the
 group named in [PLAYING.md](PLAYING.md#engine-switches), with its default as the setting's default. A toggle at its default changes nothing, and a value given on the command line wins over the file.
 Flags that are not on or off (counts, distances, `auto` modes: `far.threads`, `far.store`, `far.depthPrepass`, `photon.compat`, `earth.transfers`, `earth.home` and the like) stay command-line only.
-The nine elevation layer flags (`earth.copernicus`, `earth.3dep`, `earth.swiss`, `earth.hrdem`, `earth.rema`, `earth.ign`, `earth.gsi`, `earth.ga`, `earth.islands`) are command-line options for choosing the data sources of new worlds.
+The ten elevation layer flags (`earth.copernicus`, `earth.mapterhorn`, `earth.3dep`, `earth.swiss`, `earth.hrdem`, `earth.rema`, `earth.ign`, `earth.gsi`, `earth.ga`, `earth.islands`) are command-line options for choosing the data sources of new worlds.
 `EngineToggles` lists the toggles; the settings files are read by `EngineToggles.preload` first thing when the mod starts, before the classes that read these flags once can load, so a changed toggle takes effect the next time the game starts.
 The five `earth.*` flags for canopy, maps, realms, forests and coarse dirt (`earth.coarseDirt`) are read when a world is made and pinned in it, so they take effect for the next new world at once. `EngineTogglesTest` checks that each on/off flag in the code has a toggle (or a stated reason it has none), with the default shown here.
 
@@ -35,6 +35,7 @@ The five `earth.*` flags for canopy, maps, realms, forests and coarse dirt (`ear
 | `earthplatform.earth.prepareLog` | `false` | Logs, after each fetch of a place's data, which pieces came in last and how long each took: what a travel waited on | `EarthGenerator.prepare` |
 | `earthplatform.earth.home` | Yosemite Valley | Default home of new worlds, as `LAT,LON` | `EarthSettings` |
 | `earthplatform.earth.copernicus` | on | `false` leaves the Copernicus 30 m fill out of new worlds | `CubicSettings.elevation()` |
+| `earthplatform.earth.mapterhorn` | on | `false` leaves the national lidar surveys Mapterhorn merges (Austria, Czechia, Denmark, Finland, Germany, Luxembourg, New Zealand, Norway, Spain) out of new worlds | `CubicSettings.elevation()` |
 | `earthplatform.earth.3dep` | on | `false` leaves the USGS 3DEP layer (United States) out of new worlds | `CubicSettings.elevation()` |
 | `earthplatform.earth.swiss` | on | `false` leaves swissALTI3D and swissALTIRegio (Switzerland and Liechtenstein) out of new worlds | `CubicSettings.elevation()` |
 | `earthplatform.earth.hrdem` | on | `false` leaves NRCan HRDEM (Canada) out of new worlds | `CubicSettings.elevation()` |

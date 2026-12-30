@@ -18,8 +18,7 @@ import java.util.function.Supplier;
 
 /**
  * National lidar ground models as <a href="https://mapterhorn.com">Mapterhorn</a> merges them into one
- * set of Web Mercator tiles, laid over the Terrarium composite, dataset id {@value #DATASET_ID}. Not
- * read by any world yet.
+ * set of Web Mercator tiles, laid over the Terrarium composite, dataset id {@value #DATASET_ID}.
  *
  * <p>Mapterhorn adds no licence of its own: each survey keeps the one it came with. So the layer reads
  * only the zoom-12 tiles listed in {@code mapterhorn-v1.txt}, where every survey is one we may use and
@@ -36,7 +35,7 @@ import java.util.function.Supplier;
  * tile, so neighbours agree. Zooms agree but for the source's rounding, a quarter of a metre at zoom 12: over a sea
  * bed of the composite's it moves a reading of about 1 m by part of the depth there, and a place that reads just
  * about {@link #NEAR_SEA} from 0 can be sea at one zoom and ground at another. Zoom 11, in whole metres, is read
- * from zoom 12 where its rounding could do the same. Single pixels at the rim of
+ * from zoom 12 in each quarter where its rounding could do the same. Single pixels at the rim of
  * a hole or a pit can differ more, as {@link #reach} falls on whole pixels. Along the edge of the list the
  * source eases in over {@link #EDGE} of a zoom-12 tile, some 400 m in Germany. At the shore it does not ease:
  * the composite's false heights would come back along it.
@@ -47,6 +46,11 @@ import java.util.function.Supplier;
  * exactly 0, as some surveys read the water's own height there; its sea bed stays too, and gives way bit by bit
  * from {@link #AT_SEA} to {@link #NEAR_SEA}; its land gives way unless the survey has a
  * hole there and the land is too high to be sea ({@link #hole}).
+ *
+ * <p>In harbours and river mouths some surveys read the water well above 0, up to 4 m in Barcelona. So where the
+ * composite has the sea or its bed and the land cover says water, a reading up to {@link #HIGH_WATER} is that water's
+ * and the composite stays: otherwise the basins would be ground, level with the quays. Readings down to
+ * {@link #DEEP} over the composite's open sea are told the same way, as some surveys have patches of it some metres down.
  *
  * <p>A listed tile the server lacks (404) leaves the composite. Any other answer that is not a sound tile
  * fails the places that need it until it is asked for again, and nothing else.
@@ -83,6 +87,13 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         Licences: CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ ; dl-de/by-2-0 https://www.govdata.de/dl-de/by-2-0 ;
         dl-de/zero-2-0 https://www.govdata.de/dl-de/zero-2-0
         """;
+    /** The surveys by name on one line, for where {@link #ATTRIBUTION} is too long to be read, as in chat. */
+    public static final String CREDIT = "National lidar surveys merged by Mapterhorn and resampled: BEV, geoland.at, Land Kärnten, Land Burgenland, "
+            + "Land Oberösterreich, Land Salzburg (Austria); ČÚZK (Czechia); Klimadatastyrelsen (Denmark); National Land Survey of Finland; LGL www.lgl-bw.de, "
+            + "Bayerische Vermessungsverwaltung www.geodaten.bayern.de, Geoportal Berlin, GeoBasis-DE/LGB, Landesamt GeoInformation Bremen, LGV Hamburg, "
+            + "HVBG Hessen, GeoBasis-DE/M-V 2025, LGLN 2025, Geobasis NRW, GeoBasis-DE/LVermGeoRP 2025, GeoBasis DE/LVGL-SL 2025, GeoSN, "
+            + "GeoBasis-DE/LVermGeo ST, GeoBasis-DE/LVermGeo SH, GDI-Th (Germany); Administration du cadastre et de la topographie (Luxembourg); "
+            + "LINZ Data Service (New Zealand); Kartverket (Norway); scne.es (Spain); CC BY 4.0, dl-de/by-2-0, dl-de/zero-2-0 or CC0, each named in the mod's credits";
     public static final URI TILES = URI.create("https://tiles.mapterhorn.com/");
     public static final int MIN_ZOOM = 11;
     private static final int SIZE = TerrariumTileSource.TILE_SIZE, CELL_ZOOM = TileCoverage.CELL_ZOOM;
@@ -97,6 +108,8 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
      */
     static final float NEAR_SEA = 1.5f;
     private static final float AT_SEA = .5f;
+    /** Metres above 0 up to which a reading over the composite's sea is asked of the land cover: water, or ground. */
+    static final float HIGH_WATER = 5;
     /** A reading below this near by is a pit's or a polder's, dug below any sea bed the composite could have right. */
     private static final float DEEP = -10;
     /** In a hole the composite's land gives way whole up to the first of these heights, and stays whole from the second on. */
@@ -112,6 +125,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     private static final long REFUSED_NANOS = Duration.ofSeconds(30).toNanos();
 
     private final URI base;
+    private final Water water;
     private final Path cacheRoot;
     private final boolean allowNetwork;
     private final RangeFiles files;
@@ -119,6 +133,16 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     private final LruMap<String, float[]> memory = new LruMap<>(32);
     private final Map<String, CompletableFuture<float[]>> inFlight = new ConcurrentHashMap<>();
     private final Map<String, Long> refusedUntil = new ConcurrentHashMap<>();
+
+    /** Tells water from ground. */
+    @FunctionalInterface
+    public interface Water {
+        /**
+         * Whether a place is water, by land cover some 10 m to a pixel, halved {@code overview} times. It must fail with
+         * {@link MissingTerrainException} rather than guess while it cannot be read.
+         */
+        boolean at(double latitude, double longitude, int overview);
+    }
 
     /** One of Mapterhorn's tiles. */
     record Piece(int zoom, int x, int y) {
@@ -131,7 +155,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
      * @param metres its heights, NaN where the source has none; null for none at all
      * @param near   what each height near 0 is: 0 for none of these, {@link #SHORE}, {@link #HOLE}, either with {@link #NO_BED}
      * @param shares how much of them each pixel takes, or null for all
-     * @param whole  whether they alone decide every pixel
+     * @param whole  whether they alone decide every pixel: none may be the sea's
      */
     private record Readings(float[] metres, byte[] near, float[] shares, boolean whole) {
         static final Readings NONE = new Readings(null, null, null, false);
@@ -146,15 +170,17 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
 
     /**
      * @param base             URI prefix of the tiles, {@link #TILES}
+     * @param water            tells a harbour's water from low ground where the composite has the sea
      * @param cacheRoot        optional disk cache directory, or null for memory only
      * @param allowNetwork     false reads only the disk cache
      * @param maxTilesInMemory decoded source tiles kept (1 MiB each)
      */
-    public MapterhornElevation(URI base, Path cacheRoot, boolean allowNetwork, int maxTilesInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
+    public MapterhornElevation(URI base, Water water, Path cacheRoot, boolean allowNetwork, int maxTilesInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
         if (!base.toString().endsWith("/")) throw new IllegalArgumentException("Mapterhorn base URI must end with /");
         if (maxTilesInMemory < 1 || maxConcurrentTransfers < 1 || timeout.isNegative() || timeout.isZero()) throw new IllegalArgumentException("Invalid Mapterhorn source budget");
         if (cacheRoot != null) Files.createDirectories(cacheRoot);
         this.base = base;
+        this.water = java.util.Objects.requireNonNull(water);
         this.cacheRoot = cacheRoot;
         this.allowNetwork = allowNetwork;
         this.kept = maxTilesInMemory;
@@ -170,6 +196,9 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     /** Not where a height is so near 0 that {@link #refine} looks at what the tile held. */
     @Override public boolean replaces(Supplier<Object> plan) { return plan.get() instanceof Readings ahead && ahead.whole; }
 
+    /** Inland a tile is all ground, and waits for no download of the layers before this one. */
+    @Override public boolean replacesMost() { return true; }
+
     @Override public void refine(int zoom, int x, int y, float[] values) { refine(zoom, x, y, values, null); }
 
     @Override public void refine(int zoom, int x, int y, float[] values, Object plan) {
@@ -179,6 +208,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             float metres = readings.metres[at], own = values[at], share = readings.shares == null ? 1 : readings.shares[at];
             if (Float.isNaN(metres) || share <= 0) continue;
             byte near = readings.near[at];
+            if (own <= 0 && metres <= HIGH_WATER && mayBeWater(metres, own, near) && water(zoom, x, y, at)) continue;
             if (near != 0 && own <= 0 && !(near > NO_BED && own < DEEP)) {
                 // The composite's sea wins, and stays as it was: exactly 0 tells open sea from ground at sea level.
                 // Some surveys read the water: at -1 m in the Cook Strait, at 1.5 m by Cadiz. So open sea needs clear ground to give way.
@@ -189,6 +219,22 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             float result = share == 1 ? metres : own + share * (metres - own);
             values[at] = result == 0 ? Float.MIN_VALUE : result;
         }
+    }
+
+    /** Whether a low height over the composite's sea is one the land cover must settle: the rules for heights near 0 do not. */
+    private static boolean mayBeWater(float metres, float own, byte near) {
+        if (metres > NEAR_SEA) return true;
+        // Off Barcelona the survey has discs of the sea at -3.25 m. A pond in a polder looks the same, but there the composite is never exactly 0.
+        if (metres <= -NEAR_SEA) return own == 0 && metres >= DEEP;
+        if (own < DEEP && (near == 0 || near > NO_BED)) return false;
+        return metres > AT_SEA || near == 0;
+    }
+
+    /** Whether the land cover has water at a pixel's middle, read at pixels about as wide as the tile's. */
+    private boolean water(int zoom, int x, int y, int at) {
+        double side = SIZE * (double) (1L << zoom);
+        double across = ((double) x * SIZE + at % SIZE + 0.5) / side, down = ((double) y * SIZE + at / SIZE + 0.5) / side;
+        return water.at(Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * down)))), across * 360 - 180, Math.max(0, 14 - zoom));
     }
 
     /** The source tiles a tile reads: one, or for zoom 11 at the edge of the list one for each listed quarter. */
@@ -217,39 +263,64 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
 
     private Readings read(int zoom, int x, int y) {
         if (!covers(zoom, x, y)) return Readings.NONE;
-        float[] metres = tile(zoom, x, y);
+        float[] metres = tile(zoom, x, y, Box.ALL);
         if (metres == null) return Readings.NONE;
         byte[] near = new byte[metres.length];
         boolean whole = true, any = false;
-        int reach = reach(zoom), left = SIZE, right = -1, top = SIZE, bottom = -1;
+        int reach = reach(zoom);
+        // The part of each of the nine tiles, by row and column round this one, that lies within reach of a height near 0.
+        Box[] wanted = new Box[9];
         for (int at = 0; at < metres.length; at++) {
-            whole &= Math.abs(metres[at]) > NEAR_SEA;
-            if (!(Math.abs(metres[at]) <= NEAR_SEA)) continue;
+            float m = metres[at];
+            whole &= m > HIGH_WATER || m < DEEP;
+            if (!(Math.abs(m) <= NEAR_SEA)) continue;
             any = true;
-            left = Math.min(left, at % SIZE);
-            right = Math.max(right, at % SIZE);
-            top = Math.min(top, at / SIZE);
-            bottom = Math.max(bottom, at / SIZE);
+            int i = at % SIZE, j = at / SIZE, dx = i < reach ? -1 : i >= SIZE - reach ? 1 : 0, dy = j < reach ? -1 : j >= SIZE - reach ? 1 : 0;
+            if (dx != 0) want(wanted, dx, 0, i, j, reach);
+            if (dy != 0) want(wanted, 0, dy, i, j, reach);
+            if (dx != 0 && dy != 0) want(wanted, dx, dy, i, j, reach);
         }
-        if (any) judge(around(zoom, x, y, metres, reach, left < reach, right >= SIZE - reach, top < reach, bottom >= SIZE - reach), reach, metres, near);
+        if (any) judge(around(zoom, x, y, metres, reach, wanted), reach, metres, near);
         float[] shares = share(AREAS, zoom, x, y);
         return new Readings(metres, near, shares, whole && shares == null);
     }
 
-    /** A tile's heights and {@code reach} pixels of those round it on the sides wanted; NaN where there are none. */
-    private float[] around(int zoom, int x, int y, float[] metres, int reach, boolean west, boolean east, boolean north, boolean south) {
+    /** Pixels of a tile, the last ones included. */
+    private record Box(int left, int top, int right, int bottom) {
+        static final Box ALL = new Box(0, 0, SIZE - 1, SIZE - 1);
+
+        boolean meets(Box other) { return left <= other.right && other.left <= right && top <= other.bottom && other.top <= bottom; }
+        /** One of a tile's four quarters. */
+        static Box quarter(int across, int down) {
+            int half = SIZE / 2;
+            return new Box(across * half, down * half, across * half + half - 1, down * half + half - 1);
+        }
+    }
+
+    /** Adds what lies within {@code reach} of a pixel to the part wanted of the tile {@code dx}, {@code dy} away. */
+    private static void want(Box[] wanted, int dx, int dy, int i, int j, int reach) {
+        int left = Math.max(0, i - reach - dx * SIZE), right = Math.min(SIZE - 1, i + reach - dx * SIZE);
+        int top = Math.max(0, j - reach - dy * SIZE), bottom = Math.min(SIZE - 1, j + reach - dy * SIZE);
+        int slot = (dy + 1) * 3 + dx + 1;
+        Box had = wanted[slot];
+        wanted[slot] = had == null ? new Box(left, top, right, bottom)
+                : new Box(Math.min(left, had.left), Math.min(top, had.top), Math.max(right, had.right), Math.max(bottom, had.bottom));
+    }
+
+    /** A tile's heights and {@code reach} pixels of those round it, right in the parts wanted of them; NaN where there are none. */
+    private float[] around(int zoom, int x, int y, float[] metres, int reach, Box[] parts) {
         int width = SIZE + 2 * reach, across = 1 << zoom;
         float[] out = new float[width * width];
         Arrays.fill(out, Float.NaN);
         List<int[]> wanted = new ArrayList<>();
-        for (int dy = north ? -1 : 0; dy <= (south ? 1 : 0); dy++) for (int dx = west ? -1 : 0; dx <= (east ? 1 : 0); dx++)
-            if ((dx != 0 || dy != 0) && covers(zoom, Math.floorMod(x + dx, across), y + dy)) wanted.add(new int[] {dx, dy});
+        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+            if (parts[(dy + 1) * 3 + dx + 1] != null && covers(zoom, Math.floorMod(x + dx, across), y + dy)) wanted.add(new int[] {dx, dy});
         List<float[]> tiles = new ArrayList<>(Collections.nCopies(wanted.size(), null));
         List<Runnable> reads = new ArrayList<>();
         for (int n = 0; n < wanted.size(); n++) {
             int at = n;
             int[] side = wanted.get(n);
-            reads.add(() -> tiles.set(at, tile(zoom, Math.floorMod(x + side[0], across), y + side[1])));
+            reads.add(() -> tiles.set(at, tile(zoom, Math.floorMod(x + side[0], across), y + side[1], parts[(side[1] + 1) * 3 + side[0] + 1])));
         }
         if (reads.size() == 1) reads.get(0).run();
         else if (!reads.isEmpty()) RangeFiles.all(reads);
@@ -313,25 +384,14 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     }
 
     /**
-     * A tile's own heights, NaN where the server lacks the source tile; null for none at all. Zoom 11 comes in
-     * whole metres: where that could have moved a height across {@link #NEAR_SEA}, the tile is read from the four
-     * of zoom 12 instead. Its own heights alone decide that, so all who ask get the same.
+     * A tile's own heights, right in {@code part} of it, NaN where the server lacks the source tile; null for none at
+     * all. Zoom 11 comes in whole metres: a quarter where that could have moved a height across {@link #NEAR_SEA} is
+     * read from its tile of zoom 12 instead. The quarter's own heights alone decide that, so all who ask get the same.
      */
-    private float[] tile(int zoom, int x, int y) {
-        List<Piece> pieces = pieces(AREAS, zoom, x, y);
-        float[] metres = tile(zoom, x, y, pieces);
-        if (zoom != MIN_ZOOM || metres == null || pieces.get(0).zoom != MIN_ZOOM || !unsure(metres)) return metres;
-        return tile(zoom, x, y, List.of(new Piece(CELL_ZOOM, 2 * x, 2 * y), new Piece(CELL_ZOOM, 2 * x + 1, 2 * y),
-                new Piece(CELL_ZOOM, 2 * x, 2 * y + 1), new Piece(CELL_ZOOM, 2 * x + 1, 2 * y + 1)));
-    }
-
-    /** Whether half a metre, the rounding of whole metres, may part a height from its side of {@link #NEAR_SEA}. */
-    private static boolean unsure(float[] metres) {
-        for (float m : metres) if (Math.abs(Math.abs(m) - NEAR_SEA) <= .5f) return true;
-        return false;
-    }
-
-    private float[] tile(int zoom, int x, int y, List<Piece> pieces) {
+    private float[] tile(int zoom, int x, int y, Box part) {
+        List<Piece> pieces = new ArrayList<>(pieces(AREAS, zoom, x, y));
+        boolean coarse = zoom == MIN_ZOOM && pieces.get(0).zoom == MIN_ZOOM;
+        if (zoom == MIN_ZOOM && !coarse) pieces.removeIf(piece -> !part.meets(Box.quarter(piece.x & 1, piece.y & 1)));
         List<float[]> sources = load(pieces);
         float[] metres = null;
         for (int p = 0; p < pieces.size(); p++) {
@@ -342,7 +402,30 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             }
             lay(metres, zoom, x, y, pieces.get(p), sources.get(p));
         }
+        if (!coarse || metres == null) return metres;
+        List<Piece> finer = new ArrayList<>();
+        for (int down = 0; down <= 1; down++) for (int across = 0; across <= 1; across++) {
+            Box quarter = Box.quarter(across, down);
+            if (part.meets(quarter) && unsure(metres, quarter)) finer.add(new Piece(CELL_ZOOM, 2 * x + across, 2 * y + down));
+        }
+        if (finer.isEmpty()) return metres;
+        List<float[]> fine = load(finer);
+        for (int p = 0; p < finer.size(); p++) {
+            Piece piece = finer.get(p);
+            if (fine.get(p) != null) lay(metres, zoom, x, y, piece, fine.get(p));
+            else for (int j = 0; j < SIZE / 2; j++) {
+                int row = ((piece.y & 1) * (SIZE / 2) + j) * SIZE + (piece.x & 1) * (SIZE / 2);
+                Arrays.fill(metres, row, row + SIZE / 2, Float.NaN);
+            }
+        }
         return metres;
+    }
+
+    /** Whether half a metre, the rounding of whole metres, may part a height in a quarter from its side of {@link #NEAR_SEA}. */
+    private static boolean unsure(float[] metres, Box quarter) {
+        for (int j = quarter.top; j <= quarter.bottom; j++) for (int i = quarter.left; i <= quarter.right; i++)
+            if (Math.abs(Math.abs(metres[j * SIZE + i]) - NEAR_SEA) <= .5f) return true;
+        return false;
     }
 
     /** The part of a tile a source tile holds, each pixel the mean of the source's pixels in it. */

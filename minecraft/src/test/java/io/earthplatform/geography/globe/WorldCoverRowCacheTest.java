@@ -71,6 +71,47 @@ class WorldCoverRowCacheTest {
         }
     }
 
+    /** A refused file (403) is not a place without water: what is kept once made waits until the file is had or known to be absent. */
+    @Test void waterIsMissingWhileTheServerRefusesAndKnownOnceItAnswers(@org.junit.jupiter.api.io.TempDir java.nio.file.Path cache) throws Exception {
+        byte[] tiff = GlobeTest.syntheticCover();
+        double latitude = 39 - 2148.5 / 12000, dry = -119.72, wet = -119.70;
+        assertEquals(WorldCoverSource.WATER, reference(latitude, wet, 0));
+        int[] status = {403};
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            if (status[0] != 206) exchange.sendResponseHeaders(status[0], -1);
+            else {
+                String[] span = exchange.getRequestHeaders().getFirst("Range").substring("bytes=".length()).split("-");
+                int from = Integer.parseInt(span[0]), to = Math.min(tiff.length - 1, Integer.parseInt(span[1]));
+                byte[] body = Arrays.copyOfRange(tiff, from, to + 1);
+                exchange.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + to + "/" + tiff.length);
+                exchange.sendResponseHeaders(206, body.length);
+                exchange.getResponseBody().write(body);
+            }
+            exchange.close();
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        try {
+            try (var cover = new WorldCoverSource(base, cache.resolve("refused"), true, 16, 2, Duration.ofSeconds(5))) {
+                assertEquals(WorldCoverSource.NO_DATA, cover.code(latitude, wet, 0), "as before for all who only look");
+                for (int i = 0; i < 2; i++)
+                    assertThrows(io.earthplatform.geography.MissingTerrainException.class, () -> cover.water(latitude, wet, 0));
+            }
+            // Refused is remembered for a while in one session; the next one asks again.
+            status[0] = 206;
+            try (var cover = new WorldCoverSource(base, cache.resolve("refused"), true, 16, 2, Duration.ofSeconds(5))) {
+                assertTrue(cover.water(latitude, wet, 0));
+                assertFalse(cover.water(latitude, dry, 0));
+                assertTrue(cover.water(37.5, dry, 0), "the map holds nothing off the coast");
+            }
+            status[0] = 404;
+            try (var cover = new WorldCoverSource(base, cache.resolve("absent"), true, 16, 2, Duration.ofSeconds(5))) {
+                assertTrue(cover.water(latitude, dry, 0), "no file is an answer: open sea");
+            }
+        } finally { server.stop(0); }
+    }
+
     /** Original coordinate calculation, then the documented pixels of GlobeTest.syntheticCover(). */
     private static int reference(double latitude, double longitude, int overview) {
         longitude = ((longitude + 180) % 360 + 360) % 360 - 180;
