@@ -257,6 +257,35 @@ class GaLidarElevationTest {
         }
     }
 
+    /** A dock's corner on the border of two tiles: the water near it may be its side, on either tile, and no more than that. */
+    @Test void aDockReachesNoFurtherThanItsSide() throws Exception {
+        for (int zoom = 11; zoom <= 15; zoom++) {
+            int tx = x(zoom, LONGITUDE), ty = y(zoom, LATITUDE);
+            double east = longitude(zoom, tx, 255.5), south = latitude(zoom, ty, 127.5);
+            double down = 111_000, across = 111_320 * Math.cos(Math.toRadians(south));
+            ground = (longitude, latitude) -> longitude < east && latitude > south ? -8 : -1;
+            // Across the lidar's pixel, corner to corner: a place takes the one it lies in, whose middle is no more than half of that away.
+            double pixel = Math.hypot(GaLidarElevation.ACROSS * across, GaLidarElevation.DOWN * down) * (1 << GaLidarElevation.level(zoom));
+            for (float old : new float[] {-12, 0}) try (var layer = layer("dock" + zoom + old, true)) {
+                for (int side = 0; side <= 1; side++) {
+                    float[] values = filled(old);
+                    layer.refine(zoom, tx + side, ty, values);
+                    int near = 0;
+                    for (int at = 0; at < values.length; at++) {
+                        double away = Math.hypot(Math.max(0, longitude(zoom, tx + side, at % 256) - east) * across, Math.max(0, south - latitude(zoom, ty, at / 256)) * down);
+                        String place = "zoom " + zoom + " tile " + side + " pixel " + at + ", " + away + " m away";
+                        if (away > GaLidarElevation.SLOPE + pixel / 2) assertEquals(old, values[at], 0, place);
+                        else if (away > pixel && away < GaLidarElevation.SLOPE - 2 * pixel) {
+                            assertEquals(-1, values[at], 0.01f, place);
+                            near++;
+                        }
+                    }
+                    if (zoom >= 14) assertTrue(near > 0, "zoom " + zoom + " tile " + side);
+                }
+            }
+        }
+    }
+
     @Test void aHarbourKeepsItsDepthBesideAQuay() throws Exception {
         int zoom = 15, tx = x(zoom, LONGITUDE), ty = y(zoom, LATITUDE);
         double quay = longitude(zoom, tx, 128);
