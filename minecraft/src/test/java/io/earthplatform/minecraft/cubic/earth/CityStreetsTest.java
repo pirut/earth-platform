@@ -557,7 +557,7 @@ class CityStreetsTest {
                     road(48 - 150, 32 - 150 * slope, 48 + 150, 32 + 150 * slope, "minor", false, true, "Italy"))));
             var cells = town.area(0, 16, 96, 32);
             int under = 0;
-            for (int x = 30; x < 66; x++) for (int z = 0; z < 32; z++) {
+            for (int x = 16; x < 80; x++) for (int z = 0; z < 32; z++) {
                 double off = Math.abs((x + .5 - 48) * slope - (z + 16.5 - 32)) / Math.hypot(1, slope);
                 if (off > 3.5 || Math.abs(z + 16.5 - 32) > 4) continue;
                 under++;
@@ -610,9 +610,9 @@ class CityStreetsTest {
                 road(100, -200, 100, -70, "minor", false, true, "Italy"), road(100, 130, 100, 300, "minor", false, true, "Italy"), road(-100, -68, 300, 132, "minor", false, true, "Italy")));
         for (int i = 0; i < 4; i++) roads.add(new Road(i * 50, 32, i * 50 + 50, 32, "minor", false, true, false, 1, 0, 0, info("Italy", true)));
         for (int i = 0; i < 4; i++) roads.add(new Road(100, -70 + i * 50, 100, -20 + i * 50, "minor", false, true, false, 2, 0, 0, info("Italy", true)));
-        var town = new Town(FLAT, "Italy", new Features(List.of(), roads));
+        var town = new Town((x, z) -> x < 10 || x > 190 ? 72 : 64, "Italy", new Features(List.of(), roads));
         double low = town.streets.bridge(roads.get(6)).at(roads.get(6), 100, 32), high = town.streets.bridge(roads.get(11)).at(roads.get(11), 100, 32);
-        assertTrue(low >= 69, "over the street: " + low);
+        assertTrue(low >= 76, "over the street: " + low);
         assertTrue(high >= low + 4.5, low + " below " + high);
         boolean[] missing = {true};
         var streets = new CityStreets(town, (x, z, width) -> {
@@ -625,6 +625,30 @@ class CityStreetsTest {
         }
         missing[0] = false;
         for (int i = 5; i < 9; i++) assertEquals(town.streets.bridge(roads.get(i)).at(roads.get(i), i * 50 - 225, 32), streets.bridge(roads.get(i)).at(roads.get(i), i * 50 - 225, 32));
+    }
+
+    @Test void deckHasNoStepInsideASharpBend() {
+        for (int joint : new int[] {8, 12, 16, 20}) {
+            var town = new Town(FLAT, "Italy", new Features(List.of(), List.of(road(-60, 32, 0, 32, "primary", false, true, "Italy"),
+                    road(0, 32, joint, 32, "primary", true, true, "Italy"), road(joint, 32, joint + 30, 92, "primary", true, true, "Italy"),
+                    road(joint + 30, 92, joint + 60, 152, "primary", false, true, "Italy"))));
+            var cells = town.area(0, 16, 64, 64);
+            for (int x = 1; x < 64; x++) for (int z = 1; z < 64; z++) for (int other : new int[] {deck(cells[x - 1][z]), deck(cells[x][z - 1])})
+                if (other != NONE && deck(cells[x][z]) != NONE) assertTrue(Math.abs(deck(cells[x][z]) - other) <= 1, joint + ": step at " + x + ", " + (z + 16));
+        }
+    }
+
+    @Test void bridgesThatCrossEachOtherBothWaysHaveOneHeight() {
+        List<Road> roads = new ArrayList<>();
+        for (int[] part : new int[][] {{0, 32, 100, 32, 2}, {100, 32, 200, 32, 1}, {50, -60, 50, 100, 1}, {50, 100, 150, 100, 1}, {150, 100, 150, -60, 2}})
+            roads.add(new Road(part[0], part[1], part[2], part[3], "minor", false, true, false, part[4], 0, 0, info("Italy", true)));
+        var town = new Town(FLAT, "Italy", new Features(List.of(), roads));
+        var other = new Town(FLAT, "Italy", new Features(List.of(), roads));
+        double[] heights = new double[5];
+        for (int i = 0; i < 5; i++) heights[i] = town.streets.bridge(roads.get(i)).at(roads.get(i), i < 2 ? 50 + i * 100 : i == 2 ? 50 : 150, 32);
+        for (int i = 4; i >= 0; i--) assertEquals(heights[i], other.streets.bridge(roads.get(i)).at(roads.get(i), i < 2 ? 50 + i * 100 : i == 2 ? 50 : 150, 32));
+        assertTrue(heights[0] >= heights[2] + 4.5);
+        assertTrue(heights[4] >= heights[1] + 4.5);
     }
 
     @Test void pierNeverStandsAboveItsDeck() {

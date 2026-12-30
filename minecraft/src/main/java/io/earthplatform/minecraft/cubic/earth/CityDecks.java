@@ -247,6 +247,9 @@ final class CityDecks {
     /** Another bridge below this one: at which block along this one, how far to each side of it, and where. */
     private record Below(Road road, double s, double pad, double x, double z) {}
 
+    /** The least height over the streets below, at every block or less along a bridge, and the bridges below. */
+    private record Crossed(double[] clear, List<Below> below) {}
+
     /** Lowest top of a deck over a street: the deck is two blocks thick, over three to walk under. */
     private static int over(double level) { return ((int) Math.round(2 * level) + 1 >> 1) + 5; }
 
@@ -264,9 +267,9 @@ final class CityDecks {
         private final Stop[] stops;
         private final Road[] rests;
         private final Set<Road> members;
-        /** At every block or less along the bridge: how far along, the ground or water below, and the least height over the streets there. */
-        private final double[] along, here, clear;
-        private final List<Below> below = new ArrayList<>();
+        /** At every block or less along the bridge: how far along, and the ground or water below. */
+        private final double[] along, here;
+        private volatile Crossed crossed;
         private final AtomicReferenceArray<double[]> rounds = new AtomicReferenceArray<>(ROUNDS + 1);
 
         private Bridge(Trace trace, boolean whole) {
@@ -288,15 +291,12 @@ final class CityDecks {
                     start.road.kind(), start.road.layer());
             along = new double[first[spans.length] + 1];
             here = new double[along.length];
-            clear = new double[along.length];
-            Arrays.fill(clear, Double.NEGATIVE_INFINITY);
             for (int i = 0; i < spans.length; i++) for (int k = first[i]; k <= first[i + 1]; k++) {
                 double t = (k - first[i]) / (double) (first[i + 1] - first[i]);
                 along[k] = from[i] + t * spans[i].length;
                 here[k] = streets.smooth(spans[i].x + t * (spans[i].endX - spans[i].x), spans[i].z + t * (spans[i].endZ - spans[i].z));
             }
             width = whole ? width() : 0;
-            for (int i = 0; i < spans.length; i++) cross(i);
         }
 
         /** One width all along: what the map gives for the bridge, else that of the streets it joins, else what is usual. */
@@ -317,8 +317,17 @@ final class CityDecks {
             return met > 0 ? met : usual;
         }
 
-        /** Finds what lies under a span. */
-        private void cross(int i) {
+        /** What lies below. Not looked for before a height is asked, since two bridges can each cross the other. */
+        private Crossed crossed() {
+            Crossed known = crossed;
+            if (known != null) return known;
+            Crossed made = new Crossed(new double[along.length], new ArrayList<>());
+            Arrays.fill(made.clear, Double.NEGATIVE_INFINITY);
+            for (int i = 0; i < spans.length; i++) cross(i, made);
+            return crossed = made;
+        }
+
+        private void cross(int i, Crossed found) {
             Span span = spans[i];
             double dx = (span.endX - span.x) / span.length, dz = (span.endZ - span.z) / span.length;
             double wide = streets.deck(span.road, width).extent;
@@ -357,8 +366,8 @@ final class CityDecks {
                     for (int k = 0; k <= steps; k++) {
                         double t = steps == 0 ? t1 : t1 + k * (t2 - t1) / steps, x = low.x() + t * lx, z = low.z() + t * lz;
                         double s = from[i] + u + t * cos, reach = pad + Math.abs(cos);
-                        if (low.bridge()) below.add(new Below(low, s, reach, x, z));
-                        else clear(clear, s, reach, over(streets.smooth(x, z)));
+                        if (low.bridge()) found.below.add(new Below(low, s, reach, x, z));
+                        else clear(found.clear, s, reach, over(streets.smooth(x, z)));
                     }
                 }
             }
@@ -379,7 +388,7 @@ final class CityDecks {
 
         /** The height of the deck along the bridge. Decks that depend on others take theirs from the round before. */
         private double[] heights(int round) {
-            boolean alone = below.isEmpty() && rests[0] == null && rests[1] == null;
+            boolean alone = crossed().below.isEmpty() && rests[0] == null && rests[1] == null;
             int slot = alone ? 0 : round;
             double[] known = rounds.get(slot);
             if (known == null) rounds.set(slot, known = solve(round));
@@ -418,8 +427,9 @@ final class CityDecks {
             spread(over, STEEP);
             reach(over, bank, STEEP, STEEP);
             // And clear of the streets below, as steeply as it takes to get there from the bank.
-            double[] top = clear.clone();
-            for (Below b : below) {
+            Crossed crossed = crossed();
+            double[] top = crossed.clear.clone();
+            for (Below b : crossed.below) {
                 Bridge other = of(b.road);
                 if (other.key.equals(key) || restsOn(other) || other.restsOn(this)) continue;
                 clear(top, b.s, b.pad, over(round == 0 ? streets.smooth(b.x, b.z) + lift(b.road) : other.at(b.road, b.x, b.z, round - 1)));
