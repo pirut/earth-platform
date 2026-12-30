@@ -126,6 +126,19 @@ class RiverWorkTest {
     }
 
     @Test
+    void anInterruptedThreadStartsNoReadsAndAnErrorStaysOne() {
+        AtomicInteger reads = new AtomicInteger();
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(RuntimeException.class, () -> sixTiles((zoom, x, y) -> { reads.incrementAndGet(); return slopes(x, y); }, null));
+            assertTrue(Thread.currentThread().isInterrupted(), "the interruption is still to be seen");
+        } finally { Thread.interrupted(); }
+        assertEquals(0, reads.get());
+        var broken = new StackOverflowError("too deep");
+        org.junit.jupiter.api.Assertions.assertSame(broken, assertThrows(StackOverflowError.class, () -> sixTiles((zoom, x, y) -> { throw broken; }, null)));
+    }
+
+    @Test
     void aTileThatCannotBeReadFailsTheGridAndTheNextTryIsWhole() {
         float[] whole = sixTiles((zoom, x, y) -> slopes(x, y), null);
         AtomicInteger broken = new AtomicInteger(1);

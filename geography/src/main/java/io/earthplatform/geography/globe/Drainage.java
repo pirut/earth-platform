@@ -218,6 +218,7 @@ public final class Drainage {
     }
 
     void metres(double[] latitudes, double[] longitudes, float[] out, java.util.BitSet wanted, GlobalElevation.Inputs inputs) {
+        if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while reading drainage elevation");
         int across = longitudes.length;
         long size = (long) TILE << FINE_ZOOM;
         long[] ix = new long[across];
@@ -280,10 +281,24 @@ public final class Drainage {
     private Map<Long, float[]> fineTiles(GlobalElevation.Inputs inputs, java.util.Set<Long> keys) {
         Map<Long, float[]> read = new ConcurrentHashMap<>();
         List<Runnable> loads = new ArrayList<>(keys.size());
-        for (long key : keys) loads.add(() -> read.put(key, inputs.read(tiles, FINE_ZOOM, (int) (key >> 32), (int) key)));
+        java.util.concurrent.atomic.AtomicReference<Error> broke = new java.util.concurrent.atomic.AtomicReference<>();
+        for (long key : keys) loads.add(() -> {
+            try { read.put(key, inputs.read(tiles, FINE_ZOOM, (int) (key >> 32), (int) key)); }
+            catch (Error error) {
+                broke.compareAndSet(null, error);
+                throw error;
+            }
+        });
         // A lone tile needs no thread of its own.
         if (loads.size() == 1) loads.get(0).run();
-        else if (!loads.isEmpty()) RangeFiles.all(loads);
+        else if (!loads.isEmpty()) {
+            try { RangeFiles.all(loads); }
+            catch (RuntimeException failure) {
+                // Told there as terrain that is missing, which is asked for again; out of memory, say, is not that.
+                if (broke.get() != null) throw broke.get();
+                throw failure;
+            }
+        }
         return read;
     }
 
