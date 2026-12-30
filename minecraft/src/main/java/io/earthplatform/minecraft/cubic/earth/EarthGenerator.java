@@ -7,6 +7,7 @@ import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.CanopySource;
 import io.earthplatform.geography.globe.CopernicusFill;
 import io.earthplatform.geography.globe.CopernicusSource;
+import io.earthplatform.geography.globe.GaLidarElevation;
 import io.earthplatform.geography.globe.GlobalElevation;
 import io.earthplatform.geography.globe.Dgm5Elevation;
 import io.earthplatform.geography.globe.SwissAlti3dElevation;
@@ -759,6 +760,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof IgnElevation) ? ". " + IgnElevation.ATTRIBUTION : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof GsiElevation) ? ". " + GsiElevation.ATTRIBUTION : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof SwissAlti3dElevation) ? ". " + SwissAlti3dElevation.ATTRIBUTION : "")
+                + (tiles.layers().stream().anyMatch(layer -> layer instanceof GaLidarElevation) ? ". " + GaLidarElevation.ATTRIBUTION : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof Dgm5Elevation) ? ". " + Dgm5Elevation.ATTRIBUTION : "")
                 + (cover == null ? "" : ". Land cover: " + WorldCoverSource.ATTRIBUTION)
                 + (climate == null ? "" : ". Climate: " + ClimateSource.ATTRIBUTION)
