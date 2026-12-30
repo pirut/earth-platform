@@ -24,7 +24,7 @@ class FarEvictionTest {
     private final Map<Held, Integer> lastWanted = new java.util.IdentityHashMap<>();
     private final Set<Integer> wanted = new HashSet<>();
     private final List<Integer> freed = new ArrayList<>();
-    private final FarEviction<Held> eviction = new FarEviction<>(Runnable::run);
+    private final FarEviction<Held> eviction = new FarEviction<>(Runnable::run, column -> 0);
     private long clock, cost = 2 * US;
     private int ticks, listed, room = Integer.MAX_VALUE;
 
@@ -87,7 +87,7 @@ class FarEvictionTest {
     @Test void aLongListIsSortedElsewhereAndGoesInTheSameOrder() {
         int n = 3 * FarEviction.SORT_HERE;
         List<Runnable> given = new ArrayList<>();
-        var sorted = new FarEviction<Held>(given::add);
+        var sorted = new FarEviction<Held>(given::add, column -> 0);
         Random random = new Random(3);
         for (int i = 0; i < n; i++) hold(i, random.nextInt(500));
         List<Integer> expected = held.values().stream().sorted(Comparator.comparingInt(lastWanted::get)).map(Held::key).toList();

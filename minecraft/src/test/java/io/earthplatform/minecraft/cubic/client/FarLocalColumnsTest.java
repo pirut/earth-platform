@@ -306,6 +306,11 @@ class FarLocalColumnsTest {
     @Test void columnsLeftBehindGoInSlicesAndOneWantedAgainHalfwayStays() throws Exception {
         for (int x = 0; x < 50; x++) for (int z = 0; z < 40; z++) send(x, z, false);
         until(() -> columns.size() == 2000);
+        // Room for none: what the view does not want goes, however many there are.
+        // A thousand bytes each, too few for more than one tick's worth to go in one.
+        for (var column : columns.values()) column.ownBytes = 1000;
+        FarRendererFixture.set(FarRenderer.class, renderer, "ownBytes", 2_000_000L);
+        FarRendererFixture.set(FarRenderer.class, renderer, "keep", new FarKeepBudget(0));
         FarRendererFixture.set(FarRenderer.class, renderer, "ticks", 5000);
         renderer.evict();
         assertEquals(2000, columns.size(), "nothing goes in the tick of the plan");
