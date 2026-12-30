@@ -78,7 +78,7 @@ Shaders are optional. Players install Iris (1.8.14 or a later 1.8 release, LGPL-
 
 ## Earth data streamed at runtime (never bundled)
 
-CHELSA V2.1 climatologies 1981-2010 (streamed by `geography/.../globe/ClimateSource` from https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/): Karger, D.N. et al. (2017) Climatologies at high resolution for the earth's land surface areas. Scientific Data 4:170122; Karger, D.N. et al. (2021) EnviDat, https://doi.org/10.16904/envidat.228. CC0 1.0.
+CHELSA V2.1 climatologies 1981-2010 (streamed by `geography/.../globe/ClimateSource` from https://zhc-c.s3.cloud.switch.ch/chelsav2/GLOBAL/): Karger, D.N. et al. (2017) Climatologies at high resolution for the earth's land surface areas. Scientific Data 4:170122; Karger, D.N. et al. (2021) EnviDat, https://doi.org/10.16904/envidat.228. CC0 1.0.
 
 ESA WorldCover 10 m 2021 v200 (streamed by `WorldCoverSource` from its public cloud-optimized GeoTIFFs): attribution as above, CC BY 4.0; classes are mapped to Minecraft biomes and blocks; built-up classes are replaced by surrounding land cover for terrain and used to infer distant city district silhouettes in horizon-v3.
 
@@ -87,6 +87,8 @@ World Settlement Footprint (WSF) 3D Building Height V02 (streamed by `geography/
 High Resolution Canopy Height Maps v2 (streamed by `geography/.../globe/CanopySource` from https://dataforgood-fb-data.s3.amazonaws.com/forests/v2/global/ by range reads, cached on disk, for tree heights and giant groves in new worlds; off with `-Dearthplatform.earth.canopy=false`): Meta and World Resources Institute (WRI), High Resolution Canopy Height Maps v2, on the Registry of Open Data on AWS; method: Tolan, J. et al. (2024), Very high resolution canopy height maps from RGB imagery using self-supervised vision transformer and convolutional decoder trained on aerial lidar, Remote Sensing of Environment 300, 113888. CC BY 4.0: https://creativecommons.org/licenses/by/4.0/.
 
 Rock map (bundled as `minecraft/src/main/resources/earthplatform/rock.png`, made by `minecraft/scripts/earthmaps.py`: the majority rock class of each HydroATLAS level 12 sub-basin on a 0.05 degree grid, gaps filled from GLiM's half-degree grid): Global Lithological Map (GLiM), Hartmann, J. and Moosdorf, N. (2012), The new global lithological map database GLiM, Geochemistry, Geophysics, Geosystems 13, Q12004, doi:10.1029/2012GC004370 (gridded version doi:10.1594/PANGAEA.788537, CC BY 3.0), as carried per sub-basin by HydroATLAS v1.0, Linke, S. et al. (2019), Scientific Data 6:283, doi:10.1038/s41597-019-0300-6 (CC BY 4.0).
+
+Volcano list (bundled as `minecraft/src/main/resources/earthplatform/volcanoes.tsv`, made by `minecraft/scripts/Volcanoes.java`: the coordinates of some 3,800 volcanoes, without mud volcanoes, submarine ones, small vents and long eroded ones): Wikidata, https://www.wikidata.org/, CC0 1.0.
 
 Red ground map (bundled as `minecraft/src/main/resources/earthplatform/redground.png`, the land's red-to-green ratio on a 0.1 degree grid): NASA Earth Observatory, Blue Marble: Next Generation, served by NASA GIBS (public domain). NASA imagery is not subject to copyright in the United States; NASA does not endorse Earth Platform.
 

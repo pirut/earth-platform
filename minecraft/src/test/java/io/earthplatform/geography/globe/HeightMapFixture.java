@@ -3,7 +3,6 @@ package io.earthplatform.geography.globe;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -44,7 +43,7 @@ public final class HeightMapFixture implements AutoCloseable {
         made.lzw = false;
         made.sample = decimetres;
         file = made.build();
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server = LocalServers.create();
         server.createContext("/", this::serve);
         server.setExecutor(threads);
         server.start();

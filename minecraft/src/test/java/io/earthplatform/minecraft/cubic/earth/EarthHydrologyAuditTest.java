@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.Drainage;
@@ -19,7 +20,6 @@ import io.earthplatform.minecraft.cubic.earth.EarthGenerator.Preparation;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -553,7 +553,7 @@ class EarthHydrologyAuditTest {
         AtomicInteger surfaceWaterRequests = new AtomicInteger();
         AtomicInteger drainageTileCalls = new AtomicInteger();
 
-        HttpServer waterServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer waterServer = LocalServers.create();
         waterServer.createContext("/water/", exchange -> {
             surfaceWaterRequests.incrementAndGet();
             exchange.sendResponseHeaders(500, -1);
@@ -815,7 +815,7 @@ class EarthHydrologyAuditTest {
         AtomicInteger surfaceWaterRequests = new AtomicInteger();
         AtomicInteger drainageTileCalls = new AtomicInteger();
 
-        HttpServer waterServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer waterServer = LocalServers.create();
         waterServer.createContext("/water/", exchange -> {
             surfaceWaterRequests.incrementAndGet();
             exchange.sendResponseHeaders(500, -1);
@@ -1014,7 +1014,7 @@ class EarthHydrologyAuditTest {
         AtomicInteger surfaceWaterRequests = new AtomicInteger();
         AtomicInteger drainageTileCalls = new AtomicInteger();
 
-        HttpServer waterServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer waterServer = LocalServers.create();
         waterServer.createContext("/water/", exchange -> {
             surfaceWaterRequests.incrementAndGet();
             exchange.sendResponseHeaders(500, -1);
@@ -1351,7 +1351,7 @@ class EarthHydrologyAuditTest {
         EarthShorelineTest.bootRegistries();
         AtomicInteger surfaceWaterRequests = new AtomicInteger();
         AtomicInteger drainageTileCalls = new AtomicInteger();
-        HttpServer waterServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer waterServer = LocalServers.create();
         waterServer.createContext("/water/", exchange -> {
             surfaceWaterRequests.incrementAndGet();
             exchange.sendResponseHeaders(500, -1);
@@ -1452,7 +1452,7 @@ class EarthHydrologyAuditTest {
     @Test
     void waterBackedByDrainageWithoutRiverStrengthRespectsWarpedCoverCoordinates() throws Exception {
         EarthShorelineTest.bootRegistries();
-        HttpServer waterServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer waterServer = LocalServers.create();
         waterServer.createContext("/water/", exchange -> {
             exchange.sendResponseHeaders(500, -1);
             exchange.close();
@@ -1833,7 +1833,7 @@ class EarthHydrologyAuditTest {
         // Part B: Narrow RIVER-only stream (WorldCover == BARE, RiverMap strength >= EDGE, drained == false)
         //         continuously connected to a flat RIVER reach 12 m south MUST be protected at voxel = 1,
         //         while a distant sloped RIVER-only column 60 m north of the flat reach strips to DRY.
-        HttpServer waterServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer waterServer = LocalServers.create();
         waterServer.createContext("/water/", exchange -> {
             exchange.sendResponseHeaders(500, -1);
             exchange.close();
@@ -2383,7 +2383,7 @@ class EarthHydrologyAuditTest {
     @Test
     void bareVolcanicFalseRiverRejectedUnlessDrainedOrWorldCoverWater() throws Exception {
         EarthShorelineTest.bootRegistries();
-        HttpServer waterServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer waterServer = LocalServers.create();
         waterServer.createContext("/", exchange -> {
             exchange.sendResponseHeaders(500, -1);
             exchange.close();
@@ -2456,7 +2456,7 @@ class EarthHydrologyAuditTest {
     @Test
     void strippedRiverKeepsUnderlyingWorldCoverInsteadOfTypicalForest() throws Exception {
         EarthShorelineTest.bootRegistries();
-        HttpServer waterServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer waterServer = LocalServers.create();
         waterServer.createContext("/", exchange -> {
             exchange.sendResponseHeaders(500, -1);
             exchange.close();

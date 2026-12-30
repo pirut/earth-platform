@@ -545,6 +545,16 @@ final class FarGpu {
     /** Each level's fade length this frame, in hundredths of a second (see {@link FarFade}). */
     private float[] fadeTicks = new FarFade().table();
 
+    /** A hole so wide that no column is in the ring round it, so a fade goes by time alone. Near enough for a float to hold its half steps. */
+    private static final float NO_RING = 1.0e6F;
+    private boolean fadeRing;
+
+    /** Whether fades the next programs put in use draw also go by place, over the ring where two levels meet. */
+    void fadeRing(boolean ring) { fadeRing = ring; }
+
+    /** The ring's middle for {@code earth_FadeHole} (see {@link FarShaders#fade}). */
+    static float fadeHole(boolean ring) { return ring ? Far.hole() : NO_RING; }
+
     /** Sets the fade lengths the next programs put in use draw with. */
     void fadeTicks(float[] ticks) { fadeTicks = ticks; }
 
@@ -559,10 +569,27 @@ final class FarGpu {
      * {@link FarNearSkip#GROW}, which the near-reach skip counts on.
      */
     static float grow(Matrix4f projection) {
-        int height = Math.max(1, Minecraft.getInstance().getMainRenderTarget().height);
-        double focal = Math.abs(projection.m11());
-        if (!(focal > 0.0)) return (float) FarNearSkip.GROW;
-        return (float) Math.min(FarNearSkip.GROW, GROW_PIXELS * 2.0 / (focal * height));
+        return grow(projection.m11(), Minecraft.getInstance().getMainRenderTarget().height);
+    }
+
+    static float grow(double focal, int height) {
+        return capped(GROW_PIXELS, focal, height);
+    }
+
+    /**
+     * How far a side face reaches up past its top, per block of distance: 1/32 of {@link #GROW_PIXELS},
+     * about 1/70 of a pixel, which covers what vertex snapping opens between a wall and the ground above
+     * it. Taken from the pixel's size before the cap: a share of the capped reach fell under the snapping
+     * step where a pixel spans many blocks (a small render target, a wide field of view).
+     */
+    static float growUp(double focal, int height) {
+        return capped(GROW_PIXELS / 32.0, focal, height);
+    }
+
+    private static float capped(double pixels, double focal, int height) {
+        double size = Math.abs(focal) * Math.max(1, height);
+        if (!(size > 0.0)) return (float) FarNearSkip.GROW;
+        return (float) Math.min(FarNearSkip.GROW, pixels * 2.0 / size);
     }
 
     /** Puts a program in use with this draw's uniforms (using link-time cached primitive locations). */
@@ -619,6 +646,7 @@ final class FarGpu {
         if (program.uCameraFraction >= 0) GL20C.glUniform3f(program.uCameraFraction,
                 CameraSpace.fraction(camera.x, bx), CameraSpace.fraction(camera.y, by), CameraSpace.fraction(camera.z, bz));
         if (program.uGrow >= 0) GL20C.glUniform1f(program.uGrow, grow(projection));
+        if (program.uGrowUp >= 0) GL20C.glUniform1f(program.uGrowUp, growUp(projection.m11(), Minecraft.getInstance().getMainRenderTarget().height));
         if (EarthView.ENABLED && program.uCurvature >= 0) GL20C.glUniform1f(program.uCurvature, curvature);
         if (FarAtmosphere.ENABLED && program.uAtmosphere >= 0) GL20C.glUniform1f(program.uAtmosphere, atmosphere);
         if (program.uFogShape >= 0) GL20C.glUniform1i(program.uFogShape, RenderSystem.getShaderFogShape().getIndex());
@@ -652,7 +680,7 @@ final class FarGpu {
             if (program.arrayUnit == Program.UNKNOWN) program.arrayUnit = FarSamplerUnits.arrayUnit(program.id, program.uTextures, ATLAS_UNIT);
             if (program.arrayUnit != FarSamplerUnits.NONE) GL20C.glUniform1i(program.uTextures, program.arrayUnit);
         }
-        if (program.uFadeHole >= 0) GL20C.glUniform1f(program.uFadeHole, Far.hole());
+        if (program.uFadeHole >= 0) GL20C.glUniform1f(program.uFadeHole, fadeHole(fadeRing));
         if (program.uEdge >= 0) GL20C.glUniform1f(program.uEdge, FarRenderer.edge());
         if (program.uNearReach >= 0) GL20C.glUniform1f(program.uNearReach, FarLod.nearReach());
         if (program.uNow >= 0) GL30C.glUniform1ui(program.uNow, frozenNow != 0 ? frozenNow : now());
@@ -1779,7 +1807,7 @@ final class FarGpu {
         final int uIrisNormalMatrix, uMircoOffset, uClipDistance;
         final int uIrisModelViewMat, uIrisModelViewMatInverse, uIrisProjMat, uIrisProjMatInverse;
         final int uIrisNormalMat, uIrisTextureMat, uIrisChunkOffset, uIrisCurrentAlphaTest;
-        final int uCameraBlock, uCameraFraction, uGrow, uCurvature, uAtmosphere;
+        final int uCameraBlock, uCameraFraction, uGrow, uGrowUp, uCurvature, uAtmosphere;
         final int uFogShape, uFogStart, uFogEnd, uFogColor;
         final int uSun, uHaze, uColorModulator, uIrisColorModulator;
         final int uQuads, uLooks, uColumns, uGrids, uAtlas, uTextures, uLightmap, uGameDepth, uBlocks;
@@ -1824,6 +1852,7 @@ final class FarGpu {
             uCameraBlock = GL20C.glGetUniformLocation(id, "earth_CameraBlock");
             uCameraFraction = GL20C.glGetUniformLocation(id, "earth_CameraFraction");
             uGrow = GL20C.glGetUniformLocation(id, "earth_Grow");
+            uGrowUp = GL20C.glGetUniformLocation(id, "earth_GrowUp");
             uCurvature = GL20C.glGetUniformLocation(id, "earth_Curvature");
             uAtmosphere = GL20C.glGetUniformLocation(id, "earth_Atmosphere");
             uFogShape = GL20C.glGetUniformLocation(id, "earth_FogShape");

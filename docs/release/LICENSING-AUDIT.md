@@ -20,6 +20,7 @@ First checked on 2026-10-13 against the cubic engine branch (PR #2) and the feat
 | RESOLVE Ecoregions 2017 (PR #14) | OK | CC BY 4.0; credited with the citation, and the derived raster noted |
 | Meta/WRI canopy height maps v2 (build 70) | OK | CC BY 4.0, on the Registry of Open Data on AWS; credited, changes noted. New runtime host `dataforgood-fb-data.s3.amazonaws.com` |
 | Rock map from GLiM via HydroATLAS (build 70) | OK | HydroATLAS CC BY 4.0, gridded GLiM CC BY 3.0; both credited, derived raster noted. The full-detail GLiM polygons state no license and are not used |
+| Volcano list from Wikidata (PR #460) | OK | CC0 1.0; credited, what is left out is noted. Coordinates only, bundled; nothing is fetched while the game runs |
 | Red ground map from NASA Blue Marble (build 70) | OK | Public domain; credited, no-endorsement line |
 | Soil carbon map from ISRIC SoilGrids 2.0 (build 70) | OK | CC BY 4.0; credited, derived raster noted |
 | Copernicus GLO-30 elevation fill (PR #22) | OK | Same license as the bundled crop; credited with the liability and no-endorsement lines |
@@ -81,7 +82,7 @@ Needs a decision or a code change (handed to the engine work, not changed here):
 - Done: all four credited in game, CREDITS.md and notices with the derived rasters noted. New worlds only, pinned as `earth.maps`.
 
 ### CHELSA V2.1 climatologies 1981-2010 (climate)
-- Code: `ClimateSource`, HTTP range reads from `https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/...`.
+- Code: `ClimateSource`, HTTP range reads from `https://zhc-c.s3.cloud.switch.ch/chelsav2/GLOBAL/...`.
 - Terms: [CC0 1.0](https://www.chelsa-climate.org/datasets/chelsa_climatologies) per the CHELSA site and EnviDat. No attribution required; citation requested, and we give it.
 - Courtesy, not license: every player reads ranges from an academic object store. Before a big launch, either tell the CHELSA team (chelsa-climate.org) or mirror the five files we read (kg2, bio1, bio10, bio12 and the DEM) to our own storage, which CC0 allows.
 
