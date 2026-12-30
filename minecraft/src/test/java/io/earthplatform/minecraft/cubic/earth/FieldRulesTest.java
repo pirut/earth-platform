@@ -13,6 +13,7 @@ import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.FieldShapes;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.SharedConstants;
@@ -67,8 +68,11 @@ class FieldRulesTest {
 
     /** A number whose field grows this crop in Normandy's mix, with no hedge. */
     private static long id(FieldRules.Crop crop) {
-        // The high bits choose hedge or none: 99 in a hundred is past every region's share.
-        for (long made = 99L << 17; made < (99L << 17) + 1000; made++) if (FieldRules.Region.BOCAGE.crop(made) == crop) return made;
+        var random = new java.util.Random(7);
+        for (int i = 0; i < 100_000; i++) {
+            long made = random.nextLong();
+            if (FieldRules.Region.BOCAGE.crop(made) == crop && FieldRules.Region.BOCAGE.bound(made) == FieldRules.Bound.NONE) return made;
+        }
         throw new AssertionError("No field number grows " + crop);
     }
 
@@ -88,7 +92,7 @@ class FieldRulesTest {
         assertEquals(0.4, caen[1], 0.8);
         assertEquals(FieldRules.Region.BOCAGE, FieldRules.region(NORMANDY));
         // Ames, Iowa, and Ludhiana, Punjab.
-        assertEquals(FieldRules.Region.NORTH_AMERICA, FieldRules.region("15TVG_0_0-1"));
+        assertEquals(FieldRules.Region.CORN_BELT, FieldRules.region("15TVG_0_0-1"));
         assertEquals(FieldRules.Region.SOUTH_ASIA, FieldRules.region("43RDQ_0_0-1"));
         // South of the equator northings count from 10,000 km: Buenos Aires province.
         double[] pampas = FieldRules.square("21HUB_0_0-1");
@@ -99,19 +103,76 @@ class FieldRulesTest {
     }
 
     @Test void eachCropHasItsGroundUpCloseAndItsColourFarOff() {
+        var looks = java.util.Map.of(
+                FieldRules.Crop.RIPE, List.of(Blocks.FARMLAND, Blocks.OAK_PLANKS),
+                FieldRules.Crop.STUBBLE, List.of(Blocks.DIRT_PATH, Blocks.DIRT_PATH),
+                FieldRules.Crop.PLOUGHED, List.of(Blocks.ROOTED_DIRT, Blocks.ROOTED_DIRT),
+                FieldRules.Crop.MAIZE, List.of(Blocks.GRASS_BLOCK, Blocks.GREEN_CONCRETE),
+                FieldRules.Crop.BEET, List.of(Blocks.FARMLAND, Blocks.LIME_TERRACOTTA),
+                FieldRules.Crop.POTATOES, List.of(Blocks.FARMLAND, Blocks.LIME_TERRACOTTA),
+                FieldRules.Crop.RAPESEED, List.of(Blocks.GRASS_BLOCK, Blocks.BAMBOO_BLOCK),
+                FieldRules.Crop.FLAX, List.of(Blocks.GRASS_BLOCK, Blocks.FLOWERING_AZALEA_LEAVES),
+                FieldRules.Crop.GRASS, List.of(Blocks.GRASS_BLOCK, Blocks.GRASS_BLOCK),
+                FieldRules.Crop.FALLOW, List.of(Blocks.GRASS_BLOCK, Blocks.GRASS_BLOCK));
+        assertEquals(FieldRules.Crop.values().length, looks.size());
         for (FieldRules.Crop crop : FieldRules.Crop.values()) {
             FieldRules rules = everywhere(NORMANDY, id(crop), 40);
             Surface near = plot(rules, 1);
-            boolean tilled = crop == FieldRules.Crop.WHEAT || crop == FieldRules.Crop.CARROTS || crop == FieldRules.Crop.POTATOES
-                    || crop == FieldRules.Crop.BEETROOT;
-            assertEquals(tilled ? Blocks.FARMLAND : Blocks.GRASS_BLOCK, near.top().getBlock(), crop.name());
+            assertEquals(looks.get(crop).get(0), near.top().getBlock(), crop.name());
             assertEquals(0, near.trees(), "no crop under trees");
             for (int level = 0; level <= FieldRules.LAST_FIELD_LEVEL; level++) {
                 Surface far = rules.far(plot(rules, 1 << level), decided(rules, 100, 200), level);
-                Block colour = far.top().getBlock();
-                assertEquals(crop == FieldRules.Crop.WHEAT ? Blocks.HAY_BLOCK : tilled ? Blocks.MOSS_BLOCK : Blocks.GRASS_BLOCK,
-                        colour, crop + " at level " + level);
+                assertEquals(looks.get(crop).get(1), far.top().getBlock(), crop + " at level " + level);
             }
+        }
+    }
+
+    /** The mix of a region's looks over ten thousand field numbers, as shares in a hundred. */
+    private static java.util.Map<FieldRules.Crop, Double> mix(FieldRules.Region region) {
+        var mix = new java.util.EnumMap<FieldRules.Crop, Double>(FieldRules.Crop.class);
+        var random = new java.util.Random(1);
+        for (int i = 0; i < 100_000; i++) mix.merge(region.crop(random.nextLong()), 0.001, Double::sum);
+        return mix;
+    }
+
+    @Test void eachRegionsFieldsAreMixedAsItsFarmsAre() {
+        var normandy = mix(FieldRules.Region.BOCAGE);
+        // Cereals in their three states first, then maize, rape, grass and flax; beet is a small share.
+        double cereals = normandy.get(FieldRules.Crop.RIPE) + normandy.get(FieldRules.Crop.STUBBLE) + normandy.get(FieldRules.Crop.PLOUGHED);
+        assertEquals(46, cereals, 1);
+        assertEquals(21, normandy.get(FieldRules.Crop.MAIZE), 1);
+        assertEquals(10, normandy.get(FieldRules.Crop.RAPESEED), 1);
+        assertEquals(9, normandy.get(FieldRules.Crop.GRASS), 1);
+        assertEquals(6, normandy.get(FieldRules.Crop.FLAX), 1);
+        assertEquals(2, normandy.get(FieldRules.Crop.BEET), 1);
+        var iowa = mix(FieldRules.Region.CORN_BELT);
+        assertEquals(52, iowa.get(FieldRules.Crop.MAIZE), 1);
+        assertEquals(41, iowa.get(FieldRules.Crop.POTATOES), 1, "soya looks as potatoes do");
+        for (FieldRules.Region region : FieldRules.Region.values()) {
+            assertEquals(100, mix(region).values().stream().mapToDouble(Double::doubleValue).sum(), 0.01);
+        }
+    }
+
+    /** Maize and sunflowers stand two blocks high: whole, whether or not the two halves share a cube. */
+    @Test void aTallCropIsWholeAcrossCubes() {
+        for (FieldRules.Crop crop : new FieldRules.Crop[] {FieldRules.Crop.MAIZE, FieldRules.Crop.RAPESEED}) {
+            FieldRules rules = everywhere(NORMANDY, id(crop), 40);
+            FieldRules.Plot tall = decided(rules, 100, 200);
+            // The lower half at the foot of the cube, inside it, and at its top.
+            for (int height : new int[] {-1, 4, 14}) {
+                LevelChunkSection low = section(), high = section();
+                if (height >= 0) for (int i = 0; i < 256; i++) low.setBlockState(i & 15, height, i >> 4, Blocks.GRASS_BLOCK.defaultBlockState(), false);
+                rules.plant(low, 0, 0, 0, (x, z) -> height, (i, y) -> tall);
+                rules.plant(high, 0, 1, 0, (x, z) -> height, (i, y) -> tall);
+                BlockState bottom = low.getBlockState(0, height + 1, 0);
+                BlockState top = height < 14 ? low.getBlockState(0, height + 2, 0) : high.getBlockState(0, 0, 0);
+                assertEquals(tall.plant(), bottom, crop + " at " + height);
+                assertEquals(tall.above(), top, crop + " at " + height);
+            }
+            // The upper half alone, over ground two below the cube.
+            LevelChunkSection above = section();
+            rules.plant(above, 0, 1, 0, (x, z) -> 14, (i, y) -> tall);
+            assertEquals(tall.above(), above.getBlockState(0, 0, 0));
         }
     }
 
@@ -121,18 +182,20 @@ class FieldRulesTest {
             asked.incrementAndGet();
             throw new AssertionError("read");
         }, true, GRID);
-        int gold = 0, green = 0, same = 0;
+        var seen = new java.util.HashMap<Block, Integer>();
+        int same = 0;
         for (int row = 0; row < 120; row++) for (int column = 0; column < 120; column++) {
             BlockState top = crops(rules, column * 32, row * 32, 11, 700, 0, 32).top();
-            if (top.is(Blocks.HAY_BLOCK)) gold++;
-            else if (top.is(Blocks.GRASS_BLOCK) || top.is(Blocks.MOSS_BLOCK)) green++;
+            seen.merge(top.getBlock(), 1, Integer::sum);
             if (crops(rules, column * 32 + 32, row * 32, 11, 700, 0, 32).top() == top) same++;
             // The same at every level that draws patches, so the grain and colour do not jump.
             assertEquals(top, crops(rules, column * 32, row * 32, 11, 700, 0, 512).top());
         }
-        assertEquals(14400, gold + green, "never a brown country from afar");
-        assertTrue(gold > 1400 && green > 5000, gold + " gold, " + green + " green");
-        // Noise from voxel to voxel would leave about a third of neighbours alike.
+        // Fields of many colours, and ploughed ones few: never a brown country from afar.
+        assertTrue(seen.size() >= 6, seen.toString());
+        for (int count : seen.values()) assertTrue(count < 14400 / 2, seen.toString());
+        assertTrue(seen.getOrDefault(Blocks.ROOTED_DIRT, 0) < 14400 / 10, seen.toString());
+        // Noise from voxel to voxel would leave about a fifth of neighbours alike.
         assertTrue(same > 14400 * 7 / 10, "patches several voxels wide: " + same);
         assertEquals(0, asked.get());
     }
@@ -140,7 +203,7 @@ class FieldRulesTest {
     @Test void outsideFieldsInRiceCountryInTheColdAndOnSlopesTheGroundIsAsItWas() {
         FieldRules none = new FieldRules((south, west, north, east) -> (lat, lon) -> FieldShapes.Hit.NONE, true, GRID);
         assertNull(plot(none, 1));
-        FieldRules all = everywhere(NORMANDY, id(FieldRules.Crop.WHEAT), 40);
+        FieldRules all = everywhere(NORMANDY, id(FieldRules.Crop.RIPE), 40);
         assertNotNull(plot(all, 1));
         assertNotNull(decided(all, 100, 200).plant());
         assertNull(crops(all, 100, 200, 25, 2000, 0, 1), "rice country");
@@ -166,8 +229,7 @@ class FieldRulesTest {
     }
 
     @Test void plantsStandFullGrownOnTheirOwnGroundOnly() {
-        for (FieldRules.Crop crop : new FieldRules.Crop[] {FieldRules.Crop.WHEAT, FieldRules.Crop.CARROTS,
-                FieldRules.Crop.POTATOES, FieldRules.Crop.BEETROOT}) {
+        for (FieldRules.Crop crop : new FieldRules.Crop[] {FieldRules.Crop.RIPE, FieldRules.Crop.BEET, FieldRules.Crop.POTATOES}) {
             LevelChunkSection section = section();
             for (int i = 0; i < 256; i++) section.setBlockState(i & 15, 4, i >> 4,
                     (i < 128 ? Blocks.FARMLAND : Blocks.GRAVEL).defaultBlockState(), false);
@@ -187,7 +249,7 @@ class FieldRulesTest {
     @Test void aHedgeRunsAlongTheEdgeAndReachesIntoTheCubeAbove() {
         // High bits of nought are inside every region's share of hedged fields.
         long hedged = 0;
-        while (FieldRules.Region.BOCAGE.crop(hedged) != FieldRules.Crop.WHEAT) hedged++;
+        while (FieldRules.Region.BOCAGE.crop(hedged) != FieldRules.Crop.RIPE) hedged++;
         assertEquals(FieldRules.Bound.HEDGE, FieldRules.Region.BOCAGE.bound(hedged));
         FieldRules rules = everywhere(NORMANDY, hedged, 0.3);
         assertEquals(Blocks.GRASS_BLOCK, plot(rules, 1).top().getBlock());
@@ -211,7 +273,7 @@ class FieldRulesTest {
     }
 
     @Test void noFarmlandIsLeftUnderALowCrown() {
-        FieldRules rules = everywhere(NORMANDY, id(FieldRules.Crop.WHEAT), 40);
+        FieldRules rules = everywhere(NORMANDY, id(FieldRules.Crop.RIPE), 40);
         FieldRules.Plot wheat = decided(rules, 100, 200);
         LevelChunkSection section = section();
         for (int i = 0; i < 256; i++) section.setBlockState(i & 15, 4, i >> 4, Blocks.FARMLAND.defaultBlockState(), false);
@@ -254,7 +316,7 @@ class FieldRulesTest {
         FieldRules.Areas down = (south, west, north, east) -> {
             asked.incrementAndGet();
             if (!up.get()) throw new MissingTerrainException("field host is down");
-            return (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.WHEAT), NORMANDY, 40);
+            return (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.RIPE), NORMANDY, 40);
         };
         FieldRules online = new FieldRules(down, true, GRID);
         long[] now = {1_000_000};
@@ -279,7 +341,7 @@ class FieldRulesTest {
     }
 
     @Test void theServerThreadNeverTakesUnknownForNoField() throws Exception {
-        FieldRules rules = everywhere(NORMANDY, id(FieldRules.Crop.WHEAT), 40);
+        FieldRules rules = everywhere(NORMANDY, id(FieldRules.Crop.RIPE), 40);
         Throwable[] thrown = new Throwable[1];
         Thread server = new Thread(() -> {
             try { plot(rules, 1); }
@@ -293,7 +355,7 @@ class FieldRulesTest {
 
     @Test void aSavedFarmShowsItsCropsColourFromFarOff() {
         EarthGenerator fields = generator();
-        fields.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.WHEAT), NORMANDY, 40), true);
+        fields.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.RIPE), NORMANDY, 40), true);
         LevelChunkSection saved = section();
         for (int i = 0; i < 256; i++) {
             saved.setBlockState(i & 15, 4, i >> 4, Blocks.FARMLAND.defaultBlockState(), false);
@@ -301,9 +363,20 @@ class FieldRulesTest {
         }
         fields.savedForFar(saved, 0, 0, 0, () -> { throw new AssertionError("the fields are there"); });
         for (int i = 0; i < 256; i++) {
-            assertTrue(saved.getBlockState(i & 15, 4, i >> 4).is(Blocks.HAY_BLOCK));
+            assertTrue(saved.getBlockState(i & 15, 4, i >> 4).is(Blocks.OAK_PLANKS));
             assertTrue(saved.getBlockState(i & 15, 5, i >> 4).isAir());
         }
+        // Maize stands on grass, which from far off shows the maize's colour.
+        EarthGenerator maize = generator();
+        maize.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.MAIZE), NORMANDY, 40), true);
+        LevelChunkSection stand = section();
+        stand.setBlockState(0, 4, 0, Blocks.GRASS_BLOCK.defaultBlockState(), false);
+        stand.setBlockState(0, 5, 0, Blocks.LARGE_FERN.defaultBlockState(), false);
+        stand.setBlockState(1, 4, 0, Blocks.GRASS_BLOCK.defaultBlockState(), false);
+        maize.savedForFar(stand, 0, 0, 0, () -> {});
+        assertTrue(stand.getBlockState(0, 4, 0).is(Blocks.GREEN_CONCRETE));
+        assertTrue(stand.getBlockState(0, 5, 0).isAir());
+        assertTrue(stand.getBlockState(1, 4, 0).is(Blocks.GRASS_BLOCK), "bare grass is left");
         LevelChunkSection green = section();
         green.setBlockState(0, 4, 0, Blocks.FARMLAND.defaultBlockState(), false);
         generator().savedForFar(green, 0, 0, 0, () -> {});
@@ -326,7 +399,7 @@ class FieldRulesTest {
     }
 
     private static FieldRules.Areas wheat() {
-        return (south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.WHEAT), NORMANDY, 40);
+        return (south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.RIPE), NORMANDY, 40);
     }
 
     @Test void theNearestFarLevelShowsTheCropsColourAndNoBareSoil() throws Exception {
@@ -335,7 +408,7 @@ class FieldRulesTest {
             var column = new io.earthplatform.minecraft.cubic.gen.FarColumn();
             world.generator.farColumn(0, world.homeX >> 4, world.homeZ >> 4, column);
             assertEquals(0, count(column, Blocks.FARMLAND), "bare soil");
-            assertTrue(count(column, Blocks.HAY_BLOCK) > 200, "wheat's colour: " + count(column, Blocks.HAY_BLOCK));
+            assertTrue(count(column, Blocks.OAK_PLANKS) > 200, "wheat's colour: " + count(column, Blocks.OAK_PLANKS));
             assertFalse(column.provisional);
         }
     }
@@ -654,8 +727,36 @@ class FieldRulesTest {
         }
     }
 
+    @Test void readinessCoversASquarePartlyOffTheFoldedMapAndAsksNothingAtAPole() throws Exception {
+        var grid = new io.earthplatform.geography.globe.BteDymaxionProjection(1.0);
+        var random = new java.util.Random(75);
+        for (int done = 0; done < 100;) {
+            double[] on = grid.toBlock(random.nextDouble() * 140 - 70, random.nextDouble() * 360 - 180);
+            double[] off = {on[0] + random.nextDouble() * 4_000_000 - 2_000_000, on[1] + random.nextDouble() * 4_000_000 - 2_000_000};
+            if (grid.tryGeographic(off[0], off[1]) != null) continue;
+            // Halving towards the edge of the map, then a square across it.
+            for (int i = 0; i < 40; i++) {
+                double[] middle = {(on[0] + off[0]) / 2, (on[1] + off[1]) / 2};
+                if (grid.tryGeographic(middle[0], middle[1]) == null) off = middle;
+                else on = middle;
+            }
+            int size = (16 << random.nextInt(FieldRules.LAST_FIELD_LEVEL + 1)) + 32;
+            long x0 = (long) Math.floor(on[0]) - random.nextInt(size), z0 = (long) Math.floor(on[1]) - random.nextInt(size);
+            var columns = new java.util.ArrayList<long[]>();
+            for (int z = 0; z < size; z++) for (int x = 0; x < size; x++) {
+                var point = grid.tryGeographic(x0 + x + 0.5, z0 + z + 0.5);
+                if (point != null && Math.abs(point.latitude()) <= 75) columns.add(new long[] {x0 + x, z0 + z});
+            }
+            if (columns.isEmpty()) continue;
+            assertReady(grid, x0, z0, size, columns);
+            done++;
+        }
+        double[] pole = grid.toBlock(86, 20);
+        assertEquals(0, assertReady(grid, Math.floor(pole[0]), Math.floor(pole[1]), 48, List.of()));
+    }
+
     @Test void whatAColumnIsMakingIsPutBackAndNeverTaken() {
-        FieldRules rules = everywhere(NORMANDY, id(FieldRules.Crop.WHEAT), 40);
+        FieldRules rules = everywhere(NORMANDY, id(FieldRules.Crop.RIPE), 40);
         // A far column that lacked fields leaves nothing on the thread, inside another or after it.
         var outer = rules.beginFar();
         var inner = rules.beginFar();
@@ -733,9 +834,9 @@ class FieldRulesTest {
             boolean meadow = !((BlockState) downsample.invoke(null, grass, 0, 0, 0, 16)).isAir();
             BlockState seen = (BlockState) downsample.invoke(null, field, 0, 0, 0, 16);
             assertEquals(meadow, !seen.isAir(), "ground at " + height);
-            if (meadow && height > 7) assertTrue(seen.is(Blocks.HAY_BLOCK) || seen.is(Blocks.DIRT), height + ": " + seen);
+            if (meadow && height > 7) assertTrue(seen.is(Blocks.OAK_PLANKS) || seen.is(Blocks.DIRT), height + ": " + seen);
             // Up close, each block of the field's top is its crop's colour.
-            assertTrue(field.getBlockState(0, height, 0).is(Blocks.HAY_BLOCK), "ground at " + height);
+            assertTrue(field.getBlockState(0, height, 0).is(Blocks.OAK_PLANKS), "ground at " + height);
         }
     }
 
@@ -745,7 +846,7 @@ class FieldRulesTest {
         green.enableGreenFarmland();
         fields.enableGreenFarmland();
         empty.enableGreenFarmland();
-        fields.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.WHEAT), NORMANDY, 40), true);
+        fields.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.RIPE), NORMANDY, 40), true);
         empty.enableFields((south, west, north, east) -> (lat, lon) -> FieldShapes.Hit.NONE, true);
         assertFalse(green.fields());
         assertEquals("farmland=" + EarthGenerator.FARMLAND_FIELDS, fields.farFingerprint());

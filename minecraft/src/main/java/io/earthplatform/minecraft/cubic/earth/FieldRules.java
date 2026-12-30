@@ -17,8 +17,10 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CropBlock;
+import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 
 /**
@@ -59,10 +61,28 @@ final class FieldRules {
     private static final double EDGE_BLOCKS = 4;
     /** The most ground between samples when asking whether a square of blocks has its fields, and squares round the Earth. */
     private static final int SAMPLE_METRES = 1000, TURN = (int) Math.round(360 / CELL);
+    /** The blocks between samples of a box at a folded map's edge, and the latitude past which nothing is farmed. */
+    private static final int EDGE_STEP = 16, LAST_CROPLAND = 75;
     /** How long a square that failed is left alone, doubling each time it fails again, up to the longest; milliseconds. */
     static final long FIRST_PAUSE = 5_000, LONGEST_PAUSE = 240_000;
 
-    enum Crop { WHEAT, CARROTS, POTATOES, BEETROOT, STUBBLE, GRASS, FALLOW }
+    /** What a field is sown with, in the order of each {@link Region}'s shares. Soya counts as potatoes, vegetables as beet. */
+    enum Sown { CEREAL, MAIZE, BEET, POTATOES, RAPESEED, FLAX, GRASS, FALLOW }
+
+    /**
+     * How a field looks: its crop, and for cereals the state of its season. {@code farTop} is the block whose colour
+     * from the top is nearest to what the field's blocks average seen at a slant (its plants, and the ground between them).
+     */
+    enum Crop {
+        /** Ripe wheat. A younger crop would go on growing and leave its far colour behind, so every crop is grown. */
+        RIPE, STUBBLE, PLOUGHED,
+        /** Large ferns, dark and two blocks high. */
+        MAIZE,
+        /** Carrot tops stand in for sugar beet and vegetables. */
+        BEET, POTATOES,
+        /** Sunflowers, for the yellow of rape in flower. */
+        RAPESEED, FLAX, GRASS, FALLOW
+    }
 
     enum Bound { NONE, HEDGE, TREES }
 
@@ -71,15 +91,18 @@ final class FieldRules {
      * blocks across its fields, for the patches drawn where no fields are read.
      */
     enum Region {
-        BOCAGE(new int[] {28, 3, 6, 6, 10, 42, 5}, Bound.HEDGE, 60, 256),
-        BRITISH(new int[] {30, 4, 6, 5, 10, 40, 5}, Bound.HEDGE, 60, 288),
-        LOW_COUNTRIES(new int[] {18, 10, 20, 15, 5, 30, 2}, Bound.TREES, 12, 256),
-        PO_VALLEY(new int[] {40, 5, 5, 8, 20, 15, 7}, Bound.TREES, 20, 256),
-        MEDITERRANEAN(new int[] {42, 4, 4, 2, 24, 6, 18}, Bound.NONE, 0, 288),
-        EUROPE(new int[] {38, 4, 8, 12, 16, 16, 6}, Bound.NONE, 0, 384),
-        NORTH_AMERICA(new int[] {42, 6, 18, 8, 16, 6, 4}, Bound.NONE, 0, 512),
-        SOUTH_ASIA(new int[] {62, 5, 10, 2, 10, 6, 5}, Bound.NONE, 0, 256),
-        ELSEWHERE(new int[] {36, 8, 10, 4, 18, 16, 8}, Bound.NONE, 0, 384);
+        // Shares in a hundred of each Sown. Normandy, the polders, Lombardy and Iowa are from public crop areas (see
+        // docs/FIELDS.md); the others are estimates.
+        BOCAGE(new int[] {46, 21, 2, 5, 10, 6, 9, 1}, Bound.HEDGE, 60, 256),
+        BRITISH(new int[] {40, 4, 6, 4, 6, 0, 38, 2}, Bound.HEDGE, 60, 288),
+        LOW_COUNTRIES(new int[] {27, 5, 38, 19, 0, 1, 9, 1}, Bound.TREES, 12, 256),
+        PO_VALLEY(new int[] {25, 35, 3, 6, 0, 0, 30, 1}, Bound.TREES, 20, 256),
+        MEDITERRANEAN(new int[] {60, 6, 8, 2, 0, 0, 6, 18}, Bound.NONE, 0, 288),
+        EUROPE(new int[] {52, 12, 8, 4, 8, 0, 13, 3}, Bound.NONE, 0, 384),
+        CORN_BELT(new int[] {1, 52, 1, 41, 0, 0, 4, 1}, Bound.NONE, 0, 512),
+        NORTH_AMERICA(new int[] {40, 25, 3, 22, 0, 0, 6, 4}, Bound.NONE, 0, 512),
+        SOUTH_ASIA(new int[] {70, 8, 12, 0, 0, 0, 5, 5}, Bound.NONE, 0, 256),
+        ELSEWHERE(new int[] {45, 15, 10, 6, 0, 0, 16, 8}, Bound.NONE, 0, 384);
 
         private final int[] shares;
         final Bound bound;
@@ -100,6 +123,7 @@ final class FieldRules {
             if (latitude >= 44.3 && latitude < 46 && longitude >= 7 && longitude < 13) return PO_VALLEY;
             if (latitude >= 30 && latitude < 44.3 && longitude >= -10 && longitude < 40) return MEDITERRANEAN;
             if (latitude >= 44.3 && latitude < 66 && longitude >= -10 && longitude < 60) return EUROPE;
+            if (latitude >= 37 && latitude < 47 && longitude >= -100 && longitude < -80.5) return CORN_BELT;
             if (latitude >= 15 && longitude >= -140 && longitude < -52) return NORTH_AMERICA;
             if (latitude >= 5 && latitude < 37 && longitude >= 60 && longitude < 98) return SOUTH_ASIA;
             return ELSEWHERE;
@@ -113,8 +137,25 @@ final class FieldRules {
 
         Crop crop(long id) {
             int roll = (int) Long.remainderUnsigned(id, 100), sum = 0;
-            for (Crop crop : Crop.values()) if (roll < (sum += shares[crop.ordinal()])) return crop;
+            for (Sown sown : Sown.values()) if (roll < (sum += shares[sown.ordinal()])) return look(sown, id);
             return Crop.GRASS;
+        }
+
+        /** Cereals in late summer: of ten fields six ripe, three cut and one ploughed again. */
+        private static Crop look(Sown sown, long id) {
+            return switch (sown) {
+                case CEREAL -> {
+                    int state = (int) Long.remainderUnsigned(id >>> 41, 10);
+                    yield state < 6 ? Crop.RIPE : state < 9 ? Crop.STUBBLE : Crop.PLOUGHED;
+                }
+                case MAIZE -> Crop.MAIZE;
+                case BEET -> Crop.BEET;
+                case POTATOES -> Crop.POTATOES;
+                case RAPESEED -> Crop.RAPESEED;
+                case FLAX -> Crop.FLAX;
+                case GRASS -> Crop.GRASS;
+                case FALLOW -> Crop.FALLOW;
+            };
         }
 
         Bound bound(long id) { return Long.remainderUnsigned(id >>> 17, 100) < bounded ? bound : Bound.NONE; }
@@ -267,6 +308,15 @@ final class FieldRules {
     }
 
     // What the thread is making ------------------------------------------------------------------
+
+    /** Makes a surface only to ask about it, whatever the thread is making: no field is read for it. */
+    <T> T probing(Supplier<T> make) {
+        Work now = work.get();
+        boolean was = now.reading;
+        now.reading = false;
+        try { return make.get(); }
+        finally { now.reading = was; }
+    }
 
     /** Makes a surface that is drawn, so that fields count for it. */
     <T> T reading(Supplier<T> make) {
@@ -433,17 +483,21 @@ final class FieldRules {
         Crop crop = region.crop(hit.id());
         BlockState planted = planted(crop);
         if (planted != null) {
-            now.decide(x, z, new Plot(Blocks.FARMLAND, planted, null, farColour(crop)));
-            return new Surface(plains, Blocks.FARMLAND.defaultBlockState(), dirt(), 0, 0, 0, 0, 0, false);
+            Block soil = planted.getBlock() instanceof CropBlock ? Blocks.FARMLAND : Blocks.GRASS_BLOCK;
+            now.decide(x, z, new Plot(soil, planted, upperHalf(planted), farColour(crop)));
+            return new Surface(plains, soil.defaultBlockState(), dirt(), 0, 0, 0, 0, 0, false);
         }
         if (crop == Crop.STUBBLE) {
-            // Bales left in rows.
+            // Bales left in rows, on bare earth: a path under a solid block would turn to dirt.
             if (voxel == 1 && Math.floorMod(x, 9) == 4 && Math.floorMod(z, 6) == 2
                     && hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5) > 3) {
-                now.decide(x, z, new Plot(Blocks.GRASS_BLOCK, Blocks.HAY_BLOCK.defaultBlockState(), null, null));
+                now.decide(x, z, new Plot(Blocks.ROOTED_DIRT, Blocks.HAY_BLOCK.defaultBlockState(), null, farColour(crop)));
+                return new Surface(plains, Blocks.ROOTED_DIRT.defaultBlockState(), dirt(), 0, 0, 0, 0, 0, false);
             }
-            return new Surface(plains, grass(), dirt(), 0, 0, 0, 0, 0, false);
+            return new Surface(plains, farColour(crop), dirt(), 0, 0, 0, 0, 0, false);
         }
+        // Rooted dirt grows no grass, and unlike coarse dirt is left as it is in every world.
+        if (crop == Crop.PLOUGHED) return new Surface(plains, farColour(crop), dirt(), 0, 0, 0, 0, 0, false);
         return new Surface(plains, grass(), dirt(), 0, 0, 0, crop == Crop.GRASS ? 450 : 250, crop == Crop.GRASS ? 0 : 90, false);
     }
 
@@ -531,8 +585,8 @@ final class FieldRules {
     }
 
     /**
-     * The colour of the crop of the field at a column, for farmland in a saved cube seen from far off; null outside
-     * every field. Never brown: where the fields cannot be had it is the patches' colour, and {@code lacking} is told.
+     * The colour of the field at a column, for field ground in a saved cube seen from far off; null outside every
+     * field. Where the fields cannot be had it is the patches' colour, and {@code lacking} is told.
      */
     @Nullable BlockState savedColour(int x, int z, Holder<Biome> plains, Runnable lacking) {
         try {
@@ -558,12 +612,23 @@ final class FieldRules {
         boolean changed = false;
         for (int i = 0; i < 256; i++) {
             int x = (cx << 4) + (i & 15), z = (cz << 4) + (i >> 4), y = ground.applyAsInt(x, z) + 1 - y0;
-            if (y < 0 || y > 15) continue;
+            // From one below this cube: there only the upper half of a tall plant is in it.
+            if (y < -1 || y > 15) continue;
             Plot plot = plots.at(i, y + y0 - 1);
             if (plot.plant() == null) continue;
+            boolean tall = plot.plant().getBlock() instanceof DoublePlantBlock;
+            if (y < 0) {
+                if (tall && section.getBlockState(i & 15, 0, i >> 4).isAir()) {
+                    section.setBlockState(i & 15, 0, i >> 4, plot.above(), false);
+                    changed = true;
+                }
+                continue;
+            }
             // The ground is in this cube unless the plant is at its foot; there the caller has answered for it.
             if (y > 0 && !section.getBlockState(i & 15, y - 1, i >> 4).is(plot.soil())) continue;
             BlockState here = section.getBlockState(i & 15, y, i >> 4);
+            // Half a tall plant would break: none where something is in the way of its top.
+            if (tall && y < 15 && !section.getBlockState(i & 15, y + 1, i >> 4).isAir()) continue;
             // Short grass and flowers that the ground's own scattering put there give way.
             if (!here.isAir() && !(here.canBeReplaced() && here.getFluidState().isEmpty())) {
                 // Farmland under a low crown turns to dirt at its first neighbour update.
@@ -575,7 +640,7 @@ final class FieldRules {
             }
             section.setBlockState(i & 15, y, i >> 4, plot.plant(), false);
             changed = true;
-            // A hedge is two high in places, but only where both halves are in one cube.
+            // A hedge is two high in places, but only where both halves are in one cube. A tall plant's top may be in the next.
             if (plot.above() != null && y < 15 && section.getBlockState(i & 15, y + 1, i >> 4).isAir()) {
                 section.setBlockState(i & 15, y + 1, i >> 4, plot.above(), false);
             }
@@ -675,16 +740,22 @@ final class FieldRules {
      * beyond the square may be asked for too.
      */
     boolean ready(double west, double north, double size) {
-        double scale = grid.metresPerBlock(), step = Math.min(size, SAMPLE_METRES / scale), round = step * scale;
+        double scale = grid.metresPerBlock(), step = Math.min(size, SAMPLE_METRES / scale);
+        // A box partly off a folded map may have every corner off it and ground inside: looked at much more closely.
+        for (double y : new double[] {north, north + size}) {
+            for (double x : new double[] {west, west + size}) if (grid.tryGeographic(x, y) == null) step = Math.min(step, EDGE_STEP);
+        }
+        double round = step * scale;
         int steps = (int) Math.ceil(size / step);
         boolean ready = true;
         for (int j = 0; j <= steps; j++) for (int i = 0; i <= steps; i++) {
             GeoPoint point = grid.tryGeographic(west + Math.min(i * step, size), north + Math.min(j * step, size));
-            if (point == null) continue;
-            double north0 = round / 111_000, east = north0 / Math.max(0.05, Math.cos(Math.toRadians(point.latitude())));
-            int lastRow = (int) Math.floor(Math.min(90, point.latitude() + north0) / CELL);
+            // No cropland lies so near a pole, so no column there reads a field; and the squares are slivers.
+            if (point == null || Math.abs(point.latitude()) > LAST_CROPLAND) continue;
+            double north0 = round / 111_000, east = north0 / Math.cos(Math.toRadians(Math.min(89, Math.abs(point.latitude()) + north0)));
+            int lastRow = (int) Math.floor((point.latitude() + north0) / CELL);
             int lastColumn = (int) Math.floor((point.longitude() + east) / CELL);
-            for (int row = (int) Math.floor(Math.max(-90, point.latitude() - north0) / CELL); row <= lastRow; row++) {
+            for (int row = (int) Math.floor((point.latitude() - north0) / CELL); row <= lastRow; row++) {
                 for (int at = (int) Math.floor((point.longitude() - east) / CELL); at <= lastColumn; at++) {
                     // Round the date line.
                     int column = Math.floorMod(at + TURN / 2, TURN) - TURN / 2;
@@ -715,24 +786,45 @@ final class FieldRules {
 
     private static BlockState leaves() { return Blocks.OAK_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true); }
 
-    /** The full-grown plant of a crop that stands on farmland, or null. */
+    /** The plant of a field's every column, or null where its ground is its whole look. */
     @Nullable private static BlockState planted(Crop crop) {
-        Block block = switch (crop) {
-            case WHEAT -> Blocks.WHEAT;
-            case CARROTS -> Blocks.CARROTS;
-            case POTATOES -> Blocks.POTATOES;
-            case BEETROOT -> Blocks.BEETROOTS;
-            case STUBBLE, GRASS, FALLOW -> null;
+        return switch (crop) {
+            case RIPE -> grown(Blocks.WHEAT);
+            case BEET -> grown(Blocks.CARROTS);
+            case POTATOES -> grown(Blocks.POTATOES);
+            case MAIZE -> Blocks.LARGE_FERN.defaultBlockState();
+            case RAPESEED -> Blocks.SUNFLOWER.defaultBlockState();
+            case FLAX -> Blocks.CORNFLOWER.defaultBlockState();
+            case STUBBLE, PLOUGHED, GRASS, FALLOW -> null;
         };
-        return block == null ? null : ((CropBlock) block).getStateForAge(((CropBlock) block).getMaxAge());
     }
 
-    /** The block that stands for a crop seen from far off, where no plants are drawn: never a brown one (#342). */
-    private static BlockState farColour(Crop crop) {
-        return switch (crop) {
-            case WHEAT -> Blocks.HAY_BLOCK.defaultBlockState();
-            case CARROTS, POTATOES, BEETROOT -> Blocks.MOSS_BLOCK.defaultBlockState();
-            case STUBBLE, GRASS, FALLOW -> grass();
-        };
+    private static BlockState grown(Block crop) { return ((CropBlock) crop).getStateForAge(((CropBlock) crop).getMaxAge()); }
+
+    @Nullable private static BlockState upperHalf(BlockState plant) {
+        return plant.getBlock() instanceof DoublePlantBlock ? plant.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER) : null;
     }
+
+    /** Whether a block is a plant only a field's look puts on grass. */
+    static boolean fieldPlant(BlockState state) {
+        return state.is(Blocks.LARGE_FERN) || state.is(Blocks.SUNFLOWER) || state.is(Blocks.CORNFLOWER);
+    }
+
+    /**
+     * The block that stands for a look seen from far off, where no plants are drawn; docs/FIELDS.md has the measured
+     * colours. Browns are ploughed and cut fields only, each a single field, never a region's (#342).
+     */
+    private static BlockState farColour(Crop crop) {
+        return (switch (crop) {
+            case RIPE -> Blocks.OAK_PLANKS;
+            case STUBBLE -> Blocks.DIRT_PATH;
+            case PLOUGHED -> Blocks.ROOTED_DIRT;
+            case MAIZE -> Blocks.GREEN_CONCRETE;
+            case BEET, POTATOES -> Blocks.LIME_TERRACOTTA;
+            case RAPESEED -> Blocks.BAMBOO_BLOCK;
+            case FLAX -> Blocks.FLOWERING_AZALEA_LEAVES;
+            case GRASS, FALLOW -> Blocks.GRASS_BLOCK;
+        }).defaultBlockState();
+    }
+
 }

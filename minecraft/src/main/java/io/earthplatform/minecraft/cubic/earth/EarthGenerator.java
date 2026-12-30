@@ -5932,7 +5932,9 @@ public class EarthGenerator extends SurfaceGenerator {
     // As on green farmland, whatever is loaded: the answer must not change or wait, so no field is asked for, and the
     // near column's cover, which has the fields, is not used.
     @Override protected Surface woodedSurface(int x, int z, int ground, int water, @Nullable Surface kept) {
-        return super.woodedSurface(x, z, ground, water, fields == null ? kept : null);
+        FieldRules rules = fields;
+        if (rules == null) return super.woodedSurface(x, z, ground, water, kept);
+        return rules.probing(() -> super.woodedSurface(x, z, ground, water, null));
     }
 
     @Override protected boolean farWithout(RuntimeException failure) {
@@ -5942,7 +5944,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     @Override protected Surface farCover(Surface near, int x, int z) {
         FieldRules rules = fields;
-        if (rules == null || cover == null || !(near.top().is(Blocks.FARMLAND) || near.top().is(Blocks.GRASS_BLOCK))) return near;
+        if (rules == null || cover == null || !(near.top().is(Blocks.FARMLAND) || near.top().is(Blocks.GRASS_BLOCK) || near.top().is(Blocks.ROOTED_DIRT))) return near;
         FieldRules.Plot plot = rules.known(x, z);
         if (plot != null) return rules.far(near, plot, 0);
         FieldRules.Decided again = fieldPlot(rules, x, z);
@@ -5987,19 +5989,22 @@ public class EarthGenerator extends SurfaceGenerator {
         if (rules == null || level > FieldRules.LAST_FIELD_LEVEL) return true;
         int width = 16 << Math.max(0, level);
         // What the column reads: itself and the trees rooted round it.
-        return rules.ready(columnX * width - TREE_REACH, columnZ * width - TREE_REACH, width + 2 * TREE_REACH);
+        return rules.ready((double) columnX * width - TREE_REACH, (double) columnZ * width - TREE_REACH, width + 2 * TREE_REACH);
     }
 
-    /** Farmland in an edited cube shows its field's crop colour from far off, as the generated ground does. */
+    /** Farmland and field plants in an edited cube show their field's colour from far off, as the generated ground does. */
     @Override public LevelChunkSection savedForFar(LevelChunkSection cube, int cubeX, int cubeY, int cubeZ, Runnable lacking) {
         FieldRules rules = fields;
-        if (rules == null || cover == null || !cube.maybeHas(state -> state.is(Blocks.FARMLAND) || state.getBlock() instanceof CropBlock)) return cube;
+        if (rules == null || cover == null || !cube.maybeHas(state -> state.is(Blocks.FARMLAND) || state.getBlock() instanceof CropBlock || FieldRules.fieldPlant(state))) return cube;
         for (int i = 0; i < 256; i++) {
             BlockState colour = null;
             for (int y = 0; y < 16; y++) {
                 BlockState state = cube.getBlockState(i & 15, y, i >> 4);
-                boolean crop = state.getBlock() instanceof CropBlock;
-                if (!crop && !state.is(Blocks.FARMLAND)) continue;
+                boolean crop = state.getBlock() instanceof CropBlock || FieldRules.fieldPlant(state);
+                // Grass counts as field ground where a field's plant stands on it.
+                boolean ground = state.is(Blocks.FARMLAND)
+                        || y < 15 && state.is(Blocks.GRASS_BLOCK) && FieldRules.fieldPlant(cube.getBlockState(i & 15, y + 1, i >> 4));
+                if (!crop && !ground) continue;
                 if (colour == null) colour = rules.savedColour((cubeX << 4) + (i & 15), (cubeZ << 4) + (i >> 4), plains, lacking);
                 if (colour == null) break;
                 // No plants are drawn from far off: left in, a crop would stand as ground a voxel higher.
@@ -6028,8 +6033,8 @@ public class EarthGenerator extends SurfaceGenerator {
         FieldRules rules = fields;
         if (rules == null || cover == null || quick()) return;
         int y0 = cy << 4;
-        // Most cubes hold no ground: a plant is in this cube only over ground from one block below it.
-        if (y0 + 14 < lowestGround(cx, cz) || y0 - 1 > highestSurface(cx, cz)) return;
+        // Most cubes hold no ground: a plant is in this cube only over ground from two blocks below it.
+        if (y0 + 14 < lowestGround(cx, cz) || y0 - 2 > highestSurface(cx, cz)) return;
         rules.plant(section, cx, cy, cz, this::surfaceY, (i, y) -> {
             int x = (cx << 4) + (i & 15), z = (cz << 4) + (i >> 4);
             FieldRules.Plot plot = rules.known(x, z);
@@ -6039,7 +6044,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (plot == null) plot = fieldPlot(rules, x, z).plot();
             if (plot.plant() == null || !fieldsOpen(x, z)) return FieldRules.Plot.NONE;
             // A plant at the foot of the cube cannot see its ground: none where a building or bare rock may lie there.
-            if (y == y0 - 1 && (builtOver(x, y, z) || cachedStrata(x, z) != null)) return FieldRules.Plot.NONE;
+            if (y < y0 && (builtOver(x, y, z) || cachedStrata(x, z) != null)) return FieldRules.Plot.NONE;
             return plot;
         });
     }
