@@ -60,8 +60,8 @@ final class EarthDocks {
     private static final int WILD = 3;
     /** Highest lake, in blocks over or under the sea, whose level the water beside it is let stand at; it counts a block less each two points on. */
     private static final int LAKE = 12;
-    /** Blocks the steps of a climb wander from their places. */
-    private static final int WANDER = 10;
+    /** Most blocks a step of a climb wanders from its place, away from the sea. */
+    private static final int WANDER = 20;
     /** Blocks between the points a town is told on, and how many each way: half of the land built up, with some land at all. */
     private static final int BLOCK = 16, TOWN = 12, TOWN_ACROSS = 2 * TOWN + 1, TOWN_LAND = TOWN_ACROSS * TOWN_ACROSS / 16;
     /** Points kept round a tile, so a column at its edge finds the points beside it. */
@@ -122,16 +122,14 @@ final class EarthDocks {
         return false;
     }
 
-    /** Up to {@value #WANDER} blocks more or less of way, so a step in the water runs in curves and not along the points. */
+    /** Up to {@value #WANDER} blocks of way more before a step in the water, so it runs in curves and not along the points. */
     private static double wander(int x, int z) {
-        return WANDER / 2.0 * (Math.sin(x / 13.0 + 1.7 * Math.sin(z / 17.0)) + Math.sin(z / 11.0 + 1.9 * Math.sin(x / 19.0)));
+        return WANDER / 4.0 * (2 + Math.sin(x / 13.0 + 1.7 * Math.sin(z / 17.0)) + Math.sin(z / 11.0 + 1.9 * Math.sin(x / 19.0)));
     }
 
     /** Blocks water may stand from the sea's level, so many blocks of way from it. */
     private static int height(double way, int x, int z) {
-        double over = way - LEVEL;
-        // The first step keeps its place, or a river's mouth would begin with two.
-        if (over > 0) over += wander(x, z) * Math.min(1, over / (4 * RAMP));
+        double over = way - LEVEL - wander(x, z);
         return over <= 0 ? 0 : Mth.ceil(over <= GENTLE * RAMP ? over / RAMP : GENTLE + (over - GENTLE * RAMP) / STEP);
     }
 
