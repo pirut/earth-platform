@@ -141,16 +141,24 @@ class BuildingHeightMapTest {
     /** A first sheet takes the header, two pieces of table and a tile. */
     @Test void aHoldStopsTheNextTransferAndNoTwoRunTogether() throws Exception {
         try (var server = town(); var map = server.map(cache, true)) {
-            CountDownLatch reply = blocked(server);
-            map.cells(List.of(place(5, 5)), 0, 0).request();
-            awaitRequests(server, 1);
+            // The header comes on its own; the sheet then takes three transfers, and the hold begins during the first of them.
+            CountDownLatch reply = new CountDownLatch(1);
+            server.before = () -> {
+                if (server.requests.get() != 2) return;
+                try { reply.await(20, TimeUnit.SECONDS); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            };
+            for (long end = System.nanoTime() + 20_000_000_000L; server.requests.get() < 2; Thread.sleep(2)) {
+                assertTrue(System.nanoTime() < end, "never asked");
+                map.cells(List.of(place(5, 5)), 0, 0).request();
+            }
             map.hold();
             reply.countDown();
             for (int i = 0; i < 40; i++, Thread.sleep(5)) map.cells(List.of(place(5, 5)), 0, 0).request();
-            assertEquals(1, server.requests.get(), "only the one that was on its way");
+            assertEquals(2, server.requests.get(), "only the one that was on its way");
             map.release();
             whole(map, List.of(place(5, 5), place(600, 5)), 0);
-            assertTrue(server.requests.get() >= 4);
+            assertTrue(server.requests.get() >= 4, "header, two pieces of table, a tile");
             assertEquals(1, server.together.get());
         }
     }
