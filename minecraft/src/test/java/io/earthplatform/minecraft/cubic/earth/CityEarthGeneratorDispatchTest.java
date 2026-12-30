@@ -116,6 +116,9 @@ class CityEarthGeneratorDispatchTest {
                         seen.merge(ledge.top().getBlock() + " on " + ledge.side().getBlock(), 1, Integer::sum);
                         assertFalse(ledge.top().equals(ledge.side()), "a shade off the rock: " + ledge);
                         assertFalse(ledge.top().is(net.minecraft.world.level.block.Blocks.DIRT_PATH));
+                        // Far drawing votes these away where the wall beside them is another rock.
+                        if (step > 1) assertFalse(java.util.Set.of("stone", "diorite", "andesite", "granite", "tuff", "gravel", "terracotta").contains(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(ledge.top().getBlock()).getPath()), "kept from afar: " + ledge);
+                        else assertEquals(city.ledge(x, z, 1), ledge);
                     }
                     String said = c.what + " at voxel " + step + ": in rock " + laid + " of " + all + " " + seen;
                     System.out.println("path, " + said);

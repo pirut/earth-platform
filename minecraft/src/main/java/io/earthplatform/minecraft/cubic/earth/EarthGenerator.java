@@ -7481,34 +7481,34 @@ public class EarthGenerator extends SurfaceGenerator {
         return local.temperature() + 2.5 * patches.getValue(x / wide - 14.8, z / wide + 83.6) < 6.5;
     }
 
-        /**
-         * What a footpath is laid in at a voxel where relief v3 draws steep bare rock, or null elsewhere: see {@link MountainGround#ledge}. It asks
-         * the very surface that is drawn there, so the path follows the rock and not a limit of its own.
-         */
-        @Nullable CityPlan.Ledge ledge(int x, int z, int voxel) {
-            if (!reliefV3 || cover == null) return null;
-            double slope = fall(x, z, voxel).slope();
-            if (slope < MountainGround.LEDGE) return null;
-            int level = Integer.numberOfTrailingZeros(voxel);
-            int[] at = new int[2];
-            ledgeGround(level, x + voxel, z, at); int east = at[0];
-            ledgeGround(level, x - voxel, z, at); int west = at[0];
-            ledgeGround(level, x, z + voxel, at); int south = at[0];
-            ledgeGround(level, x, z - voxel, at); int north = at[0];
-            ledgeGround(level, x, z, at);
-            // A plan can be asked for while a column's surface is still being made, whose notes this must not touch.
-            ColumnMemo own = columnMemo.get();
-            columnMemo.set(own.aside == null ? own.aside = new ColumnMemo() : own.aside);
-            try {
-                Surface drawn = surface(x, z, at[0], at[1], (Math.abs(east - west) + Math.abs(south - north)) / voxel, voxel);
-                BlockState path = MountainGround.ledge(drawn.top(), slope);
-                return path == null ? null : new CityPlan.Ledge(path, drawn.top() == GRAVEL ? STONE : drawn.top());
-            } finally { columnMemo.set(own); }
-        }
+    /**
+     * What a footpath is laid in at a voxel where relief v3 draws steep bare rock, or null elsewhere: see {@link MountainGround#ledge}. It asks
+     * the very surface that is drawn there, so the path follows the rock and not a limit of its own.
+     */
+    @Nullable CityPlan.Ledge ledge(int x, int z, int voxel) {
+        if (!reliefV3 || cover == null) return null;
+        double slope = fall(x, z, voxel).slope();
+        if (slope < MountainGround.LEDGE) return null;
+        int level = Integer.numberOfTrailingZeros(voxel);
+        int[] at = new int[2];
+        ledgeGround(level, x + voxel, z, at); int east = at[0];
+        ledgeGround(level, x - voxel, z, at); int west = at[0];
+        ledgeGround(level, x, z + voxel, at); int south = at[0];
+        ledgeGround(level, x, z - voxel, at); int north = at[0];
+        ledgeGround(level, x, z, at);
+        // A plan can be asked for while a column's surface is still being made, whose notes this must not touch.
+        ColumnMemo own = columnMemo.get();
+        columnMemo.set(own.aside == null ? own.aside = new ColumnMemo() : own.aside);
+        try {
+            Surface drawn = surface(x, z, at[0], at[1], (Math.abs(east - west) + Math.abs(south - north)) / voxel, voxel);
+            BlockState path = MountainGround.ledge(drawn.top(), slope);
+            return path == null ? null : new CityPlan.Ledge(voxel > 1 ? MountainGround.dressed(path) : path, drawn.top() == GRAVEL ? STONE : drawn.top());
+        } finally { columnMemo.set(own); }
+    }
 
-        private void ledgeGround(int level, int x, int z, int[] out) {
-            if (level > 0) farGround(level, x, z, out); else { out[0] = surfaceY(x, z); out[1] = waterY(x, z); }
-        }
+    private void ledgeGround(int level, int x, int z, int[] out) {
+        if (level > 0) farGround(level, x, z, out); else { out[0] = surfaceY(x, z); out[1] = waterY(x, z); }
+    }
 
     /**
      * Whether a mapped path has no surface of its own at a voxel: relief v3 lays none on snow and ice, where a real one is only

@@ -233,9 +233,24 @@ final class MountainGround {
         if (rock == Blocks.TUFF) return face ? STONE : GRAVEL;
         if (rock == Blocks.SMOOTH_BASALT || rock == Blocks.BLACKSTONE || rock == Blocks.DEEPSLATE) return TUFF;
         if (rock == Blocks.SANDSTONE) return Blocks.CUT_SANDSTONE.defaultBlockState();
-        if (rock == Blocks.GRANITE) return Blocks.TERRACOTTA.defaultBlockState();
+        // Granite and these two are all but one colour.
+        if (rock == Blocks.GRANITE || rock == Blocks.TERRACOTTA || rock == Blocks.LIGHT_GRAY_TERRACOTTA) return Blocks.CUT_RED_SANDSTONE.defaultBlockState();
         if (rock == Blocks.RED_SANDSTONE || ground.is(net.minecraft.tags.BlockTags.TERRACOTTA)) return Blocks.GRANITE.defaultBlockState();
         return null;
+    }
+
+    /**
+     * The same path in a far voxel: the dressed twin of its rock, all but the same colour. Far drawing evens the tops of natural ground out from
+     * voxel to voxel, which would break up a line one voxel wide; dressed stone it keeps as it stands.
+     */
+    static BlockState dressed(BlockState path) {
+        net.minecraft.world.level.block.Block rock = path.getBlock();
+        if (rock == Blocks.DIORITE) return Blocks.POLISHED_DIORITE.defaultBlockState();
+        if (rock == Blocks.ANDESITE) return Blocks.POLISHED_ANDESITE.defaultBlockState();
+        if (rock == Blocks.GRANITE) return Blocks.POLISHED_GRANITE.defaultBlockState();
+        if (rock == Blocks.TUFF) return Blocks.POLISHED_TUFF.defaultBlockState();
+        if (rock == Blocks.STONE || rock == Blocks.GRAVEL) return Blocks.COBBLESTONE.defaultBlockState();
+        return path;
     }
 
     /**
