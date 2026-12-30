@@ -164,7 +164,7 @@ final class MountainGround {
         double wide = mark(SCAR, voxel), grey = 0.72 * noise.at(x / wide - 88.2, z / wide + 31.9);
         boolean weathered = grey > -0.03 && grey + 0.2 * frayed(noise, x / 70.0 + 12.4, z / 70.0 - 45.1, 70, voxel)
                 + 0.08 * frayed(noise, x / 24.0 - 6.7, z / 24.0 + 91.3, 24, voxel) > 0.25;
-// Streaks gather below some stretches of the rim and leave others clean: evenly spread they read as a barcode.
+        // Streaks gather below some stretches of the rim and leave others clean: evenly spread they read as a barcode.
         return streaks > 0.72 - 0.5 * noise.at(x / CLUMP + 55.3, z / CLUMP - 17.6) ? STONE : weathered ? GREY_ICE : PALE_ICE;
     }
 
