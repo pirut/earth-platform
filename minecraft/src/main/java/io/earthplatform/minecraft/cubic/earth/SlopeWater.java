@@ -276,8 +276,8 @@ final class SlopeWater {
 
     /**
      * Follows a body from one of its cells. What it comes back with is a Boolean where the answer is plain on the
-     * way, as every cell of a body has the same one: false at the sea or past any size that is judged, or what a cell
-     * is known to have. It is another thread's walk over the same body where that is the one to wait for, and null
+     * way, as every cell of a body has the same one: false at the sea, at a level pool or past any size that is judged, or
+     * what a cell is known to have. It is another thread's walk over the same body where that is the one to wait for, and null
      * where the body was followed to its end.
      */
     private Object follow(int cx, int cz, Walk walk) {
@@ -305,6 +305,7 @@ final class SlopeWater {
             north = Math.min(north, az);
             south = Math.max(south, az);
             if (Math.max(east - west, south - north) >= reach) return false;
+            if (poolAt(ax, az)) return false;
             for (int d = 0; d < 4; d++) {
                 int nx = ax + DX[d], nz = az + DZ[d];
                 if (wet(nx, nz) && walk.in.add(key(nx, nz))) walk.cells.add(key(nx, nz));
@@ -313,6 +314,27 @@ final class SlopeWater {
         }
         walk.over = true;
         return null;
+    }
+
+    /**
+     * Whether a level pool, large enough for its body to stay, fills the square that begins at a cell. The squares are fixed
+     * in world coordinates, so a body has the same ones whichever of its cells is asked. They spare following a large
+     * lake to its end; pools that fill none are found when the body is judged ({@link #pool}).
+     */
+    private boolean poolAt(int cx, int cz) {
+        double span = span(key(cx, cz)), across = Math.sqrt(POOL);
+        if (Double.isNaN(span)) return false;
+        int side = (int) Math.max(1, Math.ceil(across / span));
+        if (Math.floorMod(cx, side) != 0 || Math.floorMod(cz, side) != 0) return false;
+        double low = Double.POSITIVE_INFINITY, high = Double.NEGATIVE_INFINITY;
+        for (int j = 0; j < side; j++) for (int i = 0; i < side; i++) {
+            if (!wet(cx + i, cz + j)) return false;
+            double here = site.metres(middle(cx + i), middle(cz + j));
+            low = Math.min(low, here);
+            high = Math.max(high, here);
+            if (!(high - low < LEVEL * across)) return false;
+        }
+        return true;
     }
 
     private synchronized void keep(LongArrayList body, boolean slope) {

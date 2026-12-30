@@ -243,15 +243,15 @@ class SlopeWaterTest {
         for (boolean leads : new boolean[] {true, false}) {
             Country country = new Country();
             CountDownLatch reached = new CountDownLatch(1), go = new CountDownLatch(1);
-            Metres heights = country.metres;
-            country.metres = (x, z) -> {
+            // Shade is asked about only when a body has been followed to its end.
+            country.shaded = (x, z) -> {
                 reached.countDown();
                 try { go.await(); }
                 catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     throw new MissingTerrainException("Interrupted while waiting for Earth data");
                 }
-                return heights.at(x, z);
+                return true;
             };
             SlopeWater finder = country.cover();
             Object[] got = new Object[2];
@@ -298,6 +298,22 @@ class SlopeWaterTest {
         long before = finder.followed.get();
         for (int x = -480; x < 480; x += 60) assertTrue(finder.mountainside(x, 7, 1));
         assertEquals(before, finder.followed.get());
+    }
+
+    @Test
+    void aLargeLakeIsNotFollowedToItsEnd() {
+        // One level pool says that it stays, whichever cell it is asked of, at a shore that climbs too.
+        for (double scale : new double[] {0.5, 1, 2}) {
+            Country country = new Country();
+            country.scale = scale;
+            country.wet = (x, z) -> Math.abs(x * scale) < 500 && Math.abs(z * scale) < 500;
+            country.metres = (x, z) -> 2000 + 0.6 * Math.max(0, Math.abs(x * scale) - 440);
+            for (int[] at : new int[][] {{0, 0}, {490, 490}, {-490, 0}, {300, -490}}) {
+                SlopeWater finder = country.cover();
+                assertFalse(finder.mountainside((int) (at[0] / scale), (int) (at[1] / scale), 1));
+                assertTrue(finder.followed.get() < 1500, finder.followed.get() + " cells followed at " + scale + " m a block");
+            }
+        }
     }
 
     @Test
