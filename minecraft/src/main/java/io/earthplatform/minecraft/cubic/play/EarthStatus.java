@@ -101,7 +101,7 @@ public final class EarthStatus {
 
     /** Takes what ground waits for now: for the arrival screen, the chat and the log. */
     void missing(GroundWaits waits, boolean failing, long clock) {
-        List<Lacking> lacking = network.judge(waits.lacking(), failing, clock);
+        List<Lacking> lacking = network.judge(waits, failing, clock);
         missing = EarthMissing.Payload.NONE;
         if (!lacking.isEmpty() && lacking.getFirst().seconds(clock) >= TELL_SECONDS) missing = EarthMissing.Payload.of(lacking.getFirst());
         for (var line : notices.sample(lacking, waits, clock)) {
@@ -139,7 +139,8 @@ public final class EarthStatus {
         }
 
         /** What may be said of the hosts that lack: one entry without a host for all of them while there is no network. */
-        List<Lacking> judge(List<Lacking> lacking, boolean failing, long clock) {
+        List<Lacking> judge(GroundWaits waits, boolean failing, long clock) {
+            List<Lacking> lacking = waits.lacking();
             if (check != null && check.isDone()) {
                 if (check.getNow(false)) answered = clock;
                 else {
@@ -165,8 +166,8 @@ public final class EarthStatus {
             for (Lacking one : lacking) {
                 if (one.why() != HostBackoff.Why.SILENT) told.add(one);
                 else if (heard || within(answered, clock, CHECKED_LATELY)) {
-                    // Silent only since it last sent anything whole: a slow one still brings other files.
-                    long since = Math.max(one.since(), HostBackoff.lastAnswered(one.host()));
+                    // Silent only since a reader last accepted anything of it: a slow one still brings other files.
+                    long since = Math.max(one.since(), waits.accepted(one.host()));
                     if (backAt != NEVER) since = Math.max(since, backAt + COMING_BACK);
                     told.add(new Lacking(one.what(), one.host(), one.why(), one.status(), since));
                 }

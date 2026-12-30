@@ -169,6 +169,24 @@ class NeededHostTest {
         return HostBackoff.missing(file, offset, length, "Climate", 403, HostBackoff.clock(), "missing");
     }
 
+    @Test void aHostIsBackIfAnyFileOfTheSpellCame() {
+        URI a = URI.create("https://data.test/a"), b = a.resolve("b");
+        for (boolean cameFirst : new boolean[]{true, false}) {
+            needed("one", refused(a, 0, 8));
+            needed("two", refused(b, 0, 8));
+            if (cameFirst) GroundWaits.delivered(a, 0, 8); else waits.done("two");
+            assertEquals(Long.MIN_VALUE, waits.back("data.test"), "one is still missing");
+            pass(1);
+            if (cameFirst) waits.done("two"); else GroundWaits.delivered(a, 0, 8);
+            assertEquals(now.get(), waits.back("data.test"));
+            // The next spell is judged by its own files.
+            pass(1);
+            needed("three", refused(b, 0, 8));
+            waits.done("three");
+            assertEquals(Long.MIN_VALUE, waits.back("data.test"));
+        }
+    }
+
     @Test void onlyBytesThatCoverAllItLacksEndAWait() {
         URI file = URI.create("https://data.test/a");
         needed("part", refused(file, 100, 800));

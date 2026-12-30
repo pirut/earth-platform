@@ -243,13 +243,60 @@ class EarthMissingTest {
         assertEquals(List.of("", "No connection to any of the map servers. Trying again."), play(status, 60), "once nothing was heard for a while");
     }
 
-    @Test void aSlowHostThatStillSendsFilesIsNotCalledSilent() {
-        var status = new EarthStatus(List.of());
+    private static final String SILENT = "Elevation data is not coming: tiles.test does not answer. Trying again.";
+
+    /** Plays seconds with a host that ground waits for in vain: what the chat says in them. {@code each} is what it does do every second. */
+    private List<String> silentFor(EarthStatus status, int seconds, Runnable each) {
+        List<String> told = new ArrayList<>();
+        for (int i = 0; i < seconds; i++) {
+            now.addAndGet(1_000_000_000L);
+            each.run();
+            status.missing(world, false, now.get());
+            told.addAll(texts(status.chat(ONE, now.get())));
+        }
+        return told;
+    }
+
+    /** A world of ten minutes ago, so that the line counts as heard in all of it. */
+    private EarthStatus silentTilesTenMinutesAgo() {
         now.addAndGet(-600_000_000_000L);
         world = GlobeForTests.world(now::get);
         world.needed(1, failure("Elevation tiles", TILES, Why.SILENT, 0), () -> true);
-        GlobeForTests.answered(TILES);
-        now.set(HostBackoff.clock());
+        GlobeForTests.heard(COVER);
+        return new EarthStatus(List.of());
+    }
+
+    @Test void aHostThatAnswersOnlyChecksIsNamed() {
+        var status = silentTilesTenMinutesAgo();
+        assertEquals(List.of(), silentFor(status, 29, () -> GlobeForTests.answered(TILES)));
+        var told = silentFor(status, 5, () -> GlobeForTests.answered(TILES));
+        assertEquals(1, told.size());
+        assertTrue(told.getFirst().startsWith("Some land cannot load. " + SILENT), told.getFirst());
+    }
+
+    @Test void aSlowHostWhoseFilesAreStillAcceptedIsNotNamed() {
+        var status = silentTilesTenMinutesAgo();
+        assertEquals(List.of(), silentFor(status, 200, () -> { if (now.get() / 1_000_000_000L % 10 == 0) GlobeForTests.delivers(TILES.resolve("b")); }));
+        assertEquals(1, silentFor(status, 40, () -> {}).size(), "once no more come");
+    }
+
+    @Test void aTimeoutDoesNotHideAnOpenRefusal() {
+        now.addAndGet(-900_000_000_000L);
+        world = GlobeForTests.world(now::get);
+        refused();
+        now.addAndGet(600_000_000_000L);
+        world.needed("other", new MissingTerrainException("missing", new HostBackoff.Trouble("Climate", CLIMATE.resolve("c"), Why.SILENT, 0, now.get())), () -> true);
+        GlobeForTests.delivers(CLIMATE.resolve("b"));
+        GlobeForTests.heard(COVER);
+        var told = world.lacking().getFirst();
+        assertEquals(Why.REFUSED, told.why());
+        assertEquals(600, told.seconds(now.get()));
+        var status = new EarthStatus(List.of());
+        status.missing(world, false, now.get());
+        assertEquals(REFUSED, status.missing().line().getString());
+        // Once only silence is left, that is what is said, since the last file.
+        world.done("cube");
+        assertEquals(Why.SILENT, world.lacking().getFirst().why());
         status.missing(world, false, now.get());
         assertFalse(status.missing().any());
     }

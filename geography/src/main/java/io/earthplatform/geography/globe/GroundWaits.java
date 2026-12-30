@@ -66,7 +66,7 @@ public final class GroundWaits {
         /** By {@link #fileKey}. */
         final Map<String, List<Need>> files = new HashMap<>();
         int needs;
-        /** When it began to lack, or last did; when it last ceased to, and whether that was because the file came. */
+        /** When it began to lack, or last did; when it last ceased to, and whether any file waited for in between came. */
         long since, ended = NEVER;
         boolean came;
     }
@@ -86,6 +86,8 @@ public final class GroundWaits {
     private final long begun;
     private final Map<String, Host> hosts = new HashMap<>();
     private final Map<Object, Waiter> waiters = new HashMap<>();
+    /** When a reader last accepted anything of a host, by its name, whether or not ground waited for it. */
+    private final Map<String, Long> accepted = new HashMap<>();
     /** The last ends, oldest first. */
     private final ArrayDeque<End> ends = new ArrayDeque<>();
     /** Whether anything waits: read without the lock by the many that wait for nothing. */
@@ -119,7 +121,10 @@ public final class GroundWaits {
         if (need == null) {
             file.add(need = new Need(trouble));
             // The try that failed began earlier, but no earlier than this world, or than what the host sent last.
-            if (host.needs++ == 0) host.since = Math.min(now, Math.max(trouble.since(), Math.max(begun, host.ended)));
+            if (host.needs++ == 0) {
+                host.since = Math.min(now, Math.max(trouble.since(), Math.max(begun, host.ended)));
+                host.came = false;
+            }
         }
         need.trouble = trouble;
         need.at = now;
@@ -162,9 +167,8 @@ public final class GroundWaits {
             other.needs.remove(need);
             if (other.needs.isEmpty()) waiters.remove(waiter);
         }
-        if (--host.needs > 0) return;
-        host.ended = clock.getAsLong();
-        host.came = came;
+        host.came |= came;
+        if (--host.needs == 0) host.ended = clock.getAsLong();
     }
 
     /** A reader has accepted these bytes of a file: whoever lacked no more than them of it waits for it no more. */
@@ -177,6 +181,7 @@ public final class GroundWaits {
         End end = new End(HostBackoff.hostKey(uri), fileKey(uri), offset, length, except, clock.getAsLong());
         if (ends.size() >= ENDS) ends.removeFirst();
         ends.addLast(end);
+        if (came) accepted.put(end.host, end.at);
         Host host = hosts.get(end.host);
         List<Need> file = host == null ? null : host.files.get(end.file);
         if (file == null) return;
@@ -198,14 +203,17 @@ public final class GroundWaits {
         });
     }
 
-    /** The hosts ground waits on now, longest first, each with the reason it last gave. */
+    /** When a reader last accepted bytes of the host, {@link Long#MIN_VALUE} for never: a small reply to a check is no file. */
+    public synchronized long accepted(String host) { return accepted.getOrDefault(host, NEVER); }
+
+    /** The hosts ground waits on now, longest first, each with the reason it last gave; silence only where it gave no other. */
     public List<Lacking> lacking() {
         if (!any) return List.of();
         List<Lacking> found = new ArrayList<>();
         synchronized (this) {
             hosts.forEach((name, host) -> {
                 Need last = null;
-                for (List<Need> file : host.files.values()) for (Need need : file) if (last == null || need.at > last.at) last = need;
+                for (List<Need> file : host.files.values()) for (Need need : file) if (last == null || tellsMore(need, last)) last = need;
                 if (last != null) found.add(new Lacking(last.trouble.what(), name, last.trouble.why(), last.trouble.status(), host.since));
             });
         }
@@ -213,7 +221,12 @@ public final class GroundWaits {
         return found;
     }
 
-    /** When the last file waited for from the host came, or {@link Long#MIN_VALUE} while one is still missing or if it was given up; an empty name for any host. */
+    private static boolean tellsMore(Need need, Need than) {
+        boolean silent = need.trouble.why() == Why.SILENT;
+        return silent == (than.trouble.why() == Why.SILENT) ? need.at > than.at : !silent;
+    }
+
+    /** When the host ceased to lack, or {@link Long#MIN_VALUE} while it still does or if nothing waited for came; an empty name for any host. */
     public synchronized long back(String host) {
         if (!host.isEmpty()) return back(hosts.get(host));
         long last = NEVER;
