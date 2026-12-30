@@ -242,7 +242,8 @@ public final class SurfaceWaterSource implements AutoCloseable {
             try {
                 Index read = readIndex(square);
                 mine.complete(read);
-                if (read != Index.REFUSED) refusals.answered(square, Refusals.HEAD);
+                // A refusal kept for the session is an answer too, should a part of the head have been refused before.
+                if (read != Index.REFUSED || !asksAgain) refusals.answered(square, Refusals.HEAD);
             }
             catch (Throwable thrown) {
                 Throwable failure = thrown instanceof MissingTerrainException missing ? refusals.failed(square, Refusals.HEAD, missing) : thrown;

@@ -30,8 +30,8 @@ public final class SurfaceWaterServer implements AutoCloseable {
     }
 
     final AtomicInteger asked = new AtomicInteger();
-    /** The answer to all requests, and that to requests for a part of the picture where all else is well; 206 gives the file. */
-    public volatile int status = 403, blocks = 206;
+    /** The answer to all requests, and those to requests for the tables and for a part of the picture where all else is well; 206 gives the file. */
+    public volatile int status = 403, tables = 206, blocks = 206;
     private final HttpServer server;
 
     public SurfaceWaterServer() throws Exception {
@@ -42,7 +42,7 @@ public final class SurfaceWaterServer implements AutoCloseable {
             asked.incrementAndGet();
             String[] span = exchange.getRequestHeaders().getFirst("Range").substring("bytes=".length()).split("-");
             int from = Integer.parseInt(span[0]), to = Math.min(tiff.length - 1, Integer.parseInt(span[1]));
-            int answer = status == 206 && from >= DATA ? blocks : status;
+            int answer = status != 206 || from == 0 ? status : from >= DATA ? blocks : tables;
             if (answer != 206) exchange.sendResponseHeaders(answer, -1);
             else {
                 exchange.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + to + "/" + tiff.length);

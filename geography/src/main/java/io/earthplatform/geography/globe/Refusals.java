@@ -12,7 +12,7 @@ import java.util.function.IntSupplier;
 
 /**
  * The files of a source its server refused and has not answered for since, by number, and until when each refusal is believed.
- * A file whose head was read may still have a block refused: that block then stands for the file.
+ * A file whose head was read may still have blocks refused: the first then stands for the file and is the one asked for.
  */
 final class Refusals {
     /** The piece of a file that says what else is in it. */
@@ -20,11 +20,15 @@ final class Refusals {
     /** The wait after a question that got no answer at all, doubled each time up to the wait after a refusal. */
     static final long FIRST_WAIT_NANOS = TimeUnit.MINUTES.toNanos(1);
     private static final long ASK_NANOS = TimeUnit.SECONDS.toNanos(1);
+    /** How many of a file's other pieces are remembered. */
+    private static final int MOST_OTHERS = 256;
 
     private static final class Refusal {
         final long piece;
         final AtomicBoolean asking = new AtomicBoolean();
         volatile long until, wait = FIRST_WAIT_NANOS;
+        /** Other pieces that were refused, or left alone meanwhile. */
+        final java.util.Set<Long> others = ConcurrentHashMap.newKeySet();
         Refusal(long piece) { this.piece = piece; }
     }
 
@@ -39,7 +43,10 @@ final class Refusals {
     void refused(int file, long piece) {
         refused.compute(file, (key, known) -> {
             // One question stands for the file: another piece neither replaces it nor puts it off.
-            if (known != null && known.piece != piece) return known;
+            if (known != null && known.piece != piece) {
+                if (known.others.size() < MOST_OTHERS) known.others.add(piece);
+                return known;
+            }
             Refusal refusal = known == null ? new Refusal(piece) : known;
             refusal.until = now() + RangeFiles.FORBIDDEN_TTL_NANOS;
             refusal.wait = FIRST_WAIT_NANOS;
@@ -56,12 +63,17 @@ final class Refusals {
     /** Told once a piece's answer can be read by all; that the file is absent is an answer too. */
     void answered(int file, long piece) {
         Refusal refusal = refused.get(file);
-        if (refusal != null && refusal.piece == piece && refused.remove(file, refusal)) arrivals.incrementAndGet();
+        if (refusal != null && (refusal.piece == piece ? refused.remove(file, refusal) : refusal.others.remove(piece))) arrivals.incrementAndGet();
     }
 
     /** Told where a piece could not be had: notes a refusal, and has one that was asked for in vain wait longer. What is to be thrown. */
     MissingTerrainException failed(int file, long piece, MissingTerrainException failure) {
-        if (failure instanceof RefusedDataException) return failure;
+        if (failure instanceof RefusedDataException) {
+            // Left alone for another piece's sake: who made something without it is to hear when it comes.
+            Refusal other = refused.get(file);
+            if (other != null && other.piece != piece) refused(file, piece);
+            return failure;
+        }
         HostBackoff.Trouble trouble = failure.trouble();
         if (trouble != null && trouble.status() == 403) {
             refused(file, piece);

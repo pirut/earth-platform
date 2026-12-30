@@ -53,11 +53,13 @@ public final class WorldCoverSource implements AutoCloseable {
     private final boolean allowNetwork;
     private final int maxBlocksInMemory;
     private final RangeFiles files;
-    private final Map<Integer, CompletableFuture<Header>> headers = new ConcurrentHashMap<>();
-    private final LruMap<Long, byte[]> memory = new LruMap<>(64);
-    private final Map<Long, CompletableFuture<byte[]>> inFlight = new ConcurrentHashMap<>();
+    /** See {@link #patient()}. */
+    private final boolean patient;
+    private final Map<Integer, CompletableFuture<Header>> headers;
+    private final LruMap<Long, byte[]> memory;
+    private final Map<Long, CompletableFuture<byte[]>> inFlight;
     /** Each thread's last block, so reads that stay in one block skip the shared cache. */
-    private final ThreadLocal<Last> recent = ThreadLocal.withInitial(Last::new);
+    private final ThreadLocal<Last> recent;
 
     /**
      * The sixteen blocks a thread read last, by four bits of their key: the rules that look round a column
@@ -89,7 +91,34 @@ public final class WorldCoverSource implements AutoCloseable {
         this.allowNetwork = allowNetwork;
         this.maxBlocksInMemory = maxBlocksInMemory;
         this.files = new RangeFiles("Land cover", DATASET_ID, "earth-worldcover-io", maxConcurrentTransfers, timeout);
+        headers = new ConcurrentHashMap<>();
+        memory = new LruMap<>(64);
+        inFlight = new ConcurrentHashMap<>();
+        recent = ThreadLocal.withInitial(Last::new);
+        refusals = new Refusals();
+        patient = false;
     }
+
+    private WorldCoverSource(WorldCoverSource same) {
+        base = same.base;
+        cacheRoot = same.cacheRoot;
+        allowNetwork = same.allowNetwork;
+        maxBlocksInMemory = same.maxBlocksInMemory;
+        files = same.files;
+        headers = same.headers;
+        memory = same.memory;
+        inFlight = same.inFlight;
+        recent = same.recent;
+        refusals = same.refusals;
+        patient = true;
+    }
+
+    /**
+     * This same source, sharing all it holds, for a world that makes its ground without a refused file for as long as nothing
+     * else is known of it: also while the server fails to answer when asked for it again. Through this source itself such a
+     * failure is waited for, as any other.
+     */
+    public WorldCoverSource patient() { return new WorldCoverSource(this); }
 
     /**
      * The class code at a latitude and longitude, read at an overview (0 for full resolution,
@@ -267,7 +296,7 @@ public final class WorldCoverSource implements AutoCloseable {
     }
     /** What every block of a refused file is. */
     private static final byte[] REFUSED_BLOCK = new byte[0];
-    private final Refusals refusals = new Refusals();
+    private final Refusals refusals;
 
     private static int square(int south, int west) { return (south + 90) * 1000 + (west + 180); }
     private static int south(int square) { return square / 1000 - 90; }
@@ -318,6 +347,9 @@ public final class WorldCoverSource implements AutoCloseable {
             if (refusals.waits(square)) return header;
             headers.remove(square, have);
         }
+        // Asked for in vain since it was refused: that is all that is known of it until the next question. It was not on disk
+        // when it was refused, and one that comes ends the wait. Not kept, for those who do wait.
+        if (patient && refusals.waits(square)) return Header.REFUSED;
         CompletableFuture<Header> mine = new CompletableFuture<>(), shared = headers.putIfAbsent(square, mine);
         if (shared == null) {
             try {

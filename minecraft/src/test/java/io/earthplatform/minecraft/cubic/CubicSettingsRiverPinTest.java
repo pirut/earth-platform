@@ -87,6 +87,14 @@ class CubicSettingsRiverPinTest {
         return record.get(generator) == null ? null : asksAgain((SurfaceWaterSource) record.get(generator));
     }
 
+    private static boolean leavesRefusedCoverAlone(EarthGenerator generator) throws Exception {
+        var cover = EarthGenerator.class.getDeclaredField("cover");
+        cover.setAccessible(true);
+        var patient = WorldCoverSource.class.getDeclaredField("patient");
+        patient.setAccessible(true);
+        return (boolean) patient.get(cover.get(generator));
+    }
+
     @Test
     void openRoundTripsNewAndLegacyHydrologyAndRiverPins(@TempDir Path tempDir) throws Exception {
         String prevOffline = System.getProperty("earthplatform.earth.offline");
@@ -134,6 +142,8 @@ class CubicSettingsRiverPinTest {
             assertEquals(true, recordAsksAgain(openedNew));
             assertNull(recordAsksAgain(v3));
             assertNull(recordAsksAgain(old));
+            assertTrue(leavesRefusedCoverAlone(openedNew));
+            for (EarthGenerator older : new EarthGenerator[] {v3, old}) assertFalse(leavesRefusedCoverAlone(older), "waits for a failing server as ever");
             RiverMap streamlessRivers = null;
             Path streamless = tempDir.resolve("streamless");
             for (boolean four : new boolean[] {true, false}) {

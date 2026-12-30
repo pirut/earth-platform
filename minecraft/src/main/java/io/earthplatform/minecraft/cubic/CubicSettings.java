@@ -166,7 +166,8 @@ public final class CubicSettings {
                     throw new IllegalStateException("Unsupported city style '" + cityStyle + "' in " + file, failure);
                 }
                 TerrariumTileSource elevation = tiles(elevationId);
-                WorldCoverSource land = coverId.isEmpty() ? null : cover();
+                // Older worlds read land cover through the source itself, which waits for a failing server as ever.
+                WorldCoverSource land = coverId.isEmpty() ? null : EarthGenerator.HYDROLOGY_V4.equals(hydrologyId) ? cover().patient() : cover();
                 ClimateSource weather = land == null ? null : climate();
                 ImagerySource colour = land == null || imageryId.isEmpty() ? null : imagery();
                 RiverMap channels = land == null || riversId.isEmpty() ? null

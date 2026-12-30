@@ -322,4 +322,106 @@ class SurfaceWaterRefusalTest {
             assertEquals(90, source.certainOccurrence(LATITUDE, river(0)));
         }
     }
+
+    @Test
+    void aLandCoverFileAskedForInVainIsLeftAloneForAMinute(@TempDir Path folder) throws Exception {
+        byte[] tiff = GlobeTest.syntheticCover();
+        double latitude = 39 - 2148.5 / 12000, wet = -119.70;
+        int[] status = {403};
+        var asked = new AtomicInteger();
+        var server = LocalServers.create();
+        server.createContext("/", exchange -> {
+            asked.incrementAndGet();
+            if (status[0] != 206) exchange.sendResponseHeaders(status[0], -1);
+            else {
+                String[] span = exchange.getRequestHeaders().getFirst("Range").substring("bytes=".length()).split("-");
+                int from = Integer.parseInt(span[0]), to = Math.min(tiff.length - 1, Integer.parseInt(span[1]));
+                exchange.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + to + "/" + tiff.length);
+                exchange.sendResponseHeaders(206, to + 1 - from);
+                exchange.getResponseBody().write(tiff, from, to + 1 - from);
+            }
+            exchange.close();
+        });
+        server.start();
+        var base = java.net.URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        try (var older = new WorldCoverSource(base, folder.resolve("cover"), true, 16, 2, Duration.ofSeconds(5))) {
+            WorldCoverSource cover = older.patient();
+            assertEquals(WorldCoverSource.NO_DATA, cover.code(latitude, wet, 0));
+            status[0] = 500;
+            older.forgetRefusals();
+            assertThrows(MissingTerrainException.class, () -> cover.code(latitude, wet, 0), "whoever asks is not told");
+            int before = asked.get();
+            HostBackoff.clear(base);
+            for (int k = 0; k < 5; k++) {
+                cover.askRefused();
+                assertEquals(WorldCoverSource.NO_DATA, cover.code(latitude, wet, 0));
+                assertThrows(RefusedDataException.class, () -> cover.certainCode(latitude, wet, 0), "the ground is made without it meanwhile");
+            }
+            Thread.sleep(300);
+            assertEquals(before, asked.get());
+            // A world older than v4 waits for the failing server, as it always has, also beside a v4 world in the same session.
+            var failed = assertThrows(MissingTerrainException.class, () -> older.code(latitude, wet, 0));
+            assertFalse(failed instanceof RefusedDataException);
+            assertTrue(asked.get() > before);
+            HostBackoff.clear(base);
+            status[0] = 206;
+            older.forgetRefusals();
+            var arrived = cover.arrivalCounter();
+            cover.askRefused();
+            for (int wait = 0; wait < 1000 && arrived.getAsInt() == 0; wait++) Thread.sleep(10);
+            assertEquals(1, arrived.getAsInt());
+            for (WorldCoverSource source : new WorldCoverSource[] {cover, older}) assertEquals(WorldCoverSource.WATER, source.certainCode(latitude, wet, 0));
+        } finally { server.stop(0); }
+    }
+
+    @Test
+    void aRiverFileRefusedInPartAndThenWholeIsSettledOnce(@TempDir Path folder) throws Exception {
+        try (var server = new SurfaceWaterServer(); var source = server.source(folder.resolve("water"), false)) {
+            RiverMap rivers = new RiverMap(source, null, 16, true, folder.resolve("rivers"), "refusal");
+            server.status = 206;
+            server.tables = 403;
+            assertThrows(RefusedDataException.class, () -> rivers.strength(LATITUDE, river(0)), "waits for the rest of the file");
+            assertEquals(1, noted(source));
+            var arrived = source.arrivalCounter();
+            assertEquals(0, arrived.getAsInt());
+            server.status = 403;
+            source.forgetRefusals();
+            SurfaceWaterServer.fetch(source);
+            int asked = server.asked.get();
+            assertEquals(0, noted(source), "nobody is to ask for it any more");
+            server.status = server.tables = 206;
+            for (int k = 0; k < 3; k++) {
+                source.forgetRefusals();
+                source.askRefused();
+                assertEquals(0, rivers.strength(LATITUDE, river(0)), "dry for the session");
+            }
+            Thread.sleep(100);
+            assertEquals(asked, server.asked.get());
+            assertEquals(1, arrived.getAsInt(), "made anew once");
+            assertFalse(anySaved(folder.resolve("rivers")));
+        }
+    }
+
+    @Test
+    void anyRefusedPartThatComesIsToldOf(@TempDir Path folder) throws Exception {
+        // The second is refused by the server itself, or not asked for because the first was.
+        for (boolean asked : new boolean[] {true, false}) try (var server = new SurfaceWaterServer(); var source = server.source(folder.resolve("water" + asked), true)) {
+            server.status = 206;
+            server.blocks = 403;
+            assertThrows(RefusedDataException.class, () -> source.certainOccurrence(LATITUDE, river(0)));
+            if (asked) assertThrows(RefusedDataException.class, () -> source.occurrence(LATITUDE, river(1)));
+            else assertThrows(RefusedDataException.class, () -> source.certainOccurrence(LATITUDE, river(1)));
+            var arrived = source.arrivalCounter();
+            server.blocks = 206;
+            source.forgetRefusals();
+            assertEquals(90, source.certainOccurrence(LATITUDE, river(2)));
+            assertEquals(0, arrived.getAsInt(), "never refused");
+            assertEquals(90, source.certainOccurrence(LATITUDE, river(1)));
+            assertEquals(1, arrived.getAsInt());
+            assertEquals(1, noted(source), "the first is still asked for");
+            SurfaceWaterServer.fetch(source);
+            assertEquals(2, arrived.getAsInt());
+            assertEquals(0, noted(source));
+        }
+    }
 }
