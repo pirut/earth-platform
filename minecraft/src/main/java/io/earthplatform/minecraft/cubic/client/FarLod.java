@@ -21,6 +21,7 @@ import org.lwjgl.opengl.GL13C;
 import org.lwjgl.opengl.GL14C;
 import org.lwjgl.opengl.GL20C;
 import org.lwjgl.opengl.GL30C;
+import org.lwjgl.opengl.GL33C;
 import org.lwjgl.system.MemoryStack;
 
 /**
@@ -52,7 +53,7 @@ public final class FarLod {
     private static final boolean ENABLED = Boolean.parseBoolean(System.getProperty("earthplatform.far.lodDepth", "true"));
     /** Far terrain's near plane, in blocks; closer far voxels are only ever ones whose cubes are still loading. */
     static final float NEAR = 8.0F;
-    private static final int VANILLA_UNIT = 6, SCRATCH_UNIT = 7;
+    private static final int VANILLA_UNIT = 6, SCRATCH_UNIT = 7, MARK_UNIT = 5;
 
     /** Whether the pack in use was compiled with {@code VOXY} defined by us. */
     private static volatile boolean defined;
@@ -60,14 +61,31 @@ public final class FarLod {
     private static int width, height, shadowWidth, shadowHeight;
     private static int depth, framebuffer, clearFramebuffer, depthFramebuffer;
     private static int faces, scratch, waterFramebuffer, restoreFramebuffer, vao;
+    /** The scratch depth as it was before the far water drew into it (see {@link #endWater}). */
+    private static int before, beforeFramebuffer, beforeWidth, beforeHeight;
+    /** Where {@link FarLodShaders#DRAWN_SURFACE} wrote a depth, and the framebuffer it writes that and the depth in; made with {@link #before}. */
+    private static int mark, markFramebuffer;
+    /** Whether this pass's {@link #endWater} takes the water's depth from what drew, and the depth test to put back then. */
+    private static boolean keepDrawn;
+    private static int colourDepthFunc;
+    /** {@code -Dearthplatform.far.waterDrawnDepth=false} draws Photon's far water depth a second time, as other packs' is. */
+    private static final boolean DRAWN_DEPTH = !"false".equals(System.getProperty("earthplatform.far.waterDrawnDepth"));
     private static int shadows, shadowFramebuffer;
-    @Nullable private static Program merge, surface, smooth, deepen, sun;
+    private static final float[] NO_MARK = {0.0F, 0.0F, 0.0F, 0.0F};
+    @Nullable private static Program merge, surface, smooth, deepen, sun, drawnSurface, drawnRest;
+    /** {@link #drawnSurface} moved with the pack's jitter, and the pipeline it was built for; null where it doesn't build. */
+    @Nullable private static Program jitteredSurface;
+    @Nullable private static Object jitterPipeline;
+    /** The pack moves its water by a jitter, and the depth draw with it doesn't build. */
+    private static boolean jitterMissing, jitterWarned;
     /** The water depth pass under way, which {@link #offset} sets the next column's place on. */
     @Nullable private static Program drawing;
     private static boolean failed;
     private static int drawnFrom, gameDepth, waterFrom, waterDepth, previousActive;
     private static final State saved = new State();
     private static final int[] previous2d = new int[8];
+    /** The sampler object that was on {@link #MARK_UNIT}, which a pack may keep one on; and the draw buffers, asked once. */
+    private static int previousMarkSampler, drawBuffers;
 
     private static final Matrix4f projection = new Matrix4f(), inverse = new Matrix4f(), previous = new Matrix4f(), vanilla = new Matrix4f();
     private static final Matrix4d scratchInverse = new Matrix4d();
@@ -196,6 +214,8 @@ public final class FarLod {
     static void beginPass() {
         projected = false;
         refreshPassDepthRange();
+        // With the pack turned off or changed, no far water pass comes to free what Photon's needed.
+        if ((jitterPipeline != null || jitteredSurface != null || before != 0) && !drawnDepthWanted()) releaseDrawn();
         if (!defined || depth == 0) return;
         var target = Minecraft.getInstance().getMainRenderTarget();
         if (target.width != width || target.height != height) resize(target.width, target.height);
@@ -238,17 +258,28 @@ public final class FarLod {
         RenderSystem.depthMask(true);
         GL30C.glClearBufferfv(GL11C.GL_DEPTH, 0, new float[] {1.0F});
         GL30C.glClearBufferfv(GL11C.GL_COLOR, 1, new float[] {1.0F, 1.0F, 1.0F, 1.0F});
-        GL11C.glColorMask(mask[0], mask[1], mask[2], mask[3]);
+        colourMask(mask);
     }
 
-    private static boolean[] colourMask() {
-        boolean[] colourMask = new boolean[4];
+    /** Each draw buffer's colour mask, four to a buffer: a pack may have them differ. */
+    static boolean[] colourMask() {
+        if (drawBuffers == 0) drawBuffers = GL11C.glGetInteger(GL20C.GL_MAX_DRAW_BUFFERS);
+        boolean[] masks = new boolean[drawBuffers * 4];
         try (MemoryStack stack = MemoryStack.stackPush()) {
             var mask = stack.malloc(4);
-            GL11C.glGetBooleanv(GL11C.GL_COLOR_WRITEMASK, mask);
-            for (int i = 0; i < 4; i++) colourMask[i] = mask.get(i) != 0;
+            for (int buffer = 0; buffer < drawBuffers; buffer++) {
+                GL30C.glGetBooleani_v(GL11C.GL_COLOR_WRITEMASK, buffer, mask);
+                for (int i = 0; i < 4; i++) masks[buffer * 4 + i] = mask.get(i) != 0;
+            }
         }
-        return colourMask;
+        return masks;
+    }
+
+    /** Puts {@link #colourMask()}'s back, each on its own draw buffer. */
+    static void colourMask(boolean[] masks) {
+        for (int buffer = 0; buffer * 4 < masks.length; buffer++) {
+            GL30C.glColorMaski(buffer, masks[buffer * 4], masks[buffer * 4 + 1], masks[buffer * 4 + 2], masks[buffer * 4 + 3]);
+        }
     }
 
     /** Projects from the game's projection if far terrain hasn't this frame, so the pack always gets a current one. */
@@ -534,7 +565,7 @@ public final class FarLod {
         }
         unbind(VANILLA_UNIT);
         if (blend) GL11C.glEnable(GL11C.GL_BLEND);
-        GL11C.glColorMask(mask[0], mask[1], mask[2], mask[3]);
+        colourMask(mask);
         saved.restore();
         shadowsReady = true;
     }
@@ -628,7 +659,11 @@ public final class FarLod {
      * changes nothing) when that can't be set up, and the water then draws as before.
      */
     static boolean beginWater() {
+        keepDrawn = false;
+        boolean drawnDepth = drawnDepthWanted();
         if (!programs()) return false;
+        if (drawnDepth) jitterProgram();
+        else releaseDrawn();
         waterFrom = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
         waterDepth = attached(GL30C.GL_DEPTH_ATTACHMENT);
         if (waterFrom == 0 || waterDepth == 0) return false;
@@ -651,6 +686,15 @@ public final class FarLod {
         merge.matrices();
         long timer = FarGpuTimers.begin("water depth merge");
         try { fullScreen(); } finally { FarGpuTimers.end(timer); }
+        keepDrawn = drawnDepth;
+        if (keepDrawn) {
+            beforeTexture();
+            int read = GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
+            GlStateManager._glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, waterFramebuffer);
+            GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, beforeFramebuffer);
+            GL30C.glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL11C.GL_DEPTH_BUFFER_BIT, GL11C.GL_NEAREST);
+            GlStateManager._glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, read);
+        }
 
         // The pack's water then tests and writes that instead of the game's depth.
         GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, waterFrom);
@@ -660,7 +704,9 @@ public final class FarLod {
         unbind(VANILLA_UNIT);
         GlStateManager._activeTexture(previousActive);
         if (depthTest) GL11C.glEnable(GL11C.GL_DEPTH_TEST); else GL11C.glDisable(GL11C.GL_DEPTH_TEST);
-        GL11C.glDepthFunc(depthFunc);
+        // Where the water drew is where the depth changed, so it must only pass where it comes strictly nearer.
+        colourDepthFunc = depthFunc;
+        GL11C.glDepthFunc(keepDrawn ? GL11C.GL_LESS : depthFunc);
         GL11C.glDepthMask(depthMask);
         return true;
     }
@@ -669,8 +715,19 @@ public final class FarLod {
      * After far water: gives the pack its depth buffer back, then has {@code water} draw the far
      * water once more (setting {@link #offset} per column) into it where far terrain shows it, so
      * the pack finds the water's surface in front of what lies behind it.
+     *
+     * <p>Under Photon the depth goes in instead for the pixels the water's colour drew, all of them
+     * and no others. Photon puts clouds over a pixel after the water only where it finds the
+     * water's depth. The colour test, in the game's depth, is some steps coarse (30 blocks each at
+     * 5 km), so it drew along shores and narrow rivers where the second draw, within two blocks of
+     * far terrain and without the pack's jitter, did not: dark lines over the clouds. So {@code
+     * water} draws there against what the colour draw changed ({@link FarLodShaders#DRAWN_SURFACE}),
+     * tested against the game's depth, and marks what it writes in {@link #mark}. What it did not
+     * mark takes the colour draw's depth, moved back ({@link FarLodShaders#DRAWN_REST}). So neither
+     * comes over the other, and neither over a block in front of the water.
      */
     static void endWater(Matrix4fc modelView, Runnable water) {
+        if (keepDrawn) GL11C.glDepthFunc(colourDepthFunc);
         GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, waterFrom);
         GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, waterDepth, 0);
         saved.save();
@@ -683,24 +740,150 @@ public final class FarLod {
         GL11C.glDepthMask(true);
         GL11C.glDisable(GL11C.GL_CULL_FACE);
         GL11C.glColorMask(false, false, false, false);
-        bind(SCRATCH_UNIT, depth);
-        GL20C.glUseProgram(surface.id);
-        drawing = surface;
+        // The mark is written as it is, whatever the pack's water blends.
+        boolean blend = GL30C.glIsEnabledi(GL11C.GL_BLEND, 0);
+        try {
+            if (keepDrawn) {
+                bind(VANILLA_UNIT, scratch);
+                bind(SCRATCH_UNIT, before);
+                bind(MARK_UNIT, mark);
+                GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, markFramebuffer);
+                GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, waterDepth, 0);
+                GL30C.glColorMaski(0, true, true, true, true);
+                GL30C.glDisablei(GL11C.GL_BLEND, 0);
+                GL30C.glClearBufferfv(GL11C.GL_COLOR, 0, NO_MARK);
+                // Without the jitter it needs, the draw could put the water nearer than it is: nothing is then marked.
+                if (!jitterMissing) surfaceDepth(jitteredSurface != null ? jitteredSurface : drawnSurface, modelView, water);
+                GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, 0, 0);
+                GL30C.glColorMaski(0, false, false, false, false);
+                // The mark is read from here on, from a framebuffer without it.
+                GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, restoreFramebuffer);
+                GL20C.glUseProgram(drawnRest.id);
+                GL20C.glUniform1f(drawnRest.gameSteps, waterSteps);
+                fullScreen();
+            } else {
+                bind(SCRATCH_UNIT, depth);
+                surfaceDepth(surface, modelView, water);
+            }
+        } finally {
+            // The depth test and the rest go back even when the water's draw throws.
+            if (keepDrawn) {
+                GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, markFramebuffer);
+                GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, 0, 0);
+                GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, restoreFramebuffer);
+                if (blend) GL30C.glEnablei(GL11C.GL_BLEND, 0);
+                unbind(MARK_UNIT);
+                unbind(VANILLA_UNIT);
+            }
+            unbind(SCRATCH_UNIT);
+            GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, 0, 0);
+            saved.restore();
+            colourMask(colourMask);
+        }
+    }
+
+    /** The far water drawn once more, its depth only, with {@code program}, whose textures are bound. */
+    private static void surfaceDepth(Program program, Matrix4fc modelView, Runnable water) {
+        GL20C.glUseProgram(program.id);
+        drawing = program;
+        if (program.irisUniforms != null) program.irisUniforms.apply();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             FloatBuffer matrix = stack.mallocFloat(16);
-            if (surface.modelView >= 0) GL20C.glUniformMatrix4fv(surface.modelView, false, modelView.get(matrix));
-            if (surface.projection >= 0) GL20C.glUniformMatrix4fv(surface.projection, false, vanilla.get(matrix));
-            if (surface.game >= 0) GL20C.glUniformMatrix4fv(surface.game, false, vanilla.get(matrix));
+            if (program.modelView >= 0) GL20C.glUniformMatrix4fv(program.modelView, false, modelView.get(matrix));
+            if (program.projection >= 0) GL20C.glUniformMatrix4fv(program.projection, false, vanilla.get(matrix));
+            if (program.game >= 0) GL20C.glUniformMatrix4fv(program.game, false, vanilla.get(matrix));
         }
-        if (surface.gameSteps >= 0) GL20C.glUniform1f(surface.gameSteps, waterSteps);
-        if (surface.nearFar >= 0) GL20C.glUniform2f(surface.nearFar, currentNear, dhFarPlane());
+        if (program.gameSteps >= 0) GL20C.glUniform1f(program.gameSteps, waterSteps);
+        if (program.nearFar >= 0) GL20C.glUniform2f(program.nearFar, currentNear, dhFarPlane());
         long timer = FarGpuTimers.begin("water depth restore");
-        try { water.run(); } finally { FarGpuTimers.end(timer); }
-        GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, 0, 0);
+        try { water.run(); } finally {
+            FarGpuTimers.end(timer);
+            if (program.irisUniforms != null) program.irisUniforms.done();
+        }
+    }
 
-        unbind(SCRATCH_UNIT);
-        saved.restore();
-        GL11C.glColorMask(colourMask[0], colourMask[1], colourMask[2], colourMask[3]);
+    /**
+     * Builds {@link #jitteredSurface} for the pack's pipeline, with the jitter far terrain moves
+     * by (see {@link FarGpu}). A pack with no jitter draws with the plain program.
+     */
+    private static void jitterProgram() {
+        Object pipeline = FarIrisUniforms.pipeline();
+        if (pipeline != null && pipeline == jitterPipeline) return;
+        jitterPipeline = pipeline;
+        if (jitteredSurface != null) jitteredSurface.close();
+        jitteredSurface = null;
+        jitterMissing = false;
+        FarShaders.PackPatch patch = ShaderBlocks.voxyPatch();
+        // A Distant Horizons patch names no jitter, yet the pack's own vertex shader may move its water by one.
+        if (patch == null || patch.taaOffset() == null && !patch.dh()) return;
+        String jitter = FarIrisUniforms.jitter(patch.taaOffset());
+        jitterMissing = true;
+        Program built = null;
+        IllegalStateException failure = null;
+        if (jitter != null) try {
+            built = Program.link(FarLodShaders.jittered(jitter), FarLodShaders.DRAWN_SURFACE, "far water drawn surface depth");
+            built.irisUniforms = FarIrisUniforms.create(built.id, "far water drawn surface depth", false);
+        } catch (IllegalStateException thrown) {
+            failure = thrown;
+        }
+        if (built != null && built.irisUniforms != null) {
+            jitteredSurface = built;
+            jitterMissing = false;
+            return;
+        }
+        if (built != null) built.close();
+        if (!jitterWarned) EarthPlatformMod.LOGGER.warn("The shader pack's TAA jitter can't go into far water's depth draw; far water takes its colour draw's depth, moved back", failure);
+        jitterWarned = true;
+    }
+
+    private static boolean drawnDepthWanted() {
+        return DRAWN_DEPTH && ShaderBlocks.IRIS && ShaderBlocks.packInUse() && FarLodIris.photon();
+    }
+
+    /** Frees what only Photon's far water depth needs, and lets go of its pipeline. */
+    private static void releaseDrawn() {
+        if (jitteredSurface != null) jitteredSurface.close();
+        jitteredSurface = null;
+        drawing = null;
+        jitterPipeline = null;
+        jitterMissing = false;
+        if (before != 0) GlStateManager._deleteTexture(before);
+        if (beforeFramebuffer != 0) GlStateManager._glDeleteFramebuffers(beforeFramebuffer);
+        if (mark != 0) GlStateManager._deleteTexture(mark);
+        if (markFramebuffer != 0) GlStateManager._glDeleteFramebuffers(markFramebuffer);
+        before = beforeFramebuffer = beforeWidth = beforeHeight = mark = markFramebuffer = 0;
+    }
+
+    /** {@link #before}, {@link #mark} and their framebuffers at the targets' size, made only once a pass needs them. */
+    private static void beforeTexture() {
+        if (before != 0 && beforeWidth == width && beforeHeight == height) return;
+        int active = GlStateManager._getActiveTexture();
+        GlStateManager._activeTexture(GL13C.GL_TEXTURE0);
+        int bound2d = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        if (before == 0) before = GL11C.glGenTextures();
+        storage(before, GL30C.GL_DEPTH_COMPONENT32F, GL11C.GL_DEPTH_COMPONENT, width, height);
+        if (mark == 0) mark = GL11C.glGenTextures();
+        storage(mark, GL30C.GL_R8, GL30C.GL_RED, width, height);
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, bound2d);
+        GlStateManager._activeTexture(active);
+        int draw = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING), read = GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
+        if (beforeFramebuffer == 0) beforeFramebuffer = GL30C.glGenFramebuffers();
+        GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, beforeFramebuffer);
+        GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, before, 0);
+        GL20C.glDrawBuffers(GL11C.GL_NONE);
+        // Depth only: a strict driver below 4.1 calls it incomplete while it names a colour to read.
+        GlStateManager._glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, beforeFramebuffer);
+        GL11C.glReadBuffer(GL11C.GL_NONE);
+        if (markFramebuffer == 0) markFramebuffer = GL30C.glGenFramebuffers();
+        GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, markFramebuffer);
+        GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0, GL11C.GL_TEXTURE_2D, mark, 0);
+        GL20C.glDrawBuffers(GL30C.GL_COLOR_ATTACHMENT0);
+        GlStateManager._glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, markFramebuffer);
+        GL11C.glReadBuffer(GL30C.GL_COLOR_ATTACHMENT0);
+        GlStateManager._glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, read);
+        GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, draw);
+        beforeWidth = width;
+        beforeHeight = height;
     }
 
     // GL -----------------------------------------------------------------------------------------
@@ -733,12 +916,16 @@ public final class FarLod {
         GlStateManager._activeTexture(GL13C.GL_TEXTURE0 + unit);
         previous2d[unit] = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
         GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, texture);
-        if (ShaderBlocks.IRIS) FarLodIris.unbindSampler(unit);
+        if (ShaderBlocks.IRIS) {
+            if (unit == MARK_UNIT) previousMarkSampler = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
+            FarLodIris.unbindSampler(unit);
+        }
     }
 
     private static void unbind(int unit) {
         GlStateManager._activeTexture(GL13C.GL_TEXTURE0 + unit);
         GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, previous2d[unit]);
+        if (ShaderBlocks.IRIS && unit == MARK_UNIT) FarLodIris.bindSampler(unit, previousMarkSampler);
     }
 
     private static void resize(int newWidth, int newHeight) {
@@ -853,16 +1040,20 @@ public final class FarLod {
     private static boolean programs() {
         if (merge != null) return true;
         if (failed) return false;
-        // All five or none: with the first kept and a later one failed, the test above passed on the next frame
+        // All or none: with the first kept and a later one failed, the test above passed on the next frame
         // and the passes used the programs that were never made, ending the game as soon as a shader pack was on.
-        Program[] linked = new Program[5];
+        Program[] linked = new Program[7];
         try {
             linked[0] = Program.link(FarLodShaders.FULL_SCREEN, FarLodShaders.MERGE, "far water depth");
             linked[1] = Program.link(FarLodShaders.DEEPEN_VERTEX, FarLodShaders.SURFACE, "far water surface depth");
             linked[2] = Program.link(FarLodShaders.FULL_SCREEN, FarLodShaders.SMOOTH, "far terrain depth smoothing");
             linked[3] = Program.link(FarLodShaders.DEEPEN_VERTEX, FarLodShaders.DEEPEN, "far water depth floor");
             linked[4] = Program.link(FarLodShaders.FULL_SCREEN, FarLodShaders.SUN, "far terrain sun shadows");
+            linked[5] = Program.link(FarLodShaders.DEEPEN_VERTEX, FarLodShaders.DRAWN_SURFACE, "far water drawn surface depth");
+            linked[6] = Program.link(FarLodShaders.FULL_SCREEN, FarLodShaders.DRAWN_REST, "far water drawn rest depth");
             surface = linked[1];
+            drawnSurface = linked[5];
+            drawnRest = linked[6];
             smooth = linked[2];
             deepen = linked[3];
             sun = linked[4];
@@ -908,6 +1099,8 @@ public final class FarLod {
         final int inverse, game, offset;
         final int modelView, projection, gameSteps, gameNear, gameDepthShift, depthShift, nearFar;
         final int focal, nearReach, step, sun, sunUp, up;
+        /** The pack's uniforms, on a program that reads them for its jitter. */
+        @Nullable FarIrisUniforms irisUniforms;
 
         private Program(int id) {
             this.id = id;
@@ -933,6 +1126,8 @@ public final class FarLod {
             if (uGame >= 0) GL20C.glUniform1i(uGame, VANILLA_UNIT);
             int uFar = GL20C.glGetUniformLocation(id, "earth_Far");
             if (uFar >= 0) GL20C.glUniform1i(uFar, SCRATCH_UNIT);
+            int uMark = GL20C.glGetUniformLocation(id, "earth_Mark");
+            if (uMark >= 0) GL20C.glUniform1i(uMark, MARK_UNIT);
             GL20C.glUseProgram(previous);
         }
 
@@ -958,6 +1153,9 @@ public final class FarLod {
             return new Program(GlShaders.link(vertexSource, fragmentSource, name));
         }
 
-        void close() { GL20C.glDeleteProgram(id); }
+        void close() {
+            if (irisUniforms != null) irisUniforms.close();
+            GL20C.glDeleteProgram(id);
+        }
     }
 }
