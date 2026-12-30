@@ -6068,6 +6068,7 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         // Summed block steps over two blocks each way, as a rough rise per run.
         double steep = slope / 2.4;
+        int steps = slope;
         if (steep > 0.6 && voxel < BROAD && broadSteep(x, z) < 0.55) {
             // Steep only over a few blocks, as at a road cut, embankment or ditch: ground, not bare rock.
             steep = 0.6;
@@ -6145,6 +6146,7 @@ public class EarthGenerator extends SurfaceGenerator {
             Surface ground = imageryGround == null || built ? covered
                     : imageryGround.apply(covered, code, x, z, local.zone(), steep, voxel, (mix(x, 0x494D47L, z) >>> 11) * 0x1.0p-53);
             if (reliefV3 && rock == null && ground != null) ground = summerDrySoil(ground, code, local, x, z, voxel);
+            if (reliefV3 && rock == null && ground != null && !built) ground = faces(ground, local, x, z, steps, voxel);
             return dressed(rock, ground, modded.driedSalt, y, steep, voxel);
         }
         if (t < -8) {
@@ -7081,6 +7083,27 @@ public class EarthGenerator extends SurfaceGenerator {
         return top == s.top() ? s : new Surface(s.biome(), top, s.under(), s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(),
                 s.scrub() && (top == DIRT || top == COARSE_DIRT));
     }
+
+    /**
+     * Relief v3's rock seen from the side. Under its top a column is stone all the way down, so on a sheer face a top of diorite
+     * is one pale block on a grey wall, and the tops of a smooth face line up in stripes: there the top is stone too. Andesite, a
+     * shade off stone, stays as faint upright streaks. High limestone is pale, on faces and on scree.
+     */
+    private Surface faces(Surface s, Local local, int x, int z, int steps, int voxel) {
+        BlockState top = s.top();
+        boolean rock = top == STONE || top == ANDESITE || top == DIORITE || top == TUFF;
+        if (!rock && top != GRAVEL || s.under() != STONE || s.trees() > 0) return s;
+        // Lower down and in warm country limestone weathers grey: the change is patchy over a few degrees of the yearly mean.
+        if (local.temperature() < 9 && maps != null && rock(x, z) == EarthMaps.CARBONATE
+                && local.temperature() + 2.5 * patches.getValue(x / 90.0 - 14.8, z / 90.0 + 83.6) < 6.5) {
+            top = rock && steps >= MountainGround.SHEER_LIMESTONE ? STONE : MountainGround.limestone(patches::getValue, x, z, top, voxel);
+            return new Surface(s.biome(), top, top == CALCITE || top == DIORITE ? DIORITE : STONE, 0, 0, 0, 0, 0, false);
+        }
+        return steps >= MountainGround.SHEER && (top == DIORITE || top == TUFF) ? new Surface(s.biome(), STONE, STONE, 0, 0, 0, 0, 0, false) : s;
+    }
+
+    /** Whether a mapped path has no surface of its own here: relief v3 lays none on snow and ice, where a real one is only footprints and marker poles. */
+    boolean snowedUnder(int x, int z) { return reliefV3 && cover != null && cover(x, z, 1) == WorldCoverSource.SNOW_AND_ICE; }
 
     /**
      * How much of a snowfield's ragged edge relief v3 draws at a voxel, 0 to 1. Voxels wider than the strip would fray one

@@ -39,6 +39,8 @@ final class CityPlan {
         /** Interiors plug in at {@link CityRooms}; only tests replace this. */
         default CityRooms planRooms(CityBuilding building) { return new CityRooms(building); }
         default boolean warmCoast(int x, int z) { return false; }
+        /** Whether a footpath or track leaves no mark at a column, as on a glacier. */
+        default boolean pathless(int x, int z) { return false; }
         default int surveyedHeight(CitySource.Building feature) { return 0; }
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
     }
@@ -150,6 +152,7 @@ final class CityPlan {
         for (Road r : roads) {
             int rank = rank(r.kind());
             if (step >= 4 && rank < 3 || step >= 8 && rank < 5) continue;
+            boolean path = !r.bridge() && (rank == 1 || r.kind().equals("track"));
             CityRoads design = profiles != null ? profiles.get(r)
                     : terrain.horizonCities() ? CityRoads.design(r, rank, scale) : null;
             double radius = design == null ? Math.clamp(radius(rank, r.oneWay()) / scale, 1, 13) : design.radius;
@@ -162,6 +165,7 @@ final class CityPlan {
             int z1 = Math.max(minZ, (int)Math.ceil((Math.min(r.z(),r.endZ())-extent-z0-half)/step));
             int z2 = Math.min(maxZ, (int)Math.floor((Math.max(r.z(),r.endZ())+extent-z0-half)/step));
             for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
+                if (path && terrain.pathless(x0 + x*step + (step>>1), z0 + z*step + (step>>1))) continue;
                 double bx = x0 + x*step + half, bz = z0 + z*step + half;
                 double t = Math.clamp(((bx-r.x())*dx + (bz-r.z())*dz)/(length*length), 0, 1);
                 double px = r.x() + t*dx, pz = r.z() + t*dz;

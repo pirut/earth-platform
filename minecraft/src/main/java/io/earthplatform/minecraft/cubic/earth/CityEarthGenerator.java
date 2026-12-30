@@ -278,6 +278,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return p == null ? 0 : p.latitude();
     }
     @Override public double scale(int x, int z) { return grid().groundMetresPerBlock(x, z); }
+    @Override public boolean pathless(int x, int z) { return snowedUnder(x, z); }
 
     @Override public int realm(int x, int z) {
         var p = grid().tryBlockCentre(x, z);

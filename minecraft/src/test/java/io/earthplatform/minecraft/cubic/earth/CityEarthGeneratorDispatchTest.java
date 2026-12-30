@@ -44,6 +44,19 @@ class CityEarthGeneratorDispatchTest {
         return city;
     }
 
+    @Test void pathsStopAtSnowAndIceInReliefV3Alone() throws Exception {
+        EarthSettings settings = EarthSettings.at(46, 8);
+        try (var map = new EarthShorelineTest.SyntheticWorld(biomes, 46, 8, (x,z) -> 2600,
+                (x,z) -> x < 0 ? WorldCoverSource.BARE : WorldCoverSource.SNOW_AND_ICE)) {
+            CityEarthGenerator city = city(map, settings, CityEarthGenerator.Style.HORIZON_V3, true);
+            city.enableReliefV2();
+            assertFalse(city.pathless(map.homeX + 200, map.homeZ));
+            city.enableReliefV3();
+            assertTrue(city.pathless(map.homeX + 200, map.homeZ));
+            assertFalse(city.pathless(map.homeX - 200, map.homeZ));
+        }
+    }
+
     @Test void allCoarseFinalLevelsAndEveryPreviewUseHorizonWithoutVectorTiles() throws Exception {
         EarthSettings settings = EarthSettings.at(.2, .2);
         try (var map = new EarthShorelineTest.SyntheticWorld(biomes, .2, .2,
