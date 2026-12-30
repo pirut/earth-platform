@@ -83,23 +83,23 @@ class LandmarkBench {
             each = Math.min(each, (System.nanoTime()-began)/(double) n);
         }
         System.out.printf("test of a column against %d landmarks: %.1f ns (%d found)%n", Landmark.ALL.size(), each, found);
-        Landmarks.Ground flat = new Landmarks.Ground() {
-            @Override public int land(int x, int z) { return 66; }
-            @Override public int mappedTop(int x, int z, int height) { return Integer.MIN_VALUE; }
-        };
+        Landmarks.Ground flat = (x, z) -> 66;
         for (Landmark mark : Landmark.ALL) {
             long began = System.nanoTime();
-            LandmarkModel model = mark.whole().get();
+            LandmarkModel model = mark.model().get();
             double made = (System.nanoTime()-began)/1e6;
             double[] at = new io.earthplatform.geography.globe.MercatorGrid(1).toBlock(mark.latitude(), mark.longitude());
             int x = (int) at[0] & ~15, z = (int) at[1] & ~15;
-            double best = 1e9;
+            // All of it is laid out for the first block asked for.
+            began = System.nanoTime();
+            new Landmarks(new io.earthplatform.geography.globe.MercatorGrid(1), EarthGenerator.SEA).stamp(x, z, 1, flat);
+            double laid = (System.nanoTime()-began)/1e6, best = 1e9;
             for (int pass = 0; pass < 200; pass++) {
                 began = System.nanoTime();
                 marks.stamp(x, z, 1, flat);
                 best = Math.min(best, (System.nanoTime()-began)/1e6);
             }
-            System.out.printf("%s: model made once in %.0f ms, %d kB; %.2f ms for a chunk in its middle%n", mark.id(), made, (model.runs()*3 + model.nx*model.nz*4)/1024, best);
+            System.out.printf("%s: model made once in %.0f ms, %d kB; laid out in blocks once a world in %.0f ms; then %.3f ms for a chunk in its middle%n", mark.id(), made, (model.runs()*3 + model.nx*model.nz*4)/1024, laid, best);
         }
     }
 
@@ -141,6 +141,11 @@ class LandmarkBench {
             double head = liberty ? top-22 : top-14, close = liberty ? 15 : 22;
             sheet(mark, "close", List.of(shot(near, x, head, z, turn, 0, close, 720, "Front"), shot(near, x, head, z, turn+25, 5, close, 720, "A little to its right"),
                     shot(near, x, head, z, turn-90, 0, close, 720, "Its left side"), shot(near, x, head, z, turn+180, 0, close, 720, "Back")), 2);
+            if (liberty) {
+                int ground = top-93;
+                sheet(mark, "fort", List.of(shot(near, x, ground+18, z, turn-20, 25, 8, 720, "The fort from before her, high"), shot(near, x, ground+14, z, turn+180, 6, 8, 720, "The fort from behind"),
+                        shot(near, x, ground+30, z, turn, 4, 17, 720, "The pedestal from before her"), shot(near, x, ground+32, z, turn+130, 14, 17, 720, "The pedestal from behind")), 2);
+            }
         } else sheet(mark, "close", List.of(shot(near, x, middle, z+30, 200, 12, 3.6, 720, "From the steps"), shot(near, x, middle, z, 290, 8, 3.6, 720, "From the harbour bridge"),
                 shot(near, x, middle, z, 20, 6, 3.6, 720, "From the harbour"), shot(near, x, middle, z, 120, 35, 3.4, 720, "From the gardens, high")), 2);
         List<BufferedImage> far = new ArrayList<>();

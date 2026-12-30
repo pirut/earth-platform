@@ -6,6 +6,7 @@ import io.earthplatform.geography.globe.GlobeProjection;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -16,6 +17,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
 import javax.annotation.Nullable;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -45,6 +47,8 @@ final class Landmarks {
 
     private final List<Placed> placed = new ArrayList<>();
     private final int sea;
+    /** Only a test has another one. */
+    LongSupplier clock = System::nanoTime;
 
     Landmarks(GlobeProjection grid, int sea) { this(grid, sea, Landmark.ALL); }
 
@@ -197,14 +201,14 @@ final class Landmarks {
             try { settled(ground); }
             catch (MissingTerrainException missing) { /* a guess until then */ }
             if (seat == null) {
-                missedAt = System.nanoTime();
+                missedAt = clock.getAsLong();
                 missed = true;
             }
             return seat;
         }
 
         void again(Ground ground, Executor workers) {
-            if (System.nanoTime() - missedAt < RETRY || !trying.compareAndSet(false, true)) return;
+            if (clock.getAsLong() - missedAt < RETRY || !trying.compareAndSet(false, true)) return;
             try {
                 workers.execute(() -> {
                     try { known(ground); }
@@ -370,7 +374,7 @@ final class Landmarks {
         /** With one voxel more, whose lower side is some whole voxels from its own, over them or under them. */
         Shape with(int under, LandmarkModel.Matter matter) {
             int row = (under(0) - under)/step, over = Math.max(0, -row);
-            List<LandmarkModel.Matter> more = new ArrayList<>(java.util.Collections.nCopies(over, null));
+            List<LandmarkModel.Matter> more = new ArrayList<>(Collections.nCopies(over, null));
             more.addAll(rows);
             while (more.size() <= row) more.add(null);
             if (more.get(row + over) == null) more.set(row + over, matter);
