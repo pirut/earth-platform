@@ -48,6 +48,7 @@ final class FarWaterShader {
             uniform float EarthNearReach;
             uniform float EarthAtmosphere;
             uniform vec4 EarthWaterSprite;
+            uniform vec4 EarthWaterMean;
             uniform int EarthPrecise;
             uniform sampler2D EarthBlocks;
             uniform vec4 EarthDepthLinear;
@@ -58,7 +59,7 @@ final class FarWaterShader {
 
     // Cached uniform locations per GL program ID (eliminating ~15 glGetUniformLocation calls per frame).
     private static int cachedProgram;
-    private static int uSun, uTime, uCam, uEdge, uNear, uAtmo, uSprite, uPrecise, uBlocks, uDepthLinear;
+    private static int uSun, uTime, uCam, uEdge, uNear, uAtmo, uSprite, uMean, uPrecise, uBlocks, uDepthLinear;
     private static int uPatchInfo, uPatchMask, uPatchOrigin;
 
     // Plain-depth helper FBO state (shares main color target + FarPlainDepth's 32-bit float depth without clearing).
@@ -104,6 +105,7 @@ final class FarWaterShader {
         uNear = GL20C.glGetUniformLocation(program, "EarthNearReach");
         uAtmo = GL20C.glGetUniformLocation(program, "EarthAtmosphere");
         uSprite = GL20C.glGetUniformLocation(program, "EarthWaterSprite");
+        uMean = GL20C.glGetUniformLocation(program, "EarthWaterMean");
         uPrecise = GL20C.glGetUniformLocation(program, "EarthPrecise");
         uBlocks = GL20C.glGetUniformLocation(program, "EarthBlocks");
         uDepthLinear = GL20C.glGetUniformLocation(program, "EarthDepthLinear");
@@ -117,7 +119,8 @@ final class FarWaterShader {
      * 32-bit float depth uniforms onto the bound {@code earthplatform_water} program.
      */
     static void environment(ShaderInstance shader, Vec3 camera, float edge, float atmosphere,
-                            @Nullable float[] waterSprite, @Nullable FarPlainDepth plainDepth) {
+                            @Nullable float[] waterSprite, @Nullable float[] waterMean,
+                            @Nullable FarPlainDepth plainDepth) {
         cacheUniforms(shader.getId());
         if (uSun >= 0) {
             ClientLevel level = Minecraft.getInstance().level;
@@ -149,6 +152,11 @@ final class FarWaterShader {
             } else {
                 GL20C.glUniform4f(uSprite, 0.0F, 0.0F, 0.0F, 0.0F);
             }
+        }
+        if (uMean >= 0) {
+            // Vanilla water's grey and opacity, for a call without the atlas.
+            float[] mean = waterMean != null ? waterMean : new float[] {177 / 255.0F, 177 / 255.0F, 177 / 255.0F, 180 / 255.0F};
+            GL20C.glUniform4f(uMean, mean[0], mean[1], mean[2], mean[3]);
         }
         if (uPrecise >= 0) {
             boolean precise = plainDepth != null && plainDepthActive;
