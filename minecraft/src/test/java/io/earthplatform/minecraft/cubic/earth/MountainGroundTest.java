@@ -719,6 +719,9 @@ class MountainGroundTest {
             case "calcite" -> new int[] {223, 224, 221}; case "gravel" -> new int[] {132, 127, 127}; case "coarse_dirt" -> new int[] {119, 86, 59}; case "dirt_path" -> new int[] {148, 122, 65};
             case "grass_block" -> new int[] {100, 129, 60}; case "podzol" -> new int[] {92, 63, 24}; case "snow_block" -> new int[] {249, 254, 254}; case "deepslate" -> new int[] {80, 80, 83};
             case "dripstone_block" -> new int[] {134, 108, 93}; case "terracotta" -> new int[] {152, 94, 68}; case "light_gray_terracotta" -> new int[] {135, 107, 98};
+            case "red_terracotta" -> new int[] {143, 61, 47}; case "orange_terracotta" -> new int[] {162, 84, 38}; case "brown_terracotta" -> new int[] {77, 51, 36}; case "white_terracotta" -> new int[] {210, 178, 161};
+            case "yellow_terracotta" -> new int[] {186, 133, 35}; case "cyan_terracotta" -> new int[] {87, 91, 91}; case "sandstone" -> new int[] {224, 214, 170}; case "red_sandstone" -> new int[] {181, 98, 31}; case "granite" -> new int[] {149, 103, 86};
+            case "moss_block" -> new int[] {89, 110, 45}; case "sand" -> new int[] {219, 207, 163}; case "red_sand" -> new int[] {190, 103, 33}; case "dirt" -> new int[] {134, 96, 67};
             case "smooth_basalt", "basalt" -> new int[] {73, 72, 78}; case "blackstone" -> new int[] {42, 36, 42};
             default -> throw new AssertionError("no colour for " + s);
         };
@@ -736,8 +739,11 @@ class MountainGroundTest {
                 new Ground("mixed turf", 45.97, 7.80, 2712, 2782, 12000, ClimateSource.ET, mixed),
                 new Ground("canyon beds", 36.07, -112.13, 2872, 2992, 3000, ClimateSource.BSK, (dx, dz) -> WorldCoverSource.SHRUBLAND),
                 // Lava in dry country is lava and no canyon: Teide.
-                new Ground("dry lava", 28.27, -16.64, 2872, 2992, 3000, ClimateSource.BSK, (dx, dz) -> WorldCoverSource.BARE)))
+                new Ground("dry lava", 28.27, -16.64, 2872, 2992, 3000, ClimateSource.BSK, (dx, dz) -> WorldCoverSource.BARE),
+                // Dry cliffs under scrub are drawn as grey rock, not in canyon beds. Only the steepest slope is one.
+                new Ground("dry scrub cliffs", 45.97, 7.80, 2872, 2992, 3000, ClimateSource.BSK, (dx, dz) -> WorldCoverSource.SHRUBLAND)))
             for (double slope : new double[] {0.40, 0.50, 0.62, 1.1}) {
+                if (g.name.equals("dry scrub cliffs") && slope < 1) continue;
                 var chelsa = EarthForestPlacementTest.chelsa(g.mean, g.summer, g.rain, g.koppen);
                 int foot = g.name.startsWith("canyon") ? 1300 : 2500;
                 try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, g.lat, g.lon, (dx, dz) -> foot + slope * dx + 1.5 * Math.sin(dx / 6.0 + dz / 17.0) * Math.sin(dz / 8.0), g.cover);
