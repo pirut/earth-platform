@@ -538,7 +538,7 @@ public final class CanopySource implements AutoCloseable {
     /** Told once a file's header can be read by all. */
     private void arrived(int tile, Header header) {
         // Absent is an answer too: what was made while the file was refused is made again either way.
-        if (header != Header.REFUSED && !refused.isEmpty() && refused.remove(tile)) arrivals.incrementAndGet();
+        if (header != Header.REFUSED && refused.remove(tile)) arrivals.incrementAndGet();
     }
 
     private Header readHeader(int tile) throws IOException, InterruptedException {
