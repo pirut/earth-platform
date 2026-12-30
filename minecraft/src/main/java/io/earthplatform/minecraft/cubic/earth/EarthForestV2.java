@@ -143,4 +143,31 @@ final class EarthForestV2 {
         return species != RegionalTrees.Species.PALM && target >= 0 && target < LOW_STAND
                 && RegionalTrees.shortestShape(species) > target * 1.25;
     }
+
+    /** How much less of the ground conifers cover near by than the far crowns' odds give them, where all a forest is spruce. */
+    static final double CONIFER_GAP = 0.52;
+
+    /**
+     * A forest's surface for crowns drawn as voxels of 8 blocks and more, with the tree number that makes them cover the
+     * share of ground the trees cover near by. {@link io.earthplatform.minecraft.cubic.gen.SurfaceGenerator} lays flat
+     * crowns as if each tree covered 80 columns, which narrow conifers fall well short of, and standing ones (8-block
+     * voxels) as three quarters of the attempts, which is far under it in a thick forest.
+     */
+    static Surface farCrowns(Surface s, int voxel, boolean gums) {
+        if (s.trees() <= 0) return s;
+        int full = switch (s.broadleaf()) {
+            case JUNGLE -> 24;
+            case DARK_OAK, MANGROVE -> 12;
+            default -> 9;
+        };
+        // Birches and aspens are as narrow as conifers. Gums have birch leaves and are not.
+        int narrow = Math.min(10, s.spruce() + (gums ? 0 : s.birch()));
+        double share = 1 - CONIFER_GAP * narrow / 10.0, attempts = s.trees() * (double) full;
+        // Flat crowns cover 1 - e^-(attempts x 80 / 25600); standing ones attempts x 3 / 4 thousandths.
+        double trees = voxel > 8 ? s.trees() * share : 1000 * (1 - Math.exp(-attempts * share / 320)) / 0.75 / full;
+        // Over 10 trees is woodland, which a canopy reading of nothing thins and does not clear, and up to 10 is sparse
+        // ground, which it does: each stays what it was.
+        int made = (int) Math.round(trees);
+        return withTrees(s, s.trees() > 10 ? Math.max(11, made) : Math.max(1, Math.min(10, made)));
+    }
 }
