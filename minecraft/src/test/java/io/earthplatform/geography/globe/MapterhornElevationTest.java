@@ -468,7 +468,11 @@ public class MapterhornElevationTest {
                 new Case("flat islet", (i, j) -> Math.hypot(i - 128, j - 128) < 13 ? 30 : .25, sea, true),
                 new Case("long rock", (i, j) -> Math.abs(i - 128) < 6 && Math.abs(j - 128) < 60 ? 25 + 6 * Math.sin(j) : .25, sea, true),
                 new Case("dam", (i, j) -> Math.clamp(14 - 1.25 * (Math.abs(i - 128) - 3), .25, 12), builtUp, true),
-                new Case("breakwater", (i, j) -> Math.abs(i - 128) < 5 ? 9 : .25, builtUp, true),
+                new Case("breakwater", (i, j) -> Math.max(.25, 9.5 - 1.5 * Math.abs(i - 128)), builtUp, true),
+                new Case("low deck", (i, j) -> Math.abs(i - 128) < 5 ? 8 : .25, builtUp, false),
+                new Case("low deck with nothing built near", (i, j) -> Math.abs(i - 128) < 5 ? 8 : .25, sea, true),
+                // As over the river in Sevilla: a smooth hump, which the land cover has as mostly water.
+                new Case("river bridge", (i, j) -> Math.clamp(14 - 1.25 * (Math.abs(i - 128) - 3), .25, 12), (i, j) -> Math.abs(i - 128) < 3 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER, false),
                 new Case("deck", (i, j) -> Math.abs(i - 128) < 8 ? 12 : .25, builtUp, false),
                 new Case("deck on water cover", (i, j) -> Math.abs(i - 128) < 8 ? 12 : .25, sea, false))) {
             for (float today : new float[] {0, -4, .05f}) {
@@ -491,6 +495,43 @@ public class MapterhornElevationTest {
                 {deck, 13f, (java.util.function.BiFunction<Integer, Integer, Integer>) (i, j) -> WorldCoverSource.WATER}, {deck, 30f, cover}}) {
             @SuppressWarnings("unchecked") var with = (java.util.function.BiFunction<Integer, Integer, Integer>) stays[2];
             assertEquals(((Height) stays[0]).at(124, 128), coast((Height) stays[0], with, 15, (float) stays[1], 0, 0, 1, 1)[0][128 * SIZE + 124], 0);
+        }
+    }
+
+    /** Over the composite's ground a coarse pixel is too wide to tell a headland with a town on it from a bridge, and at finer zooms something built must stand on it. */
+    @Test void aHeadlandOverTheCompositesGroundStays() throws Exception {
+        for (int zoom : new int[] {12, 13, 15}) {
+            tiles.clear();
+            int half = zoom == 12 ? 2 : zoom == 13 ? 4 : 7;
+            int source = Math.max(12, zoom - 1), x = 2 * X >> 15 - zoom, y = 2 * Y >> 15 - zoom, each = zoom == 12 ? 2 : 1;
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                int tx = (zoom == 12 ? x : x >> 1) + dx, ty = (zoom == 12 ? y : y >> 1) + dy, ox = zoom == 12 ? dx * SIZE : (tx * 2 - x) * SIZE;
+                tiles.put("/" + source + "/" + tx + "/" + ty + ".webp", webp((i, j) -> Math.abs(i / each + ox - 128) < half ? 40 : 2));
+            }
+            double pixels = SIZE * (double) (1 << zoom);
+            for (boolean town : new boolean[] {true, false}) {
+                MapterhornElevation.Cover cover = (latitude, longitude, overview) -> town && Math.abs((longitude + 180) / 360 * pixels - x * (double) SIZE - 128.5) < half - 1 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER;
+                float[] tile = tileOf(13);
+                try (var layer = new MapterhornElevation(base, cover, null, true, 16, 4, Duration.ofSeconds(5))) { layer.refine(zoom, x, y, tile); }
+                assertEquals(town && zoom > 12 ? 2 : 40, tile[128 * SIZE + 128], 0, "zoom " + zoom + ", town " + town);
+            }
+        }
+    }
+
+    /** A tile mends lone zeros of its own but reads its neighbours' as they came. A bridge is told by the heights as they came on both sides, so a border through it cuts nothing in two. */
+    @Test void aBridgeIsTheSameWhereATilesBorderCutsIt() throws Exception {
+        Height survey = (i, j) -> j == 128 && i >= 247 && i <= 249 ? i == 249 ? 2 : 0 : i >= 250 && i <= 262 ? 12 : i < 250 ? -3 : 1.75;
+        java.util.function.BiFunction<Integer, Integer, Integer> cover = (i, j) -> i >= 249 && i <= 262 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER;
+        for (boolean turned : new boolean[] {false, true}) for (boolean mirrored : new boolean[] {false, true}) {
+            // Mirrored about the border, or with rows and columns changed over.
+            Height lies = (i, j) -> { int u = turned ? j : i, v = turned ? i : j; return survey.at(mirrored ? SOURCE - 1 - u : u, v); };
+            java.util.function.BiFunction<Integer, Integer, Integer> covers = (i, j) -> cover.apply(mirrored ? SOURCE - 1 - (turned ? j : i) : turned ? j : i, 0);
+            int right = turned ? 0 : 128, down = 128 - right;
+            float[][] cut = coast(lies, covers, 15, 0, 0, 0, 2, 2), whole = coast((i, j) -> lies.at(i + right, j + down), (i, j) -> covers.apply(i + right, j + down), 15, 0, 0, 0, 2, 2);
+            for (int j = 0; j < 2 * SIZE - down; j++) for (int i = 0; i < 2 * SIZE - right; i++) {
+                int u = i + right, v = j + down;
+                assertEquals(whole[j / SIZE * 2 + i / SIZE][j % SIZE * SIZE + i % SIZE], cut[v / SIZE * 2 + u / SIZE][v % SIZE * SIZE + u % SIZE], 0, "turned " + turned + ", mirrored " + mirrored + " at " + u + "," + v);
+            }
         }
     }
 

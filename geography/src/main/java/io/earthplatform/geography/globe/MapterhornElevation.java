@@ -118,7 +118,9 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     /** Metres above 0 up to which a reading over the composite's sea is asked of the land cover: water, or ground. */
     static final float HIGH_WATER = 5;
     /** Metres above 0 that some part of a bridge's width must pass: most quays, piers and breakwaters are lower, and so may be a bridge's ends. */
-    static final float TALL = 10;
+    static final float TALL = 7;
+    /** A bridge no higher than this must be one beyond doubt: many a breakwater is as high. */
+    private static final float LOW_BRIDGE = 10;
     /** Above this no dam is known: what stands so high need not fall straight to the water, and over the composite's land only this is a bridge. */
     private static final float NO_DAM = 15;
     /** Metres a bridge must stand over the composite's land to be taken away there, where the composite has a sound as low ground. */
@@ -136,6 +138,14 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     /** The most damaged pixels a tile is mended from; one with more is not used. */
     private static final int MOST_DAMAGED = SOURCE_SIZE * SOURCE_SIZE / 100;
     private static final int MAX_BYTES = 4 << 20;
+    /** Steps right and down of 16 directions over half a turn. */
+    private static final double[] RIGHT = new double[16], DOWN = new double[16];
+    static {
+        for (int k = 0; k < 16; k++) {
+            RIGHT[k] = StrictMath.cos(k * Math.PI / 16);
+            DOWN[k] = StrictMath.sin(k * Math.PI / 16);
+        }
+    }
     private static final String WHAT = "Mapterhorn elevation";
     private static final TileCoverage AREAS = TileCoverage.load("mapterhorn-v1.txt");
     /** How long a place waits before a tile that was refused or unsound is asked for again. */
@@ -171,12 +181,13 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
      * What the layer has for a tile.
      *
      * @param metres its heights, NaN where the source has none; null for none at all
+     * @param raw    the same before lone zeros in it were mended, as a neighbour's heights are read
      * @param near   what each height near 0 is: 0 for none of these, {@link #SHORE}, {@link #HOLE}, either with {@link #NO_BED}
      * @param shares how much of them each pixel takes, or null for all
      * @param whole  whether they alone decide every pixel: each is ground clear of the water, and none can be a bridge's
      */
-    private record Readings(float[] metres, byte[] near, float[] shares, boolean whole) {
-        static final Readings NONE = new Readings(null, null, null, false);
+    private record Readings(float[] metres, float[] raw, byte[] near, float[] shares, boolean whole) {
+        static final Readings NONE = new Readings(null, null, null, null, false);
     }
 
     /** Near 0 with ground's uneven heights round it: the composite's sea and sea bed stay, its land gives way. */
@@ -228,7 +239,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             if (Float.isNaN(metres) || share <= 0) continue;
             byte near = readings.near[at];
             if (!readings.whole && coverDecides(metres, own, near)) {
-                if (round == null) round = new Surroundings(zoom, x, y, readings.metres, readings.near, values);
+                if (round == null) round = new Surroundings(zoom, x, y, readings, values);
                 if (metres <= HIGH_WATER && water(round.cover(at))) continue;
                 if (mayBeBridge(metres, own)) {
                     float below = round.deck(at, own);
@@ -275,7 +286,8 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     /** What lies round a tile's pixels, read only once a pixel asks. */
     private final class Surroundings {
         final int zoom, x, y, reach, width;
-        final float[] metres, own;
+        /** The survey's heights as refine works on them and as they came, and what the composite has. */
+        final float[] metres, raw, own;
         final byte[] near;
         /** Heights and land cover codes with {@link #reach} pixels more on every side; a code is {@link #UNREAD} until asked for. */
         float[] wide;
@@ -289,12 +301,13 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         static final byte UNREAD = -1;
 
         /** @param own what the composite has, in the pixels still to be worked on */
-        Surroundings(int zoom, int x, int y, float[] metres, byte[] near, float[] own) {
+        Surroundings(int zoom, int x, int y, Readings readings, float[] own) {
             this.zoom = zoom;
             this.x = x;
             this.y = y;
-            this.metres = metres;
-            this.near = near;
+            this.metres = readings.metres;
+            this.raw = readings.raw;
+            this.near = readings.near;
             this.own = own;
             int near0 = MapterhornElevation.reach(zoom);
             // A good deal further than for heights near 0: a wide deck's one side from its other, and by Cadiz across a pylon's hill on a slant.
@@ -331,15 +344,16 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
          *
          * <p>A dam and a breakwater have all that too, but slope into the water where a deck falls straight to it. A rock and
          * an islet do too where the land cover is too coarse for them, but there is nothing built near, nor do they run on level
-         * as a deck does. The heights are looked at first, so that the land cover is asked only where it can matter. Only rows
+         * as a deck does. A bridge up to {@link #LOW_BRIDGE} must have all of these, and a flat top. The heights are looked at first, so that the land cover is asked only where it can matter. Only rows
          * and columns, as on no other line do both waters lie outside a tile of high ground: such a tile is known to have no bridge.
          *
          * @param today what the composite has: over ground of its own only a bridge that is one beyond doubt counts
          */
         float deck(int at, float today) {
-            if (!narrow(at)) return Float.NaN;
-            if (wide == null) look(at);
             boolean overLand = today > NEAR_SEA;
+            // Coarser pixels are too wide to tell a headland with a town on it from a bridge.
+            if (overLand && zoom < 13 || !narrow(at)) return Float.NaN;
+            if (wide == null) look(at);
             float tallest = overLand ? Math.max(NO_DAM, today + CLEAR) : TALL;
             int i = at % SIZE + reach, j = at / SIZE + reach, middle = j * width + i, usual = MapterhornElevation.reach(zoom) + 2, most = overLand ? usual : span;
             if (count(tall, width + 1, i - most, j - most, 2 * most + 1) == 0) return Float.NaN;
@@ -351,10 +365,24 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
                 if (left + right > most) continue;
                 float highest = highest(middle, step, left, right);
                 if (highest <= (overLand || left + right <= usual ? tallest : VERY_TALL)) continue;
-                if ((overLand || highest <= NO_DAM) && Math.max(slope(middle, -step, left), slope(middle, step, right)) > steep) continue;
-                int like = 0;
-                for (int k = 1 - left; k < right; k++) like += likeDeck(coverAt(middle + k * step)) ? 1 : -1;
-                if (like >= 0 && (overLand ? built(i, j, usual / 2 - 1) : builtOrLevel(i, j, step, right - left))) return Math.min(wide[middle - left * step], wide[middle + right * step]);
+                int like = 0, wet = 0, built = 0;
+                for (int k = 1 - left; k < right; k++) {
+                    int code = coverAt(middle + k * step);
+                    like += likeDeck(code) ? 1 : -1;
+                    wet += water(code) ? 1 : -1;
+                    if (code == WorldCoverSource.BUILT_UP) built++;
+                }
+                // The survey of Spain has the low bridges of Sevilla as smooth humps. What the land cover has as mostly water is no dam.
+                boolean noDam = !overLand && (wet > 0 || highest > NO_DAM);
+                if (like < 0 || !noDam && !falls(middle, step, left, right)) continue;
+                int far = MapterhornElevation.reach(zoom), off = right - left;
+                boolean bridge;
+                if (overLand) {
+                    int level = level(i, j, step, off);
+                    bridge = level >= far / 2 && built > 0 || level >= far && built(i, j);
+                } else if (highest <= LOW_BRIDGE) bridge = falls(middle, step, left, right) && flat(middle, step, left, right, highest) && built(i, j) && level(i, j, step, off) >= far;
+                else bridge = builtOrLevel(i, j, step, off);
+                if (bridge) return Math.min(wide[middle - left * step], wide[middle + right * step]);
             }
             return Float.NaN;
         }
@@ -383,8 +411,8 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         /** The same along one line, with so many pixels of the tile before and after this one; past those there may be water. */
         private boolean apart(int at, int step, int before, int after) {
             int left = 1, right = 1;
-            while (left <= before && left < span && !low(metres[at - left * step])) left++;
-            while (right <= after && left + right <= span && !low(metres[at + right * step])) right++;
+            while (left <= before && left < span && !low(raw[at - left * step])) left++;
+            while (right <= after && left + right <= span && !low(raw[at + right * step])) right++;
             return left + right <= span;
         }
 
@@ -412,6 +440,20 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             return highest;
         }
 
+        /** Whether both sides fall straight to the water. */
+        private boolean falls(int middle, int step, int left, int right) { return Math.max(slope(middle, -step, left), slope(middle, step, right)) <= steep; }
+
+        /** Whether the top is as flat as a deck's: three in four of what is over half as high as the highest lie within a metre of it. A breakwater of the same height has a crest. */
+        private boolean flat(int middle, int step, int left, int right, float highest) {
+            int high = 0, top = 0;
+            for (int k = 1 - left; k < right; k++) {
+                float m = wide[middle + k * step];
+                if (m > highest / 2) high++;
+                if (m >= highest - 1) top++;
+            }
+            return 4 * top >= 3 * high;
+        }
+
         /** Pixels past the last one over {@link #HIGH_WATER} before the water that still stand over 1 m above it: a dam's slope, or a deck's edge. */
         private int slope(int middle, int step, int water) {
             int end = middle + (water - 1) * step;
@@ -423,19 +465,26 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             return slope;
         }
 
+        /** Something built close by, or a level way on along the bridge: half as long if there is something built a little further off. */
+        private boolean builtOrLevel(int i, int j, int step, int off) {
+            if (built(i, j)) return true;
+            int far = MapterhornElevation.reach(zoom), level = level(i, j, step, off);
+            return level >= far || level >= far / 2 && built(i, j, far);
+        }
+
         /**
-         * Something built close by, or a level way on along the bridge: half as long if there is something built a little further off.
+         * How far a bridge runs on level through its middle, which is more even than its edge and lies on one pixel or between two.
          *
          * @param off twice the steps from the pixel to the middle between the two waters
          */
-        private boolean builtOrLevel(int i, int j, int step, int off) {
-            int far = MapterhornElevation.reach(zoom);
-            if (built(i, j, Math.max(2, far / 2))) return true;
-            // A deck's edge is less even than its middle, which lies on one pixel or between two.
-            int less = Math.floorDiv(off, 2), more = off - less;
-            int level = step == 1 ? Math.max(level(i, j, less, 0), level(i, j, more, 0)) : Math.max(level(i, j, 0, less), level(i, j, 0, more));
-            return level >= far || level >= far / 2 && built(i, j, far);
+        private int level(int i, int j, int step, int off) {
+            int less = Math.floorDiv(off, 2), more = off - less, right = step == 1 ? 1 : 0, down = 1 - right;
+            int level = levelFrom(i, j, less * right, less * down);
+            return more == less ? level : Math.max(level, levelFrom(i, j, more * right, more * down));
         }
+
+        /** Something built close by. */
+        private boolean built(int i, int j) { return built(i, j, Math.max(2, MapterhornElevation.reach(zoom) / 2)); }
 
         private boolean built(int i, int j, int far) {
             for (int n = 0; n <= 2 * far; n++) {
@@ -449,11 +498,11 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
          * The pixels from end to end over which the heights change by no more than a metre in some 7 m at 45 degrees north, in the
          * direction where that is furthest, from the place {@code across} and {@code along} a pixel and within {@link #reach} of the pixel.
          */
-        private int level(int i, int j, int across, int along) {
+        private int levelFrom(int i, int j, int across, int along) {
             int far = 2 * MapterhornElevation.reach(zoom), step = Math.max(1, far / 32), change = Math.max(1, 16 / far), most = 0;
             float middle = top((j + along) * width + i + across);
             for (int direction = 0; direction < 16; direction++) {
-                double right = StrictMath.cos(direction * Math.PI / 16), down = StrictMath.sin(direction * Math.PI / 16);
+                double right = RIGHT[direction], down = DOWN[direction];
                 int level = 0;
                 for (int way = -1; way <= 1; way += 2) {
                     float last = middle;
@@ -486,7 +535,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
                 if (i >= reach && i < SIZE - reach && j >= reach && j < SIZE - reach) continue;
                 if (!Float.isNaN(metres[at]) && mayBeBridge(metres[at], own[at]) && coverDecides(metres[at], own[at], near[at]) && narrow(at)) wantRound(wanted, i, j, reach);
             }
-            wide = around(zoom, x, y, metres, reach, wanted);
+            wide = around(zoom, x, y, raw, reach, wanted);
             int side = width + 1;
             tall = new int[side * side];
             for (int j = 0; j < width; j++) for (int i = 0; i < width; i++) add(tall, (j + 1) * side + i + 1, side, wide[j * width + i] > TALL);
@@ -534,9 +583,10 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             any = true;
             wantRound(wanted, at % SIZE, at / SIZE, reach);
         }
+        float[] raw = any ? metres.clone() : metres;
         if (any) judge(around(zoom, x, y, metres, reach, wanted), reach, metres, near);
         float[] shares = share(AREAS, zoom, x, y);
-        return new Readings(metres, near, shares, whole && shares == null);
+        return new Readings(metres, raw, near, shares, whole && shares == null);
     }
 
     /** Pixels of a tile, the last ones included. */
