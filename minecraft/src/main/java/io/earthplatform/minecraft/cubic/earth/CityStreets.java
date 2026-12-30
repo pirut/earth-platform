@@ -486,9 +486,9 @@ final class CityStreets {
                 double cos = Math.abs(dx * lx + dz * lz), half = (design.radius + 1 + own.extent * cos) / Math.abs(sin);
                 double reach = (own.extent + design.radius * cos) / Math.abs(sin), level = -1e9;
                 for (int k = -1; k <= 1; k++) {
-                    // Past its end the street goes on, as its next piece. Others beside it can lift it a little.
+                    // Past its end the street goes on, as its next piece.
                     double at1 = t + k * reach;
-                    level = Math.max(level, low.bridge() ? smooth(low.x() + at1 * lx, low.z() + at1 * lz) : doorstep(low.x() + at1 * lx, low.z() + at1 * lz));
+                    level = Math.max(level, smooth(low.x() + at1 * lx, low.z() + at1 * lz));
                 }
                 if (low.bridge()) level += 5 * Math.max(1, low.layer());
                 int k = under.length;

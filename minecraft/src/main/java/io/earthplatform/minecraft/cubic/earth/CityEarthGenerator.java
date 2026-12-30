@@ -294,6 +294,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         @Override public double latitude(int x,int z) { return CityEarthGenerator.this.latitude(x,z); }
         @Override public double scale(int x,int z) { return CityEarthGenerator.this.scale(x,z); }
         @Override public boolean detailedCities() { return detailed; }
+        @Override public CityStreets streets() { return streets; }
         @Override public boolean horizonCities() { return CityEarthGenerator.this.horizonCities(); }
         @Override public boolean streetCities() { return CityEarthGenerator.this.streetCities(); }
         @Override public boolean warmCoast(int x,int z) { return CityEarthGenerator.this.warmCoast(x,z); }

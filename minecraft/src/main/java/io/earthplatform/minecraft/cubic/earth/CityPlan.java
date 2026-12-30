@@ -231,13 +231,15 @@ final class CityPlan {
                 c.graded = true;
             }
         }
+        // A street's height doesn't come from its column, so a far one only needs the ground the column is drawn with.
+        Terrain natural = streets != null && step > 1 && terrain instanceof CityEarthGenerator city ? city.shoreTerrain(step) : terrain;
         for (int cell = target < 0 ? 0 : target; cell < (target < 0 ? 256 : target+1); cell++) {
             // A lawn that was graded beside a street is the street's.
             if (shore != null && shore[cell] != null && (plan.cells[cell] == null || plan.cells[cell].pad == null)) plan.cell(cell & 15, cell >> 4).shore = shore[cell];
             Cell c = plan.cells[cell];
             if (c == null) continue;
             int x = x0 + (cell & 15)*step + (step>>1), z = z0 + (cell >> 4)*step + (step>>1);
-            if (!c.finish(terrain, x, z, step)) {
+            if (!c.finish(natural, x, z, step)) {
                 plan.cells[cell] = null;
                 continue;
             }

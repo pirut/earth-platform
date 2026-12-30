@@ -496,38 +496,48 @@ class CityStreetsBench {
         }
     }
 
-    /** CPU time of the cubes at street level, and of the finest far columns, each generator from cold plans but warm data. */
+    /** CPU time of the cubes at street level, and of the finest far columns, with and without the streets in turn, from cold plans but warm data. */
     @Test @EnabledIfEnvironmentVariable(named = "EARTH_STREETS_TIME", matches = "1") void time() throws Exception {
-        var cpu = ManagementFactory.getThreadMXBean();
+        var styles = new CityEarthGenerator.Style[] {CityEarthGenerator.Style.HORIZON_V3, CityEarthGenerator.Style.STREETS_V4};
         try (World world = new World()) {
             for (Place place : PLACES) {
-                double[] cube = new double[9], far = new double[9];
-                for (int pass = -2; pass < cube.length; pass++) {
-                    CityEarthGenerator city = world.city(place, STYLE);
-                    double[] at = city.grid().toBlock(place.latitude, place.longitude);
-                    int cx = (int) at[0] >> 4, cz = (int) at[1] >> 4, cy = city.surfaceY((int) at[0], (int) at[1]) >> 4, made = 0;
-                    patiently(() -> city.generate(cx + 40, cy, cz + 40));
-                    long began = cpu.getCurrentThreadCpuTime();
-                    for (int j = -6; j <= 6; j++) for (int i = -6; i <= 6; i++) for (int y = -1; y <= 3; y++, made++) {
-                        int x = cx + i, z = cz + j, level = cy + y;
-                        patiently(() -> city.generate(x, level, z));
-                    }
-                    if (pass >= 0) cube[pass] = (cpu.getCurrentThreadCpuTime() - began) / 1e6 / made;
-                    CityEarthGenerator fresh = world.city(place, STYLE);
-                    patiently(() -> { fresh.farColumnCompact(1, (cx >> 1) + 30, (cz >> 1) + 30, new FarColumn()); return 0; });
-                    began = cpu.getCurrentThreadCpuTime();
-                    made = 0;
-                    for (int level = 1; level <= 3; level++) for (int j = -3; j <= 3; j++) for (int i = -3; i <= 3; i++, made++) {
-                        int l = level, x = (cx >> l) + i, z = (cz >> l) + j;
-                        patiently(() -> { fresh.farColumnCompact(l, x, z, new FarColumn()); return 0; });
-                    }
-                    if (pass >= 0) far[pass] = (cpu.getCurrentThreadCpuTime() - began) / 1e6 / made;
+                double[][] cube = new double[2][9], far = new double[2][9];
+                for (int pass = -2; pass < 9; pass++) for (int k = 0; k < 2; k++) {
+                    int style = pass + k & 1;
+                    double[] took = time(world, place, styles[style]);
+                    if (pass < 0) continue;
+                    cube[style][pass] = took[0];
+                    far[style][pass] = took[1];
                 }
-                Arrays.sort(cube);
-                Arrays.sort(far);
-                System.out.printf(Locale.ROOT, "| %s %s | %.3f ms a cube (best %.3f) | %.2f ms a far column of levels 1 to 3 (best %.2f) |%n", place.name, TAG,
-                        cube[cube.length / 2], cube[0], far[far.length / 2], far[0]);
+                for (double[][] each : new double[][][] {cube, far}) for (double[] times : each) Arrays.sort(times);
+                System.out.printf(Locale.ROOT, "| %s | a cube %.3f to %.3f ms, %+.1f%% (best %+.1f%%) | a far column of levels 1 to 3 %.2f to %.2f ms, %+.1f%% (best %+.1f%%) |%n", place.name,
+                        cube[0][4], cube[1][4], 100 * cube[1][4] / cube[0][4] - 100, 100 * cube[1][0] / cube[0][0] - 100,
+                        far[0][4], far[1][4], 100 * far[1][4] / far[0][4] - 100, 100 * far[1][0] / far[0][0] - 100);
             }
         }
+    }
+
+    private static double[] time(World world, Place place, CityEarthGenerator.Style style) throws Exception {
+        var cpu = ManagementFactory.getThreadMXBean();
+        CityEarthGenerator city = world.city(place, style);
+        double[] at = city.grid().toBlock(place.latitude, place.longitude), took = new double[2];
+        int cx = (int) at[0] >> 4, cz = (int) at[1] >> 4, cy = city.surfaceY((int) at[0], (int) at[1]) >> 4, made = 0;
+        patiently(() -> city.generate(cx + 40, cy, cz + 40));
+        long began = cpu.getCurrentThreadCpuTime();
+        for (int j = -6; j <= 6; j++) for (int i = -6; i <= 6; i++) for (int y = -1; y <= 3; y++, made++) {
+            int x = cx + i, z = cz + j, level = cy + y;
+            patiently(() -> city.generate(x, level, z));
+        }
+        took[0] = (cpu.getCurrentThreadCpuTime() - began) / 1e6 / made;
+        CityEarthGenerator fresh = world.city(place, style);
+        patiently(() -> { fresh.farColumnCompact(1, (cx >> 1) + 30, (cz >> 1) + 30, new FarColumn()); return 0; });
+        began = cpu.getCurrentThreadCpuTime();
+        made = 0;
+        for (int level = 1; level <= 3; level++) for (int j = -3; j <= 3; j++) for (int i = -3; i <= 3; i++, made++) {
+            int l = level, x = (cx >> l) + i, z = (cz >> l) + j;
+            patiently(() -> { fresh.farColumnCompact(l, x, z, new FarColumn()); return 0; });
+        }
+        took[1] = (cpu.getCurrentThreadCpuTime() - began) / 1e6 / made;
+        return took;
     }
 }
