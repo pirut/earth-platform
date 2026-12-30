@@ -177,6 +177,8 @@ final class LakeLevels {
     private static final double DROP = 8;
     /** How far the ground of a strip along a lake may read off the lake's level, in metres. */
     private static final int STRIP_OFF = 30;
+    /** The most cells of a speck at a lake's edge, which may lie low where the land goes on falling. */
+    private static final int SPECK = 4;
     /** How far off a pool the ground under narrower water may read and the water still be the pool's, in metres. */
     static final double NEAR = 4;
     /** How far a river falls from its first eighth to its last, and a stretch of one beside other water, in metres. */
@@ -810,7 +812,7 @@ final class LakeLevels {
                 bestZ = tileZ(touched);
             }
             FloatArrayList beyond = new FloatArrayList();
-            if (touched != NOWHERE) for (long cell : cells) beyond(body, tileX(cell), tileZ(cell), beyond);
+            if (touched != NOWHERE && cells.size() <= SPECK) for (long cell : cells) beyond(body, tileX(cell), tileZ(cell), beyond);
             return new Found(null, null, new Beside(bestX, bestZ, middle, lowest, (float) ground.metres(middle(bestX), middle(bestZ)), touched != NOWHERE, fallsOn(beyond, middle)));
         }
         for (long cell : round) for (int j = CELL / 4; j < CELL; j += CELL / 2) for (int i = CELL / 4; i < CELL; i += CELL / 2)
@@ -881,8 +883,8 @@ final class LakeLevels {
         private static final int SECTIONS = 8;
         /** The least square of a river's length to its area, and that of a piece of one beside wider water; and the share of its ups and downs that go one way. */
         private static final double LONG = 4, CUT_LONG = 2, STEADY = 0.6;
-        /** The deepest a strip along a lake may be on average, in cells, the most cells of a speck at its edge, and how far a strip may read over the lake it is given to through another, in metres. */
-        private static final int STRIP_DEEP = 10, SPECK = 4, CHAIN = 60;
+        /** The deepest a strip along a lake may be on average, in cells, and how far one may read over the lake it is given to through another, in metres. */
+        private static final int STRIP_DEEP = 10, CHAIN = 60;
         /** An island is large if a pool is less than this many times its size. */
         private static final int BRAID = 8;
         /** The least share of a pool's greatest width that its water keeps, and that asked where so wide a pool turns out to hold two waters. */
@@ -1166,10 +1168,9 @@ final class LakeLevels {
             // A harbour has low spots on its quays, so where the bank lies low the middle of all the shore must too.
             java.util.Map<Pool, FloatArrayList> shores = new java.util.IdentityHashMap<>();
             for (Pool pool : widest.keySet()) if (!(pool.answer.bank > -TIDE)) shores.put(pool, new FloatArrayList());
-            if (!shores.isEmpty()) {
-                LongOpenHashSet seen = new LongOpenHashSet();
-                for (int k = 0; k < n; k++) if (shores.containsKey(settled[k])) banks(k, seen, shores.get(settled[k]));
-            }
+            // Each has seen its own: a quay between two is a shore of both.
+            java.util.Map<Pool, LongOpenHashSet> seen = new java.util.IdentityHashMap<>();
+            if (!shores.isEmpty()) for (int k = 0; k < n; k++) if (shores.containsKey(settled[k])) banks(k, seen.computeIfAbsent(settled[k], pool -> new LongOpenHashSet()), shores.get(settled[k]));
             shores.forEach((pool, banks) -> { if (banks.isEmpty() || quantile(banks, 0.5) <= -TIDE) widest.remove(pool); });
             java.util.Map<Pool, Pool> joined = new java.util.IdentityHashMap<>();
             widest.forEach((pool, k) -> {

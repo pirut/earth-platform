@@ -1264,4 +1264,49 @@ class LakeLevelsTest {
         LakeLevels levels = Country.of(either(lake, stream), (x, z) -> x >= -16 && x < 0 && z >= 0 && z < 64 ? Double.NaN : x < 0 ? 100 : 106).levels();
         assertEquals(100, levels.at(14, 38, 1).surface(), 1e-6);
     }
+
+    @Test
+    void aQuayBetweenTwoBasinsIsAShoreOfBoth() {
+        // Two docks 80 by 320 with 8 blocks of quay between them, open to each other at their north end. The quay and the
+        // land round that end lie over the sea, the rest of the shore under it.
+        for (int shift : new int[] {0, 8, 64, 100}) for (int mirror : new int[] {1, -1}) for (double[] beds : new double[][] {{-5, -8}, {-8, -5}}) {
+            Wet west = box(0, 0, 80, 320), east = box(88, 0, 168, 320), joined = either(west, either(east, box(80, 0, 88, 8)));
+            LakeLevels levels = harbour((x, z) -> joined.at(mirror * (x - shift), z), (x, z) -> {
+                double u = mirror * (x - shift);
+                return joined.at(u, z) ? u < 84 ? beds[0] : beds[1] : u >= 80 && u < 88 || z < 64 ? 2 : -4;
+            });
+            for (int u : new int[] {40, 128}) assertEquals(0, levels.at(shift + mirror * u, 200).surface(), 1e-6, "moved " + shift + ", mirrored " + mirror + ", at " + u);
+        }
+    }
+
+    @Test
+    void twoBasinsJoinTheSeaWhereverTheGridLies() {
+        // Beds at -6 and -1, most of the shore at -4, and at +2 a quay one cell wide between them and the land round their north end.
+        for (int shift : new int[] {0, 8, 64, 72}) for (boolean mirror : new boolean[] {false, true}) {
+            Wet basins = either(either(box(0, 0, 64, 64), box(72, 0, 136, 64)), box(64, 0, 72, 8));
+            LakeLevels levels = harbour((x, z) -> basins.at(mirror ? shift - 1 - x : x - shift, z), (x, z) -> {
+                int u = mirror ? shift - 1 - x : x - shift;
+                return basins.at(u, z) ? u < 68 ? -6 : -1 : u >= 64 && u < 72 || z < 21 ? 2 : -4;
+            });
+            for (int u : new int[] {32, 104}) assertEquals(0, levels.at(mirror ? shift - 1 - u : shift + u, 32).surface(), 1e-6, "moved " + shift + ", mirrored " + mirror + ", at " + u);
+        }
+    }
+
+    @Test
+    void aScrapLargerThanASpeckStaysLowThoughTheLandFallsOn() {
+        // Joined to the lake by a thread of water, 12 m under it, on land that falls away: four cells are its blurred edge, six are not.
+        Wet lake = box(0, 0, 320, 160), thread = box(320, 41, 328, 44);
+        for (int wide : new int[] {16, 24}) {
+            Wet scrap = either(box(328, 40, 328 + wide, 56), thread);
+            LakeLevels levels = Country.of(either(lake, scrap), (x, z) -> x < 320 ? 100 : x < 336 + wide && z >= 32 && z < 64 ? 88 : 60).levels();
+            assertEquals(wide == 16 ? 100 : 88, levels.at(332, 44).surface(), 1e-6, "wide " + wide);
+        }
+    }
+
+    private static LakeLevels harbour(Wet water, LakeLevels.Ground ground) {
+        return new LakeLevels(new LakeLevels.WaterMap() {
+            @Override public Water at(int x, int z) { return water.at(x, z) ? Water.LAKE : Water.NONE; }
+            @Override public boolean joinsSea(int x, int z) { return true; }
+        }, ground);
+    }
 }
