@@ -70,6 +70,10 @@
    "thanks": "Thank you to the Natural Science Institute of Iceland (Náttúrufræðistofnun) for one seamless model of the whole country, open to everyone."
   },
   {
+   "name": "Europe and New Zealand: national lidar, by Mapterhorn",
+   "thanks": "Thank you to the survey offices of Austria, Czechia, Denmark, Finland, Germany's states, Luxembourg, New Zealand, Norway and Spain for opening their ground models to everyone, and to Mapterhorn for merging them into one set of tiles."
+  },
+  {
    "name": "Helgoland elevation: Schleswig-Holstein DGM5",
    "thanks": "ATKIS Digitales Geländemodell 5, ©GeoBasis-DE/LVermGeo SH/CC BY 4.0 (Quelle verändert)."
   },

@@ -71,6 +71,101 @@ class WorldCoverRowCacheTest {
         }
     }
 
+    /** A refused file (403) is not a place without water: what is kept once made waits until the file is had or known to be absent. */
+    @Test void waterIsMissingWhileTheServerRefusesAndKnownOnceItAnswers(@org.junit.jupiter.api.io.TempDir java.nio.file.Path cache) throws Exception {
+        byte[] tiff = GlobeTest.syntheticCover();
+        double latitude = 39 - 2148.5 / 12000, dry = -119.72, wet = -119.70;
+        assertEquals(WorldCoverSource.WATER, reference(latitude, wet, 0));
+        int[] status = {403};
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            if (status[0] != 206) exchange.sendResponseHeaders(status[0], -1);
+            else {
+                String[] span = exchange.getRequestHeaders().getFirst("Range").substring("bytes=".length()).split("-");
+                int from = Integer.parseInt(span[0]), to = Math.min(tiff.length - 1, Integer.parseInt(span[1]));
+                byte[] body = Arrays.copyOfRange(tiff, from, to + 1);
+                exchange.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + to + "/" + tiff.length);
+                exchange.sendResponseHeaders(206, body.length);
+                exchange.getResponseBody().write(body);
+            }
+            exchange.close();
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        try {
+            try (var cover = new WorldCoverSource(base, cache.resolve("refused"), true, 16, 2, Duration.ofSeconds(5))) {
+                assertEquals(WorldCoverSource.NO_DATA, cover.code(latitude, wet, 0), "as before for all who only look");
+                for (int i = 0; i < 2; i++)
+                    assertThrows(io.earthplatform.geography.MissingTerrainException.class, () -> cover.certainCode(latitude, wet, 0));
+            }
+            // Refused is remembered for a while in one session; the next one asks again.
+            status[0] = 206;
+            try (var cover = new WorldCoverSource(base, cache.resolve("refused"), true, 16, 2, Duration.ofSeconds(5))) {
+                assertEquals(WorldCoverSource.WATER, cover.certainCode(latitude, wet, 0));
+                assertEquals(WorldCoverSource.TREE_COVER, cover.certainCode(latitude, dry, 0));
+                assertEquals(WorldCoverSource.NO_DATA, cover.certainCode(37.5, dry, 0), "the map holds nothing off the coast");
+            }
+            status[0] = 404;
+            try (var cover = new WorldCoverSource(base, cache.resolve("absent"), true, 16, 2, Duration.ofSeconds(5))) {
+                assertEquals(WorldCoverSource.NO_DATA, cover.certainCode(latitude, dry, 0), "no file is an answer: open sea");
+            }
+        } finally { server.stop(0); }
+    }
+
+    /**
+     * Without a cache folder, or with one that takes no marker, a refusal is no absent file and an absent file no refusal; and no
+     * thread keeps what a refusal gave it: all get the same once the server answers.
+     */
+    @Test void refusedAndAbsentAreToldApartWithoutAMarker(@org.junit.jupiter.api.io.TempDir java.nio.file.Path cache) throws Exception {
+        byte[] tiff = GlobeTest.syntheticCover();
+        double latitude = 39 - 2148.5 / 12000, wet = -119.70;
+        int[] status = {403};
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            asked.incrementAndGet();
+            if (status[0] != 206) exchange.sendResponseHeaders(status[0], -1);
+            else {
+                String[] span = exchange.getRequestHeaders().getFirst("Range").substring("bytes=".length()).split("-");
+                int from = Integer.parseInt(span[0]), to = Math.min(tiff.length - 1, Integer.parseInt(span[1]));
+                byte[] body = Arrays.copyOfRange(tiff, from, to + 1);
+                exchange.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + to + "/" + tiff.length);
+                exchange.sendResponseHeaders(206, body.length);
+                exchange.getResponseBody().write(body);
+            }
+            exchange.close();
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        // A folder in the marker's place cannot be written over.
+        java.nio.file.Path blocked = cache.resolve("blocked");
+        java.nio.file.Files.createDirectories(blocked.resolve(WorldCoverSource.name(36, -120) + ".none").resolve("full"));
+        try (var other = Executors.newSingleThreadExecutor()) {
+            for (java.nio.file.Path folder : new java.nio.file.Path[] {null, blocked}) {
+                status[0] = 403;
+                asked.set(0);
+                try (var cover = new WorldCoverSource(base, folder, true, 16, 2, Duration.ofSeconds(5))) {
+                    for (int i = 0; i < 3; i++) {
+                        assertEquals(WorldCoverSource.NO_DATA, cover.code(latitude, wet, 0));
+                        assertEquals(WorldCoverSource.NO_DATA, other.submit(() -> cover.code(latitude, wet, 0)).get());
+                        assertThrows(io.earthplatform.geography.MissingTerrainException.class, () -> cover.certainCode(latitude, wet, 0));
+                    }
+                    assertEquals(1, asked.get(), "asked once, then left alone until the wait is over");
+                    status[0] = 206;
+                    cover.forgetRefusals();
+                    assertEquals(WorldCoverSource.WATER, cover.certainCode(latitude, wet, 0));
+                    assertEquals(WorldCoverSource.WATER, cover.code(latitude, wet, 0));
+                    assertEquals(WorldCoverSource.WATER, other.submit(() -> cover.code(latitude, wet, 0)).get(), "another thread remembers no refusal");
+                }
+                status[0] = 404;
+                if (folder != null) java.nio.file.Files.deleteIfExists(folder.resolve(WorldCoverSource.name(36, -120) + ".header"));
+                try (var cover = new WorldCoverSource(base, folder, true, 16, 2, Duration.ofSeconds(5))) {
+                    assertEquals(WorldCoverSource.NO_DATA, cover.certainCode(latitude, wet, 0), "absent, marker or not");
+                }
+            }
+        } finally { server.stop(0); }
+    }
+
     /** Original coordinate calculation, then the documented pixels of GlobeTest.syntheticCover(). */
     private static int reference(double latitude, double longitude, int overview) {
         longitude = ((longitude + 180) % 360 + 360) % 360 - 180;

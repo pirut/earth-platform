@@ -32,6 +32,8 @@
  *       {@link io.earthplatform.geography.globe.GsiElevation} ({@code gsi-dem-v1}, Japan). Blocks of the source's own
  *       latitude and longitude grid instead: {@link io.earthplatform.geography.globe.GaLidarElevation}
  *       ({@code ga-lidar5-v1}, Australia's lidar).</li>
+ *   <li>{@link io.earthplatform.geography.globe.MapterhornElevation} ({@code mapterhorn-v1}): the lidar of nine
+ *       countries as Mapterhorn merges it into lossless WebP tiles, which {@code LosslessWebp} reads.</li>
  *   <li>{@link io.earthplatform.geography.globe.BuildingHeightMap}: average building heights on a 90 m grid
  *       (DLR's WSF 3D, read by {@link io.earthplatform.geography.globe.BuildingHeightSource}), kept in
  *       memory for the far skyline of cities and brought in one download at a time.</li>
