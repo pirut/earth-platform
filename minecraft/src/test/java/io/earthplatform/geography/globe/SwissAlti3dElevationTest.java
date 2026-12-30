@@ -1,7 +1,6 @@
 package io.earthplatform.geography.globe;
 
 import com.sun.net.httpserver.HttpServer;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -72,7 +71,7 @@ class SwissAlti3dElevationTest {
 
     private void verifyRanges(int z) throws Exception {
         AtomicInteger requests = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/", ex -> {
             requests.incrementAndGet();
             String path = ex.getRequestURI().getPath();
@@ -122,7 +121,7 @@ class SwissAlti3dElevationTest {
     }
 
     @Test void regionalOverviewPreservesRidgeAndRejectsChangedFileOffsets() throws Exception {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         var edition = new java.util.concurrent.atomic.AtomicReference<>("replaced");
         float[] baseline = new float[65536];
         Arrays.fill(baseline, 4300);
@@ -191,7 +190,7 @@ class SwissAlti3dElevationTest {
         byte[] data = cog(2617, 1091);
         for (String tag : new String[] {"W/" + SwissAlti3dElevation.REGIONAL_ETAG, null}) {
             AtomicInteger requests = new AtomicInteger();
-            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            HttpServer server = LocalServers.create();
             server.createContext("/tiles/", ex -> {
                 ex.sendResponseHeaders(200, png.length);
                 ex.getResponseBody().write(png);
@@ -225,7 +224,7 @@ class SwissAlti3dElevationTest {
         AtomicInteger requests = new AtomicInteger();
         var edition = new java.util.concurrent.atomic.AtomicReference<>(SwissAlti3dElevation.REGIONAL_ETAG);
         byte[] data = cog(2617, 1091);
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/", ex -> {
             requests.incrementAndGet();
             String[] span = ex.getRequestHeaders().getFirst("Range").substring(6).split("-");
@@ -280,7 +279,7 @@ class SwissAlti3dElevationTest {
 
     @Test void regionalNoDataAndInvalidHeightsKeepCompositeAndExactZero() throws Exception {
         var raster = new java.util.concurrent.atomic.AtomicReference<byte[]>();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/", ex -> {
             byte[] data = raster.get();
             String[] span = ex.getRequestHeaders().getFirst("Range").substring(6).split("-");

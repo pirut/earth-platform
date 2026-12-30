@@ -36,7 +36,11 @@ import static io.earthplatform.geography.globe.ClassicTiff.scalar;
  */
 public final class ClimateSource implements AutoCloseable {
     public static final String DATASET_ID = "chelsa-v2.1-1981-2010";
-    public static final URI CHELSA = URI.create("https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/");
+    /**
+     * CHELSA's store since autumn 2026. The one before, os.zhdk.cloud.switch.ch, refuses every file. These are the same
+     * files to the byte, so a cache filled from the old address goes on being used.
+     */
+    public static final URI CHELSA = URI.create("https://zhc-c.s3.cloud.switch.ch/chelsav2/GLOBAL/");
     /** Every address with these files. The first that sends them is used for the session; another one is one more entry here. */
     public static final List<URI> ADDRESSES = List.of(CHELSA);
     public static final String ATTRIBUTION = "CHELSA V2.1 climatologies 1981-2010, Karger et al. 2017, Scientific Data 4:170122 (CC0 1.0)";

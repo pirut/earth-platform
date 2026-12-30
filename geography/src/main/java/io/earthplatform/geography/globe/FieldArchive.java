@@ -230,7 +230,7 @@ final class FieldArchive implements AutoCloseable {
         try {
             RangeFiles.FetchResult result = files.fetchResult(archive, offset, length, check);
             // A missing or refused file is not an empty countryside.
-            if (!result.isOk()) throw new MissingTerrainException("Field shapes file is " + (result.isNotFound() ? "missing" : "refused") + ": " + archive);
+            if (!result.isOk()) throw files.missing(archive, result, "Field shapes file is " + (result.isNotFound() ? "missing" : "refused") + ": " + archive);
             // The first read may reach past the end of a small file; every other length is exact.
             if (offset > 0 && result.bytes().length != length) throw new MissingTerrainException("Field shapes download came up short: " + archive);
             return result.bytes();

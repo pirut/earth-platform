@@ -26,10 +26,12 @@ public final class FarColumn {
      * column is sent as any other, is neither cached nor kept on disk, and is made again once
      * {@link CubeGenerator#farDataReady} says so. Not a failure.
      *
-     * <p>Earth sets it on finished columns of levels 4 to 8 with built-up land where a sheet of building heights was
+     * <p>Earth sets it for buildings on finished columns of levels 4 to 8 with built-up land where a sheet of building heights was
      * missing: not loaded yet, but also offline, or with a server that refuses or has replaced the file, so the data
-     * need not be on its way. Never on quick stand-ins, on levels 0 to 3, or on columns that use no heights because the
+     * need not be on its way. For buildings never on quick stand-ins, on levels 0 to 3, or on columns that use no heights because the
      * world is too coarse or they lie off the map.
+     *
+     * <p>In a world with real fields it is also set on columns drawn without field data they wanted, on levels 0 to 4.
      */
     public boolean provisional;
 }

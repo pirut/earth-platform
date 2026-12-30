@@ -7,7 +7,6 @@ import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.HostBackoff.Lacking;
 import io.earthplatform.geography.globe.HostBackoff.Why;
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.time.Duration;
@@ -21,7 +20,7 @@ import org.junit.jupiter.api.Test;
 class NeededHostTest {
     /** A data host that answers with {@code status}, and with the bytes asked for when that is 206. */
     private static final class Host implements AutoCloseable {
-        final HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        final HttpServer server = LocalServers.create();
         final AtomicInteger asked = new AtomicInteger();
         volatile int status;
 

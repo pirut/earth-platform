@@ -3,7 +3,6 @@ package io.earthplatform.geography.globe;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.MissingTerrainException;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -346,7 +345,7 @@ public final class GlobeTest {
         Map<String, AtomicInteger> hits = new ConcurrentHashMap<>();
         Set<String> missing = ConcurrentHashMap.newKeySet();
         AtomicInteger flaky = new AtomicInteger(2), limited = new AtomicInteger(3);
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/tiles/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring("/tiles/".length());
@@ -501,7 +500,7 @@ public final class GlobeTest {
     private static void outage() throws Exception {
         AtomicInteger hits = new AtomicInteger();
         java.util.concurrent.atomic.AtomicBoolean down = new java.util.concurrent.atomic.AtomicBoolean(true);
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/tiles/", exchange -> {
             hits.incrementAndGet();
@@ -796,7 +795,7 @@ public final class GlobeTest {
         equal("ESA_WorldCover_10m_2021_v200_N36W120_Map.tif", name, "WorldCover file name");
         equal("ESA_WorldCover_10m_2021_v200_S03E006_Map.tif", WorldCoverSource.name(-3, 6), "southern and eastern file name");
         Map<String, AtomicInteger> hits = new ConcurrentHashMap<>();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/cover/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring("/cover/".length());
@@ -930,7 +929,7 @@ public final class GlobeTest {
 
     /** Serves synthetic Copernicus files by name under /cop/, answering range requests and counting reads. */
     private static HttpServer copernicusServer(Map<String, byte[]> files, AtomicInteger reads) throws Exception {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/cop/", exchange -> {
             reads.incrementAndGet();
@@ -1138,7 +1137,7 @@ public final class GlobeTest {
         // The server's blank placeholder for tiles with no imagery is a small PNG.
         byte[] blank = TerrariumTileSource.encode(new float[256 * 256]);
         AtomicInteger requests = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/s2/", exchange -> {
             requests.incrementAndGet();
@@ -1307,7 +1306,7 @@ public final class GlobeTest {
         served.put(ClimateSource.Layer.RAIN.file, syntheticClimate(5000, Map.of(row, rain)));
         served.put(ClimateSource.Layer.KOPPEN.file, syntheticClimate(ClimateSource.CFB, Map.of(row, zones)));
         Map<String, AtomicInteger> hits = new ConcurrentHashMap<>();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/chelsa/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring("/chelsa/".length());
@@ -1387,7 +1386,7 @@ public final class GlobeTest {
             }
             // Two addresses with the same files, the first refusing: the values are the second's, and one cache serves both.
             AtomicInteger refusals = new AtomicInteger();
-            HttpServer refusing = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            HttpServer refusing = LocalServers.create();
             refusing.createContext("/", exchange -> { refusals.incrementAndGet(); exchange.sendResponseHeaders(403, -1); exchange.close(); });
             refusing.start();
             Path shared = Files.createTempDirectory("climate-two-addresses");
@@ -1417,6 +1416,21 @@ public final class GlobeTest {
                 check(offline.ifLoaded(-40, 100, 0) == null, "ifLoaded returns null for uncached row offline");
                 fail(() -> offline.at(-40, 100, 0), MissingTerrainException.class, "uncached row offline");
             }
+            // The store moved: what a cache has from the old address is used first, whatever the new one answers.
+            AtomicInteger refused = new AtomicInteger();
+            server.createContext("/moved/", exchange -> { refused.incrementAndGet(); exchange.sendResponseHeaders(403, -1); exchange.close(); });
+            Set<Path> kept;
+            try (var files = Files.walk(cache)) { kept = files.collect(java.util.stream.Collectors.toSet()); }
+            try (var moved = new ClimateSource(base.resolve("/moved/"), cache, true, 64, 2, Duration.ofSeconds(5))) {
+                near(17.55, moved.at(lat, lon + quarter, 1000).meanTemperature(), 1e-6, "a cache from the old address");
+                near(500, moved.precipitation(lat, lon + quarter), 1e-6, "its precipitation");
+                equal(ClimateSource.CFB, moved.coarse(33.2, -121.6, 0).koppen(), "its coarse rows");
+                moved.prefetch(33.9, -121.8, 34.1, -121.5);
+                equal(0, refused.get(), "nothing is asked for that the cache has");
+                fail(() -> moved.at(-40, 100, 0), MissingTerrainException.class, "a row a refusing server holds");
+                check(refused.get() > 0, "a row not in the cache is asked for");
+            }
+            try (var files = Files.walk(cache)) { equal(kept, files.collect(java.util.stream.Collectors.toSet()), "a refusal leaves the cache as it was"); }
         } finally {
             server.stop(0);
             ((ExecutorService) server.getExecutor()).shutdownNow();
@@ -1552,7 +1566,7 @@ public final class GlobeTest {
         byte[] file = remaTiff(x0, y0, full, 1024, half, 512);
 
         Map<String, AtomicInteger> hits = new ConcurrentHashMap<>();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             String asked = exchange.getRequestURI().getPath();
@@ -1673,7 +1687,7 @@ public final class GlobeTest {
         byte[] file = floatTiff(x0, y0, p, 256, full, n, half, h);
         String path = "/3dep/n44w080/USGS_13_n44w080_20230227.tif";
         Map<String, AtomicInteger> hits = new ConcurrentHashMap<>();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             String asked = exchange.getRequestURI().getPath();
@@ -2081,7 +2095,7 @@ public final class GlobeTest {
         tiles.put("/gsi/dem5a_png/15/" + at[0] + "/" + at[1] + ".png", gsiPng(lidar));
         tiles.put("/gsi/dem_png/14/" + (at[0] >> 1) + "/" + (at[1] >> 1) + ".png", gsiPng(model));
         AtomicInteger asked = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             asked.incrementAndGet();

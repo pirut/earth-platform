@@ -3,7 +3,7 @@ package io.earthplatform.geography;
 import io.earthplatform.geography.globe.HostBackoff;
 
 /** Missing data is explicit and must not silently become invented terrain or ocean. */
-public final class MissingTerrainException extends RuntimeException {
+public class MissingTerrainException extends RuntimeException {
     private static final long serialVersionUID = 1L;
     /** The host that did not send the data and why, or null when that is not the reason. */
     private final transient HostBackoff.Trouble trouble;

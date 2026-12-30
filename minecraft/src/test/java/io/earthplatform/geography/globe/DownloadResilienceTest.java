@@ -10,7 +10,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -336,7 +335,7 @@ class DownloadResilienceTest {
 
     @Test
     void truncatedHttp200BodyIsAnErrorNotData() throws Exception {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/", exchange -> {
             // Announces 1,000 bytes, sends 100, then drops the connection.
             exchange.sendResponseHeaders(200, 1000);
@@ -359,7 +358,7 @@ class DownloadResilienceTest {
     @Test
     void refusalIsNotSavedAsMissingButNotFoundIs(@TempDir Path dir) throws Exception {
         AtomicInteger forbiddenHits = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/", exchange -> {
             boolean forbidden = exchange.getRequestURI().getPath().contains("forbidden");
             if (forbidden) forbiddenHits.incrementAndGet();

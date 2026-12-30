@@ -157,6 +157,36 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return surface(x, z, ground, water, slope);
     }
 
+    /** The cover of a column being made for near cubes, which keep it: {@link #placementSurface}, unless more is asked of them. */
+    protected Surface nearSurface(int x, int z, int ground, int water, int slope) {
+        return placementSurface(x, z, ground, water, slope);
+    }
+
+    /**
+     * Whether a far column may go on after this failure, without what it says is missing: a level 0 column samples its
+     * own ground where the near column could not be made, and the trees of a chunk that could not be listed are left
+     * out. A generator that says so must mark the column {@link FarColumn#provisional}.
+     */
+    protected boolean farWithout(RuntimeException failure) { return false; }
+
+    /** The cover {@link #wooded} goes by; {@code kept} is the near column's, where one is in memory. */
+    protected Surface woodedSurface(int x, int z, int ground, int water, @Nullable Surface kept) {
+        if (kept != null) return kept;
+        return surface(x, z, ground, water, Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1)));
+    }
+
+    /** A near column's cover as a level 0 far column, which draws no plants, shows it. */
+    protected Surface farCover(Surface near, int x, int z) { return near; }
+
+    private @Nullable Column nearColumnForFar(int cx, int cz) {
+        try {
+            return column(cx, cz);
+        } catch (RuntimeException failure) {
+            if (!farWithout(failure)) throw failure;
+            return null;
+        }
+    }
+
     /** The same for a far level's voxel centre; levels with big voxels may use coarser, cheaper data. */
     protected Surface farSurface(int level, int x, int z, int ground, int water, int slope) { return surface(x, z, ground, water, slope); }
 
@@ -338,7 +368,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 int i = (dz + 1) * 18 + dx + 1, y = h[i];
                 min = Math.min(min, y); max = Math.max(max, y); maxWater = Math.max(maxWater, w[i]);
                 int slope = Math.abs(h[i + 1] - h[i - 1]) + Math.abs(h[i + 18] - h[i - 18]);
-                surface[dz * 16 + dx] = placementSurface(x0 + dx, z0 + dz, y, w[i], slope);
+                surface[dz * 16 + dx] = nearSurface(x0 + dx, z0 + dz, y, w[i], slope);
                 layers[dz * 16 + dx] = layers(x0 + dx, z0 + dz);
             }
             // Water falling over a chunk boundary reads the four cardinal 1-block border strips in falls()
@@ -496,7 +526,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     public final boolean wooded(int x, int z) {
         int ground = surfaceY(x, z), water = waterY(x, z);
         if (water >= ground) return false;
-        Surface surface = coverAt(x, z, ground, water);
+        Column cached = columns.get(columnKey(x >> 4, z >> 4));
+        Surface surface = woodedSurface(x, z, ground, water, cached == null ? null : cached.surface[(z & 15) * 16 + (x & 15)]);
         return surface.trees() > 0 && (surface.top() == GRASS || surface.top() == MUD || surface.top().is(Blocks.PODZOL));
     }
 
@@ -647,7 +678,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         out.provisional = false;
         int v = 1 << level, width = 16 * v, x0 = columnX * width, z0 = columnZ * width, half = v >> 1;
         // Level 0 shares the exact 18x18 ground + 16x16 surface + layers cache with near cubes.
-        Column cachedL0 = !preview && level == 0 ? column(columnX, columnZ) : null;
+        Column cachedL0 = !preview && level == 0 ? nearColumnForFar(columnX, columnZ) : null;
         int[] ground = grid.ground, water = grid.water;
         if (cachedL0 != null) {
             System.arraycopy(cachedL0.water, 0, water, 0, water.length);
@@ -684,7 +715,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             Surface surface;
             Strata.Layers cellRock;
             if (cachedL0 != null) {
-                surface = cachedL0.surface[cell];
+                surface = farCover(cachedL0.surface[cell], wx, wz);
                 cellRock = cachedL0.layers[cell];
             } else {
                 int slope = (Math.abs(ground[g + 1] - ground[g - 1]) + Math.abs(ground[g + 18] - ground[g - 18])) / v;

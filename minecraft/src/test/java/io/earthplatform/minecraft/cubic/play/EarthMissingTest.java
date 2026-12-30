@@ -50,7 +50,7 @@ class EarthMissingTest {
                 var payload = EarthMissing.Payload.of(lacking(why, 500, 60), network);
                 for (Component text : List.of(payload.line(), payload.hint())) same(english, text);
             }
-            for (String what : List.of("Climate", "Land cover", "Elevation tiles", "Surface water", "Copernicus elevation", "Mapterhorn elevation", "Canopy height", "Cities"))
+            for (String what : List.of("Climate", "Land cover", "Elevation tiles", "Surface water", "Copernicus elevation", "Mapterhorn elevation", "Canopy height", "Cities", "Field shapes"))
                 same(english, EarthMissing.data(what));
             var notices = new EarthMissing.Notices();
             notices.sample(List.of(lacking(Why.REFUSED, 403, 60)), one -> true, HostBackoff.clock());

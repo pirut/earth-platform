@@ -65,6 +65,8 @@ class FarServerProvisionalTest {
     private static final class Land implements CubeGenerator {
         volatile Data data = Data.THERE;
         volatile boolean ready;
+        /** Whether missing data is behind another failure. */
+        volatile boolean wrapped;
         /** What the ground is where it is guessed. */
         volatile Block guess = Blocks.STONE;
         /** What the ground really is. */
@@ -88,7 +90,10 @@ class FarServerProvisionalTest {
             order.add(columnX);
             Block block = guess; // once: it changes under the workers
             Data now = data;
-            if (now == Data.DOWN) throw new MissingTerrainException("no data");
+            if (now == Data.DOWN) {
+                var none = new MissingTerrainException("no data");
+                throw wrapped ? new java.util.concurrent.CompletionException(none) : none;
+            }
             if (now == Data.BROKEN) throw new IllegalStateException("broken");
             out.provisional = now == Data.GUESSED;
             out.bottom = 0;
@@ -550,6 +555,21 @@ class FarServerProvisionalTest {
             made = world.land.made.get();
             world.tick(3000);
             assertEquals(made, world.land.made.get());
+        }
+    }
+
+    @Test void anEditWhoseRemakeHasWrappedMissingDataIsTriedAgain(@TempDir Path directory) throws Exception {
+        try (World world = new World(directory)) {
+            FakeViewer player = world.join();
+            only(world.ask(player, KEY));
+            world.land.data = Data.DOWN;
+            world.land.wrapped = true;
+            world.build();
+            world.tick(1000);
+            assertTrue(columns(player).isEmpty());
+            world.land.data = Data.THERE;
+            world.tick(1800);
+            assertTrue(has(only(columns(player)), Blocks.GOLD_BLOCK));
         }
     }
 

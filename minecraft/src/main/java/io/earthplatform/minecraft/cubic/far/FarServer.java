@@ -1319,9 +1319,9 @@ public final class FarServer {
                 // Closing the world interrupts columns still being made: nothing failed, so nothing to retry or report.
                 if (closed) return;
                 // Missing data is asked for again a few seconds on, not at once: with a data server down it fails at once again.
-                if (session != null) (failure instanceof MissingTerrainException ? missing : failed).add(new Skipped(session, key, request));
+                if (session != null) (isMissingTerrain(failure) ? missing : failed).add(new Skipped(session, key, request));
                 else if (remake) unremade.add(key);
-                else (failure instanceof MissingTerrainException ? lost : settled).add(key);
+                else (isMissingTerrain(failure) ? lost : settled).add(key);
                 failures.incrementAndGet();
                 PerfFailures.record(PerfFailures.Stage.FAR_GENERATION,failure);
                 if (session != null) io.earthplatform.geography.globe.HostBackoff.needed(failure);
@@ -1546,7 +1546,8 @@ public final class FarServer {
             CompoundTag tag = storage.read(key);
             // Cubes saved just as generated already match the far terrain made from the generator.
             if (tag == null || tag.getBoolean(CubeCodec.UNTOUCHED)) continue;
-            LevelChunkSection cube = codec.read(tag).section();
+            LevelChunkSection cube = generator.savedForFar(codec.read(tag).section(), CubeKey.x(key), CubeKey.y(key), CubeKey.z(key),
+                    () -> column.provisional = true);
             LevelChunkSection target = section(column, sectionIndex);
             touched |= 1L << sectionIndex;
             int baseX = (CubeKey.x(key) - minX) * perCube, baseY = voxelY & 15, baseZ = (CubeKey.z(key) - minZ) * perCube;
@@ -2062,6 +2063,16 @@ public final class FarServer {
     private void remakeForAll(long key) {
         prints.differ(key);
         stale.add(key);
+    }
+
+    /**
+     * Whether data that could not be had is behind a failure, however far it is wrapped. Looks at most 32 causes
+     * deep, as a chain can lead back to itself.
+     */
+    static boolean isMissingTerrain(@Nullable Throwable failure) {
+        for (int depth = 0; failure != null && depth < 32; depth++, failure = failure.getCause())
+            if (failure instanceof MissingTerrainException) return true;
+        return false;
     }
 
     /** A column asked for that was not made: its player may ask for it again, and with {@code say} is told to. */

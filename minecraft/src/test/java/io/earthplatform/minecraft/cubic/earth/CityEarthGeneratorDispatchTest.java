@@ -44,6 +44,69 @@ class CityEarthGeneratorDispatchTest {
         return city;
     }
 
+    @Test void pathsStopAtSnowAndIceInReliefV3Alone() throws Exception {
+        EarthSettings settings = EarthSettings.at(46, 8);
+        try (var map = new EarthShorelineTest.SyntheticWorld(biomes, 46, 8, (x,z) -> 2600,
+                (x,z) -> x < 0 ? WorldCoverSource.BARE : WorldCoverSource.SNOW_AND_ICE)) {
+            CityEarthGenerator city = city(map, settings, CityEarthGenerator.Style.HORIZON_V3, true);
+            city.enableReliefV2();
+            assertFalse(city.pathless(map.homeX + 200, map.homeZ, 1));
+            city.enableReliefV3();
+            assertTrue(city.pathless(map.homeX + 200, map.homeZ, 1));
+            assertFalse(city.pathless(map.homeX - 200, map.homeZ, 1));
+            // Along the edge a path stops where the ground is drawn as snow or ice, not where the map's own pixel says so.
+            for (int step : new int[] {1, 2}) {
+                int differ = 0, iced = 0;
+                for (int dx = -40; dx < 40; dx++) for (int dz = 0; dz < 400; dz++) {
+                    int px = map.homeX + dx, pz = map.homeZ + dz;
+                    var under = city.surface(px, pz, 2600 + EarthGenerator.SEA, EarthGenerator.DRY, 0, step, null).under();
+                    boolean drawn = under.is(net.minecraft.world.level.block.Blocks.PACKED_ICE);
+                    assertEquals(drawn, city.pathless(px, pz, step), "at " + dx + "," + dz + " step " + step);
+                    if (drawn) iced++;
+                    if (drawn != (city.cover(px, pz, 1) == WorldCoverSource.SNOW_AND_ICE)) differ++;
+                }
+                assertTrue(differ > 100 && iced > 1000, "the map and the ground part at the edge: " + differ + " of " + iced);
+            }
+        }
+    }
+
+    /** A glacier's faces too steep for snow are ice low down and rock high up, and paths follow what is drawn. */
+    @Test void pathsCrossTheRockOfSteepGlacierFacesButNotTheirIce() throws Exception {
+        for (int height : new int[] {500, 2600}) try (var map = new EarthShorelineTest.SyntheticWorld(biomes, 46, 8, (x,z) -> height + 1.7 * x,
+                (x,z) -> x < -20 ? WorldCoverSource.BARE : WorldCoverSource.SNOW_AND_ICE)) {
+            CityEarthGenerator city = city(map, EarthSettings.at(46, 8), CityEarthGenerator.Style.HORIZON_V3, true);
+            city.enableAlpineFaces();
+            city.enableReliefV3();
+            int iced = 0, rock = 0, wrong = 0;
+            for (int dx = -20; dx < 40; dx++) for (int dz = 0; dz < 300; dz++) {
+                int px = map.homeX + dx, pz = map.homeZ + dz;
+                if (city.cover(px, pz, 1) != WorldCoverSource.SNOW_AND_ICE) continue;
+                var under = city.surface(px, pz, city.land(px, pz), EarthGenerator.DRY, 0, 1, null).under();
+                boolean drawn = under.is(net.minecraft.world.level.block.Blocks.PACKED_ICE);
+                if (drawn != city.pathless(px, pz, 1)) wrong++;
+                if (drawn) iced++; else rock++;
+            }
+            String seen = height + " m: ice " + iced + ", rock " + rock + ", path wrong on " + wrong;
+            System.out.println("steep glacier face, " + seen);
+            assertEquals(0, wrong, seen);
+            assertTrue(height == 500 ? iced > 10000 : rock > 3000, seen);
+        }
+    }
+
+    /** South of 60 S the cover map ends and the climate lays the ice. */
+    @Test void pathsStopOnUnmappedIceToo() throws Exception {
+        try (var map = new EarthShorelineTest.SyntheticWorld(biomes, -75, 100, (x,z) -> 3000, (x,z) -> WorldCoverSource.NO_DATA)) {
+            CityEarthGenerator city = city(map, EarthSettings.at(-75, 100), CityEarthGenerator.Style.HORIZON_V3, true);
+            city.enableReliefV3();
+            for (int step : new int[] {1, 2}) {
+                assertTrue(city.surface(map.homeX, map.homeZ, city.land(map.homeX, map.homeZ), EarthGenerator.DRY, 0, step, null).under().is(net.minecraft.world.level.block.Blocks.PACKED_ICE));
+                assertTrue(city.pathless(map.homeX, map.homeZ, step));
+            }
+            city.enableReliefV2();
+            assertFalse(city.pathless(map.homeX, map.homeZ, 1));
+        }
+    }
+
     @Test void allCoarseFinalLevelsAndEveryPreviewUseHorizonWithoutVectorTiles() throws Exception {
         EarthSettings settings = EarthSettings.at(.2, .2);
         try (var map = new EarthShorelineTest.SyntheticWorld(biomes, .2, .2,

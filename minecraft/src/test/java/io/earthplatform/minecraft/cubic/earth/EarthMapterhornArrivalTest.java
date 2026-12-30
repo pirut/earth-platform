@@ -7,13 +7,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.globe.GlobeForTests;
 import io.earthplatform.geography.globe.BareEarth;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.MapterhornElevation;
 import io.earthplatform.geography.globe.MapterhornElevationTest;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.CubicEvents;
 import io.earthplatform.minecraft.cubic.gen.CubeGenerator;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -56,7 +56,7 @@ class EarthMapterhornArrivalTest {
     @Test void aLandingsSurveyIsFetchedAheadAndOnce() throws Exception {
         Map<String, AtomicInteger> asked = new ConcurrentHashMap<>();
         Map<String, byte[]> made = new ConcurrentHashMap<>();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         try (var threads = Executors.newFixedThreadPool(4)) {
             server.setExecutor(threads);
             server.createContext("/", exchange -> {

@@ -3,7 +3,6 @@ package io.earthplatform.geography.globe;
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -159,7 +158,7 @@ final class FieldFixture {
 
         Server(byte[] file) throws IOException {
             this.file = file;
-            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server = LocalServers.create();
             server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
             server.createContext("/", exchange -> {
                 try (exchange) {
