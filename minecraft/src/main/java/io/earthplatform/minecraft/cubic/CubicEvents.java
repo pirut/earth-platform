@@ -751,8 +751,7 @@ public final class CubicEvents {
             int[] spot = find.get();
             // The ground the server thread asks for in arrive: a spot that is not the search's or the scatter's own, such as
             // one beside an enclosure, was never asked for. The columns round it come with the cubes the arrival waits for.
-            if (TRIPS.current(player.getUUID(), trip)) cubes.generator().landingY(spot[0], spot[1]);
-            return spot;
+            return TRIPS.current(player.getUUID(), trip) ? groundAsked(cubes.generator(), spot) : spot;
         }, Util.ioPool()).whenComplete((spot, failure) -> source.getServer().execute(() -> {
             UUID id = player.getUUID();
             // A fetch for a trip since superseded or called off (a personal spawn given up, a newer trip) is dropped.
@@ -776,6 +775,13 @@ public final class CubicEvents {
             });
             ARRIVALS.add(new Arrival(source, player, trip, from, latitude, longitude, spot[0], spot[1], TRIPS.resume(id, latitude, longitude), view, fare, landed));
         }));
+    }
+
+    /** The spot, once its ground was asked for. Ground that cannot be had now is no end of the trip: {@link #arrive} asks again until its time is up. */
+    static int[] groundAsked(CubeGenerator generator, int[] spot) {
+        try { generator.landingY(spot[0], spot[1]); }
+        catch (io.earthplatform.geography.MissingTerrainException unavailable) { }
+        return spot;
     }
 
     /** Test helper: stand next to the nearest loaded block of a kind, facing it. */

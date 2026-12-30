@@ -95,11 +95,13 @@ final class EarthTide {
         made.incrementAndGet();
         final int n = TILE + 2 * REACH, across = n / SQUARE;
         int row = tileRow * TILE - REACH, column = tileColumn * TILE - REACH;
+        // The charts it touches, kept here to the end: when memory is short fewer are kept than one tile may need.
+        Chart[] held = new Chart[4];
         // A square all of water is water on the coarse map too: without any that may join the sea, the fine one is not read.
         boolean[] sea = new boolean[across * across];
         boolean any = false;
         for (int j = 0; j < across; j++) for (int i = 0; i < across; i++)
-            any |= sea[j * across + i] = mayJoin(row / SQUARE + j, Math.floorDiv(column, SQUARE) + i);
+            any |= sea[j * across + i] = mayJoin(held, row / SQUARE + j, Math.floorDiv(column, SQUARE) + i);
         if (!any) return DRY;
         double[] latitudes = new double[n], longitudes = new double[n];
         for (int i = 0; i < n; i++) { latitudes[i] = latitude(row + i); longitudes[i] = longitude(column + i); }
@@ -110,7 +112,7 @@ final class EarthTide {
         Arrays.fill(far, Short.MAX_VALUE);
         for (int k = 0; k < sea.length; k++) sea[k] = sea[k] && allWater(codes, n, k / across * SQUARE * n + k % across * SQUARE) != LAND;
         // Each square asks for itself: a square side by side with it may lie in another chart, which sees less or more.
-        for (int k = 0; k < sea.length; k++) if (sea[k] && joins(row / SQUARE + k / across, Math.floorMod(Math.floorDiv(column, SQUARE) + k % across, 360 * PER / SQUARE)))
+        for (int k = 0; k < sea.length; k++) if (sea[k] && joins(held, row / SQUARE + k / across, Math.floorMod(Math.floorDiv(column, SQUARE) + k % across, 360 * PER / SQUARE)))
             for (int b = 0; b < SQUARE; b++) {
                 int from = (k / across * SQUARE + b) * n + k % across * SQUARE;
                 Arrays.fill(far, from, from + SQUARE, (short) 0);
@@ -240,18 +242,25 @@ final class EarthTide {
      * before, and one search answers for all the water it crossed. No lock is held while anything is read: the landing search
      * asks on virtual threads, which would keep their carriers from the very downloads they wait for.
      */
-    private boolean joins(int row, int column) {
-        Chart chart = chart(row / CHART, column / CHART);
+    private boolean joins(Chart[] held, int row, int column) {
+        Chart chart = chart(held, row / CHART, column / CHART);
         int k = chart.index(row, column);
         while (true) {
             byte square = chart.squares[k];
             if (square < 0 || (square & BARRED) != 0) return false;
             if ((square & JOINS) != 0) return true;
             // Another's search may have crossed other water, or drawn on a chart since dropped: then ask again.
-            RotatingCache.singleDownload(searches, chart.key, () -> {
-                if ((chart.squares[k] & (JOINS | BARRED)) == 0) find(chart, k);
-                return true;
-            });
+            boolean[] own = new boolean[1];
+            try {
+                RotatingCache.singleDownload(searches, chart.key, () -> {
+                    own[0] = true;
+                    if ((chart.squares[k] & (JOINS | BARRED)) == 0) find(chart, k);
+                    return true;
+                });
+            } catch (MissingTerrainException missing) {
+                // What another's search lacks may lie in other water. Whoever searches throws, so while it lacks each asks once.
+                if (own[0]) throw missing;
+            }
         }
     }
 
@@ -357,6 +366,8 @@ final class EarthTide {
     /** The charts used last, 1.3 MB each; one serves some 38 km of coast. A {@link RotatingCache} would keep at least 32. */
     private final LinkedHashMap<Long, Chart> charts = new LinkedHashMap<>(16, 0.75F, true);
     private final ConcurrentHashMap<Long, CompletableFuture<Chart>> chartsInFlight = new ConcurrentHashMap<>();
+    /** How many charts were drawn. */
+    final java.util.concurrent.atomic.AtomicInteger drawn = new java.util.concurrent.atomic.AtomicInteger();
 
     private int coarse(int row, int column) {
         if (row < 0 || row >= 180 * PER / SQUARE) return WorldCoverSource.SNOW_AND_ICE;
@@ -372,12 +383,22 @@ final class EarthTide {
     }
 
     /** Whether the coarse map lets a square join the unmapped sea; the finest pixels may still bar its way. */
-    private boolean mayJoin(int row, int column) {
+    private boolean mayJoin(Chart[] held, int row, int column) {
         if (!water(coarse(row, column))) return false;
         column = Math.floorMod(column, 360 * PER / SQUARE);
-        Chart chart = chart(row / CHART, column / CHART);
+        Chart chart = chart(held, row / CHART, column / CHART);
         byte square = chart.squares[chart.index(row, column)];
         return square >= 0 && (square & BARRED) == 0;
+    }
+
+    /** A tile's chart, looked up once and then held: with what lies round it, a tile touches four at most. */
+    private Chart chart(Chart[] held, int row, int column) {
+        long key = key(row, column);
+        int i = 0;
+        for (; i < held.length && held[i] != null; i++) if (held[i].key == key) return held[i];
+        Chart chart = chart(row, column);
+        if (i < held.length) held[i] = chart;
+        return chart;
     }
 
     private Chart chart(int row, int column) {
@@ -389,6 +410,7 @@ final class EarthTide {
             synchronized (charts) { chart = charts.get(key); }
             if (chart != null) return chart;
             chart = new Chart(row, column);
+            drawn.incrementAndGet();
             chart.squares = draw(chart, null);
             synchronized (charts) {
                 charts.put(key, chart);

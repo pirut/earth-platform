@@ -1,9 +1,16 @@
 package io.earthplatform.minecraft.cubic;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.minecraft.cubic.gen.CubeGenerator;
+import java.lang.reflect.Proxy;
+import java.util.function.IntBinaryOperator;
 import java.util.function.IntPredicate;
 import org.junit.jupiter.api.Test;
 
@@ -66,5 +73,27 @@ class ArrivalWaitTest {
     @Test void aPersonalSpawnIsOverdueAfterTheWholeBound() {
         assertFalse(ArrivalWait.overdue(0, ArrivalWait.TOTAL * 50L));
         assertTrue(ArrivalWait.overdue(0, ArrivalWait.TOTAL * 50L + 1));
+    }
+
+    /** The ground is asked for ahead on a worker; what cannot be had there yet is left to the arrival, which asks again until its time is up. */
+    @Test
+    void groundNotYetToBeHadDoesNotEndTheTrip() {
+        int[] spot = {12, -34};
+        int[] asked = new int[2];
+        assertSame(spot, CubicEvents.groundAsked(generator((x, z) -> {
+            asked[0] = x;
+            asked[1] = z;
+            throw new MissingTerrainException("host down");
+        }), spot));
+        assertArrayEquals(spot, asked);
+        assertSame(spot, CubicEvents.groundAsked(generator((x, z) -> 70), spot));
+        assertThrows(IllegalStateException.class, () -> CubicEvents.groundAsked(generator((x, z) -> { throw new IllegalStateException("a fault"); }), spot));
+    }
+
+    private static CubeGenerator generator(IntBinaryOperator landingY) {
+        return (CubeGenerator) Proxy.newProxyInstance(CubeGenerator.class.getClassLoader(), new Class<?>[] {CubeGenerator.class}, (proxy, method, args) -> {
+            if (!method.getName().equals("landingY")) throw new UnsupportedOperationException(method.getName());
+            return landingY.applyAsInt((int) args[0], (int) args[1]);
+        });
     }
 }

@@ -2,12 +2,17 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.BteDymaxionProjection;
+import io.earthplatform.geography.globe.DataWaits;
 import io.earthplatform.geography.globe.GlobalElevation;
+import io.earthplatform.geography.globe.MemoryPressure;
+import io.earthplatform.geography.globe.MemoryPressureTestBridge;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
@@ -19,9 +24,12 @@ import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.DoubleBinaryOperator;
 import java.util.function.IntBinaryOperator;
@@ -646,6 +654,8 @@ class EarthShoreV2Test {
 
     private static double tideAt(EarthTide tide, int row, int column) { return tide.at(90 - (row + 0.5) / PER, (column + 0.5) / PER - 180); }
 
+    private interface Gate { void pass(int row, int column); }
+
     /** A bay, as pixels from its north-west corner. */
     private static final double BAY_NORTH = 52.6, BAY_WEST = 19;
     private static final int BAY_TOP = row(BAY_NORTH) / 32 * 32, BAY_LEFT = column(BAY_WEST) / 32 * 32, BAY = 150 * 32;
@@ -655,8 +665,12 @@ class EarthShoreV2Test {
      * out, if {@code open}, leaves by the far corner and runs down the east side. A search looks at all the bay before it
      * finds it. A lake with no way out lies west of it.
      */
-    private static SyntheticWorld bay(boolean open) throws Exception {
+    private static SyntheticWorld bay(boolean open) throws Exception { return bay(open, (row, column) -> { }); }
+
+    /** The same, with {@code gate} told of each pixel before it is served. */
+    private static SyntheticWorld bay(boolean open, Gate gate) throws Exception {
         DoubleBinaryOperator codes = onPixels(BAY_NORTH, BAY_WEST, (row, column) -> {
+            gate.pass(row, column);
             int j = row - BAY_TOP, i = column - BAY_LEFT;
             if (j > BAY + 64) return WorldCoverSource.NO_DATA;
             if (j >= BAY + 2 && j < BAY + 5 && i < BAY + 40) return WorldCoverSource.GRASSLAND;
@@ -711,6 +725,76 @@ class EarthShoreV2Test {
                     for (Future<Void> one : asked) one.get();
                 }
             }
+        }
+    }
+
+    @Test
+    void aTileKeepsItsChartsWhenMemoryIsShort() throws Exception {
+        // Open water where four charts meet.
+        double lat = 90 - 110 * 4096.0 / PER, lon = 586 * 4096.0 / PER - 180;
+        MemoryPressureTestBridge.reset();
+        try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, lat, lon, (x, z) -> -5, (x, z) -> Math.max(Math.abs(x), Math.abs(z)) < 16_000 ? WorldCoverSource.WATER : WorldCoverSource.NO_DATA)) {
+            pin(world.generator, true);
+            EarthTide tide = new EarthTide(world.generator, world.cover);
+            MemoryPressureTestBridge.triggerHigh();
+            assertEquals(2, MemoryPressure.scaled(8), "charts kept while memory is short");
+            assertEquals(1, tideAt(tide, row(lat) + 2, column(lon) + 2));
+            assertEquals(1, tide.made.get());
+            assertEquals(4, tide.drawn.get(), "charts drawn for one tile that touches four");
+        } finally {
+            MemoryPressureTestBridge.reset();
+        }
+    }
+
+    @Test
+    void missingWaterFailsOnlyWhoeverSearchesIt() throws Exception {
+        // Two tiles that lie in one chart alone: the search from the bay needs a part of the map that is held up and then fails, the ocean does not.
+        int top = BAY_TOP + 3600, bottom = BAY_TOP + 4600;
+        AtomicBoolean down = new AtomicBoolean();
+        CountDownLatch searched = new CountDownLatch(1), waits = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try (SyntheticWorld world = bay(true, (row, column) -> {
+            if (!down.get() || row < top || row >= bottom || column < BAY_LEFT || column >= BAY_LEFT + BAY) return;
+            searched.countDown();
+            try { waits.await(8, TimeUnit.SECONDS); }
+            catch (InterruptedException stop) { Thread.currentThread().interrupt(); }
+            throw new IllegalStateException("host down");
+        })) {
+            int[] bay = {BAY_TOP + 2300, BAY_LEFT + 300}, ocean = {BAY_TOP + 5440, BAY_LEFT + 300};
+            // The ocean's own part of the map comes in first, so that nothing but the search can hold it up.
+            assertEquals(1, tideAt(new EarthTide(world.generator, world.cover), ocean[0], ocean[1]));
+            EarthTide tide = new EarthTide(world.generator, world.cover);
+            down.set(true);
+            Future<Double> searches = pool.submit(() -> tideAt(tide, bay[0], bay[1]));
+            assertTrue(searched.await(30, TimeUnit.SECONDS), "the search should come to the missing part");
+            AtomicBoolean waited = new AtomicBoolean();
+            Future<Double> other = pool.submit(() -> {
+                DataWaits.watch(waiting -> { if (waiting) { waited.set(true); waits.countDown(); } });
+                try { return tideAt(tide, ocean[0], ocean[1]); }
+                finally { DataWaits.watch(null); }
+            });
+            assertEquals(1, other.get(60, TimeUnit.SECONDS), "the unmapped ocean");
+            assertTrue(waited.get(), "it should have waited for the other's search");
+            assertInstanceOf(MissingTerrainException.class, assertThrows(ExecutionException.class, () -> searches.get(60, TimeUnit.SECONDS)).getCause());
+            // As long as it is missing, all who ask for the bay are told so, however many wait for each other.
+            List<Future<Double>> asked = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                int column = bay[1] + i * EarthTide.TILE;
+                asked.add(pool.submit(() -> tideAt(tide, bay[0], column)));
+            }
+            for (Future<Double> one : asked)
+                assertInstanceOf(MissingTerrainException.class, assertThrows(ExecutionException.class, () -> one.get(60, TimeUnit.SECONDS)).getCause());
+            down.set(false);
+            for (int tries = 0; ; tries++) {
+                try { assertEquals(1, tideAt(tide, bay[0], bay[1])); break; }
+                catch (MissingTerrainException waiting) {
+                    if (tries > 200) throw waiting;
+                    Thread.sleep(100);
+                }
+            }
+        } finally {
+            waits.countDown();
+            pool.shutdownNow();
         }
     }
 
