@@ -74,12 +74,17 @@ class CubicSettingsRiverPinTest {
         assertThrows(IllegalStateException.class, () -> CubicSettings.isHydrologyV2("v99"));
     }
 
-    private static boolean asksAgain(RiverMap rivers) throws Exception {
-        var source = RiverMap.class.getDeclaredField("source");
-        source.setAccessible(true);
-        var asks = SurfaceWaterSource.class.getDeclaredMethod("asksAgain");
+    private static boolean asksAgain(SurfaceWaterSource source) throws Exception {
+        var asks = SurfaceWaterSource.class.getDeclaredField("asksAgain");
         asks.setAccessible(true);
-        return (boolean) asks.invoke(source.get(rivers));
+        return (boolean) asks.get(source);
+    }
+
+    /** Whether the source a world tells shadows from lakes by asks again, or null where it has none. */
+    private static Boolean recordAsksAgain(EarthGenerator generator) throws Exception {
+        var record = EarthGenerator.class.getDeclaredField("waterRecord");
+        record.setAccessible(true);
+        return record.get(generator) == null ? null : asksAgain((SurfaceWaterSource) record.get(generator));
     }
 
     @Test
@@ -119,10 +124,17 @@ class CubicSettingsRiverPinTest {
             assertNotNull(openedNew.rivers(), "new world must load RiverMap");
             assertTrue(openedNew.rivers().isGlobalJoin(), "new world reopened via CubicSettings.open must use RiverMap v2");
 
-            // Only worlds with hydrology v4 ask again for river files the server refused: no river comes out half made in an older one.
-            assertTrue(asksAgain(openedNew.rivers()));
-            assertFalse(asksAgain(v3.rivers()));
-            assertFalse(asksAgain(old.rivers()));
+            // No world's rivers are asked for again once the server refused them: none comes up while someone plays. All go by one
+            // river map, so that worlds opened in one session agree. Only v4 judges water by the record, and asks for that again.
+            Path sameGround = tempDir.resolve("v4-same-ground");
+            writeEarthProperties(sameGround, CubicSettings.legacyBaseline(), RiverMap.V2_ID, EarthGenerator.HYDROLOGY_V4);
+            assertSame(v3.rivers(), ((EarthGenerator) CubicSettings.open(sameGround, 42L, biomes)).rivers());
+            assertFalse(asksAgain(openedNew.rivers().source()));
+            assertFalse(asksAgain(old.rivers().source()));
+            assertEquals(true, recordAsksAgain(openedNew));
+            assertNull(recordAsksAgain(v3));
+            assertNull(recordAsksAgain(old));
+            RiverMap streamlessRivers = null;
             Path streamless = tempDir.resolve("streamless");
             for (boolean four : new boolean[] {true, false}) {
                 writeEarthProperties(streamless, CubicSettings.legacyBaseline(), RiverMap.V2_ID, four ? EarthGenerator.HYDROLOGY_V4 : EarthGenerator.HYDROLOGY_V3);
@@ -130,7 +142,10 @@ class CubicSettingsRiverPinTest {
                 try (Reader reader = Files.newBufferedReader(streamless.resolve("generator.properties"), StandardCharsets.UTF_8)) { without.load(reader); }
                 without.remove("earth.streams");
                 try (Writer writer = Files.newBufferedWriter(streamless.resolve("generator.properties"), StandardCharsets.UTF_8)) { without.store(writer, null); }
-                assertEquals(four, asksAgain(((EarthGenerator) CubicSettings.open(streamless, 42L, biomes)).rivers()));
+                EarthGenerator opened = (EarthGenerator) CubicSettings.open(streamless, 42L, biomes);
+                assertFalse(asksAgain(opened.rivers().source()));
+                assertEquals(four ? true : null, recordAsksAgain(opened));
+                if (four) streamlessRivers = opened.rivers(); else assertSame(streamlessRivers, opened.rivers());
             }
 
             // 2. Legacy world with legacyBaseline elevation, v1 rivers, and absent earth.hydrology stays on legacy rules + v1 rivers.

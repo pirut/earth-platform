@@ -26,6 +26,7 @@ import io.earthplatform.geography.globe.MemoryPressure;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.RiverMap;
+import io.earthplatform.geography.globe.SurfaceWaterSource;
 import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
@@ -167,6 +168,8 @@ public class EarthGenerator extends SurfaceGenerator {
     @Nullable private LakeLevels lakeLevels;
     /** Finds the shadowed mountainsides among the land cover's water, or null in worlds before {@link #lakeLevels}. */
     @Nullable private SlopeWater coverSlopes;
+    /** The surface water record {@link #coverSlopes} goes by. */
+    @Nullable private SurfaceWaterSource waterRecord;
     public static final String ALPINE_FACES = "v1";
     private boolean alpineFaces;
     /** Opt-in world detail pins; absent pins preserve Build 98 behavior. */
@@ -690,13 +693,24 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Give each lake one level, over v3's rules. A world without land cover knows no lakes and stays as in v3. */
-    public void enableHydrologyV4() {
+    public void enableHydrologyV4() { enableHydrologyV4(rivers == null ? null : rivers.source()); }
+
+    /**
+     * As above.
+     *
+     * @param record how often each place was seen under water, to tell shadows from lakes by, or null to go without. It should ask
+     *               again for files the server refused, unlike the one the rivers are traced from: a river has nothing that makes
+     *               the ground beside it anew, so one that was refused stays away for the session
+     */
+    public void enableHydrologyV4(@Nullable SurfaceWaterSource record) {
         enableHydrologyV3();
         if (cover == null) return;
+        waterRecord = record;
         lakeLevels = new LakeLevels(new LakeWater(), (x, z) -> plain[WATER_ZOOM].metres(x + 0.5, z + 0.5));
         coverSlopes = new SlopeWater(new CoverSlopes());
-        java.util.function.IntSupplier land = cover.arrivalCounter(), record = rivers == null ? () -> 0 : rivers.arrivalCounter();
-        mapArrivals = () -> land.getAsInt() + record.getAsInt();
+        java.util.function.IntSupplier land = cover.arrivalCounter(), seen = record == null ? () -> 0 : record.arrivalCounter(),
+                traced = rivers == null ? () -> 0 : rivers.source().arrivalCounter();
+        mapArrivals = () -> land.getAsInt() + seen.getAsInt() + traced.getAsInt();
     }
 
     /** Whether lakes have one level each. */
@@ -3651,8 +3665,8 @@ public class EarthGenerator extends SurfaceGenerator {
         }
 
         @Override public boolean seenWet(int x, int z) {
-            GeoPoint point = rivers == null ? null : warpedCoverPoint(x, z, 1);
-            return point != null && rivers.certainOccurrence(point.latitude(), point.longitude()) >= SEEN_OFTEN;
+            GeoPoint point = waterRecord == null ? null : warpedCoverPoint(x, z, 1);
+            return point != null && waterRecord.certainOccurrence(point.latitude(), point.longitude()) >= SEEN_OFTEN;
         }
 
         @Override public boolean stream(int x, int z) { return drainedAt(x, z, 1); }
@@ -6487,7 +6501,9 @@ public class EarthGenerator extends SurfaceGenerator {
             if (canopy != null) canopy.askRefused();
             if (coverSlopes != null) {
                 cover.askRefused();
-                if (rivers != null) rivers.askRefused();
+                if (waterRecord != null) waterRecord.askRefused();
+                // Only for parts of files, which the rivers wait for: a file that was refused whole reads dry for the session.
+                if (rivers != null) rivers.source().askRefused();
             }
             rest = false;
         }

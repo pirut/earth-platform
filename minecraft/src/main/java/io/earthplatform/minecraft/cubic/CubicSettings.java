@@ -89,7 +89,7 @@ public final class CubicSettings {
     private static final String DGM5_SUFFIX = "+" + Dgm5Elevation.ID;
     private static final Map<String, BareEarth> ground = new HashMap<>();
     private static ClimateSource climate;
-    /** The second asks again for files the server refused, for worlds with hydrology v4. */
+    /** The second asks again for files the server refused, to tell shadows from lakes by in worlds with hydrology v4. Rivers are traced from the first in every world. */
     private static SurfaceWaterSource surfaceWater, surfaceWaterAskingAgain;
     private static final Map<String, Drainage> drainages = new HashMap<>();
     private static RiverMap rivers, riversV2;
@@ -169,10 +169,8 @@ public final class CubicSettings {
                 WorldCoverSource land = coverId.isEmpty() ? null : cover();
                 ClimateSource weather = land == null ? null : climate();
                 ImagerySource colour = land == null || imageryId.isEmpty() ? null : imagery();
-                // A river file the server refused reads dry for the session in older worlds, as ever.
-                boolean asksAgain = EarthGenerator.HYDROLOGY_V4.equals(hydrologyId);
                 RiverMap channels = land == null || riversId.isEmpty() ? null
-                        : streamsId.isEmpty() ? rivers(globalRiverJoin, asksAgain) : riversAndStreams(globalRiverJoin, elevationId, asksAgain);
+                        : streamsId.isEmpty() ? rivers(globalRiverJoin) : riversAndStreams(globalRiverJoin, elevationId);
                 BareEarth ground = land == null || groundId.isEmpty() ? null : bareEarth(elevationId);
                 EarthGenerator earth = cities.isEmpty()
                         ? new EarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground)
@@ -185,7 +183,7 @@ public final class CubicSettings {
                     if (!EarthGenerator.ALPINE_FACES.equals(faces)) throw new IllegalStateException("Unsupported alpine faces '" + faces + "' in " + file);
                     earth.enableAlpineFaces();
                 }
-                if (EarthGenerator.HYDROLOGY_V4.equals(hydrologyId)) earth.enableHydrologyV4();
+                if (EarthGenerator.HYDROLOGY_V4.equals(hydrologyId)) earth.enableHydrologyV4(channels == null ? null : surfaceWater(true));
                 else if (EarthGenerator.HYDROLOGY_V3.equals(hydrologyId)) earth.enableHydrologyV3();
                 else if (hydrologyV2) earth.enableHydrologyV2();
                 String surveysId = properties.getProperty("earth.riverSurveys", "");
@@ -969,14 +967,7 @@ public final class CubicSettings {
         return rivers(false);
     }
 
-    static synchronized RiverMap rivers(boolean globalJoin) { return rivers(globalJoin, false); }
-
-    /** @param asksAgain whether river files the server refused are asked for again in this session */
-    static synchronized RiverMap rivers(boolean globalJoin, boolean asksAgain) {
-        if (asksAgain) {
-            String key = (globalJoin ? RiverMap.V2_ID : SurfaceWaterSource.DATASET_ID) + "|no-streams";
-            return riversAndStreamsByKey.computeIfAbsent(ASKING_AGAIN + key, k -> new RiverMap(surfaceWater(true), null, 256, globalJoin, processedCache("rivers", key), key));
-        }
+    static synchronized RiverMap rivers(boolean globalJoin) {
         // Each traced square keeps 64 KiB.
         if (globalJoin) {
             if (riversV2 == null) {
@@ -1004,17 +995,11 @@ public final class CubicSettings {
         return riversAndStreams(globalJoin, baselineElevation());
     }
 
-    static synchronized RiverMap riversAndStreams(boolean globalJoin, String elevationPin) { return riversAndStreams(globalJoin, elevationPin, false); }
-
-    /** Before the key of a river map that asks again for refused files. What it saves is the same, so its cache is too. */
-    private static final String ASKING_AGAIN = "asking again|";
-
-    /** @param asksAgain whether river files the server refused are asked for again in this session */
-    static synchronized RiverMap riversAndStreams(boolean globalJoin, String elevationPin, boolean asksAgain) {
+    static synchronized RiverMap riversAndStreams(boolean globalJoin, String elevationPin) {
         String basePin = baseElevationPin(elevationPin);
         String key = (globalJoin ? RiverMap.V2_ID : SurfaceWaterSource.DATASET_ID) + "|" + Drainage.ID + "|" + basePin;
-        return riversAndStreamsByKey.computeIfAbsent(asksAgain ? ASKING_AGAIN + key : key, k -> new RiverMap(
-                surfaceWater(asksAgain), drainage(basePin), 256, globalJoin, processedCache("rivers", key), key));
+        return riversAndStreamsByKey.computeIfAbsent(key, k -> new RiverMap(
+                surfaceWater(false), drainage(basePin), 256, globalJoin, processedCache("rivers", k), k));
     }
 
     private static synchronized Drainage drainage(String elevationPin) {

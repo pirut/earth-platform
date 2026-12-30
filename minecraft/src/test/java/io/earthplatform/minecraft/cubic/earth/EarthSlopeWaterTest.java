@@ -14,12 +14,14 @@ import io.earthplatform.geography.globe.Drainage;
 import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.RiverMap;
+import io.earthplatform.geography.globe.SurfaceWaterServer;
 import io.earthplatform.geography.globe.SurfaceWaterSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.lang.reflect.Field;
 import java.net.URI;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -32,6 +34,7 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 /** {@link SlopeWater} in the world: columns and far terrain of worlds with {@code earth.hydrology=v4}. */
 @Timeout(120)
@@ -54,6 +57,13 @@ class EarthSlopeWaterTest {
     private static EarthGenerator generator(SyntheticWorld world, RiverMap rivers, int hydrology) {
         EarthGenerator generator = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(), world.tiles, world.cover, null, null, rivers);
         if (hydrology == 4) generator.enableHydrologyV4(); else generator.enableHydrologyV3();
+        return generator;
+    }
+
+    /** A world with v4 as the game makes one: its rivers from one source, its record from another that asks again for refused files. */
+    private static EarthGenerator generator(SyntheticWorld world, RiverMap rivers, SurfaceWaterSource record) {
+        EarthGenerator generator = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(), world.tiles, world.cover, null, null, rivers);
+        generator.enableHydrologyV4(record);
         return generator;
     }
 
@@ -158,27 +168,20 @@ class EarthSlopeWaterTest {
     @Test
     void whereTheRecordIsRefusedWaterStaysUntilItCanBeRead() throws Exception {
         int[] status = {403};
-        HttpServer server = LocalServers.create();
-        server.createContext("/", exchange -> {
-            exchange.sendResponseHeaders(status[0], -1);
-            exchange.close();
-        });
-        server.start();
-        try (SyntheticWorld world = new SyntheticWorld(SHADED, WATER);
-             SurfaceWaterSource source = new SurfaceWaterSource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(5), true)) {
-            RiverMap rivers = new RiverMap(source, null, 64);
-            EarthGenerator generator = generator(world, rivers, 4);
+        HttpServer server = answering(status);
+        try (SyntheticWorld world = new SyntheticWorld(SHADED, WATER); SurfaceWaterSource source = record(server); SurfaceWaterSource traced = record(server, false)) {
+            RiverMap rivers = new RiverMap(traced, null, 64);
+            EarthGenerator generator = generator(world, rivers, source);
             int[] refused = columns(world, generator, inOrder(), true);
             assertTrue(wet(refused) > BODY / 2, "as the older rules have it: " + wet(refused));
             assertEquals(0, slopes(generator).judged());
             // Now the server says there is no such file: water was never seen here.
             status[0] = 404;
-            forgetRefusals(source);
-            rivers.askRefused();
-            for (int wait = 0; wait < 1000 && rivers.arrivalCounter().getAsInt() == 0; wait++) Thread.sleep(10);
+            SurfaceWaterServer.forget(source);
+            SurfaceWaterServer.fetch(source);
             assertEquals(0, wet(columns(world, generator, inOrder(), true)));
             status[0] = 403;
-            forgetRefusals(source);
+            SurfaceWaterServer.forget(source);
             generator.shedCaches();
             assertEquals(0, wet(columns(world, generator, inOrder(), true)), "an absent file is an answer and is kept");
         } finally { server.stop(0); }
@@ -195,8 +198,10 @@ class EarthSlopeWaterTest {
         return server;
     }
 
-    private static SurfaceWaterSource record(HttpServer server) throws Exception {
-        return new SurfaceWaterSource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(5), true);
+    private static SurfaceWaterSource record(HttpServer server) throws Exception { return record(server, true); }
+
+    private static SurfaceWaterSource record(HttpServer server, boolean asksAgain) throws Exception {
+        return new SurfaceWaterSource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(5), asksAgain);
     }
 
     @Test
@@ -237,9 +242,9 @@ class EarthSlopeWaterTest {
     void whatWasMadeWithoutARefusedFileIsMadeAnewWhenItComes() throws Exception {
         int[] status = {403};
         HttpServer server = answering(status);
-        try (SyntheticWorld world = new SyntheticWorld(SHADED, WATER); SurfaceWaterSource source = record(server)) {
-            RiverMap rivers = new RiverMap(source, null, 64);
-            EarthGenerator generator = generator(world, rivers, 4);
+        try (SyntheticWorld world = new SyntheticWorld(SHADED, WATER); SurfaceWaterSource source = record(server); SurfaceWaterSource traced = record(server, false)) {
+            RiverMap rivers = new RiverMap(traced, null, 64);
+            EarthGenerator generator = generator(world, rivers, source);
             int chunkX = world.homeX >> 4, chunkZ = world.homeZ >> 4;
             for (int level = 1; level <= 4; level++) {
                 FarColumn far = new FarColumn();
@@ -253,7 +258,7 @@ class EarthSlopeWaterTest {
             tests.setAccessible(true);
             assertEquals(1, ((Map<?, ?>) tests.get(generator)).size(), "one test for all that lacked it");
             status[0] = 404;
-            forgetRefusals(source);
+            SurfaceWaterServer.forget(source);
             // Whoever draws the far view asks whether its data is there, and that has the file asked for.
             for (int wait = 0; wait < 1000 && !generator.farDataReady(1, chunkX >> 1, chunkZ >> 1); wait++) Thread.sleep(10);
             for (int level = 1; level <= 4; level++) {
@@ -264,7 +269,7 @@ class EarthSlopeWaterTest {
             }
             int[] anew = columns(world, generator, inOrder(), false);
             assertEquals(0, wet(anew));
-            assertArrayEquals(columns(world, generator(world, rivers, 4), inOrder(), true), anew, "as if the file had always been there");
+            assertArrayEquals(columns(world, generator(world, rivers, source), inOrder(), true), anew, "as if the file had always been there");
         } finally { server.stop(0); }
     }
 
@@ -272,22 +277,91 @@ class EarthSlopeWaterTest {
     void heightsKeptWithoutARefusedFileAreReadAnewWhenItComes() throws Exception {
         int[] status = {403};
         HttpServer server = answering(status);
-        try (SyntheticWorld world = new SyntheticWorld(SHADED, WATER); SurfaceWaterSource source = record(server)) {
-            RiverMap rivers = new RiverMap(source, null, 64);
-            EarthGenerator generator = generator(world, rivers, 4);
+        try (SyntheticWorld world = new SyntheticWorld(SHADED, WATER); SurfaceWaterSource source = record(server); SurfaceWaterSource traced = record(server, false)) {
+            RiverMap rivers = new RiverMap(traced, null, 64);
+            EarthGenerator generator = generator(world, rivers, source);
             assertTrue(generator.waterY(world.homeX, world.homeZ) != DRY, "asked about before its column is made");
             generator.lowestGround(world.homeX + 64 >> 4, world.homeZ >> 4);
             assertTrue(generator.waterY(world.homeX + 64, world.homeZ) != DRY, "and after");
             status[0] = 404;
-            forgetRefusals(source);
-            rivers.askRefused();
-            for (int wait = 0; wait < 1000 && rivers.arrivalCounter().getAsInt() == 0; wait++) Thread.sleep(10);
-            EarthGenerator whole = generator(world, rivers, 4);
+            SurfaceWaterServer.forget(source);
+            SurfaceWaterServer.fetch(source);
+            EarthGenerator whole = generator(world, rivers, source);
             for (int x : new int[] {0, 64}) {
                 assertEquals(DRY, generator.waterY(world.homeX + x, world.homeZ));
                 assertEquals(whole.surfaceY(world.homeX + x, world.homeZ), generator.surfaceY(world.homeX + x, world.homeZ));
             }
         } finally { server.stop(0); }
+    }
+
+    /** Ground and water over a strip across a river, by several threads or this one, and how far terrain has it. */
+    private static int[] strip(SyntheticWorld world, EarthGenerator generator, int middle, int row, boolean parallel) {
+        int across = 65, down = 5;
+        int[] all = new int[3 * across * down];
+        var order = IntStream.range(0, across * down);
+        (parallel ? order.parallel() : order).forEach(k -> {
+            int x = middle + (k % across - across / 2) * 4, z = world.homeZ + row + k / across * 7;
+            int[] out = new int[2];
+            generator.ground(x, z, out);
+            all[3 * k] = out[0];
+            all[3 * k + 1] = out[1];
+            generator.farGround(2, x, z, out);
+            all[3 * k + 2] = out[1];
+        });
+        return all;
+    }
+
+    private static int wetStrip(int[] strip) {
+        int wet = 0;
+        for (int k = 1; k < strip.length; k += 3) if (strip[k] != DRY) wet++;
+        return wet;
+    }
+
+    @Test
+    void aRiverThatWasRefusedDoesNotComeUpBesideGroundMadeWithoutIt(@TempDir Path folder) throws Exception {
+        try (SyntheticWorld world = scaled(36.2, 1, (x, z) -> 500, GRASS); SurfaceWaterServer server = new SurfaceWaterServer()) {
+            MercatorGrid grid = new MercatorGrid(world.generator.settings().metresPerBlock());
+            int middle = (int) Math.round(grid.blockX(new GeoPoint(36.2, SurfaceWaterServer.river(-75.8, 0))));
+            try (SurfaceWaterSource source = server.source(folder.resolve("water"), true); SurfaceWaterSource traced = server.source(folder.resolve("water"), false)) {
+                EarthGenerator generator = generator(world, new RiverMap(traced, null, 64, true, folder.resolve("rivers"), "test"), source);
+                int[] here = strip(world, generator, middle, 0, false), many = strip(world, generator, middle, 0, true);
+                assertArrayEquals(here, many);
+                assertEquals(0, wetStrip(here), "made without the river");
+                // Somewhere water is judged by the record, which has it asked for again.
+                assertThrows(RefusedDataException.class, () -> source.certainOccurrence(36.2, -75.8));
+                server.status = 206;
+                SurfaceWaterServer.forget(traced);
+                SurfaceWaterServer.forget(source);
+                SurfaceWaterServer.fetch(source);
+                assertArrayEquals(here, strip(world, generator, middle, 0, false), "this thread's memos");
+                assertArrayEquals(here, strip(world, generator, middle, 0, true), "other threads");
+                // Ground never asked for before, 200 blocks along the river and beside what was made.
+                for (int row : new int[] {35, 200, 400}) assertEquals(0, wetStrip(strip(world, generator, middle, row, true)), "the river starts at " + row);
+                generator.shedCaches();
+                assertArrayEquals(here, strip(world, generator, middle, 0, true), "made again in the same session");
+                EarthGenerator second = generator(world, new RiverMap(traced, null, 64, true, folder.resolve("rivers"), "test"), source);
+                assertArrayEquals(here, strip(world, second, middle, 0, true), "left and opened again");
+            }
+            try (SurfaceWaterSource source = server.source(folder.resolve("water"), true); SurfaceWaterSource traced = server.source(folder.resolve("water"), false)) {
+                EarthGenerator next = generator(world, new RiverMap(traced, null, 64, true, folder.resolve("rivers"), "test"), source);
+                assertTrue(wetStrip(strip(world, next, middle, 0, true)) > 20, "the next session has it");
+            }
+        }
+    }
+
+    @Test
+    void whereAPartOfTheRecordIsRefusedWaterStaysUntilItComes(@TempDir Path folder) throws Exception {
+        try (SyntheticWorld world = scaled(36.2, 1, SHADED, WATER); SurfaceWaterServer server = new SurfaceWaterServer(); SurfaceWaterSource source = server.source(folder, true)) {
+            server.status = 206;
+            server.blocks = 403;
+            EarthGenerator generator = generator(world, null, source);
+            assertTrue(wet(columns(world, generator, inOrder(), true)) > BODY / 2, "as the older rules have it");
+            assertEquals(0, slopes(generator).judged());
+            server.blocks = 206;
+            SurfaceWaterServer.forget(source);
+            SurfaceWaterServer.fetch(source);
+            assertEquals(0, wet(columns(world, generator, inOrder(), true)), "made anew, and land");
+        }
     }
 
     /** Under a wall so many metres high from z = 230 on. */
