@@ -169,6 +169,16 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     protected boolean farWithout(RuntimeException failure) { return false; }
 
+    /** A mark on what the calling thread has lacked so far, for {@link #lackedSince}. */
+    protected long lackMark() { return 0; }
+
+    /**
+     * For a generator that makes ground without data it will have later: null where this thread lacked nothing since the
+     * mark, and what it made is kept as usual. Otherwise a test asked before each later use of it: whether it may still
+     * be used, noting then that the caller's work lacks it too. Where it says no, the thing is made again.
+     */
+    @Nullable protected java.util.function.BooleanSupplier lackedSince(long mark) { return null; }
+
     /** The cover {@link #wooded} goes by; {@code kept} is the near column's, where one is in memory. */
     protected Surface woodedSurface(int x, int z, int ground, int water, @Nullable Surface kept) {
         if (kept != null) return kept;
@@ -328,9 +338,13 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         final Surface[] surface;
         final Strata.Layers[] layers;
         final int min, max, maxWater;
+        /** Null, or the test of {@link SurfaceGenerator#lackedSince} for a column whose cover lacks data. */
+        @Nullable final java.util.function.BooleanSupplier passing;
         @Nullable volatile CaveInfo caveInfo;
 
-        Column(int[] height, int[] water, Surface[] surface, Strata.Layers[] layers, int min, int max, int maxWater) {
+        Column(int[] height, int[] water, Surface[] surface, Strata.Layers[] layers, int min, int max, int maxWater,
+               @Nullable java.util.function.BooleanSupplier passing) {
+            this.passing = passing;
             this.height = height;
             this.water = water;
             this.surface = surface;
@@ -349,14 +363,20 @@ public abstract class SurfaceGenerator implements CubeGenerator {
 
     final boolean hasColumnCached(int cx, int cz) { return columns.containsKey(columnKey(cx, cz)); }
 
+    /** A cached column whose cover may be used; its heights may be read either way. */
+    private @Nullable Column kept(long key) {
+        Column column = columns.get(key);
+        return column == null || column.passing == null || column.passing.getAsBoolean() ? column : null;
+    }
+
     private Column column(int cx, int cz) {
         long key = columnKey(cx, cz);
-        Column cached = columns.get(key);
+        Column cached = kept(key);
         if (cached != null) return cached;
-        Column column = RotatingCache.singleFlight(columnInflight, key, () -> {
-            Column again = columns.get(key);
+        Column shared = RotatingCache.singleFlight(columnInflight, key, () -> {
+            Column again = kept(key);
             if (again != null) return again;
-            int marks = WithoutData.count();
+            long mark = lackMark();
             int[] h = new int[18 * 18], w = new int[18 * 18], sample = new int[2];
             int x0 = cx << 4, z0 = cz << 4;
             for (int dz = -1; dz <= 16; dz++) for (int dx = -1; dx <= 16; dx++) {
@@ -379,14 +399,14 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             for (int d = 1; d <= 16; d++) {
                 maxWater = Math.max(maxWater, Math.max(Math.max(w[d], w[17 * 18 + d]), Math.max(w[d * 18], w[d * 18 + 17])));
             }
-            Column made = new Column(h, w, surface, layers, min, max, maxWater);
-            if (!WithoutData.markedSince(marks)) columns.putIfAbsent(key, made);
+            Column made = new Column(h, w, surface, layers, min, max, maxWater, lackedSince(mark));
+            columns.put(key, made);
             maxGrounds.putIfAbsent(key, max);
             return made;
         });
-        // Not kept, so made without data: so is what a caller that only waited for it goes on to make.
-        if (!columns.containsKey(key)) WithoutData.mark();
-        return column;
+        // Another thread may have made it: what it lacks, this one's work lacks too.
+        if (shared.passing != null) shared.passing.getAsBoolean();
+        return shared;
     }
 
     /** The cube column's own lowest ground, from the column its cubes are made from. */
@@ -522,7 +542,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     }
 
     private Surface coverAt(int x, int z, int ground, int water, boolean placement) {
-        Column cached = columns.get(columnKey(x >> 4, z >> 4));
+        Column cached = kept(columnKey(x >> 4, z >> 4));
         if (cached != null) return cached.surface[(z & 15) * 16 + (x & 15)];
         int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
         return placement ? placementSurface(x, z, ground, water, slope) : surface(x, z, ground, water, slope);
@@ -532,7 +552,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     public final boolean wooded(int x, int z) {
         int ground = surfaceY(x, z), water = waterY(x, z);
         if (water >= ground) return false;
-        Column cached = columns.get(columnKey(x >> 4, z >> 4));
+        Column cached = kept(columnKey(x >> 4, z >> 4));
         Surface surface = woodedSurface(x, z, ground, water, cached == null ? null : cached.surface[(z & 15) * 16 + (x & 15)]);
         return surface.trees() > 0 && (surface.top() == GRASS || surface.top() == MUD || surface.top().is(Blocks.PODZOL));
     }

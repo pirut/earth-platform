@@ -22,8 +22,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/** What is decided {@link WithoutData} is not kept: a thread that was without it answers as a fresh generator does. */
-class WithoutDataTest {
+/** What is made without data ({@link SurfaceGenerator#lackedSince}) is made again once the data is had. */
+class LackedDataTest {
     private static Object tagMap;
     private static Map<TagKey<Block>, List<Holder<Block>>> tags;
 
@@ -53,11 +53,22 @@ class WithoutDataTest {
     private static final class Grove extends SurfaceGenerator {
         boolean here;
 
+        private long lacks;
+
         Grove() { super(41, SurfacePacketFixtures.biomes(), RandomSource.create(41)); }
 
         private boolean read() {
-            if (!here) WithoutData.mark();
+            if (!here) lacks++;
             return here;
+        }
+
+        @Override protected long lackMark() { return lacks; }
+
+        @Override protected java.util.function.BooleanSupplier lackedSince(long mark) {
+            return lacks == mark ? null : () -> {
+                lacks++;
+                return !here;
+            };
         }
 
         @Override protected void ground(int x, int z, int[] out) {
@@ -68,7 +79,7 @@ class WithoutDataTest {
             var biome = holder(SurfacePacketFixtures.biomes(), Biomes.PLAINS);
             return new Surface(biome, GRASS, DIRT, read() ? 1 : 0, 0, 0, 0, 0, false, Tree.SEQUOIA);
         }
-        @Override public String id() { return "without-data-test"; }
+        @Override public String id() { return "lacked-data-test"; }
         @Override public int seaLevel() { return 0; }
         @Override protected int shoreLevel() { return 0; }
         @Override protected boolean emeralds(int maxGround) { return false; }

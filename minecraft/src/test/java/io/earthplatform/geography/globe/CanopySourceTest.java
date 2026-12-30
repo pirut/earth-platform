@@ -127,10 +127,12 @@ class CanopySourceTest {
             waitFor(() -> canopy.farState()[2] > 0);
             assertEquals(CanopySource.NOT_LOADED, canopy.loadedMetres(-0.01, 0.01, 1), "refused is not absent");
             assertFalse(Files.exists(cache.resolve(CanopySource.name(64 << 7 | 64) + ".none")));
+            assertEquals(0, canopy.arrivals(), "nothing has come yet");
             status.set(206);
             canopy.forgetRefusals();
             waitFor(() -> canopy.loadedMetres(-0.01, 0.01, 1) == 17);
             assertEquals(17, canopy.metres(-0.01, 0.01, 1), "the thread that was refused keeps no refusal");
+            assertEquals(1, canopy.arrivals(), "one refused file has come");
         } finally {
             server.stop(0);
         }

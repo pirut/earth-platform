@@ -34,7 +34,6 @@ import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
 import io.earthplatform.minecraft.cubic.gen.Strata;
 import io.earthplatform.minecraft.cubic.gen.Towers;
-import io.earthplatform.minecraft.cubic.gen.WithoutData;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.play.EarthConfig;
 import it.unimi.dsi.fastutil.HashCommon;
@@ -406,6 +405,9 @@ public class EarthGenerator extends SurfaceGenerator {
         /** Whether relief v3 lays a floe on the surface made last. */
         boolean floe;
         int nearX = Integer.MIN_VALUE, nearZ = Integer.MIN_VALUE, nearY, nearWater, nearSlope;
+        /** Whether what {@link #near} found lacked the canopy map, and the arrivals it was found at. */
+        boolean nearLacked;
+        int nearAsOf;
 
         ColumnMemo() {
             Arrays.fill(strataKeys, Long.MIN_VALUE);
@@ -497,6 +499,7 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Explicit override for stand canopy height in metres (mainly for tests); null reads {@link #canopy}. */
     @Nullable private volatile Double standOverride;
     @Nullable private volatile java.util.function.IntBinaryOperator canopyReadings;
+    @Nullable private volatile java.util.function.IntSupplier arrivalsForTests;
     private final SimplexNoise relief, crags, wetBroad, wetLocal, warmth, warpX, warpZ, patches;
     final Registry<Biome> biomeRegistry;
     private volatile ModdedBiomes modded;
@@ -762,6 +765,8 @@ public class EarthGenerator extends SurfaceGenerator {
     void setStandOverride(@Nullable Double metres) { standOverride = metres; }
     /** Replaces the canopy map's readings by 16-block column in tests (-1 for no reading); set before any is read. */
     void setCanopyReadings(@Nullable java.util.function.IntBinaryOperator metres) { canopyReadings = metres; }
+    /** Replaces the canopy map's {@link CanopySource#arrivals} in tests. */
+    void setCanopyArrivals(@Nullable java.util.function.IntSupplier arrivals) { arrivalsForTests = arrivals; }
 
     /** Enables or disables modded biome and block substitution; call before any cube is made. */
     public void setModdedBiomes(boolean enabled) { modded = ModdedBiomes.resolve(biomeRegistry, enabled); }
@@ -6235,8 +6240,10 @@ public class EarthGenerator extends SurfaceGenerator {
         int y = surfaceY(x, z), water = waterY(x, z);
         int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
         ColumnMemo memo = columnMemo.get();
-        if (memo.nearX != x || memo.nearZ != z || memo.nearY != y || memo.nearWater != water || memo.nearSlope != slope)
+        if (memo.nearX != x || memo.nearZ != z || memo.nearY != y || memo.nearWater != water || memo.nearSlope != slope
+                || memo.nearLacked && memo.nearAsOf != canopyArrivals())
             columnSurface(x, z, y, water, slope, 1, null);
+        else if (memo.nearLacked) lacksCanopy(memo.nearAsOf);
         return memo;
     }
 
@@ -6302,15 +6309,18 @@ public class EarthGenerator extends SurfaceGenerator {
         if (!forestV2) return mappedSurface(x, z, y, water, slope, voxel, imageryGround);
         ColumnMemo memo = columnMemo.get();
         memo.cleared = memo.dwarfPines = false;
-        int marks = WithoutData.count();
+        CanopyLacks lacks = canopyLacks.get();
+        int asOf = canopyArrivals();
+        long lacked = lacks.count;
         Surface made = mappedSurface(x, z, y, water, slope, voxel, imageryGround);
         if (voxel == 1 && !quick()) {
             memo.nearX = x;
             memo.nearZ = z;
-            // No ground is that low: what was found without data answers this once and is looked for again.
-            memo.nearY = WithoutData.markedSince(marks) ? Integer.MIN_VALUE : y;
+            memo.nearY = y;
             memo.nearWater = water;
             memo.nearSlope = slope;
+            memo.nearLacked = lacks.count != lacked;
+            memo.nearAsOf = asOf;
             memo.nearCleared = memo.cleared;
             memo.nearDwarfPines = memo.dwarfPines;
         }
@@ -8440,17 +8450,68 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final int OLD_GROWTH = 33;
     /** Canopy heights by 16-block column, a byte each with 0 for unknown, and whether each giant country cell holds giants. */
     private final HydroCache<Byte> canopyColumns = new HydroCache<>(1 << 16);
-    private final HydroCache<Boolean> giantCells = new HydroCache<>(1 << 14);
+    private final HydroCache<Byte> giantCells = new HydroCache<>(1 << 14);
     private final HydroCache<Byte> groveColumns = new HydroCache<>(1 << 16), standColumns = new HydroCache<>(1 << 16);
+
+    // Ground made while the canopy map is refused ---------------------------------------------------
+    // It is kept, with the number of refused files the map had since been given (its arrivals), and used until that
+    // number moves. So a host that stays closed costs nothing, and once a file does come, every thread makes it anew.
+
+    /** A cache's mark for an answer made without the map. No height, count or yes is negative. */
+    private static final byte REFUSED = -1;
+
+    /** How often this thread's ground lacked the map, the arrivals at the last time, and {@link #lackMark} when those moved. */
+    private static final class CanopyLacks {
+        long count, moved;
+        int asOf = -1;
+    }
+
+    private final ThreadLocal<CanopyLacks> canopyLacks = ThreadLocal.withInitial(CanopyLacks::new);
+
+    /** Always 0 in older worlds: they keep what a refusal made, as they always have. */
+    private int canopyArrivals() {
+        if (!forestV2) return 0;
+        var test = arrivalsForTests;
+        if (test != null) return test.getAsInt();
+        CanopySource map = canopy;
+        return map == null ? 0 : map.arrivals();
+    }
+
+    /** A canopy cache's key, out of reach once a file has arrived. */
+    private static long arrivalKey(int x, int z, int asOf) {
+        return it.unimi.dsi.fastutil.HashCommon.mix((long) x << 32 | z & 0xFFFFFFFFL) ^ asOf * 0x9E3779B97F4A7C15L;
+    }
+
+    private void lacksCanopy(int asOf) {
+        CanopyLacks now = canopyLacks.get();
+        if (now.asOf != asOf) {
+            now.moved = lackMark();
+            now.asOf = asOf;
+        }
+        now.count++;
+    }
+
+    @Override protected long lackMark() { return canopyLacks.get().count; }
+
+    @Override @Nullable protected java.util.function.BooleanSupplier lackedSince(long mark) {
+        if (lackMark() == mark) return null;
+        CanopyLacks then = canopyLacks.get();
+        // A file arrived between two of the lacks: part of this is older than that, so it is not used again.
+        int asOf = then.moved > mark ? -1 : then.asOf;
+        return () -> {
+            lacksCanopy(asOf); // The caller's work lacks it too.
+            return asOf == canopyArrivals();
+        };
+    }
 
     /**
      * The canopy map's height in metres at the middle of a 16-block column; -1 where it has no reading, and
-     * {@link CanopySource#NOT_LOADED} where the server has only refused it so far, which is not kept, nor is anything
-     * made from it: every thread must answer the same once the map is here.
+     * {@link CanopySource#NOT_LOADED} where the server has only refused it so far (forest v2 alone; -1 in older worlds).
      */
     private int canopyColumn(int cx, int cz) {
         if (quick() || canopy == null && canopyReadings == null) return -1;
-        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
+        int asOf = canopyArrivals();
+        long key = arrivalKey(cx, cz, asOf);
         Byte known = canopyColumns.get(key);
         if (known == null) {
             int metres;
@@ -8463,12 +8524,12 @@ public class EarthGenerator extends SurfaceGenerator {
                 GeoPoint p = grid.tryGeographic((cx << 4) + 8, (cz << 4) + 8);
                 metres = p == null ? -1 : canopy.reading(p.latitude(), p.longitude(), CANOPY_OVERVIEW);
             }
-            if (metres == CanopySource.NOT_LOADED) {
-                WithoutData.mark();
-                return metres;
-            }
-            known = (byte) (metres < 0 ? 0 : Math.min(126, metres) + 1);
+            known = metres == CanopySource.NOT_LOADED && forestV2 ? REFUSED : (byte) (metres < 0 ? 0 : Math.min(126, metres) + 1);
             canopyColumns.put(key, known);
+        }
+        if (known == REFUSED) {
+            lacksCanopy(asOf);
+            return CanopySource.NOT_LOADED;
         }
         return known - 1;
     }
@@ -8479,7 +8540,8 @@ public class EarthGenerator extends SurfaceGenerator {
      * beside a gap is as tall as its neighbours. -1 where the map has no reading.
      */
     private int standColumn(int cx, int cz) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
+        int asOf = canopyArrivals();
+        long key = arrivalKey(cx, cz, asOf);
         Byte known = standColumns.get(key);
         if (known == null) {
             int tallest = -1;
@@ -8489,9 +8551,14 @@ public class EarthGenerator extends SurfaceGenerator {
                 all &= metres != CanopySource.NOT_LOADED;
                 tallest = Math.max(tallest, metres);
             }
-            if (!all) return tallest;
-            known = (byte) (tallest + 1);
+            // Part of the nine is not worth keeping: the next call reads them again.
+            if (!all && tallest >= 0) return tallest;
+            known = all ? (byte) (tallest + 1) : REFUSED;
             standColumns.put(key, known);
+        }
+        if (known == REFUSED) {
+            lacksCanopy(asOf);
+            return -1;
         }
         return known - 1;
     }
@@ -8902,14 +8969,19 @@ public class EarthGenerator extends SurfaceGenerator {
         if (canopy == null) return oldRegion(x, z, OldRegions::sequoiaBelt);
         if (quick()) return false;
         int gx = x >> GIANT_CELL_BITS, gz = z >> GIANT_CELL_BITS;
-        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) gx << 32 | gz & 0xFFFFFFFFL);
-        Boolean known = giantCells.get(key);
+        int asOf = canopyArrivals();
+        long key = arrivalKey(gx, gz, asOf);
+        Byte known = giantCells.get(key);
         if (known == null) {
-            known = giantCell(gx, gz);
-            if (known == null) return false;
+            Boolean held = giantCell(gx, gz);
+            known = held == null ? REFUSED : (byte) (held ? 1 : 0);
             giantCells.put(key, known);
         }
-        return known;
+        if (known == REFUSED) {
+            lacksCanopy(asOf);
+            return false;
+        }
+        return known == 1;
     }
 
     @Override protected boolean farGiants(int x, int z, int voxel) {
@@ -8968,17 +9040,25 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** How many of the 16-block columns within {@link #GROVE_REACH} of one read giant height on the canopy map. */
     private int groveColumn(int cx, int cz) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
+        int asOf = canopyArrivals();
+        long key = arrivalKey(cx, cz, asOf);
         Byte known = groveColumns.get(key);
         if (known == null) {
             int count = 0;
             for (int j = -GROVE_REACH; j <= GROVE_REACH; j++) for (int i = -GROVE_REACH; i <= GROVE_REACH; i++) {
                 int metres = canopyColumn(cx + i, cz + j);
-                if (metres == CanopySource.NOT_LOADED) return count;
+                if (metres == CanopySource.NOT_LOADED) {
+                    if (count == 0) groveColumns.put(key, REFUSED);
+                    return count;
+                }
                 if (metres >= GIANT_CANOPY) count++;
             }
             known = (byte) count;
             groveColumns.put(key, known);
+        }
+        if (known == REFUSED) {
+            lacksCanopy(asOf);
+            return 0;
         }
         return known;
     }

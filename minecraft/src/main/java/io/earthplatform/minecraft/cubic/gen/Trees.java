@@ -190,6 +190,9 @@ final class Trees {
     private final RotatingCache<Long, Planted[]> chunks = new RotatingCache<>(32768);
     private final ConcurrentHashMap<Long, CompletableFuture<Planted[]>> chunkInflight = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Planted[]> giants = new ConcurrentHashMap<>();
+    /** For the lists above made from cover that lacked data: see {@link SurfaceGenerator#lackedSince}. */
+    private final ConcurrentHashMap<Long, java.util.function.BooleanSupplier> passing = new ConcurrentHashMap<>(),
+            passingGiants = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Integer> ceilings = new ConcurrentHashMap<>(), treeCeilings = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Holder<Biome>, Optional<Own>> owns = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Tree, Pick> homes = new ConcurrentHashMap<>();
@@ -224,7 +227,10 @@ final class Trees {
         }
         if (upperBound <= baseTop || y0 > upperBound) return false;
         if (ceilings.size() > MemoryPressure.scaled(32768)) ceilings.clear();
-        return y0 <= keptWithData(ceilings, key, () -> computeOverhangTop(cx, cz, baseTop));
+        long mark = gen.lackMark();
+        int top = computeOverhangTop(cx, cz, baseTop);
+        if (gen.lackedSince(mark) == null) ceilings.put(key, top);
+        return y0 <= top;
     }
 
     /**
@@ -238,18 +244,11 @@ final class Trees {
         Integer cached = treeCeilings.get(key);
         if (cached != null) return y0 <= cached;
         if (treeCeilings.size() > MemoryPressure.scaled(32768)) treeCeilings.clear();
-        return y0 <= keptWithData(treeCeilings, key, () -> computeTreeTop(cx, cz, colMax));
-    }
-
-    /** As {@code computeIfAbsent}, but a value made {@link WithoutData} is only given back, not kept. */
-    private static int keptWithData(ConcurrentHashMap<Long, Integer> cache, long key, java.util.function.IntSupplier make) {
-        int[] made = new int[1];
-        Integer kept = cache.computeIfAbsent(key, k -> {
-            int marks = WithoutData.count();
-            made[0] = make.getAsInt();
-            return WithoutData.markedSince(marks) ? null : made[0];
-        });
-        return kept != null ? kept : made[0];
+        long mark = gen.lackMark();
+        int top = computeTreeTop(cx, cz, colMax);
+        // A top worked out from trees that lack data is not kept either.
+        if (gen.lackedSince(mark) == null) treeCeilings.put(key, top);
+        return y0 <= top;
     }
 
     private int computeOverhangTop(int cx, int cz, int baseTop) {
@@ -283,7 +282,8 @@ final class Trees {
     void shedCaches() {
         int cap = MemoryPressure.scaled(32768);
         chunks.shed();
-        if (giants.size() > cap) giants.clear();
+        if (passing.size() > cap) { chunks.clear(); passing.clear(); }
+        if (giants.size() > cap) { giants.clear(); passingGiants.clear(); }
         if (ceilings.size() > cap) ceilings.clear();
         if (treeCeilings.size() > cap) treeCeilings.clear();
     }
@@ -356,15 +356,28 @@ final class Trees {
 
     // Where trees stand ----------------------------------------------------------------------------
 
+    /** Whether a kept list may still be used; where it lacks data, this notes that the caller's work does too. */
+    private static boolean usable(ConcurrentHashMap<Long, java.util.function.BooleanSupplier> passing, long key) {
+        java.util.function.BooleanSupplier good = passing.isEmpty() ? null : passing.get(key);
+        return good == null || good.getAsBoolean();
+    }
+
+    /** Notes, before a list is kept, whether it was made from cover that lacked data. */
+    private void note(ConcurrentHashMap<Long, java.util.function.BooleanSupplier> passing, long key, long mark) {
+        java.util.function.BooleanSupplier good = gen.lackedSince(mark);
+        if (good == null) passing.remove(key);
+        else passing.put(key, good);
+    }
+
     /** The ordinary trees whose origins are in a chunk column. */
     private Planted[] chunk(int cx, int cz) {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
         Planted[] cached = chunks.get(key);
-        if (cached != null) return cached;
-        Planted[] planted = RotatingCache.singleFlight(chunkInflight, key, () -> {
+        if (cached != null && usable(passing, key)) return cached;
+        Planted[] shared = RotatingCache.singleFlight(chunkInflight, key, () -> {
             Planted[] again = chunks.get(key);
-            if (again != null) return again;
-            int marks = WithoutData.count();
+            if (again != null && usable(passing, key)) return again;
+            long mark = gen.lackMark();
             List<Planted> trees = new ArrayList<>();
             boolean colCached = gen.hasColumnCached(cx, cz);
             for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
@@ -420,11 +433,13 @@ final class Trees {
                 trees.set(i, new Planted(t.x, t.y, t.z, t.shape, t.turn, t.seed, t.snow, t.lift, t.aquatic, soil));
             }
             Planted[] made = trees.isEmpty() ? NONE : trees.toArray(Planted[]::new);
-            if (!WithoutData.markedSince(marks)) chunks.putIfAbsent(key, made);
+            note(passing, key, mark);
+            chunks.put(key, made);
             return made;
         });
-        if (!chunks.containsKey(key)) WithoutData.mark(); // as for columns
-        return planted;
+        // Another thread may have made it.
+        usable(passing, key);
+        return shared;
     }
 
     /**
@@ -507,8 +522,8 @@ final class Trees {
     private Planted[] giants(int cx, int cz) {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
         Planted[] cached = giants.get(key);
-        if (cached != null) return cached;
-        int marks = WithoutData.count();
+        if (cached != null && usable(passingGiants, key)) return cached;
+        long mark = gen.lackMark();
         List<Planted> trees = new ArrayList<>();
         int x0 = cx << 4, z0 = cz << 4;
         for (int gz = Math.floorDiv(z0, GIANT_CELL); gz <= Math.floorDiv(z0 + 15, GIANT_CELL); gz++)
@@ -537,7 +552,7 @@ final class Trees {
             }
         Planted[] made = trees.isEmpty() ? NONE : trees.toArray(Planted[]::new);
         if (giants.size() > 32768) giants.clear();
-        if (!WithoutData.markedSince(marks)) giants.putIfAbsent(key, made);
+        giants.putIfAbsent(key, made);
         return made;
     }
 

@@ -1,6 +1,8 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -17,6 +19,7 @@ import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.net.URI;
 import java.nio.file.Path;
@@ -252,18 +255,110 @@ class EarthForestV2Test {
     }
 
     /** A forest asked while its canopy was refused is the clearing it turns out to be, on the thread that asked too. */
-    @Test void aColumnDecidedWithoutItsCanopyIsNotKept() throws Exception {
+    @Test void aColumnDecidedWithoutItsCanopyIsKeptUntilItComes() throws Exception {
         try (Forest at = temperate()) {
             var reading = new AtomicInteger(CanopySource.NOT_LOADED);
+            var arrivals = new AtomicInteger();
             EarthGenerator old = at.generator(2, (cx, cz) -> reading.get());
+            old.setCanopyArrivals(arrivals::get);
             assertTrue(at.trees(old, 32).trunks() > 0, "forest while nothing says otherwise");
             assertTrue(old.canopy(at.x, at.z) != 0);
             reading.set(2);
+            arrivals.incrementAndGet();
             EarthGenerator fresh = at.generator(2, (cx, cz) -> reading.get());
             assertEquals(0, fresh.canopy(at.x, at.z), "a clearing");
             assertEquals(0, old.canopy(at.x, at.z), "the near memo");
             assertEquals(at.trees(fresh, 32), at.trees(old, 32), "columns and tree lists");
         }
+    }
+
+    /** A refusal that lasts costs nothing: columns and tree lists are made once, and again only once the file is had. */
+    @Test void aRefusedColumnIsMadeOnce() throws Exception {
+        try (Forest at = temperate()) {
+            for (int version : new int[] {2, 1}) {
+                var reads = new AtomicInteger();
+                var arrivals = new AtomicInteger();
+                EarthGenerator earth = at.generator(version, (cx, cz) -> {
+                    reads.incrementAndGet();
+                    return CanopySource.NOT_LOADED;
+                });
+                earth.setCanopyArrivals(arrivals::get);
+                int cx = at.x >> 4, cz = at.z >> 4;
+                Object column = column(earth, cx, cz), list = treeList(earth, cx, cz);
+                int read = reads.get();
+                for (int again = 0; again < 3; again++) {
+                    assertSame(column, column(earth, cx, cz), "v" + version);
+                    assertSame(list, treeList(earth, cx, cz), "v" + version);
+                }
+                assertEquals(read, reads.get(), "nor is the map read again, v" + version);
+                arrivals.incrementAndGet();
+                if (version == 2) {
+                    assertNotSame(column, column(earth, cx, cz));
+                    assertNotSame(list, treeList(earth, cx, cz));
+                } else {
+                    assertSame(column, column(earth, cx, cz), "older worlds keep what they made");
+                    assertSame(list, treeList(earth, cx, cz));
+                }
+            }
+        }
+    }
+
+    /** The file comes while one thread is making a column: what it makes is given to it and not used again. */
+    @Test void aFileHadWhileAColumnIsMadeIsNotMissed() throws Exception {
+        try (Forest at = temperate()) {
+            var reading = new AtomicInteger(CanopySource.NOT_LOADED);
+            var arrivals = new AtomicInteger();
+            var reads = new AtomicInteger();
+            var asked = new CountDownLatch(1);
+            var here = new CountDownLatch(1);
+            EarthGenerator old = at.generator(2, (cx, cz) -> {
+                int now = reading.get();
+                // Held on a later read, so that ground has been decided without the map by then.
+                if (reads.incrementAndGet() != 8) return now;
+                asked.countDown();
+                try { here.await(60, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { throw new AssertionError(e); }
+                return now;
+            });
+            old.setCanopyArrivals(arrivals::get);
+            var maker = Executors.newSingleThreadExecutor();
+            try {
+                int cx = at.x >> 4, cz = at.z >> 4;
+                Future<Object> made = maker.submit(() -> column(old, cx, cz));
+                assertTrue(asked.await(60, TimeUnit.SECONDS));
+                reading.set(2);
+                arrivals.incrementAndGet();
+                here.countDown();
+                Object given = made.get(120, TimeUnit.SECONDS);
+                assertNotSame(given, maker.submit(() -> column(old, cx, cz)).get(120, TimeUnit.SECONDS), "given, not used again");
+                EarthGenerator fresh = at.generator(2, (i, j) -> reading.get());
+                var want = at.trees(fresh, 32);
+                assertEquals(want, maker.submit(() -> at.trees(old, 32)).get(120, TimeUnit.SECONDS), "the thread that made it");
+                assertEquals(want, at.trees(old, 32), "another");
+            } finally {
+                maker.shutdownNow();
+            }
+        }
+    }
+
+    /** A column as the generator keeps it, made if it has to be. */
+    private static Object column(EarthGenerator earth, int cx, int cz) throws Exception {
+        var column = SurfaceGenerator.class.getDeclaredMethod("column", int.class, int.class);
+        column.setAccessible(true);
+        return column.invoke(earth, cx, cz);
+    }
+
+    /** A chunk column's ordinary trees as the generator keeps them. */
+    private static Object treeList(EarthGenerator earth, int cx, int cz) throws Exception {
+        var vegetation = SurfaceGenerator.class.getDeclaredField("vegetation");
+        vegetation.setAccessible(true);
+        Object plants = vegetation.get(earth);
+        var held = plants.getClass().getDeclaredField("trees");
+        held.setAccessible(true);
+        Object trees = held.get(plants);
+        var chunk = trees.getClass().getDeclaredMethod("chunk", int.class, int.class);
+        chunk.setAccessible(true);
+        return chunk.invoke(trees, cx, cz);
     }
 
     /** A far column that lacked its canopy and its fields waits for both; one that lacked its canopy alone for that. */

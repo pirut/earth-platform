@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.DataFormatException;
 
 import static io.earthplatform.geography.globe.ClassicTiff.array;
@@ -52,6 +53,9 @@ public final class CanopySource implements AutoCloseable {
     private final int maxBlocksInMemory;
     private final RangeFiles files;
     private final Map<Integer, CompletableFuture<Header>> headers = new ConcurrentHashMap<>();
+    /** Files refused and not had since. */
+    private final Set<Integer> refused = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger arrivals = new AtomicInteger();
     private final LruMap<Long, byte[]> memory = new LruMap<>(64);
     private final Map<Long, CompletableFuture<byte[]>> inFlight = new ConcurrentHashMap<>();
     /** Each thread's 8-slot MRU block cache, so seam reads skip the shared synchronized LRU. */
@@ -337,6 +341,7 @@ public final class CanopySource implements AutoCloseable {
         try {
             Header header = parse(DiskCache.read(cached));
             headers.putIfAbsent(tile, CompletableFuture.completedFuture(header));
+            arrived(tile, header);
             return header;
         } catch (IOException | RuntimeException unreadable) {
             return null;
@@ -457,7 +462,12 @@ public final class CanopySource implements AutoCloseable {
         if (have != null && have.isDone() && !have.isCompletedExceptionally()) return have.join();
         CompletableFuture<Header> mine = new CompletableFuture<>(), shared = headers.putIfAbsent(tile, mine);
         if (shared == null) {
-            try { mine.complete(readHeader(tile)); }
+            try {
+                Header read = readHeader(tile);
+                if (read == Header.REFUSED) refused.add(tile);
+                mine.complete(read);
+                arrived(tile, read);
+            }
             catch (Throwable failure) {
                 files.failures.incrementAndGet();
                 mine.completeExceptionally(failure);
@@ -467,6 +477,17 @@ public final class CanopySource implements AutoCloseable {
             shared = mine;
         }
         return files.await(shared, "canopy height header " + name(tile));
+    }
+
+    /**
+     * How many files the server refused have since been had. A generator that keeps what it made while a file was
+     * refused makes it anew when this moves.
+     */
+    public int arrivals() { return arrivals.get(); }
+
+    /** Told once a file's header can be read by all. */
+    private void arrived(int tile, Header header) {
+        if (header.levels.length > 0 && !refused.isEmpty() && refused.remove(tile)) arrivals.incrementAndGet();
     }
 
     private Header readHeader(int tile) throws IOException, InterruptedException {
