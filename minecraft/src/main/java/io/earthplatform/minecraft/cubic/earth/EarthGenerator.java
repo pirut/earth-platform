@@ -915,7 +915,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * made before it is here. The finer of those levels is the middle of the next one's square.
      */
     private void askCanopy(int x, int z) {
-        if (canopy == null || !forestV2 || canopyReadings != null || Boolean.getBoolean("fc.off")) return;
+        if (canopy == null || !forestV2 || canopyReadings != null) return;
         double outer = (Far.outer() + 2) * (double) Far.width(Far.MAX_LEVEL);
         for (int level = Integer.numberOfTrailingZeros(COARSE_VOXEL); level <= Far.MAX_LEVEL; level++) {
             double reach = level == Far.MAX_LEVEL ? outer : Math.min(outer, (Far.hole(level + 1) + 2) * (double) Far.width(level + 1));
@@ -5870,7 +5870,7 @@ public class EarthGenerator extends SurfaceGenerator {
     @Override protected Surface farSurface(int level, int x, int z, int ground, int water, int slope) {
         int voxel = 1 << level;
         Surface made = surface(x, z, ground, water, slope, voxel);
-        return forestV2 && voxel >= 8 && !quick() && !Boolean.getBoolean("fc.off") ? EarthForestV2.farCrowns(made, voxel) : made;
+        return forestV2 && voxel >= 8 && !quick() ? EarthForestV2.farCrowns(made, voxel) : made;
     }
 
     private Surface surface(int x, int z, int y, int water, int slope, int voxel) { return surface(x, z, y, water, slope, voxel, imageryGround); }
@@ -5935,8 +5935,8 @@ public class EarthGenerator extends SurfaceGenerator {
      * horizon fetches and reads no finer elevation for it. False where the reading leaves nothing to ask.
      */
     private boolean shaded(int x, int z, double reading, int voxel) {
-        int zoom = voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM;
         if (reading < 0 || reading >= EarthForestV2.OPEN) return false;
+        int zoom = voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM;
         ColumnMemo memo = columnMemo.get();
         if (memo.shadeX == x && memo.shadeZ == z && memo.shadeZoom == zoom) return memo.shaded;
         double run = 2 * BROAD * grid.groundMetresPerBlock(x + 0.5, z + 0.5);
@@ -7908,14 +7908,14 @@ public class EarthGenerator extends SurfaceGenerator {
      * Whether a voxel reads the canopy map's coarse copy: in forest v2, from {@value #COARSE_VOXEL}-block voxels out. Older
      * worlds read nothing there, as they always have.
      */
-    private boolean coarse(int voxel) { return forestV2 && voxel >= COARSE_VOXEL && !Boolean.getBoolean("fc.off") && (canopy != null || canopyReadings != null); }
+    private boolean coarse(int voxel) { return forestV2 && voxel >= COARSE_VOXEL && (canopy != null || canopyReadings != null); }
 
     /**
      * The canopy map's overview a voxel reads: the near ground's while a voxel is under four of its pixels, and coarser
      * ones further out, so that the horizon takes few downloads.
      */
     static int farCanopyOverview(double voxelMetres) {
-        return Mth.clamp(Mth.floor(Math.log(voxelMetres / CANOPY_PIXEL) / Math.log(2)) + FAR_OVERVIEW_BIAS, CANOPY_OVERVIEW, FAR_OVERVIEW_MOST);
+        return Mth.clamp(Mth.floor(Math.log(voxelMetres / CANOPY_PIXEL) / Math.log(2)), CANOPY_OVERVIEW, FAR_OVERVIEW_MOST);
     }
 
     /**
@@ -7996,9 +7996,9 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final int GIANT_CANOPY = 45;
     /** The canopy map's overview trees are read at: pixels about 19 m across at the equator. */
     private static final int CANOPY_OVERVIEW = 1;
-    /** A canopy map pixel at the equator, in metres; the coarsest overview far voxels read, and the one-off shift of their choice. */
+    /** A canopy map pixel at the equator, in metres, and the coarsest overview far voxels read. */
     private static final double CANOPY_PIXEL = 9.55;
-    private static final int FAR_OVERVIEW_MOST = Integer.getInteger("fc.most", 3), FAR_OVERVIEW_BIAS = Integer.getInteger("fc.bias", 0);
+    private static final int FAR_OVERVIEW_MOST = 3;
     /** Giant country cells, in blocks as a power of two, and how far past its edge a cell looks, in 16-block columns. */
     private static final int GIANT_CELL_BITS = 8, GIANT_MARGIN = 9;
     /**

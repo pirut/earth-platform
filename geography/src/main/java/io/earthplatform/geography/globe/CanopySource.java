@@ -199,7 +199,8 @@ public final class CanopySource implements AutoCloseable {
         int tile = (gy >> TILE_BITS) << TILE_ZOOM | gx >> TILE_BITS;
         int row = (gy & (1 << TILE_BITS) - 1) >> overview >> BLOCK_BITS, column = (gx & (1 << TILE_BITS) - 1) >> overview >> BLOCK_BITS;
         long key = blockKey(tile, overview, row, column);
-        if (!here.contains(key) && !onDisk(tile, overview, row, column)) {
+        // A block this thread has just read is here: most reads stop at this, and box no key.
+        if (!justRead(key) && !here.contains(key) && !onDisk(tile, overview, row, column)) {
             fetchLater(key, tile, overview, row, column);
             return NOT_LOADED;
         }
@@ -209,6 +210,11 @@ public final class CanopySource implements AutoCloseable {
             here.remove(key);
             return NOT_LOADED;
         }
+    }
+
+    private boolean justRead(long key) {
+        for (long read : recent.get().keys) if (read == key) return true;
+        return false;
     }
 
     private boolean onDisk(int tile, int overview, int row, int column) {

@@ -43,6 +43,7 @@ class CanopySourceTest {
         server.createContext("/", exchange -> {
             String[] range = exchange.getRequestHeaders().getFirst("Range").substring(6).split("-");
             int from = Integer.parseInt(range[0]), to = Math.min(file.length - 1, Integer.parseInt(range[1]));
+            exchange.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + to + "/" + file.length);
             exchange.sendResponseHeaders(206, to - from + 1);
             try (var out = exchange.getResponseBody()) { out.write(file, from, to - from + 1); }
         });
@@ -69,7 +70,7 @@ class CanopySourceTest {
         }
     }
 
-    /** A canopy file with a full image and one overview, 17 m all over the overview's first block and empty elsewhere. */
+    /** A canopy file with its full image and six overviews, 17 m all over the first overview's first block and empty elsewhere. */
     private static byte[] oneFile() {
         Deflater deflater = new Deflater();
         byte[] block = new byte[512 * 512], packed = new byte[4096];
@@ -78,21 +79,21 @@ class CanopySourceTest {
         deflater.finish();
         int length = deflater.deflate(packed);
         deflater.end();
-        int across0 = 64, across1 = 32, entries = 7, directory = 2 + entries * 12 + 4;
-        int first = 8, second = first + directory, arrays = second + directory;
-        int data = arrays + 2 * 4 * (across0 * across0 + across1 * across1);
+        int levels = CanopySource.MAX_OVERVIEW + 1, entries = 7, directory = 2 + entries * 12 + 4, first = 8;
+        int arrays = first + levels * directory, at = arrays, data = arrays;
+        for (int level = 0; level < levels; level++) data += 8 * (64 >> level) * (64 >> level);
         ByteBuffer out = ByteBuffer.allocate(data + length).order(ByteOrder.LITTLE_ENDIAN);
         out.put((byte) 'I').put((byte) 'I').putShort((short) 42).putInt(first);
-        int at = arrays;
-        for (int level = 0; level < 2; level++) {
-            int across = level == 0 ? across0 : across1, blocks = across * across;
-            out.position(level == 0 ? first : second);
+        for (int level = 0; level < levels; level++) {
+            int blocks = (64 >> level) * (64 >> level);
+            out.position(first + level * directory);
             out.putShort((short) entries);
             int[][] tags = {{256, 32768 >> level}, {257, 32768 >> level}, {259, 8}, {322, 512}, {323, 512}};
             for (int[] tag : tags) out.putShort((short) tag[0]).putShort((short) 4).putInt(1).putInt(tag[1]);
-            out.putShort((short) 324).putShort((short) 4).putInt(blocks).putInt(at);
-            out.putShort((short) 325).putShort((short) 4).putInt(blocks).putInt(at + 4 * blocks);
-            out.putInt(level == 0 ? second : 0);
+            // The last level has one block, whose offset and length stand in the entry itself.
+            out.putShort((short) 324).putShort((short) 4).putInt(blocks).putInt(blocks == 1 ? 0 : at);
+            out.putShort((short) 325).putShort((short) 4).putInt(blocks).putInt(blocks == 1 ? 0 : at + 4 * blocks);
+            out.putInt(level + 1 < levels ? first + (level + 1) * directory : 0);
             if (level == 1) out.putInt(at, data).putInt(at + 4 * blocks, length);
             at += 8 * blocks;
         }

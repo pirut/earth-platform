@@ -192,7 +192,7 @@ class EarthForestV2Test {
             int[] ground = new int[2];
             earth.ground(at.x, at.z, ground);
             for (int voxel : new int[]{2, 4, 8}) assertEquals(0, earth.surface(at.x, at.z, ground[0], ground[1], 0, voxel, null).trees());
-            assertTrue(earth.surface(at.x, at.z, ground[0], ground[1], 0, 16, null).trees() > 0, "coarser levels have no reading yet");
+            for (int voxel : new int[]{16, 32, 64, 128, 256}) assertEquals(0, earth.surface(at.x, at.z, ground[0], ground[1], 0, voxel, null).trees(), "coarse canopy at " + voxel);
         }
     }
 
