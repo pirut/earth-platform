@@ -427,7 +427,7 @@ final class CityPlan {
                 continue;
             }
             // Only a plan that is drawn needs it: footings, landings and trees ask one cell at a time and see no blocks.
-            if (target < 0 && c.road != null && c.road.footpath() && !c.wet) c.ledge = terrain.ledge(c.road.centreX, c.road.centreZ, step);
+            if (target < 0 && c.road != null && c.road.footpath() && !c.wet) c.ledge = terrain.ledge(c.road.centreX(), c.road.centreZ(), step);
             c.structureLow = c.low;
             if (c.shore != null) {
                 c.low = Math.min(c.low, c.shore.low());
