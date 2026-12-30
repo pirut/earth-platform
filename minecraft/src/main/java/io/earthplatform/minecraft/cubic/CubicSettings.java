@@ -164,6 +164,8 @@ public final class CubicSettings {
                 catch (IllegalArgumentException failure) {
                     throw new IllegalStateException("Unsupported city style '" + cityStyle + "' in " + file, failure);
                 }
+                // City worlds made before landmarks keep what the map alone gives them.
+                String landmarks = landmarksVersion(properties.getProperty("earth.landmarks", ""), file);
                 TerrariumTileSource elevation = tiles(elevationId);
                 WorldCoverSource land = coverId.isEmpty() ? null : cover();
                 ClimateSource weather = land == null ? null : climate();
@@ -175,7 +177,7 @@ public final class CubicSettings {
                         ? new EarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground)
                         : new CityEarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground,
                                 folder, !Boolean.getBoolean("earthplatform.earth.offline"), style,
-                                style.atLeast(CityEarthGenerator.Style.STREETS_V4) ? buildingHeights() : null);
+                                style.atLeast(CityEarthGenerator.Style.STREETS_V4) ? buildingHeights() : null, !landmarks.isEmpty());
                 if (cavesId.isEmpty()) earth.legacyCaves();
                 String faces = properties.getProperty("earth.alpineFaces", "");
                 if (!faces.isEmpty()) {
@@ -256,6 +258,8 @@ public final class CubicSettings {
         if (cities) {
             properties.setProperty("earth.cities", CitySource.ID);
             properties.setProperty("earth.cityStyle", cityStyleSetting().pin());
+            String landmarks = landmarksSetting();
+            if (!landmarks.isEmpty()) properties.setProperty("earth.landmarks", landmarks);
         }
         try { store(folder, properties); }
         catch (IOException failure) { throw new UncheckedIOException("Could not pin the Earth's home in " + folder, failure); }
@@ -367,6 +371,8 @@ public final class CubicSettings {
         if (CityEarthGenerator.Style.STREETS_V4.pin().equals(value)) return CityEarthGenerator.Style.STREETS_V4;
         throw new IllegalStateException("Unsupported earth.cityStyle '" + value + "' in -Dearthplatform.earth.cityStyle");
     }
+    /** New city worlds have landmarks unless they are turned off. A world without cities has none, and no pin. */
+    static String landmarksSetting() { return landmarksVersion(newWorldDetailSetting("earthplatform.earth.landmarks", CityEarthGenerator.LANDMARKS_V1)); }
     /** New worlds use forest v1 unless explicitly set to the unreleased v2, or off. */
     static String forestSetting() { return forestVersion(newWorldDetailSetting("earthplatform.earth.forest", EarthGenerator.FOREST_V1)); }
 
@@ -408,6 +414,12 @@ public final class CubicSettings {
         throw new IllegalStateException("Unsupported earth.forest '" + value + "'");
     }
 
+    static String landmarksVersion(String value) {
+        if (value == null || value.isEmpty()) return "";
+        if (CityEarthGenerator.LANDMARKS_V1.equals(value)) return value;
+        throw new IllegalStateException("Unsupported earth.landmarks '" + value + "'");
+    }
+
     static boolean isReliefV1(String value) { return EarthGenerator.RELIEF_V1.equals(reliefVersion(value)); }
     static boolean isShoreV1(String value) { return EarthGenerator.SHORE_V1.equals(shoreVersion(value)); }
     static boolean isForestV1(String value) { return EarthGenerator.FOREST_V1.equals(forestVersion(value)); }
@@ -427,6 +439,11 @@ public final class CubicSettings {
     private static String forestVersion(String value, Path file) {
         try { return forestVersion(value); }
         catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.forest '" + value + "' in " + file, failure); }
+    }
+
+    private static String landmarksVersion(String value, Path file) {
+        try { return landmarksVersion(value); }
+        catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.landmarks '" + value + "' in " + file, failure); }
     }
 
     private static void store(Path folder, Properties properties) throws IOException {
