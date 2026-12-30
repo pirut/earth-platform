@@ -921,7 +921,12 @@ def disc_cover(paths, areas, water, report):
                 radii = [(u + (v - u) * t) / 2 / ground(a[1]) for t in (i / steps, (i + 1) / steps)]
                 discs = [shapely.buffer(shapely.Point(p), r, quad_segs=4) for p, r in zip(pair, radii)]
                 pieces.append(shapely.convex_hull(shapely.union(*discs)))
-    wet = shapely.union_all(pieces)
+    # In batches of neighbours: one union of everything at once takes gigabytes.
+    pieces.sort(key=lambda piece: (round(piece.bounds[1] / 20_000), piece.bounds[0]))
+    batches = [shapely.union_all(pieces[i:i + 5000]) for i in range(0, len(pieces), 5000)]
+    del pieces
+    wet = shapely.union_all(batches)
+    del batches
     mapped = shapely.union_all(areas)
     metre = ground(shapely.centroid(mapped).y)
     square = metre ** 2 / 1e6
@@ -1065,9 +1070,12 @@ def build(cache, output, report=print):
     centres = river_areas(lines, areas, lakes, coast, mouths, report)
     paths = [np.column_stack((line, np.zeros(len(line)))) for line in lines] + centres
     still = Near(shapely.get_parts(shapely.boundary(lakes + ice)).tolist() + lakes + ice)
+    del lines, centres
     net = orient(paths, heights, coast, still, mouths, report)
+    del paths, coast, still
     judge(net, report)
     paths, unknown = chain(net.paths, net.unknown)
+    del net
     check_direction("direction stored", paths, heights, report)
     report(f"direction unknown: {sum(length_of(p) for p, u in zip(paths, unknown) if u) / 1000:.0f} km of line, "
            f"{sum(length_of(p) for p, u in zip(paths, unknown) if u and p[:, 2].max() > 0) / 1000:.0f} km of it measured")
