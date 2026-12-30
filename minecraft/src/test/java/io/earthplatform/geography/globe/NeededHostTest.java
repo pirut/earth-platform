@@ -247,6 +247,32 @@ class NeededHostTest {
         }
     }
 
+    /** A refused canopy file is no answer: what waits for it as refused does until it is found absent. */
+    @Test void aRefusedCanopyFileStaysRefusedUntilItIsAnswered() throws Exception {
+        try (var host = new Host(500); var canopy = new CanopySource(host.uri(), null, true, 4, 2, Duration.ofSeconds(5))) {
+            canopy.retryNanos = 0;
+            var failure = assertThrows(MissingTerrainException.class, () -> canopy.metres(10.5, 20.5, 0));
+            HostBackoff.clear(host.uri());
+            URI file = failure.trouble().uri();
+            needed("failed", failure);
+            needed("refused", refused(file, 0, 8));
+            host.status = 403;
+            assertEquals(CanopySource.NOT_LOADED, canopy.reading(10.5, 20.5, 0));
+            assertEquals(List.of(Why.REFUSED), waits.lacking().stream().map(GroundWaits.Lacking::why).toList());
+            waits.done("refused");
+            assertEquals(List.of(), waits.lacking(), "the one that failed before is made without the file");
+            needed("refused", refused(file, 0, 8));
+            host.status = 404;
+            canopy.forgetRefusals();
+            canopy.askRefused();
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (canopy.arrivals() == 0 && System.nanoTime() < until) Thread.sleep(5);
+            assertEquals(1, canopy.arrivals());
+            assertEquals(List.of(), waits.lacking());
+            assertEquals(Long.MIN_VALUE, waits.back(host.name()), "absent is not coming again");
+        }
+    }
+
     @Test void groundNobodyWantsAnyMoreIsLetGoAndIsNotBack() throws Exception {
         try (var files = files(); var host = new Host(404)) {
             var failure = missing(files, host.uri().resolve("a"));

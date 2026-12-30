@@ -187,9 +187,18 @@ final class Trees {
     private static final Planted[] NONE = new Planted[0];
     private final SurfaceGenerator gen;
     private final IntBinaryOperator ground;
-    private final RotatingCache<Long, Planted[]> chunks = new RotatingCache<>(32768);
-    private final ConcurrentHashMap<Long, CompletableFuture<Planted[]>> chunkInflight = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, Planted[]> giants = new ConcurrentHashMap<>();
+    /**
+     * A chunk column's trees and, where they were listed from cover that lacked data, what says whether the list may
+     * still be used (see {@link SurfaceGenerator#lackedSince}). One entry, so that no list is ever read without it.
+     */
+    private record Listed(Planted[] trees, @Nullable java.util.function.BooleanSupplier passing) {
+        /** Whether the list may still be used; where it lacks data, this notes that the caller's work does too. */
+        boolean usable() { return passing == null || passing.getAsBoolean(); }
+    }
+
+    private final RotatingCache<Long, Listed> chunks = new RotatingCache<>(32768);
+    private final ConcurrentHashMap<Long, CompletableFuture<Listed>> chunkInflight = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, Listed> giants = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Integer> ceilings = new ConcurrentHashMap<>(), treeCeilings = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Holder<Biome>, Optional<Own>> owns = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Tree, Pick> homes = new ConcurrentHashMap<>();
@@ -224,7 +233,9 @@ final class Trees {
         }
         if (upperBound <= baseTop || y0 > upperBound) return false;
         if (ceilings.size() > MemoryPressure.scaled(32768)) ceilings.clear();
-        int top = ceilings.computeIfAbsent(key, k -> computeOverhangTop(cx, cz, baseTop));
+        long mark = gen.lackMark();
+        int top = computeOverhangTop(cx, cz, baseTop);
+        if (gen.lackedSince(mark) == null) ceilings.put(key, top);
         return y0 <= top;
     }
 
@@ -239,7 +250,10 @@ final class Trees {
         Integer cached = treeCeilings.get(key);
         if (cached != null) return y0 <= cached;
         if (treeCeilings.size() > MemoryPressure.scaled(32768)) treeCeilings.clear();
-        int top = treeCeilings.computeIfAbsent(key, k -> computeTreeTop(cx, cz, colMax));
+        long mark = gen.lackMark();
+        int top = computeTreeTop(cx, cz, colMax);
+        // A top worked out from trees that lack data is not kept either.
+        if (gen.lackedSince(mark) == null) treeCeilings.put(key, top);
         return y0 <= top;
     }
 
@@ -347,72 +361,93 @@ final class Trees {
 
     // Where trees stand ----------------------------------------------------------------------------
 
+    /** Keeps a chunk column's list, unless it lacks data and one that lacks nothing is there already; the one kept. */
+    private Listed keep(long key, Listed made) {
+        synchronized (chunks) {
+            Listed kept = chunks.get(key);
+            if (made.passing() != null && kept != null && kept.passing() == null) return kept;
+            chunks.put(key, made);
+            return made;
+        }
+    }
+
     /** The ordinary trees whose origins are in a chunk column. */
     private Planted[] chunk(int cx, int cz) {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
-        Planted[] cached = chunks.get(key);
-        if (cached != null) return cached;
-        return RotatingCache.singleFlight(chunkInflight, key, () -> {
-            Planted[] again = chunks.get(key);
-            if (again != null) return again;
-            List<Planted> trees = new ArrayList<>();
-            boolean colCached = gen.hasColumnCached(cx, cz);
-            for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
-                int x = (cx << 4) + dx, z = (cz << 4) + dz;
-                long r = gen.mix(x, 0x54524545L, z);
-                // Chances in 65536ths: cover percent x attempts per chunk x 256 / 100, so most columns stop here.
-                int roll = (int) (r & 0xFFFF);
-                if (roll >= 150 * MOST * 256 / 100) continue;
-                long gw = gen.groundAndWater(x, z);
-                int h = (int) (gw >> 32), water = (int) gw;
-                if (!colCached) {
-                    int maxRoll = gen.maxTreeRoll(x, z, h, water);
-                    if (maxRoll >= 0 && roll >= maxRoll) continue;
-                }
-                Surface surface = gen.treeCoverAt(x, z, h, water);
-                if (surface.trees() <= 0) continue;
-                Tree kind = surface.tree((int) Math.floorMod(r >>> 16, 10));
-                // Cheap pre-filter before gen.canopy(x, z): effectiveTrees never exceeds surface.trees().
-                if (roll >= surface.trees() * full(kind) * 256 / 100) continue;
-                int effective = effectiveTrees(surface.trees(), gen.canopy(x, z));
-                if (effective <= 0 || roll >= effective * full(kind) * 256 / 100) continue;
-                boolean named = gen.onlyNamedTrees(x, z);
-                if (!named && ModdedBiomes.isModdedBiome(surface.biome())) {
-                    Planted nativeTree = nativeTree(surface, x, h, z, water, r);
-                    if (nativeTree != null) { trees.add(nativeTree); continue; }
-                    if (nativeTrees(surface.biome()).trees.length > 0) continue;
-                }
-                RegionalTrees.Species regional = gen.customTrees() ? gen.regionalTree(x, z, h, surface, kind, r) : null;
-                if (!fits(surface, kind, regional, x, h, z, water)) continue;
-                boolean aquatic = deepest(surface, kind, regional) > 0;
-                if (regional != null) {
-                    TreeShape[] grown = gen.regionalLeavesByKind() ? RegionalTrees.shapes(regional, kind) : RegionalTrees.shapes(regional);
-                    if (grown.length > 0) trees.add(sized(x, h + 1, z, grown, r, snowy(surface), false, aquatic));
-                    continue;
-                }
-                Pick pick = pick(surface.biome(), kind);
-                if (named) pick = named(pick, kind);
-                ConfiguredFeature<?, ?> feature = pick.choose(RandomSource.create(r));
-                if (feature == null) continue;
-                TreeShape[] grown = shapes(feature);
-                if (grown.length == 0) continue;
-                trees.add(sized(x, h + 1, z, grown, r, snowy(surface), true, aquatic));
+        Listed cached = chunks.get(key);
+        if (cached != null && cached.usable()) return cached.trees();
+        for (int flight = 0; flight < SurfaceGenerator.FLIGHTS; flight++) {
+            boolean[] mine = {false};
+            Listed shared = RotatingCache.singleFlight(chunkInflight, key, () -> {
+                mine[0] = true;
+                return list(cx, cz, key);
+            }, () -> gen.joining(cx, cz));
+            // Another thread may have made it; see SurfaceGenerator.column.
+            if (mine[0] || shared.usable()) return shared.trees();
+        }
+        return list(cx, cz, key).trees();
+    }
+
+    private Listed list(int cx, int cz, long key) {
+        Listed again = chunks.get(key);
+        if (again != null && again.usable()) return again;
+        long mark = gen.lackMark();
+        List<Planted> trees = new ArrayList<>();
+        boolean colCached = gen.hasColumnCached(cx, cz);
+        for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
+            int x = (cx << 4) + dx, z = (cz << 4) + dz;
+            long r = gen.mix(x, 0x54524545L, z);
+            // Chances in 65536ths: cover percent x attempts per chunk x 256 / 100, so most columns stop here.
+            int roll = (int) (r & 0xFFFF);
+            if (roll >= 150 * MOST * 256 / 100) continue;
+            long gw = gen.groundAndWater(x, z);
+            int h = (int) (gw >> 32), water = (int) gw;
+            if (!colCached) {
+                int maxRoll = gen.maxTreeRoll(x, z, h, water);
+                if (maxRoll >= 0 && roll >= maxRoll) continue;
             }
-            if (mostAdded() > 0) for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
-                Planted tree = added((cx << 4) + dx, (cz << 4) + dz);
-                if (tree != null) trees.add(tree);
+            Surface surface = gen.treeCoverAt(x, z, h, water);
+            if (surface.trees() <= 0) continue;
+            Tree kind = surface.tree((int) Math.floorMod(r >>> 16, 10));
+            // Cheap pre-filter before gen.canopy(x, z): effectiveTrees never exceeds surface.trees().
+            if (roll >= surface.trees() * full(kind) * 256 / 100) continue;
+            int effective = effectiveTrees(surface.trees(), gen.canopy(x, z));
+            if (effective <= 0 || roll >= effective * full(kind) * 256 / 100) continue;
+            boolean named = gen.onlyNamedTrees(x, z);
+            if (!named && ModdedBiomes.isModdedBiome(surface.biome())) {
+                Planted nativeTree = nativeTree(surface, x, h, z, water, r);
+                if (nativeTree != null) { trees.add(nativeTree); continue; }
+                if (nativeTrees(surface.biome()).trees.length > 0) continue;
             }
-            Soil soil = null;
-            for (int i = 0; i < trees.size(); i++) {
-                Planted t = trees.get(i);
-                if (!t.shape.creeping()) continue;
-                if (soil == null) soil = new Soil(cx, cz);
-                trees.set(i, new Planted(t.x, t.y, t.z, t.shape, t.turn, t.seed, t.snow, t.lift, t.aquatic, soil));
+            RegionalTrees.Species regional = gen.customTrees() ? gen.regionalTree(x, z, h, surface, kind, r) : null;
+            if (!fits(surface, kind, regional, x, h, z, water)) continue;
+            boolean aquatic = deepest(surface, kind, regional) > 0;
+            if (regional != null) {
+                TreeShape[] grown = gen.regionalLeavesByKind() ? RegionalTrees.shapes(regional, kind) : RegionalTrees.shapes(regional);
+                if (grown.length > 0) trees.add(sized(x, h + 1, z, grown, r, snowy(surface), false, aquatic));
+                continue;
             }
-            Planted[] made = trees.isEmpty() ? NONE : trees.toArray(Planted[]::new);
-            chunks.putIfAbsent(key, made);
-            return made;
-        });
+            Pick pick = pick(surface.biome(), kind);
+            if (named) pick = named(pick, kind);
+            ConfiguredFeature<?, ?> feature = pick.choose(RandomSource.create(r));
+            if (feature == null) continue;
+            TreeShape[] grown = shapes(feature);
+            if (grown.length == 0) continue;
+            trees.add(sized(x, h + 1, z, grown, r, snowy(surface), true, aquatic));
+        }
+        if (mostAdded() > 0) for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
+            Planted tree = added((cx << 4) + dx, (cz << 4) + dz);
+            if (tree != null) trees.add(tree);
+        }
+        Soil soil = null;
+        for (int i = 0; i < trees.size(); i++) {
+            Planted t = trees.get(i);
+            if (!t.shape.creeping()) continue;
+            if (soil == null) soil = new Soil(cx, cz);
+            trees.set(i, new Planted(t.x, t.y, t.z, t.shape, t.turn, t.seed, t.snow, t.lift, t.aquatic, soil));
+        }
+        Planted[] made = trees.isEmpty() ? NONE : trees.toArray(Planted[]::new);
+        return keep(key, new Listed(made, gen.lackedSince(mark)));
     }
 
     /**
@@ -494,8 +529,9 @@ final class Trees {
      */
     private Planted[] giants(int cx, int cz) {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
-        Planted[] cached = giants.get(key);
-        if (cached != null) return cached;
+        Listed cached = giants.get(key);
+        if (cached != null && cached.usable()) return cached.trees();
+        long mark = gen.lackMark();
         List<Planted> trees = new ArrayList<>();
         int x0 = cx << 4, z0 = cz << 4;
         for (int gz = Math.floorDiv(z0, GIANT_CELL); gz <= Math.floorDiv(z0 + 15, GIANT_CELL); gz++)
@@ -524,8 +560,8 @@ final class Trees {
             }
         Planted[] made = trees.isEmpty() ? NONE : trees.toArray(Planted[]::new);
         if (giants.size() > 32768) giants.clear();
-        giants.putIfAbsent(key, made);
-        return made;
+        return giants.merge(key, new Listed(made, gen.lackedSince(mark)),
+                (kept, next) -> next.passing() != null && kept.passing() == null ? kept : next).trees();
     }
 
     // Trees other mods add -----------------------------------------------------------------------
