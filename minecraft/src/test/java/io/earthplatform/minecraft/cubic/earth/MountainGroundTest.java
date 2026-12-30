@@ -164,6 +164,39 @@ class MountainGroundTest {
         }
     }
 
+    /** Of every rock class: a face is the rock its top shows, or stone under stone. */
+    @Test void sheerDryWallsAreOneRockFromTopToFoot() throws Exception {
+        for (int rock : new int[] {EarthMaps.SILICICLASTIC, EarthMaps.MIXED_SEDIMENTARY, EarthMaps.BASIC_PLUTONIC}) {
+            double[] at = null;
+            for (double lat = 30.25; at == null && lat < 60; lat += 0.5) for (double lon = 60.25; at == null && lon < 120; lon += 0.5)
+                if (EarthMaps.get().rock(lat, lon) == rock) at = new double[] {lat, lon};
+            assertTrue(at != null, "no place of class " + rock);
+            var chelsa = EarthForestPlacementTest.chelsa(2751, 2851, 3000, ClimateSource.ET);
+            try (var world = bareFace(at[0], at[1]);
+                 var climate = new ClimateSource(java.net.URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, java.time.Duration.ofSeconds(10))) {
+                EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(at[0], at[1]), world.tiles, world.cover, climate, null);
+                earth.enableAlpineFaces();
+                earth.data(null, true, true);
+                for (int voxel : new int[] {1, 8}) {
+                    int capped = 0, own = 0;
+                    for (boolean v3 : new boolean[] {false, true}) {
+                        if (v3) earth.enableReliefV3(); else earth.enableReliefV2();
+                        for (int dy = 0; dy < 80; dy++) for (int dz = 0; dz < 40; dz++) {
+                            Surface s = earth.surface(world.homeX + dy, world.homeZ + 5 * voxel * dz, EarthGenerator.SEA + 1800 + dy, EarthGenerator.DRY, 12, voxel, null);
+                            boolean cap = s.under().is(Blocks.STONE) && (s.top().is(Blocks.SANDSTONE) || s.top().is(Blocks.TERRACOTTA) || s.top().is(Blocks.SMOOTH_BASALT));
+                            if (!v3) { if (cap) capped++; continue; }
+                            assertFalse(cap, () -> "class " + rock + ": " + s.top() + " over " + s.under());
+                            if (s.top().is(Blocks.SANDSTONE) || s.top().is(Blocks.TERRACOTTA)) { own++; assertEquals(s.top(), s.under()); }
+                        }
+                    }
+                    System.out.println("sheer dry wall, class " + rock + ", voxel " + voxel + ": v2 capped " + capped + ", v3 capped 0, sandstone and terracotta to the foot " + own);
+                    assertTrue(capped > 200, "v2 has the caps, or this proves nothing: class " + rock + ", " + capped);
+                    assertTrue(rock == EarthMaps.BASIC_PLUTONIC || own > 200, "class " + rock + " keeps its own rock: " + own);
+                }
+            } finally { chelsa.stop(0); }
+        }
+    }
+
     /** Snow, pale ice and crevasses over packed ice showed it bright blue down every step. */
     @Test void noBlueShowsDownTheStepsOfAGlacier() throws Exception {
         try (var world = world(46, 8)) {

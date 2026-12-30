@@ -6814,12 +6814,9 @@ public class EarthGenerator extends SurfaceGenerator {
             case WorldCoverSource.SNOW_AND_ICE -> {
                 // The map's snow and ice is snow: only faces too steep to hold it show their rock.
                 // Drifts of powder snow lie on the gentler slopes.
-                // Judged on the survey's slope over a few blocks, not the block steps, which detail roughens.
-                double face = surveySlope(x, z);
                 double melt = ICE_MELT + (alpineFaces ? 1.5 * Mth.clamp((y - SEA - 600) / 900.0, 0, 1) : 0);
                 double bare = Mth.clamp((local.warmest() - melt) / GLACIER_MELT + 0.25, 0, 1);
-                double drift = alpineFaces && voxel >= 8 ? 0.8 * patches.getValue(wx, wz) : patch;
-                if (exposedFace(alpineFaces, y, face, drift)) {
+                if (tooSteepForSnow(x, z, y, wx, wz, patch, voxel)) {
                     // A glacier's calving front and icefalls low down are blue-white ice; high faces are rock.
                     // Where summer melts them v3 draws them as it does the rest; in the cold they stay all ice.
                     if (y < SEA + 600 && reliefV3 && bare > 0) {
@@ -7083,9 +7080,10 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * Relief v3's ground seen from the side. Under its top a column is stone all the way down, so on a sheer face a top of any pale
-     * or dark rock is one odd block on a grey wall, and the tops of a smooth face or a level bed line up in stripes: there the top is
-     * stone too. Andesite, a shade off stone, stays as faint upright streaks. High limestone is pale on slopes and scree.
+     * Relief v3's ground seen from the side. Under its top a column is stone, so on a sheer face a top of any other rock is one odd
+     * block on a grey wall, and the tops of a smooth face or a level bed line up in stripes. Sandstone and terracotta are drawn all
+     * the way down a face when they lie under the top as well, so a sheer face is made of them; of other rocks that cannot be, and
+     * their tops are stone too. Andesite, a shade off stone, stays as faint upright streaks. High limestone is pale on slopes and scree.
      */
     private Surface faces(Surface s, Local local, int x, int z, int steps, int voxel) {
         BlockState top = s.top();
@@ -7093,7 +7091,8 @@ public class EarthGenerator extends SurfaceGenerator {
         if (s.under() == PACKED_ICE && top != BLUE_ICE && steps >= 1)
             return new Surface(s.biome(), top, top == GRAVEL ? STONE : top, 0, 0, 0, 0, 0, false);
         if (s.under() != STONE || s.trees() > 0) return s;
-        boolean rock = top == STONE || top == ANDESITE || top == DIORITE || top == TUFF || top == CALCITE;
+        boolean rock = top == STONE || top == ANDESITE || top == DIORITE || top == TUFF || top == CALCITE || top == BASALT;
+        if (steps >= MountainGround.SHEER && (top == SANDSTONE || top == TERRACOTTA)) return new Surface(s.biome(), top, top, 0, 0, 0, 0, 0, false);
         if (steps >= MountainGround.SHEER)
             return rock && top != STONE && top != ANDESITE ? new Surface(s.biome(), STONE, STONE, 0, 0, 0, 0, 0, false) : s;
         if (!rock && top != GRAVEL || !paleLimestone(local, x, z, voxel)) return s;
@@ -7124,11 +7123,26 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /**
      * Whether a mapped path has no surface of its own at a voxel: relief v3 lays none on snow and ice, where a real one is only
-     * footprints and marker poles. It asks for the cover the ground is drawn from, frayed edge and all.
+     * footprints and marker poles. It asks what the ground is drawn from, frayed edge, bare faces and the unmapped ice of Antarctica included.
      */
     boolean snowedUnder(int x, int z, int voxel) {
-        return reliefV3 && cover != null && groundCover(x, z, voxel) == WorldCoverSource.SNOW_AND_ICE
-                && !meltedBack(groundPatch(x, z, patchX(x, z), patchZ(x, z)), raggedness(x, z, voxel), x, z, voxel);
+        if (!reliefV3 || cover == null) return false;
+        int code = groundCover(x, z, voxel);
+        if (code != WorldCoverSource.SNOW_AND_ICE && code != WorldCoverSource.NO_DATA) return false;
+        int[] ground = {0, DRY};
+        if (voxel == 1) ground[0] = surfaceY(x, z); else farGround(Integer.numberOfTrailingZeros(voxel), x, z, ground);
+        int y = ground[0];
+        // Where the map ends the ground has its climate's cover, but for the beaches.
+        if (code == WorldCoverSource.NO_DATA && (y <= SEA + 4 || typical(local(x, z, y).zone()) != WorldCoverSource.SNOW_AND_ICE)) return false;
+        double wx = patchX(x, z), wz = patchZ(x, z), patch = groundPatch(x, z, wx, wz);
+        // A face too steep for snow is ice low down and rock higher up.
+        if (tooSteepForSnow(x, z, y, wx, wz, patch, voxel)) return y < SEA + 600;
+        return !meltedBack(patch, raggedness(x, z, voxel), x, z, voxel);
+    }
+
+    /** Whether ground mapped as snow and ice is a face too steep to hold snow, on the survey's slope over a few blocks, not the block steps, which detail roughens. */
+    private boolean tooSteepForSnow(int x, int z, int y, double wx, double wz, double patch, int voxel) {
+        return exposedFace(alpineFaces, y, surveySlope(x, z), alpineFaces && voxel >= 8 ? 0.8 * patches.getValue(wx, wz) : patch);
     }
 
     private double patchX(int x, int z) { return x / 31.0 + 0.7 * patches.getValue(x / 70.0 + 41.3, z / 70.0 - 7.7); }
