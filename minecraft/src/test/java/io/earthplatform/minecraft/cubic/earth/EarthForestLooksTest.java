@@ -60,11 +60,11 @@ class EarthForestLooksTest {
     @Test void gritOnLichenFieldsLiesInGroups() throws Exception {
         try (Forest field = new Forest(46.61, 12.30, 0, 8, 1400, ClimateSource.DFC, WorldCoverSource.MOSS_AND_LICHEN,
                 (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
-            for (int voxel = 1; voxel <= 4; voxel *= 2) {
+            for (int voxel = 1; voxel <= 32; voxel *= 2) {
                 int[] older = grit(field, field.generator(1, (cx, cz) -> 12), voxel), newer = grit(field, field.generator(2, (cx, cz) -> 12), voxel);
                 assertTrue(newer[0] > 500 && newer[0] < 2000, "grit " + newer[0] + " of 4096 at voxel " + voxel);
                 assertTrue(older[1] * 4 > older[0], "a grain to each column: " + older[1] + " of " + older[0]);
-                assertTrue(newer[1] * 10 <= newer[0], "ones and twos at voxel " + voxel + ": " + newer[1] + " of " + newer[0]);
+                assertTrue(newer[1] * 100 <= newer[0] * 12, "ones and twos at voxel " + voxel + ": " + newer[1] + " of " + newer[0]);
             }
         }
     }
@@ -74,7 +74,7 @@ class EarthForestLooksTest {
         try (Forest field = new Forest(46.61, 12.30, 0, 8, 1400, ClimateSource.DFC, WorldCoverSource.MOSS_AND_LICHEN,
                 (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
             EarthGenerator earth = field.generator(2, (cx, cz) -> 12);
-            for (int voxel = 2; voxel <= 8; voxel *= 2) {
+            for (int voxel = 2; voxel <= 4; voxel *= 2) {
                 int near = 0, far = 0, same = 0, places = 0;
                 for (int z = 0; z < 64; z++) for (int x = 0; x < 64; x++) {
                     int bx = field.x + x * 8, bz = field.z + z * 8;

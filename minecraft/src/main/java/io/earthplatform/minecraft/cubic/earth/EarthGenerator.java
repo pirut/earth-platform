@@ -7890,6 +7890,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * The column that answers for a forest v2 patch of ground, as x in the high half and z in the low: the nearest of
      * one point thrown into each cell two and a half voxels wide, so that patches are ragged and lie in no rows. With an
      * answer to each column, single stones lay among the grass like the squares of a chessboard.
+     * The 3 by 3 search can miss the nearest point in about one column in 100,000, always the same way.
      */
     private long patchOfColumns(int x, int z, int voxel) {
         double cell = 2.5 * voxel;
@@ -7910,11 +7911,13 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /**
      * Whether grit lies on a lichen field, from noise in world coordinates, so that near and far have it at the same places.
-     * Its fine part, which only roughens the edges, fades out where the voxels are too coarse to show it.
+     * Its fine part, which only roughens the edges, fades out where the voxels are too coarse to show it, and from voxels
+     * of 8 blocks out its patches widen with them, as turf's marks do, or they would be single voxels.
      */
     private boolean grit(int x, int z, int voxel) {
         double fine = voxel <= 1 ? 0.35 : voxel == 2 ? 0.25 : 0;
-        double lies = patches.getValue(x / GRIT_WIDE - 27.3, z / GRIT_WIDE + 41.9);
+        double wide = MountainGround.mark(GRIT_WIDE, voxel);
+        double lies = patches.getValue(x / wide - 27.3, z / wide + 41.9);
         if (fine > 0) lies += fine * patches.getValue(x / 5.0 + 63.1, z / 5.0 - 17.4);
         return lies > GRIT_LIES;
     }
