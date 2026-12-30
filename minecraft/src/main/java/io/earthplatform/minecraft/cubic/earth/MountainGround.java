@@ -6,7 +6,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * The surface of glaciers, and the bare soil of summer-dry country, in worlds with relief v3. Materials only.
+ * The surface of glaciers, the bare soil of summer-dry country and open alpine turf, in worlds with relief v3. Materials only.
  *
  * <p>Everything is a function of the column and the ground round it, so it is the same in any order and across any
  * border. Marks never lie finer than a far voxel can show: they span several voxels while the share of the ground they
