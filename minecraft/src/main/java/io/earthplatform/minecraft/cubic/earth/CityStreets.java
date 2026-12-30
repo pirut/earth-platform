@@ -180,7 +180,7 @@ final class CityStreets {
         int k = (j & 7) * 8 + (i & 7), known = square[k];
         if (known != Integer.MIN_VALUE) return known;
         int x = i * Field.GRID, z = j * Field.GRID, land, water;
-        int[] ground = terrain.ground(x, z);
+        int[] ground = terrain.groundAndWater(x, z);
         land = ground[0];
         water = ground[1];
         // Threads that get here together write the same number.
@@ -310,6 +310,8 @@ final class CityStreets {
         for (var building : houses.at(cx * LOT, cz * LOT, LOT).buildings()) {
             if (building.base() != 0) continue;
             CityBuilding made = resolve.apply(building);
+            // A home finds a place for its own door once the streets are laid, with steps where it needs them.
+            if (made.home) continue;
             double[] outline = made.rings.getFirst();
             int to = made.front, from = to == 0 ? outline.length - 2 : to - 2;
             double x = (outline[from] + outline[to]) / 2, z = (outline[from + 1] + outline[to + 1]) / 2;
@@ -728,9 +730,10 @@ final class CityStreets {
                     Arrays.fill(least, -1e9);
                     Arrays.fill(most, 1e9);
                 }
-                double level = field.at(px, pz), room = .5 + .8 * Math.max(0, out);
+                // The first column is one step from the paving at most, with or without a kerb.
+                double level = Math.round(2 * field.at(px, pz)) >> 1, room = .8 * Math.max(0, out - 1);
                 least[i] = Math.max(least[i], level - room);
-                most[i] = Math.min(most[i], level + room);
+                most[i] = Math.min(most[i], level + 1 + room);
             }
         }
         Cover share = new Cover(x0, z0, 16 * step);
