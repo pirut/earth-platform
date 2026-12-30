@@ -245,6 +245,11 @@ public final class WorldCoverSource implements AutoCloseable {
         List<double[]> points = new ArrayList<>();
         for (double lat = Math.max(-89.99, south); lat <= Math.min(89.99, north) + step; lat += step)
             for (double lon = west; lon <= east + step; lon += step) points.add(new double[]{Math.min(lat, Math.min(89.99, north)), Math.min(lon, east)});
+        prefetch(points, overview);
+    }
+
+    /** Loads the blocks that hold these places, a latitude and a longitude each, several at a time. */
+    public void prefetch(List<double[]> points, int overview) {
         List<Runnable> loads = new ArrayList<>(points.size());
         for (double[] p : points) loads.add(() -> code(p[0], p[1], overview));
         RangeFiles.all(loads);
