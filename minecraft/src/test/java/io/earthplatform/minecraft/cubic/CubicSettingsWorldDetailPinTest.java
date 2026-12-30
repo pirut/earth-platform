@@ -267,10 +267,10 @@ class CubicSettingsWorldDetailPinTest {
         assertTrue(switched.farFingerprint().contains("shore=v1"));
         var tokens = java.util.List.of(city.farFingerprint().split(","));
         for (String token : new String[]{"cityStyle=streets-v4", "shore=v2", "cityHeights=city-heights-3dep-v1",
-                "roadRules=v1", "countries=EPC3", "skyline=wsf3d-v02-1"})
+                "roadRules=v1", "countries=EPC3", "homes=v1", "skyline=wsf3d-v02-1"})
             assertEquals(1, java.util.Collections.frequency(tokens, token), token);
         assertEquals(open(plain).farFingerprint().replace("cityStyle=horizon-v3", "cityStyle=streets-v4")
-                .replace("shore=v1", "shore=v2").replace("skyline=v1", "skyline=wsf3d-v02-1"), city.farFingerprint());
+                .replace("shore=v1", "shore=v2").replace("skyline=v1", "homes=v1,skyline=wsf3d-v02-1"), city.farFingerprint());
         assertEquals(open(plain).credits() + ". Distant building heights: " + BuildingHeightSource.ATTRIBUTION + " (heights modified)", city.credits());
         assertArrayEquals(saved, Files.readAllBytes(streets.resolve("generator.properties")));
 
