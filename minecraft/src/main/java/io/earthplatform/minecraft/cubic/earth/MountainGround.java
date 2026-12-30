@@ -86,16 +86,15 @@ final class MountainGround {
      * Whether rock lies on the ice, fallen from its sides and drawn out along it.
      *
      * @param edge  1 beside the ground the glacier lies in, falling evenly to 0 out on the ice
-     * @param share how wide the true margin is against the one {@code edge} was read over: under 1 for voxels wider than it
+     * @param share how much of the margin's rock is left: under 1 for voxels wider than the margin, and on narrow ice
      */
     static boolean rocky(double lines, double melt, double edge, double share) {
         // Out on clean ice only the highest lines: more of them read as short brown dashes strewn over it.
         double over = 1.25 - 0.25 * melt, line = over - 2.3 * edge;
         if (share < 1 && edge > 0) {
-            // A wide voxel sees a margin wider than there is, and on narrow ice both sides at once: thin its rock to what
-            // the true one has.
+            // A wide voxel sees a margin wider than there is, and on narrow ice both sides at once.
             double clear = 1 / (1 + Math.exp(over / LINES_SPREAD)), margin = 1 / (1 + Math.exp(line / LINES_SPREAD));
-            double wanted = clear + (margin - clear) * share * Math.sqrt(share);
+            double wanted = clear + (margin - clear) * share;
             line = LINES_SPREAD * Math.log((1 - wanted) / wanted);
         }
         return lines > line;
