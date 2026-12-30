@@ -1,6 +1,8 @@
 package io.earthplatform.geography.globe;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.sun.net.httpserver.HttpServer;
@@ -12,6 +14,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.zip.Deflater;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -38,7 +47,7 @@ class CanopySourceTest {
     }
 
     @Test void aReadThatMayNotWaitAsksAndAnswersLater(@TempDir Path cache) throws Exception {
-        byte[] file = oneFile();
+        byte[] file = CanopyFile.bytes();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             String[] range = exchange.getRequestHeaders().getFirst("Range").substring(6).split("-");
@@ -70,35 +79,92 @@ class CanopySourceTest {
         }
     }
 
-    /** A canopy file with its full image and six overviews, 17 m all over the first overview's first block and empty elsewhere. */
-    private static byte[] oneFile() {
-        Deflater deflater = new Deflater();
-        byte[] block = new byte[512 * 512], packed = new byte[4096];
-        Arrays.fill(block, (byte) 17);
-        deflater.setInput(block);
-        deflater.finish();
-        int length = deflater.deflate(packed);
-        deflater.end();
-        int levels = CanopySource.MAX_OVERVIEW + 1, entries = 7, directory = 2 + entries * 12 + 4, first = 8;
-        int arrays = first + levels * directory, at = arrays, data = arrays;
-        for (int level = 0; level < levels; level++) data += 8 * (64 >> level) * (64 >> level);
-        ByteBuffer out = ByteBuffer.allocate(data + length).order(ByteOrder.LITTLE_ENDIAN);
-        out.put((byte) 'I').put((byte) 'I').putShort((short) 42).putInt(first);
-        for (int level = 0; level < levels; level++) {
-            int blocks = (64 >> level) * (64 >> level);
-            out.position(first + level * directory);
-            out.putShort((short) entries);
-            int[][] tags = {{256, 32768 >> level}, {257, 32768 >> level}, {259, 8}, {322, 512}, {323, 512}};
-            for (int[] tag : tags) out.putShort((short) tag[0]).putShort((short) 4).putInt(1).putInt(tag[1]);
-            // The last level has one block, whose offset and length stand in the entry itself.
-            out.putShort((short) 324).putShort((short) 4).putInt(blocks).putInt(blocks == 1 ? 0 : at);
-            out.putShort((short) 325).putShort((short) 4).putInt(blocks).putInt(blocks == 1 ? 0 : at + 4 * blocks);
-            out.putInt(level + 1 < levels ? first + (level + 1) * directory : 0);
-            if (level == 1) out.putInt(at, data).putInt(at + 4 * blocks, length);
-            at += 8 * blocks;
+    @Test void theReadinessCheckNeverWaitsAndATrimmedBlockIsFetchedAside(@TempDir Path cache) throws Exception {
+        byte[] file = CanopyFile.bytes();
+        var open = new AtomicReference<>(new CountDownLatch(0));
+        HttpServer server = CanopyFile.serve(file, () -> {
+            open.get().await(20, TimeUnit.SECONDS);
+            return 206;
+        });
+        // Block 0 of the first overview holds the trees; another 0.5 degrees east holds nothing and takes its place in memory.
+        double latitude = -0.01, longitude = 0.01;
+        try (CanopySource canopy = new CanopySource(base(server), cache, true, 1, 2, Duration.ofSeconds(30))) {
+            long trees = canopy.blockAt(latitude, longitude, 1), bare = canopy.blockAt(latitude, 0.5, 1);
+            waitFor(() -> canopy.ready(trees));
+            waitFor(() -> canopy.ready(bare));
+            Files.delete(cache.resolve(CanopySource.name(64 << 7 | 64).replace(".tif", "") + "/1/0.z"));
+            open.set(new CountDownLatch(1));
+            var read = new CompletableFuture<Integer>();
+            long start = System.nanoTime();
+            // A thread that has not just read the block, as another worker has not.
+            new Thread(() -> read.complete(canopy.loadedMetres(latitude, longitude, 1))).start();
+            assertEquals(CanopySource.NOT_LOADED, read.get(5, TimeUnit.SECONDS), "gone from the disk: not fetched in line");
+            assertFalse(canopy.ready(trees), "no longer remembered as here");
+            assertTrue(System.nanoTime() - start < 5_000_000_000L, "neither waited for the server");
+            open.get().countDown();
+            waitFor(() -> canopy.ready(trees));
+            assertEquals(17, canopy.loadedMetres(latitude, longitude, 1));
+        } finally {
+            server.stop(0);
         }
-        out.position(data);
-        out.put(packed, 0, length);
-        return out.array();
+        // Kept on disk, but the check reads none of it itself: it asks, and answers later.
+        try (CanopySource offline = new CanopySource(base(server), cache, false, 4, 1, Duration.ofSeconds(5))) {
+            long trees = offline.blockAt(latitude, longitude, 1);
+            assertFalse(offline.ready(trees));
+            waitFor(() -> offline.ready(trees));
+        }
     }
+
+    @Test void aRefusedFileIsAskedForAgainAndNeverReadsAsNoTrees(@TempDir Path cache) throws Exception {
+        var status = new AtomicInteger(403);
+        HttpServer server = CanopyFile.serve(CanopyFile.bytes(), status::get);
+        try (CanopySource canopy = new CanopySource(base(server), cache, true, 4, 1, Duration.ofSeconds(5))) {
+            canopy.retryNanos = 0;
+            assertEquals(CanopySource.NOT_LOADED, canopy.loadedMetres(-0.01, 0.01, 1));
+            waitFor(() -> canopy.farState()[2] > 0);
+            assertEquals(CanopySource.NOT_LOADED, canopy.loadedMetres(-0.01, 0.01, 1), "refused is not absent");
+            assertFalse(Files.exists(cache.resolve(CanopySource.name(64 << 7 | 64) + ".none")));
+            status.set(206);
+            canopy.forgetRefusals();
+            waitFor(() -> canopy.loadedMetres(-0.01, 0.01, 1) == 17);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test void aLongFlightRemembersOnlySoMuch() throws Exception {
+        HttpServer server = CanopyFile.serve(CanopyFile.bytes(), () -> 206);
+        try (CanopySource canopy = new CanopySource(base(server), null, true, 4, 4, Duration.ofSeconds(5))) {
+            // Every block of one file at its two finest overviews: more than are remembered.
+            for (int overview = 0; overview < 2; overview++) {
+                int across = 64 >> overview;
+                for (int j = 0; j < across; j++) for (int i = 0; i < across; i++) {
+                    long block = canopy.blockAt(-0.001 - 2.8 * j / across, 0.001 + 2.8125 * i / across, overview);
+                    canopy.ready(block);
+                    int[] state = canopy.farState();
+                    assertTrue(state[0] <= CanopySource.PRESENT && state[1] <= CanopySource.QUEUE + CanopySource.LOADERS + 1, state[0] + " " + state[1]);
+                    waitFor(() -> canopy.ready(block));
+                }
+            }
+            assertEquals(CanopySource.PRESENT, canopy.farState()[0]);
+        } finally {
+            server.stop(0);
+        }
+        // Offline every load fails, and a closed source refuses them: neither piles up.
+        CanopySource offline = new CanopySource(base(server), null, false, 4, 1, Duration.ofSeconds(5));
+        for (int i = 0; i < 20_000; i++) offline.ready(offline.blockAt(10, -170 + i * 0.01, 0));
+        waitFor(() -> offline.farState()[1] == 0);
+        assertTrue(offline.farState()[2] <= CanopySource.FAILED);
+        offline.close();
+        offline.ready(offline.blockAt(20, 20, 0));
+        assertEquals(0, offline.farState()[1], "nothing left asked for");
+    }
+
+    private static URI base(HttpServer server) { return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"); }
+
+    private static void waitFor(BooleanSupplier done) throws InterruptedException {
+        for (int i = 0; i < 5000 && !done.getAsBoolean(); i++) Thread.sleep(2);
+        assertTrue(done.getAsBoolean());
+    }
+
 }

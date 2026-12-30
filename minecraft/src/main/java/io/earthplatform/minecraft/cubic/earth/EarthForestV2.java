@@ -153,19 +153,21 @@ final class EarthForestV2 {
      * crowns as if each tree covered 80 columns, which narrow conifers fall well short of, and standing ones (8-block
      * voxels) as three quarters of the attempts, which is far under it in a thick forest.
      */
-    static Surface farCrowns(Surface s, int voxel) {
+    static Surface farCrowns(Surface s, int voxel, boolean gums) {
         if (s.trees() <= 0) return s;
         int full = switch (s.broadleaf()) {
             case JUNGLE -> 24;
             case DARK_OAK, MANGROVE -> 12;
             default -> 9;
         };
-        // Birch counts as narrow where conifers stand with it, as in the taiga: elsewhere the share holds gums and the like.
-        int narrow = s.spruce() > 0 ? Math.min(10, s.spruce() + s.birch()) : 0;
+        // Birches and aspens are as narrow as conifers. Gums have birch leaves and are not.
+        int narrow = Math.min(10, s.spruce() + (gums ? 0 : s.birch()));
         double share = 1 - CONIFER_GAP * narrow / 10.0, attempts = s.trees() * (double) full;
         // Flat crowns cover 1 - e^-(attempts x 80 / 25600); standing ones attempts x 3 / 4 thousandths.
         double trees = voxel > 8 ? s.trees() * share : 1000 * (1 - Math.exp(-attempts * share / 320)) / 0.75 / full;
-        // Over 10 trees is woodland, which a canopy reading of nothing thins and does not clear: it stays woodland.
-        return withTrees(s, Math.max(s.trees() > 10 ? 11 : 1, (int) Math.round(trees)));
+        // Over 10 trees is woodland, which a canopy reading of nothing thins and does not clear, and up to 10 is sparse
+        // ground, which it does: each stays what it was.
+        int made = (int) Math.round(trees);
+        return withTrees(s, s.trees() > 10 ? Math.max(11, made) : Math.max(1, Math.min(10, made)));
     }
 }

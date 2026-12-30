@@ -137,6 +137,12 @@ final class RangeFiles implements AutoCloseable {
     private static final int MAX_FORBIDDEN_ENTRIES = 4096;
     private final ConcurrentHashMap<URI, Long> forbiddenUntil = new ConcurrentHashMap<>();
 
+    /** Whether the server has refused a file (403) lately, so a null from {@link #fetchOrMark} says nothing of its existence. */
+    boolean refused(URI uri) { return forbiddenUntil.containsKey(uri); }
+
+    /** For tests. */
+    void forgetRefusals() { forbiddenUntil.clear(); }
+
     /**
      * Whether a {@code .none} marker settles that a file is absent. A versioned marker (written on a
      * confirmed 404) does. An older empty marker was also written on 403, which a filtered network

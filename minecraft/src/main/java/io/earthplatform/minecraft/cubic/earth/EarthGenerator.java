@@ -37,6 +37,8 @@ import io.earthplatform.minecraft.cubic.play.EarthConfig;
 import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -922,7 +924,7 @@ public class EarthGenerator extends SurfaceGenerator {
             // Under half a block of the map at any overview, so that no block is stepped over.
             int steps = Mth.ceil(reach / 4096);
             for (int j = -steps; j <= steps; j++) for (int i = -steps; i <= steps; i++)
-                canopyLoaded(x + reach * i / steps, z + reach * j / steps, 1 << level);
+                askCanopyAt(x + reach * i / steps, z + reach * j / steps, 1 << level);
         }
     }
 
@@ -5870,7 +5872,11 @@ public class EarthGenerator extends SurfaceGenerator {
     @Override protected Surface farSurface(int level, int x, int z, int ground, int water, int slope) {
         int voxel = 1 << level;
         Surface made = surface(x, z, ground, water, slope, voxel);
-        return forestV2 && voxel >= 8 && !quick() ? EarthForestV2.farCrowns(made, voxel) : made;
+        if (!forestV2 || voxel < 8 || quick()) return made;
+        // Which country is gum country the ecoregion alone says, but for wet Tasmania, whose birch tenths are none: rain,
+        // which would mean working out the climate again, is not asked.
+        boolean gums = made.trees() > 0 && made.birch() > 0 && EarthRegionalWoods.country(ecoregion(x, z), 0).gum();
+        return EarthForestV2.farCrowns(made, voxel, gums);
     }
 
     private Surface surface(int x, int z, int y, int water, int slope, int voxel) { return surface(x, z, y, water, slope, voxel, imageryGround); }
@@ -7905,8 +7911,11 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** The smallest voxel that reads the canopy map as {@link #farReading} does: finer ones read what near blocks read. */
     private static final int COARSE_VOXEL = 16;
-    /** Set where a far column's canopy reading was not loaded yet, so the column is a guess and is made again. */
-    private final ThreadLocal<boolean[]> canopyGuessed = ThreadLocal.withInitial(() -> new boolean[1]);
+    /** The canopy blocks the far column this thread is making has not found loaded, so it is a guess and is made again. */
+    private final ThreadLocal<LongArrayList> canopyGuessed = ThreadLocal.withInitial(LongArrayList::new);
+    /** Those blocks by far column, for {@link #farDataReady}: the oldest go past as many columns as the far server follows. */
+    private final Long2ObjectLinkedOpenHashMap<long[]> canopyMissing = new Long2ObjectLinkedOpenHashMap<>();
+    private static final int MOST_CANOPY_MISSING = 1 << 17;
 
     /**
      * Whether a voxel reads the canopy map's coarse copy: in forest v2, from {@value #COARSE_VOXEL}-block voxels out. Older
@@ -7938,7 +7947,17 @@ public class EarthGenerator extends SurfaceGenerator {
             metres = p == null ? -1 : canopy.loadedMetres(p.latitude(), p.longitude(), overview);
         }
         if (metres != CanopySource.NOT_LOADED) return metres;
-        canopyGuessed.get()[0] = true;
+        long block = -1; // the tests' readings have no block
+        if (readings == null) {
+            if (mercator != null) {
+                block = canopy.blockAt(mercator, x + 0.5, z + 0.5, overview);
+            } else {
+                GeoPoint p = grid.tryGeographic(x + 0.5, z + 0.5);
+                if (p != null) block = canopy.blockAt(p.latitude(), p.longitude(), overview);
+            }
+        }
+        LongArrayList missing = canopyGuessed.get();
+        if (!missing.contains(block)) missing.add(block);
         return -1;
     }
 
@@ -7958,35 +7977,51 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     @Override public void farColumn(int level, int columnX, int columnZ, FarColumn out) {
-        boolean[] guessed = canopyGuessed.get();
-        guessed[0] = false;
+        LongArrayList missing = canopyGuessed.get();
+        missing.clear();
         super.farColumn(level, columnX, columnZ, out);
-        out.provisional |= guessed[0];
+        out.provisional |= noteCanopy(level, columnX, columnZ, missing);
     }
 
     @Override public void farColumnCompact(int level, int columnX, int columnZ, FarColumn out) {
-        boolean[] guessed = canopyGuessed.get();
-        guessed[0] = false;
+        LongArrayList missing = canopyGuessed.get();
+        missing.clear();
         super.farColumnCompact(level, columnX, columnZ, out);
-        out.provisional |= guessed[0];
+        out.provisional |= noteCanopy(level, columnX, columnZ, missing);
     }
 
-    /** Whether the canopy a far column of 16-block voxels and more reads is loaded, asking for what is not. */
+    /** Keeps what a far column just made did not find loaded; whether there was any. */
+    private boolean noteCanopy(int level, int columnX, int columnZ, LongArrayList missing) {
+        if (!coarse(1 << level)) return false;
+        long key = Far.key(level, columnX, columnZ);
+        synchronized (canopyMissing) {
+            if (missing.isEmpty()) {
+                canopyMissing.remove(key);
+            } else {
+                canopyMissing.putAndMoveToLast(key, missing.toLongArray());
+                if (canopyMissing.size() > MOST_CANOPY_MISSING) canopyMissing.removeFirst();
+            }
+        }
+        return !missing.isEmpty();
+    }
+
+    /**
+     * Whether the canopy blocks a far column did not find when it was made are loaded now, asking for what is not. The
+     * server tick calls this: it reads memory only.
+     */
     @Override public boolean farDataReady(int level, int x, int z) {
         boolean ready = super.farDataReady(level, x, z);
-        int voxel = 1 << level;
-        if (!coarse(voxel) || canopy == null || canopyReadings != null) return ready;
-        double width = 16.0 * voxel, x0 = x * width, z0 = z * width;
-        // Past its own square the column reads a column or two of the map, for the stand at its edge.
-        for (int j = 0; j <= 2; j++) for (int i = 0; i <= 2; i++)
-            ready &= canopyLoaded(x0 - 32 + i * (width + 64) / 2, z0 - 32 + j * (width + 64) / 2, voxel);
+        if (!coarse(1 << level) || canopy == null) return ready;
+        long[] blocks;
+        synchronized (canopyMissing) { blocks = canopyMissing.get(Far.key(level, x, z)); }
+        if (blocks != null) for (long block : blocks) ready &= canopy.ready(block);
         return ready;
     }
 
-    private boolean canopyLoaded(double x, double z, int voxel) {
+    /** Asks for the canopy a voxel reads at a point, without waiting and without reading the disk here. */
+    private void askCanopyAt(double x, double z, int voxel) {
         GeoPoint p = grid.tryGeographic(x, z);
-        return p == null || canopy.loadedMetres(p.latitude(), p.longitude(),
-                farCanopyOverview(voxel * grid.groundMetresPerBlock(x, z))) != CanopySource.NOT_LOADED;
+        if (p != null) canopy.ready(canopy.blockAt(p.latitude(), p.longitude(), farCanopyOverview(voxel * grid.groundMetresPerBlock(x, z))));
     }
 
     // How tall the trees stand ------------------------------------------------------------------

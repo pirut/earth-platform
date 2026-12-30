@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.mojang.serialization.Lifecycle;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.globe.BteDymaxionProjection;
+import io.earthplatform.geography.globe.CanopyFile;
 import io.earthplatform.geography.globe.CanopySource;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.GlobeProjection;
@@ -164,15 +165,64 @@ class EarthForestV2Test {
         }
     }
 
+    /** Columns whose guesses nine sample points round them could not settle: one reads at the meridian, one a block none of them was in. */
+    @Test void aGuessIsReadyWhenTheBlocksItsColumnMissedAreHere(@TempDir Path cache) throws Exception {
+        record Guessed(String projection, int level, int x, int z) {}
+        byte[] file = CanopyFile.bytes();
+        HttpServer server = CanopyFile.serve(file);
+        try (Forest at = temperate()) {
+            for (Guessed g : new Guessed[]{new Guessed(MercatorGrid.PROJECTION_ID, 5, 0, 1), new Guessed(BteDymaxionProjection.PROJECTION_ID, 8, 1254, -1533)}) {
+                URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+                try (var canopy = new CanopySource(base, cache.resolve(g.projection().replace(':', '_')), true, 16, 4, Duration.ofSeconds(10))) {
+                    EarthGenerator earth = new EarthGenerator(1234L, at.biomes, EarthSettings.at(at.latitude, 9.3, g.projection()),
+                            at.world.tiles, at.world.cover, at.climate, null);
+                    earth.enableForestV2();
+                    earth.data(canopy, false, false);
+                    FarColumn column = new FarColumn();
+                    earth.farColumn(g.level(), g.x(), g.z(), column);
+                    assertTrue(column.provisional, g.toString());
+                    int remade = 0;
+                    while (column.provisional && remade < 3) {
+                        for (int i = 0; i < 2000 && !earth.farDataReady(g.level(), g.x(), g.z()); i++) Thread.sleep(5);
+                        assertTrue(earth.farDataReady(g.level(), g.x(), g.z()), g.toString());
+                        column = new FarColumn();
+                        earth.farColumn(g.level(), g.x(), g.z(), column);
+                        remade++;
+                    }
+                    assertFalse(column.provisional, g.toString());
+                }
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test void birchesAreAsNarrowAsConifersAndGumsAreNot() {
+        Surface birch = new Surface(null, null, null, 80, 0, 10, 0, 0, false), oak = new Surface(null, null, null, 80, 0, 0, 0, 0, false);
+        assertEquals(EarthForestV2.farCrowns(oak, 16, false).trees(), EarthForestV2.farCrowns(birch, 16, true).trees(), "gums");
+        assertTrue(EarthForestV2.farCrowns(birch, 16, false).trees() < 50, "birch wood");
+        // The needle share crossing from none to a tenth changes nothing but by a tree or so.
+        Surface none = new Surface(null, null, null, 80, 0, 9, 0, 0, false), tenth = new Surface(null, null, null, 80, 1, 8, 0, 0, false);
+        assertEquals(EarthForestV2.farCrowns(none, 16, false).trees(), EarthForestV2.farCrowns(tenth, 16, false).trees());
+    }
+
+    @Test void sparseGroundStaysSparseInCrownsAtEightBlocks() {
+        Surface sparse = new Surface(null, null, null, 6, 0, 0, 0, 0, false), wood = new Surface(null, null, null, 11, 10, 0, 0, 0, false);
+        for (int voxel : new int[]{8, 16, 64}) {
+            assertTrue(EarthForestV2.farCrowns(sparse, voxel, false).trees() <= 10, "cleared where the canopy reads nothing, at " + voxel);
+            assertTrue(EarthForestV2.farCrowns(wood, voxel, false).trees() > 10, "woodland at " + voxel);
+        }
+    }
+
     @Test void farCrownsCoverLessWhereTheWoodIsConifers() {
         Surface oak = new Surface(null, null, null, 80, 0, 0, 0, 0, false), spruce = new Surface(null, null, null, 80, 10, 0, 0, 0, false);
-        assertEquals(80, EarthForestV2.farCrowns(oak, 16).trees());
-        assertTrue(EarthForestV2.farCrowns(spruce, 16).trees() < 50);
+        assertEquals(80, EarthForestV2.farCrowns(oak, 16, false).trees());
+        assertTrue(EarthForestV2.farCrowns(spruce, 16, false).trees() < 50);
         // Standing crowns at 8 blocks cover three quarters of the attempts: as many thousandths as the flat ones do.
         double flat = 1 - Math.exp(-80 * 9 / 320.0);
-        assertEquals(flat, EarthForestV2.farCrowns(oak, 8).trees() * 9 * 0.75 / 1000, 0.01);
+        assertEquals(flat, EarthForestV2.farCrowns(oak, 8, false).trees() * 9 * 0.75 / 1000, 0.01);
         Surface bare = new Surface(null, null, null, 0, 0, 0, 0, 0, false);
-        assertEquals(0, EarthForestV2.farCrowns(bare, 16).trees());
+        assertEquals(0, EarthForestV2.farCrowns(bare, 16, false).trees());
     }
 
     @Test void aFortyBlockClearingInTallForestHasNoTrunksInItsMiddle() throws Exception {
