@@ -180,6 +180,17 @@ Terms: produced under the Copernicus Programme and provided free of charge, with
 - DGM1 for Baden-Württemberg from [LGL](https://www.lgl-bw.de/), dl-de/by-2-0.
 - [RGEAlti](https://geoservices.ign.fr/rgealti#telechargement5m), Institut National de l’information géographique et forestière, original data updated July 2023.
 
+## Australia: Geoscience Australia 5 m lidar (downloaded while you play)
+
+**What it gives Earth Platform:** The bare ground of Australia's populated coast, floodplains and towns, without the rooftops that space radar saw as hills.
+
+**Thank you** to Geoscience Australia and the state and local agencies behind its 236 lidar surveys for opening them to everyone.
+
+**Attribution and license:**
+
+[Digital Elevation Model (DEM) of Australia derived from LiDAR 5 Metre Grid](https://pid.geoscience.gov.au/dataset/ga/89644). © Commonwealth of Australia (Geoscience Australia) 2015.
+License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: blocks of the model are requested from Geoscience Australia's web coverage service (services.ga.gov.au) only where you play, cached on disk, resampled by Earth Platform to the game's own map grid and blended into the elevation above. The [index generator](geography/tools/ga-lidar.py) lists where the model has data. Turn it off with `-Dearthplatform.earth.ga=false`.
+
 ## Helgoland elevation: Schleswig-Holstein DGM5 (bundled)
 
 ATKIS Digitales Geländemodell 5, ©GeoBasis-DE/LVermGeo SH/[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (Quelle verändert). Earth Platform resamples the Helgoland delivery from the [Schleswig-Holstein OpenGBD portal](https://geodaten.schleswig-holstein.de/gaialight-sh/_apps/dladownload/dl-dgm5.html) into its own elevation grid.
