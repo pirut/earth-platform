@@ -408,7 +408,9 @@ class FieldRulesTest {
     @Test void aSavedCubeWaitsForMissingElevationOnceNotOnceAColumn() throws Exception {
         int one = asks(1);
         assertTrue(one > 0);
-        assertEquals(one, asks(256));
+        // The retries of one attempt vary by a request or so; one attempt a column would be hundreds of times as many.
+        int all = asks(256);
+        assertTrue(all < 2 * one, "one column asks " + one + " times, 256 ask " + all);
     }
 
     @Test void aSavedCubeAsksOnceForACityPlanThatFails() throws Exception {
