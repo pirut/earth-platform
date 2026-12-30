@@ -79,11 +79,11 @@ class FieldRulesTest {
     private static Surface plot(FieldRules rules, int voxel) { return crops(rules, 100, 200, 11, 700, 0, voxel); }
 
     private static Surface crops(FieldRules rules, int x, int z, double temperature, double rain, int slope, int voxel) {
-        return rules.reading(() -> rules.cropland(x, z, temperature, rain, slope, false, voxel, false, plains));
+        return rules.reading(() -> rules.cropland(x, z, temperature, rain, slope, false, voxel, false, plains, () -> slope));
     }
 
     private static FieldRules.Plot decided(FieldRules rules, int x, int z) {
-        return rules.decided(x, z, () -> rules.cropland(x, z, 11, 700, 0, false, 1, false, plains)).plot();
+        return rules.decided(x, z, () -> rules.cropland(x, z, 11, 700, 0, false, 1, false, plains, () -> 0)).plot();
     }
 
     @Test void aFieldsNameSaysRoughlyWhereItIs() {
@@ -251,7 +251,7 @@ class FieldRulesTest {
         assertNull(crops(all, 100, 200, -5, 500, 0, 1), "snow");
         assertNull(crops(all, 100, 200, 11, 700, FieldRules.STEEPEST + 1, 1), "slope");
         // What grows nothing has nothing planted either.
-        assertEquals(FieldRules.Plot.NONE, all.decided(100, 200, () -> all.cropland(100, 200, 25, 2000, 0, false, 1, false, plains) == null
+        assertEquals(FieldRules.Plot.NONE, all.decided(100, 200, () -> all.cropland(100, 200, 25, 2000, 0, false, 1, false, plains, () -> 0) == null
                 ? new Surface(plains, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 0, 0, 0, 0, 0, false) : null).plot());
     }
 
@@ -509,7 +509,7 @@ class FieldRulesTest {
         assertEquals(0, strip.trees() + strip.grass() + strip.flowers());
         var normandy = new io.earthplatform.geography.GeoPoint(49.1, -0.25);
         FieldRules.Plot plot = edge.decided((int) GRID.blockX(normandy), (int) GRID.blockZ(normandy),
-                () -> edge.pasture(meadow, (int) GRID.blockX(normandy), (int) GRID.blockZ(normandy), 11, 700, 0, false, 1, false)).plot();
+                () -> edge.pasture(meadow, (int) GRID.blockX(normandy), (int) GRID.blockZ(normandy), 11, 700, 1, false, () -> 0)).plot();
         assertTrue(plot.plant().is(Blocks.OAK_LEAVES));
         // Outside hedge country nothing is read for grassland.
         var iowa = new io.earthplatform.geography.GeoPoint(42.1, -93.8);
@@ -521,7 +521,7 @@ class FieldRulesTest {
         // The column must lie in hedge country itself, so the grid's own Normandy is used where none is given.
         var normandy = new io.earthplatform.geography.GeoPoint(49.1, -0.25);
         int atX = x == 100 ? (int) GRID.blockX(normandy) : x, atZ = z == 200 ? (int) GRID.blockZ(normandy) : z;
-        return rules.reading(() -> rules.pasture(made, atX, atZ, 11, 700, 0, false, 1, false));
+        return rules.reading(() -> rules.pasture(made, atX, atZ, 11, 700, 1, false, () -> 0));
     }
 
     @Test void aFailedSquareIsLeftAloneLongerEachTime() {
@@ -1043,8 +1043,8 @@ class FieldRulesTest {
         Surface soil = rules.near(100, 200, () -> {
             Surface mine = plot(rules, 1);
             rules.near(101, 200, () -> mine);
-            rules.decided(102, 200, () -> rules.cropland(102, 200, 11, 700, 0, false, 1, false, plains));
-            rules.exact(() -> rules.cropland(5000, 5000, 11, 700, 0, false, 1, false, plains));
+            rules.decided(102, 200, () -> rules.cropland(102, 200, 11, 700, 0, false, 1, false, plains, () -> 0));
+            rules.exact(() -> rules.cropland(5000, 5000, 11, 700, 0, false, 1, false, plains, () -> 0));
             return mine;
         });
         assertEquals(Blocks.FARMLAND, soil.top().getBlock());

@@ -6123,6 +6123,18 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
+     * How the hillside round a column rises over two blocks, in blocks, along x and z summed, {@link #BROAD} blocks each
+     * way: what a real field's slope is judged by. From the zoom 12 tiles, which other rules read, at every level, so
+     * that near and far agree.
+     */
+    private double hillside(int x, int z) {
+        GlobalElevation dem = survey(WATER_ZOOM);
+        double dx = dem.metres(x + 0.5 + BROAD, z + 0.5) - dem.metres(x + 0.5 - BROAD, z + 0.5);
+        double dz = dem.metres(x + 0.5, z + 0.5 + BROAD) - dem.metres(x + 0.5, z + 0.5 - BROAD);
+        return (Math.abs(dx) + Math.abs(dz)) / (BROAD * grid.metresPerBlock());
+    }
+
+    /**
      * Whether a low reading may be shade, as {@link EarthForestV2#shaded} has it, over {@link #BROAD} blocks each way. Read
      * from the zoom 12 tiles, which other rules read at every level, so near and far open the same meadows and no level
      * downloads more. False where the reading leaves nothing to ask.
@@ -6942,12 +6954,13 @@ public class EarthGenerator extends SurfaceGenerator {
                 };
             }
             case WorldCoverSource.CROPLAND -> {
-                if (cliff) return rock(x, z, y, voxel);
+                // Before the cliff rule: a field goes by its hillside, and one steep step makes no hole in it.
                 FieldRules rules = fields;
                 if (rules != null) {
-                    Surface plot = rules.cropland(x, z, t, local.rain(), slope, rocky != null, voxel, quick(), plains);
+                    Surface plot = rules.cropland(x, z, t, local.rain(), slope, rocky != null, voxel, quick(), plains, () -> hillside(x, z));
                     if (plot != null) return plot;
                 }
+                if (cliff) return rock(x, z, y, voxel);
                 // Farmland in a dry climate is watered, as along the Nile, the Indus and in the Imperial Valley: lush and green.
                 if (dry || zone == ClimateZone.HOT_DESERT || zone == ClimateZone.HOT_STEPPE)
                     return new Surface(plains, rocky != null ? rocky : GRASS, DIRT, 2, 0, 0, 340, 360, false);
@@ -6977,7 +6990,7 @@ public class EarthGenerator extends SurfaceGenerator {
                         : dry && top == GRASS && (patch > 0.35 || roll < 60) ? sagebrush(scrubGround(x, z), 0, modded)
                         : grassland(top, x, z, y, local, patch, moor, roll, rocky, voxel, modded);
                 FieldRules rules = fields;
-                return rules == null ? made : rules.pasture(made, x, z, t, local.rain(), slope, rocky != null, voxel, quick());
+                return rules == null ? made : rules.pasture(made, x, z, t, local.rain(), voxel, quick(), () -> hillside(x, z));
             }
             case WorldCoverSource.BARE -> {
                 // Bare ground low by the sea is beach and dune, as Whitehaven's silica sand, not rock: the beach rule

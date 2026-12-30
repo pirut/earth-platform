@@ -8,6 +8,7 @@ import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.DoubleSupplier;
 import java.util.function.IntBinaryOperator;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -51,7 +52,10 @@ final class FieldRules {
     static final double CELL = 0.04;
     /** Squares, and cube columns' plots, kept. */
     private static final int MOST_CELLS = 128, MOST_COLUMNS = 4096;
-    /** The most a column's four neighbours may rise or fall, summed, for a crop to stand on it. */
+    /**
+     * The most a hillside may rise over two blocks, along x and z summed, for a field to lie on it. One block's steps say
+     * nothing of it: a ledge on a steep face is level, and a gentle slope steps two blocks here and there.
+     */
     static final int STEEPEST = 2;
     /** How far into a field its grass strip and its hedge reach, in blocks. */
     private static final double STRIP = 1.5, HEDGE = 0.9;
@@ -444,34 +448,36 @@ final class FieldRules {
 
     // The one decision ---------------------------------------------------------------------------
 
-    /** Crops, strips and hedges only where all of these hold: not in the cold, not in rice country, not on slopes or rock. */
-    private static boolean grows(double temperature, double rain, int slope, boolean rocky) {
-        return !rocky && !(temperature < -3) && !(rain > 1500 && temperature > 18) && slope <= STEEPEST;
+    /** Crops, strips and hedges only where the climate grows them: not in the cold, and not in rice country. */
+    private static boolean grows(double temperature, double rain) {
+        return !(temperature < -3) && !(rain > 1500 && temperature > 18);
     }
 
     /**
-     * The ground of a cropland column, or null to leave it as it was: outside every field, on a slope or rock, in the
+     * The ground of a cropland column, or null to leave it as it was: outside every field, on a steep hillside, in the
      * cold, and in rice country, where the paddies stay green.
      *
      * @param temperature the column's mean yearly temperature, °C
      * @param rain        its yearly rain, mm
      * @param voxel       the blocks a voxel is across: 1 up close
      * @param sketch      whether to draw patches and read no fields, as quick stand-ins do
+     * @param hillside    how the ground round the column rises, as {@link #STEEPEST} counts it; asked only inside a field
      */
     @Nullable Surface cropland(int x, int z, double temperature, double rain, int slope, boolean rocky, int voxel, boolean sketch,
-                               Holder<Biome> plains) {
+                               Holder<Biome> plains, DoubleSupplier hillside) {
         Work now = work.get();
-        if (!now.reading || !grows(temperature, rain, slope, rocky)) return null;
-        if (sketch || voxel > 1 << LAST_FIELD_LEVEL) return patches(x, z, plains);
+        if (!now.reading || !grows(temperature, rain)) return null;
+        // Patches read no fields: their voxels are wide, and their own steps are the hillside's slope.
+        if (sketch || voxel > 1 << LAST_FIELD_LEVEL) return rocky || slope > STEEPEST ? null : patches(x, z, plains);
         FieldShapes.Hit hit;
         try {
             hit = at(x, z, voxel < NO_EDGES);
         } catch (MissingTerrainException missing) {
             now.missed = true;
             if (!now.far) throw missing;
-            return patches(x, z, plains);
+            return hillside.getAsDouble() > STEEPEST ? null : patches(x, z, plains);
         }
-        if (!hit.inField()) return null;
+        if (!hit.inField() || hillside.getAsDouble() > STEEPEST) return null;
         Region region = region(hit.name());
         if (voxel < NO_EDGES) {
             double blocks = hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5);
@@ -514,9 +520,9 @@ final class FieldRules {
      * The ground of a grassland column: in hedge country a mapped field gets its strip and hedge, and everything inside
      * it, and every other column, stays as it was made. No fields are read outside hedge country.
      */
-    Surface pasture(Surface made, int x, int z, double temperature, double rain, int slope, boolean rocky, int voxel, boolean sketch) {
+    Surface pasture(Surface made, int x, int z, double temperature, double rain, int voxel, boolean sketch, DoubleSupplier hillside) {
         Work now = work.get();
-        if (!now.reading || sketch || voxel >= NO_EDGES || !grows(temperature, rain, slope, rocky) || !made.top().is(Blocks.GRASS_BLOCK)) return made;
+        if (!now.reading || sketch || voxel >= NO_EDGES || !grows(temperature, rain) || !made.top().is(Blocks.GRASS_BLOCK)) return made;
         GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
         if (point == null || Region.at(point.latitude(), point.longitude()).bound != Bound.HEDGE) return made;
         FieldShapes.Hit hit;
@@ -527,7 +533,7 @@ final class FieldRules {
             if (!now.far) throw missing;
             return made;
         }
-        if (!hit.inField()) return made;
+        if (!hit.inField() || hillside.getAsDouble() > STEEPEST) return made;
         Region region = region(hit.name());
         if (region.bound != Bound.HEDGE) return made;
         double blocks = hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5);
