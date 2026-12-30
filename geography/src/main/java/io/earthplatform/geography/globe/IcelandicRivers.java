@@ -7,20 +7,26 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.zip.GZIPInputStream;
 
 /**
- * Iceland's mapped rivers and waterfalls from IS 50V Vatnafar. Rivers are centre lines ordered downstream; where the
- * map draws a river as an area, the line and its width were worked out from that area
+ * Iceland's mapped rivers and waterfalls from IS 50V Vatnafar. Rivers are centre lines, ordered downstream where the
+ * direction is known; where the map draws a river as an area, the line and its width were worked out from that area
  * ({@code geography/tools/iceland-rivers.py}). The data file is loaded when a query first reaches Iceland, or by
  * {@link #preload()}; loading takes a few hundred milliseconds, so do it off the server thread.
  *
  * <p>A river area has one line down each arm wider than about 20 m. Narrower arms and backwaters beside a wider line,
- * and the fringes of an area beyond half the stored width, are not covered. Flow direction is worked out from the
- * network, the mapped coast and a 30 m terrain model, and can be wrong on short arms and flat ground.
+ * and the fringes of an area beyond half the stored width, are not covered.
+ *
+ * <p>The map gives no flow direction. It is worked out from the network, the mapped coast and a 30 m terrain model,
+ * and a line says it is known only where that model shows the water falling along it. Flat reaches, hollows and links
+ * between braids are stored as unknown ({@link Nearest#flowKnown}): treat such a line's order as arbitrary and give
+ * the reach one water level.
  */
 public final class IcelandicRivers {
     public static final String ID = "iceland-rivers-v1";
@@ -35,6 +41,8 @@ public final class IcelandicRivers {
     private static volatile Data loaded;
     /** Why the data could not be read; guarded by the class. */
     private static RuntimeException failure;
+
+    private static volatile Falls projected;
 
     private IcelandicRivers() {}
 
@@ -67,15 +75,17 @@ public final class IcelandicRivers {
      * @param distanceMetres ground metres from the queried position
      * @param x              block coordinates of the nearest point on the line
      * @param z              see {@code x}
-     * @param downstreamX    unit vector in block axes pointing downstream
+     * @param downstreamX    unit vector in block axes along the line, pointing downstream where {@code flowKnown};
+     *                       elsewhere it gives the line's axis only
      * @param downstreamZ    see {@code downstreamX}
      * @param widthMetres    ground width measured from the mapped river area, or empty where the map has only a line
      * @param alongMetres    ground metres from the upstream end of this line to the nearest point
      * @param lengthMetres   ground length of this line; lines end where rivers meet or split
      * @param line           which line this is, stable for one version of the data
+     * @param flowKnown      whether the direction is borne out by the terrain model
      */
     public record Nearest(double distanceMetres, double x, double z, double downstreamX, double downstreamZ,
-            OptionalDouble widthMetres, double alongMetres, double lengthMetres, int line) {}
+            OptionalDouble widthMetres, double alongMetres, double lengthMetres, int line, boolean flowKnown) {}
 
     /** A mapped waterfall or rapids, in block coordinates. The map gives no names. */
     public record Waterfall(double x, double z, boolean rapids) {}
@@ -99,8 +109,8 @@ public final class IcelandicRivers {
      * whose banks hold the position, ask {@link #covering}.
      */
     public static Optional<Nearest> nearest(GlobeProjection grid, double x, double z, double radiusMetres) {
-        if (Double.isNaN(radiusMetres)) return Optional.empty();
-        double radius = Math.clamp(radiusMetres, 0, 1_000_000);
+        if (Double.isNaN(radiusMetres) || radiusMetres < 0) return Optional.empty();
+        double radius = Math.min(radiusMetres, 1_000_000);
         double[] at = mercator(grid, x, z, radius);
         if (at == null) return Optional.empty();
         double cosh = Math.cosh(at[1] / MercatorGrid.RADIUS);
@@ -110,61 +120,84 @@ public final class IcelandicRivers {
 
     /**
      * The widest mapped channel that covers {@code (x, z)}: within half its measured width, or within
-     * {@value #HALF_WIDTH} m of a line whose width is unknown. Its distance is to that channel's centre line.
+     * {@value #HALF_WIDTH} m of a line whose width is unknown. Each line is taken at its nearest point, so a wider
+     * stretch further along the same river does not win; a line that only reaches the position past one of its ends
+     * gives way to one that runs beside it. The distance is to the chosen line.
      */
     public static Optional<Nearest> covering(GlobeProjection grid, double x, double z) {
         double[] at = mercator(grid, x, z, 0);
         if (at == null) return Optional.empty();
         double cosh = Math.cosh(at[1] / MercatorGrid.RADIUS);
         Data data = data();
-        return data.describe(grid, at[0], at[1], data.widestSegment(at[0], at[1], HALF_WIDTH * cosh, cosh), cosh);
+        return data.describe(grid, at[0], at[1], data.coveringSegment(at[0], at[1], HALF_WIDTH * cosh, cosh), cosh);
     }
 
     /** Mapped waterfalls and rapids inside a box of block coordinates. */
     public static List<Waterfall> waterfalls(GlobeProjection grid, double minX, double minZ, double maxX, double maxZ) {
         if (!(Double.isFinite(minX) && Double.isFinite(minZ) && Double.isFinite(maxX) && Double.isFinite(maxZ)
                 && minX <= maxX && minZ <= maxZ)) return List.of();
-        // Where the box is, in Mercator metres, so that falls far from it are not projected at all.
-        double nearX = 0, nearZ = 0, reach = Double.POSITIVE_INFINITY;
+        List<Waterfall> found = new ArrayList<>();
         if (grid instanceof MercatorGrid mercator) {
             double scale = mercator.metresPerBlock();
             if (maxX * scale < WEST || minX * scale > EAST || maxZ * scale < NORTH || minZ * scale > SOUTH)
-                return List.of();
-        } else {
-            double x = (minX + maxX) / 2, z = (minZ + maxZ) / 2;
-            GeoPoint centre = grid.tryGeographic(x, z);
-            if (centre != null) {
-                // Twice the half diagonal, for the projection's distortion across the box.
-                double metres = Math.hypot(maxX - minX, maxZ - minZ) * grid.groundMetresPerBlock(x, z);
-                double north = metres / 100_000, east = north / Math.max(0.05, Math.cos(Math.toRadians(centre.latitude())));
-                if (centre.latitude() < 63 - north || centre.latitude() > 67 + north
-                        || centre.longitude() < -25 - east || centre.longitude() > -13 + east) return List.of();
-                nearX = MercatorGrid.UNIT.blockX(centre);
-                nearZ = MercatorGrid.UNIT.blockZ(centre);
-                reach = metres / Math.cos(Math.toRadians(Math.min(80, Math.abs(centre.latitude()) + north)));
-            } else if (mercator(grid, minX, minZ, 0) == null && mercator(grid, minX, maxZ, 0) == null
-                    && mercator(grid, maxX, minZ, 0) == null && mercator(grid, maxX, maxZ, 0) == null) {
-                return List.of();
+                return found;
+            Data data = data();
+            for (int i = 0; i < data.fallX.length; i++) {
+                double bx = (double) data.fallX[i] * data.unit / scale, bz = (double) data.fallZ[i] * data.unit / scale;
+                if (bx >= minX && bx <= maxX && bz >= minZ && bz <= maxZ)
+                    found.add(new Waterfall(bx, bz, data.rapids[i]));
             }
+            return found;
         }
-        Data data = data();
-        List<Waterfall> found = new ArrayList<>();
-        for (int i = 0; i < data.fallX.length; i++) {
-            double mx = (double) data.fallX[i] * data.unit, mz = (double) data.fallZ[i] * data.unit;
-            double bx, bz;
-            if (grid instanceof MercatorGrid mercator) {
-                bx = mx / mercator.metresPerBlock();
-                bz = mz / mercator.metresPerBlock();
-            } else {
-                if (Math.abs(mx - nearX) > reach || Math.abs(mz - nearZ) > reach) continue;
-                double[] block = grid.toBlock(geographic(mx, mz));
-                bx = block[0];
-                bz = block[1];
-            }
+        // Elsewhere the box is held against where Iceland lies in block coordinates, so that no position in the box
+        // has to be turned back into a place: part of a large box can lie where the projection has no places.
+        Falls falls = falls(grid);
+        double[] iceland = falls.bounds();
+        if (maxX < iceland[0] || minX > iceland[1] || maxZ < iceland[2] || minZ > iceland[3]) return found;
+        if (falls.x() == null) falls = falls.project(data());
+        projected = falls;
+        for (int i = 0; i < falls.x().length; i++) {
+            double bx = falls.x()[i], bz = falls.z()[i];
             if (bx >= minX && bx <= maxX && bz >= minZ && bz <= maxZ)
-                found.add(new Waterfall(bx, bz, data.rapids[i]));
+                found.add(new Waterfall(bx, bz, falls.rapids()[i]));
         }
         return found;
+    }
+
+    /** Where Iceland and, once asked for, its falls lie on one grid. */
+    private record Falls(GlobeProjection grid, double[] bounds, double[] x, double[] z, boolean[] rapids) {
+        Falls project(Data data) {
+            double[] bx = new double[data.fallX.length], bz = new double[data.fallX.length];
+            for (int i = 0; i < bx.length; i++) {
+                double[] block = grid.toBlock(geographic((double) data.fallX[i] * data.unit,
+                        (double) data.fallZ[i] * data.unit));
+                bx[i] = block[0];
+                bz[i] = block[1];
+            }
+            return new Falls(grid, bounds, bx, bz, data.rapids);
+        }
+    }
+
+    /** The last grid's answer if it is the same grid; this reads no data. */
+    private static Falls falls(GlobeProjection grid) {
+        Falls last = projected;
+        if (last != null && last.grid() == grid) return last;
+        double[] bounds = {Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY,
+                Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY};
+        // The edges of the data's rectangle, followed closely because another projection bends them.
+        for (int i = 0; i <= 64; i++) {
+            double mx = WEST + (EAST - WEST) * i / 64, mz = NORTH + (SOUTH - NORTH) * i / 64;
+            for (double[] edge : new double[][]{{mx, NORTH}, {mx, SOUTH}, {WEST, mz}, {EAST, mz}}) {
+                double[] block = grid.toBlock(geographic(edge[0], edge[1]));
+                bounds[0] = Math.min(bounds[0], block[0]);
+                bounds[1] = Math.max(bounds[1], block[0]);
+                bounds[2] = Math.min(bounds[2], block[1]);
+                bounds[3] = Math.max(bounds[3], block[1]);
+            }
+        }
+        Falls falls = new Falls(grid, bounds, null, null, null);
+        projected = falls;
+        return falls;
     }
 
     static boolean isLoaded() { return loaded != null; }
@@ -230,6 +263,8 @@ public final class IcelandicRivers {
         private float[] along;
         /** Ground width in metres, zero where unknown. */
         private short[] widths;
+        /** Lines whose direction is not known. */
+        private boolean[] unknown;
         private int[] cellStart, segments;
 
         boolean covers(double x, double z, double nominal, double least, double cosh) {
@@ -271,10 +306,20 @@ public final class IcelandicRivers {
             return best;
         }
 
-        /** The first vertex of the widest segment that covers the position, the closer of equals, or -1. */
-        int widestSegment(double x, double z, double nominal, double cosh) {
-            int best = -1;
-            double bestWidth = -1, bestSquared = 0;
+        /** A line's nearest covering segment. */
+        private static final class Hit {
+            int line, vertex;
+            /** Whether the position is off the end of the segment rather than beside it. */
+            boolean clamped;
+            double squared, width;
+        }
+
+        /**
+         * The first vertex of the segment that stands for the widest line covering the position, or -1. Widths are
+         * compared between lines, each at its own nearest segment.
+         */
+        int coveringSegment(double x, double z, double nominal, double cosh) {
+            Map<Integer, Hit> lines = new HashMap<>();
             for (int row = row(z - nominal); row <= row(z + nominal); row++) {
                 for (int column = column(x - nominal); column <= column(x + nominal); column++) {
                     int cell = row * COLUMNS + column;
@@ -283,16 +328,41 @@ public final class IcelandicRivers {
                         double t = closest(v, x, z), width = width(v, t);
                         double squared = distanceSquared(v, t, x, z);
                         double half = width > 0 ? width / 2 * cosh : nominal;
-                        if (squared <= half * half && (width > bestWidth || width == bestWidth
-                                && (squared < bestSquared || squared == bestSquared && v < best))) {
-                            best = v;
-                            bestWidth = width;
-                            bestSquared = squared;
+                        if (squared > half * half) continue;
+                        boolean clamped = t <= 0 || t >= 1;
+                        Hit hit = lines.computeIfAbsent(lineOf(v), line -> {
+                            Hit empty = new Hit();
+                            empty.line = line;
+                            empty.vertex = -1;
+                            return empty;
+                        });
+                        if (hit.vertex < 0 || (clamped != hit.clamped ? !clamped
+                                : squared < hit.squared || squared == hit.squared && v < hit.vertex)) {
+                            hit.vertex = v;
+                            hit.clamped = clamped;
+                            hit.squared = squared;
+                            hit.width = width;
                         }
                     }
                 }
             }
-            return best;
+            Hit best = null;
+            boolean bestPast = false;
+            for (Hit hit : lines.values()) {
+                boolean past = hit.clamped && pastEnd(hit, x, z);
+                if (best == null || (past != bestPast ? !past : hit.width > best.width || hit.width == best.width
+                        && (hit.squared < best.squared || hit.squared == best.squared && hit.vertex < best.vertex))) {
+                    best = hit;
+                    bestPast = past;
+                }
+            }
+            return best == null ? -1 : best.vertex;
+        }
+
+        /** Whether the clamped point of a hit is an end of its line. */
+        private boolean pastEnd(Hit hit, double x, double z) {
+            int end = closest(hit.vertex, x, z) <= 0 ? hit.vertex : hit.vertex + 1;
+            return end == first[hit.line] || end == first[hit.line + 1] - 1;
         }
 
         Optional<Nearest> describe(GlobeProjection grid, double x, double z, int best, double cosh) {
@@ -322,7 +392,7 @@ public final class IcelandicRivers {
             return Optional.of(new Nearest(Math.sqrt(distanceSquared(best, bestT, x, z)) / cosh, blockX, blockZ,
                     towardX / length, towardZ / length,
                     width > 0 ? OptionalDouble.of(width) : OptionalDouble.empty(),
-                    along[best] + bestT * (along[best + 1] - along[best]), along[first[line + 1] - 1], line));
+                    along[best] + bestT * (along[best + 1] - along[best]), along[first[line + 1] - 1], line, !unknown[line]));
         }
 
         /** The width at a point of a segment; unknown unless the nearer end has one. */
@@ -385,12 +455,16 @@ public final class IcelandicRivers {
             data.zs = new int[vertices];
             data.along = new float[vertices];
             data.widths = new short[vertices];
+            data.unknown = new boolean[lines];
             int at = 0, startX = 0, startZ = 0;
             for (int line = 0; line < lines; line++) {
                 data.first[line] = at;
                 int points = unsigned(input);
                 if (points < 2 || points > vertices - at) throw new IOException("Bad line in Icelandic river data");
-                boolean measured = input.readByte() != 0;
+                int flags = input.readUnsignedByte();
+                if (flags > 3) throw new IOException("Bad line flags in Icelandic river data");
+                boolean measured = (flags & 1) != 0;
+                data.unknown[line] = (flags & 2) != 0;
                 startX += signed(input);
                 startZ += signed(input);
                 data.xs[at] = startX;
@@ -426,6 +500,8 @@ public final class IcelandicRivers {
                 data.fallX[i] = x += signed(input);
                 data.fallZ[i] = z += signed(input);
             }
+            // Reading past the last value makes the gzip stream check its checksum.
+            if (input.read() >= 0) throw new IOException("Icelandic river data runs on");
             return data;
         }
 
