@@ -60,7 +60,7 @@ class FloraAndTreeAuditTest {
         Bootstrap.bootStrap();
         biomes = SurfacePacketFixtures.biomes();
         var blocks = BuiltInRegistries.BLOCK;
-        previousTags = blocks.getTags().collect(Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        previousTags = io.earthplatform.minecraft.cubic.TestTags.held(blocks);
         var tags = new HashMap<>(previousTags);
         tags.put(BlockTags.DIRT, holders(Blocks.DIRT, Blocks.GRASS_BLOCK, Blocks.PODZOL, Blocks.COARSE_DIRT, Blocks.MYCELIUM,
                 Blocks.ROOTED_DIRT, Blocks.MOSS_BLOCK, Blocks.MUD, Blocks.MUDDY_MANGROVE_ROOTS));
@@ -73,15 +73,15 @@ class FloraAndTreeAuditTest {
         tags.put(BlockTags.MANGROVE_LOGS_CAN_GROW_THROUGH, holders(Blocks.MUD, Blocks.MUDDY_MANGROVE_ROOTS, Blocks.MANGROVE_ROOTS, Blocks.MANGROVE_LOG));
         blocks.bindTags(tags);
         var fluids = BuiltInRegistries.FLUID;
-        previousFluidTags = fluids.getTags().collect(Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        previousFluidTags = io.earthplatform.minecraft.cubic.TestTags.held(fluids);
         var fluidTags = new HashMap<>(previousFluidTags);
         fluidTags.put(FluidTags.WATER, List.of(fluids.wrapAsHolder(Fluids.WATER), fluids.wrapAsHolder(Fluids.FLOWING_WATER)));
         fluids.bindTags(fluidTags);
     }
 
     @AfterAll static void restoreTags() {
-        if (previousTags != null) BuiltInRegistries.BLOCK.bindTags(previousTags);
-        if (previousFluidTags != null) BuiltInRegistries.FLUID.bindTags(previousFluidTags);
+        if (previousTags != null) io.earthplatform.minecraft.cubic.TestTags.restore(BuiltInRegistries.BLOCK, previousTags);
+        if (previousFluidTags != null) io.earthplatform.minecraft.cubic.TestTags.restore(BuiltInRegistries.FLUID, previousFluidTags);
     }
 
     private static List<Holder<Block>> holders(Block... blocks) {

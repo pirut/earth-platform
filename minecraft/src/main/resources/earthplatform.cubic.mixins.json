@@ -122,7 +122,8 @@
     "CubicAnimateTickMixin",
     "CubicSectionDirtyMixin",
     "CubicLocalTimeMixin",
-    "CubicClientSkyTickMixin"
+    "CubicClientSkyTickMixin",
+    "CubicPlayerPlacedMixin"
   ],
   "injectors": {
     "defaultRequire": 1

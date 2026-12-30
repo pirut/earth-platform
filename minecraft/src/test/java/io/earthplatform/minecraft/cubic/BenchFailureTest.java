@@ -25,7 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 /** A bench run with data missing fails and says so. Both tests run offline, so neither needs the network. */
 class BenchFailureTest {
     @TempDir Path cache;
-    private static Map<TagKey<Block>, List<Holder<Block>>> tags;
+    private static Map<TagKey<Block>, List<Holder<Block>>> tags, held;
     private static Object tagMap;
 
     /** The visit binds vanilla's tags on the shared block registry; other tests get it back as it was. */
@@ -33,12 +33,13 @@ class BenchFailureTest {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         tags = BuiltInRegistries.BLOCK.getTags().collect(Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        held = TestTags.held(BuiltInRegistries.BLOCK);
         tagMap = tagMapField().get(BuiltInRegistries.BLOCK);
     }
 
     /** Binding gives the old tags their blocks back but keeps the new ones as empty sets, so the map goes back too. */
     @AfterAll static void restoreTags() throws Exception {
-        BuiltInRegistries.BLOCK.bindTags(tags);
+        TestTags.restore(BuiltInRegistries.BLOCK, held);
         tagMapField().set(BuiltInRegistries.BLOCK, tagMap);
         assertEquals(tags.keySet(), BuiltInRegistries.BLOCK.getTagNames().collect(Collectors.toSet()));
     }

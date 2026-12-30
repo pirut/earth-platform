@@ -46,13 +46,13 @@ class FarCaveLodTest {
     @BeforeAll static void bindTags() {
         SurfacePacketFixtures.biomes();
         var fluids = BuiltInRegistries.FLUID;
-        previousFluidTags = fluids.getTags().collect(Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        previousFluidTags = io.earthplatform.minecraft.cubic.TestTags.held(fluids);
         var fluidTags = new HashMap<>(previousFluidTags);
         fluidTags.put(FluidTags.WATER, List.of(fluids.wrapAsHolder(Fluids.WATER), fluids.wrapAsHolder(Fluids.FLOWING_WATER)));
         fluids.bindTags(fluidTags);
 
         var blocks = BuiltInRegistries.BLOCK;
-        previousBlockTags = blocks.getTags().collect(Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        previousBlockTags = io.earthplatform.minecraft.cubic.TestTags.held(blocks);
         var blockTags = new HashMap<>(previousBlockTags);
         blockTags.put(BlockTags.LEAVES, blocks.stream().filter(b -> b instanceof LeavesBlock).map(blocks::wrapAsHolder).toList());
         blockTags.put(BlockTags.LOGS, List.of(blocks.wrapAsHolder(Blocks.OAK_LOG)));
@@ -60,8 +60,8 @@ class FarCaveLodTest {
     }
 
     @AfterAll static void restoreTags() {
-        BuiltInRegistries.FLUID.bindTags(previousFluidTags);
-        BuiltInRegistries.BLOCK.bindTags(previousBlockTags);
+        io.earthplatform.minecraft.cubic.TestTags.restore(BuiltInRegistries.FLUID, previousFluidTags);
+        io.earthplatform.minecraft.cubic.TestTags.restore(BuiltInRegistries.BLOCK, previousBlockTags);
     }
 
     @SuppressWarnings("unchecked")

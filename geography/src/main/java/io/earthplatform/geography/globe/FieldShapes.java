@@ -47,6 +47,13 @@ public final class FieldShapes implements AutoCloseable {
     private final FieldArchive archive;
     private final int zoom;
 
+    /** The host answered, but what it sent does not read as the field file: asking again is unlikely to help. */
+    public static final class Unreadable extends MissingTerrainException {
+        private static final long serialVersionUID = 1L;
+        public Unreadable(String message) { super(message); }
+        public Unreadable(String message, HostBackoff.Trouble trouble) { super(message, trouble); }
+    }
+
     /** @param cache the Earth data cache folder, or null for memory only; {@code online} false reads only the cache */
     public FieldShapes(Path cache, boolean online) {
         this(ARCHIVE, cache == null ? null : cache.resolve(ID), online, Duration.ofSeconds(12), ZOOM);
@@ -56,6 +63,9 @@ public final class FieldShapes implements AutoCloseable {
         this.archive = new FieldArchive(file, folder, online, timeout);
         this.zoom = zoom;
     }
+
+    /** How many good replies the server has sent: it does not move while areas are answered from the cache. */
+    public long replies() { return archive.replies(); }
 
     /**
      * The fields over a box of latitudes and longitudes, in degrees. {@code west} is not more than

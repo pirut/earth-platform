@@ -1656,15 +1656,23 @@ final class VanillaStructures {
         return Math.min(Math.max(ground, water) + 4, boxMaxY + ADAPT_HEADROOM);
     }
 
-    /** The base terrain for one layout, remembering the cube it last read. */
+    /**
+     * The base terrain for one layout. Each cube read is held until the layout is done with: one made while data was
+     * lacking is kept nowhere else, and would be made again every time the layout came back to it.
+     */
     private final class Reader implements StructureLevel.Terrain {
+        private final Long2ObjectOpenHashMap<LevelChunkSection> cubes = new Long2ObjectOpenHashMap<>();
         private long lastKey = Long.MIN_VALUE;
         @Nullable private LevelChunkSection last;
 
         @Override public BlockState block(int x, int y, int z) {
             if (!CubeWorld.inRange(y)) return AIR;
             long key = SectionPos.asLong(x >> 4, y >> 4, z >> 4);
-            if (key != lastKey) { last = host.cube(x >> 4, y >> 4, z >> 4); lastKey = key; }
+            if (key != lastKey) {
+                last = cubes.get(key);
+                if (last == null && !cubes.containsKey(key)) cubes.put(key, last = host.cube(x >> 4, y >> 4, z >> 4));
+                lastKey = key;
+            }
             return last == null ? AIR : last.getBlockState(x & 15, y & 15, z & 15);
         }
         @Override public int ground(int x, int z) { return host.ground(x, z); }

@@ -8,6 +8,12 @@ import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+import java.util.function.DoubleSupplier;
 import java.util.function.IntBinaryOperator;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -36,10 +42,14 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
  * satellite square the name starts with lies in. So one field has one crop wherever it is asked from, across every
  * border. Which columns get fields at all also follows the column's own climate and slope.
  *
- * <p>Where the field data cannot be had, a near column is not made yet ({@link MissingTerrainException}), as with
- * canopy heights and city maps: a cube made green instead would be saved green beside cubes with fields. A far column
- * is made anyway, in patches of crop colours, and marked to be made again. Offline, ground whose fields were never
- * downloaded stays green.
+ * <p>A square is loaded on its own thread, and ground waits {@value #PATIENCE} ms for it at most; after that the cube or
+ * column is tried again later, while the load goes on. A failed load is tried again, less and less often, and near
+ * ground waits through it. It is made as green farmland only once nothing at all has come from the host for
+ * {@value #SILENCE} ms of asking, or once one square has failed for as long, while others may load; a square that comes
+ * from the host ends the first, and loading that square the second. Nothing made so is kept as an answer, but cubes saved
+ * in the meantime stay green. Offline, and where the file stays unreadable, the ground is green at once and stays so. A
+ * far column never waits for a host that fails: it is made without the fields and marked to be made again. The server
+ * thread never waits.
  */
 final class FieldRules {
     /** The value of {@code earth.farmland} for real fields. */
@@ -51,7 +61,10 @@ final class FieldRules {
     static final double CELL = 0.04;
     /** Squares, and cube columns' plots, kept. */
     private static final int MOST_CELLS = 128, MOST_COLUMNS = 4096;
-    /** The most a column's four neighbours may rise or fall, summed, for a crop to stand on it. */
+    /**
+     * The most a hillside may rise over two blocks, along x and z summed, for a field to lie on it. One block's steps say
+     * nothing of it: a ledge on a steep face is level, and a gentle slope steps two blocks here and there.
+     */
     static final int STEEPEST = 2;
     /** How far into a field its grass strip and its hedge reach, in blocks. */
     private static final double STRIP = 1.5, HEDGE = 0.9;
@@ -63,8 +76,24 @@ final class FieldRules {
     private static final int SAMPLE_METRES = 1000, TURN = (int) Math.round(360 / CELL);
     /** The blocks between samples of a box at a folded map's edge, and the latitude past which nothing is farmed. */
     private static final int EDGE_STEP = 16, LAST_CROPLAND = 75;
-    /** How long a square that failed is left alone, doubling each time it fails again, up to the longest; milliseconds. */
-    static final long FIRST_PAUSE = 5_000, LONGEST_PAUSE = 240_000;
+    /**
+     * How long a square that failed is left alone, doubling each time it fails again: up to the short pause while the
+     * host may only be having a hiccup, up to the longest once it has been away; milliseconds.
+     */
+    static final long FIRST_PAUSE = 5_000, SHORT_PAUSE = 15_000, LONGEST_PAUSE = 240_000;
+    /** How long ground waits for a square on its way, and how long nothing must come from the host for it to be away. */
+    static final long PATIENCE = 2_000, SILENCE = 60_000;
+    /**
+     * The longest there may be between two asks of one stretch of failures: well above the longest a cube waits before
+     * it is tried again, which is a minute.
+     */
+    static final long ASKING = 3 * SILENCE;
+    /** The fewest times a square has failed before ground over it is made without it. */
+    private static final int SQUARE_TRIES = 3;
+    /** The longest ground made without fields is used again before it is made afresh, in milliseconds. */
+    private static final long KEPT_LACKING = 10_000;
+    /** How often a square whose file does not read is asked for before it is taken to have none. */
+    private static final int UNREADABLE_TRIES = 3;
 
     /** What a field is sown with, in the order of each {@link Region}'s shares. Soya counts as potatoes, vegetables as beet. */
     enum Sown { CEREAL, MAIZE, BEET, POTATOES, RAPESEED, FLAX, GRASS, FALLOW }
@@ -207,8 +236,31 @@ final class FieldRules {
         return new double[] {latitude, zone * 6 - 183 + east / (111_320 * Math.cos(Math.toRadians(latitude)))};
     }
 
+    /** Where what a thread lacks is noted: the generator's one list, for all the data it can lack. */
+    interface Noted {
+        /** A mark that moves whenever the calling thread makes or uses something that lacks data. */
+        long mark();
+
+        /** Notes that what the calling thread is making may be used only while {@code good} says so. */
+        void lacks(BooleanSupplier good);
+    }
+
+    /** Counts only, for rules with no generator. */
+    private static Noted counted() {
+        ThreadLocal<long[]> count = ThreadLocal.withInitial(() -> new long[1]);
+        return new Noted() {
+            @Override public long mark() { return count.get()[0]; }
+            @Override public void lacks(BooleanSupplier good) { count.get()[0]++; }
+        };
+    }
+
     /** The fields over a box, as {@link FieldShapes#area} gives them. */
-    interface Areas { Lookup area(double south, double west, double north, double east); }
+    interface Areas {
+        Lookup area(double south, double west, double north, double east);
+
+        /** As {@link FieldShapes#replies}; -1 where that cannot be told, and every box that comes is taken for a reply. */
+        default long replies() { return -1; }
+    }
 
     /** As {@link FieldShapes.Area#at}. */
     interface Lookup {
@@ -244,10 +296,20 @@ final class FieldRules {
 
     private record Recent(long key, Lookup lookup) {}
 
-    private record Failure(long until, long pause, MissingTerrainException why) {}
+    /**
+     * A square that has not loaded: when it may be asked for again and how long that pause is, when its stretch of
+     * failures began and last went on, how often it failed in it, and whether a good square has already had it asked for
+     * ahead of its pause.
+     */
+    private record Failure(long until, long pause, MissingTerrainException why, long first, long last, int tries, boolean released) {
+        /** Whether this square alone has failed long enough for ground to be made without it. */
+        boolean givenUp() { return tries >= SQUARE_TRIES && last - first >= SILENCE; }
+    }
 
     /** What a thread is making: what each of the calls below sets for its own length and then puts back. */
-    record Scope(boolean reading, boolean far, boolean missed, Plot plot, long wanted, long onGrass) {}
+    private record Loading(CompletableFuture<Lookup> lookup, long started) {}
+
+    record Scope(boolean reading, boolean far, boolean column, boolean missed, Plot plot, long wanted, long onGrass) {}
 
     /** What a thread is making, and its last answers. */
     private static final class Work {
@@ -255,6 +317,8 @@ final class FieldRules {
         boolean reading;
         /** Whether a column that lacks fields is drawn without them, as a far column is; otherwise it throws. */
         boolean far;
+        /** Whether a far column is being made, whatever surface of it is. */
+        boolean column;
         /** Whether fields were wanted and could not be had. */
         boolean missed;
         /** The column whose plot is wanted, and that plot. Decisions for other columns leave it alone. */
@@ -269,11 +333,12 @@ final class FieldRules {
         long chunk;
         @Nullable Plot[] chunkPlots;
 
-        Scope enter() { return new Scope(reading, far, missed, plot, wanted, onGrass); }
+        Scope enter() { return new Scope(reading, far, column, missed, plot, wanted, onGrass); }
 
         void leave(Scope was) {
             reading = was.reading;
             far = was.far;
+            column = was.column;
             missed = was.missed;
             plot = was.plot;
             wanted = was.wanted;
@@ -295,21 +360,40 @@ final class FieldRules {
 
     private static long packed(int x, int z) { return (long) x << 32 | z & 0xFFFFFFFFL; }
 
+    private final Noted noted;
     private final Areas areas;
     private final boolean online;
     private final GlobeProjection grid;
     private final RotatingCache<Long, Lookup> cells = new RotatingCache<>(MOST_CELLS);
-    private final ConcurrentHashMap<Long, CompletableFuture<Lookup>> loading = new ConcurrentHashMap<>();
-    private final java.util.Set<Long> asked = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<Long, Loading> loading = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Failure> failures = new ConcurrentHashMap<>();
+    /** How often each square's file did not read. */
+    private final ConcurrentHashMap<Long, Integer> unreadable = new ConcurrentHashMap<>();
+    /**
+     * The host, not a square: since when nothing has come from it (-1 while it answers), its last failure and answer,
+     * whether it is away, and how often it has come back.
+     */
+    private long silentSince = -1, lastSilent, lastAnswer = Long.MIN_VALUE;
+    private volatile boolean away;
+    private final AtomicLong answers = new AtomicLong();
+    @Nullable private volatile Unheard unheard;
+    /** Whether a load has failed since a square last came from the host, and whether the host was away in that time. */
+    private boolean failedSince, wasAway;
     /** Each cube column's plots as its near cubes were decided, by column in the chunk. */
     private final RotatingCache<Long, Plot[]> plots = new RotatingCache<>(MOST_COLUMNS);
     private final ThreadLocal<Recent> recent = new ThreadLocal<>();
     private final ThreadLocal<Work> work = ThreadLocal.withInitial(Work::new);
-    /** Milliseconds, for the pauses after failures. */
+    /** Milliseconds, for the pauses after failures and the host's silence. */
     LongSupplier clock = () -> System.nanoTime() / 1_000_000;
+    /** As {@link #PATIENCE}. */
+    long patience = PATIENCE;
 
     FieldRules(Areas areas, boolean online, GlobeProjection grid) {
+        this(areas, online, grid, counted());
+    }
+
+    FieldRules(Areas areas, boolean online, GlobeProjection grid, Noted noted) {
+        this.noted = noted;
         this.areas = areas;
         this.online = online;
         this.grid = grid;
@@ -359,6 +443,7 @@ final class FieldRules {
         now.far = false;
         now.want(x, z);
         try {
+            long mark = noted.mark();
             Surface made = make.get();
             Plot[] column = chunkPlots(now, x, z);
             if (column == null) {
@@ -369,7 +454,7 @@ final class FieldRules {
                 now.chunk = key;
                 now.chunkPlots = column;
             }
-            column[(z & 15) << 4 | x & 15] = standing(made, now.plot);
+            column[(z & 15) << 4 | x & 15] = noted.mark() == mark ? standing(made, now.plot) : null;
             return made;
         } finally { now.leave(was); }
     }
@@ -420,6 +505,7 @@ final class FieldRules {
         Work now = work.get();
         Scope was = now.enter();
         now.far = true;
+        now.column = true;
         now.missed = false;
         return was;
     }
@@ -445,34 +531,37 @@ final class FieldRules {
 
     // The one decision ---------------------------------------------------------------------------
 
-    /** Crops, strips and hedges only where all of these hold: not in the cold, not in rice country, not on slopes or rock. */
-    private static boolean grows(double temperature, double rain, int slope, boolean rocky) {
-        return !rocky && !(temperature < -3) && !(rain > 1500 && temperature > 18) && slope <= STEEPEST;
+    /** Crops, strips and hedges only where the climate grows them: not in the cold, and not in rice country. */
+    private static boolean grows(double temperature, double rain) {
+        return !(temperature < -3) && !(rain > 1500 && temperature > 18);
     }
 
     /**
-     * The ground of a cropland column, or null to leave it as it was: outside every field, on a slope or rock, in the
+     * The ground of a cropland column, or null to leave it as it was: outside every field, on a steep hillside, in the
      * cold, and in rice country, where the paddies stay green.
      *
      * @param temperature the column's mean yearly temperature, °C
      * @param rain        its yearly rain, mm
      * @param voxel       the blocks a voxel is across: 1 up close
      * @param sketch      whether to draw patches and read no fields, as quick stand-ins do
+     * @param hillside    how the ground round the column rises, as {@link #STEEPEST} counts it; asked only inside a field
      */
     @Nullable Surface cropland(int x, int z, double temperature, double rain, int slope, boolean rocky, int voxel, boolean sketch,
-                               Holder<Biome> plains) {
+                               Holder<Biome> plains, DoubleSupplier hillside) {
         Work now = work.get();
-        if (!now.reading || !grows(temperature, rain, slope, rocky)) return null;
-        if (sketch || voxel > 1 << LAST_FIELD_LEVEL) return patches(x, z, plains);
+        if (!now.reading || !grows(temperature, rain)) return null;
+        // Patches read no fields: their voxels are wide, and their own steps are the hillside's slope.
+        if (sketch || voxel > 1 << LAST_FIELD_LEVEL) return rocky || slope > STEEPEST ? null : patches(x, z, plains);
         FieldShapes.Hit hit;
         try {
             hit = at(x, z, voxel < NO_EDGES);
         } catch (MissingTerrainException missing) {
             now.missed = true;
             if (!now.far) throw missing;
-            return patches(x, z, plains);
+            // Green, as the near ground is made without them.
+            return null;
         }
-        if (!hit.inField()) return null;
+        if (!hit.inField() || hillside.getAsDouble() > STEEPEST) return null;
         Region region = region(hit.name());
         if (voxel < NO_EDGES) {
             double blocks = hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5);
@@ -515,9 +604,9 @@ final class FieldRules {
      * The ground of a grassland column: in hedge country a mapped field gets its strip and hedge, and everything inside
      * it, and every other column, stays as it was made. No fields are read outside hedge country.
      */
-    Surface pasture(Surface made, int x, int z, double temperature, double rain, int slope, boolean rocky, int voxel, boolean sketch) {
+    Surface pasture(Surface made, int x, int z, double temperature, double rain, int voxel, boolean sketch, DoubleSupplier hillside) {
         Work now = work.get();
-        if (!now.reading || sketch || voxel >= NO_EDGES || !grows(temperature, rain, slope, rocky) || !made.top().is(Blocks.GRASS_BLOCK)) return made;
+        if (!now.reading || sketch || voxel >= NO_EDGES || !grows(temperature, rain) || !made.top().is(Blocks.GRASS_BLOCK)) return made;
         GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
         if (point == null || Region.at(point.latitude(), point.longitude()).bound != Bound.HEDGE) return made;
         FieldShapes.Hit hit;
@@ -532,7 +621,7 @@ final class FieldRules {
         Region region = region(hit.name());
         if (region.bound != Bound.HEDGE) return made;
         double blocks = hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5);
-        if (blocks >= STRIP) return made;
+        if (blocks >= STRIP || hillside.getAsDouble() > STEEPEST) return made;
         if (region.bound(hit.id()) == Bound.HEDGE && blocks < HEDGE) {
             if (voxel == 2) return new Surface(made.biome(), leaves(), made.under(), 0, 0, 0, 0, 0, false);
             now.decide(x, z, hedge(x, z));
@@ -754,9 +843,15 @@ final class FieldRules {
         Recent last = recent.get();
         Lookup lookup;
         try {
-            lookup = last != null && last.key == key ? last.lookup : cell(key, row, column);
+            lookup = last != null && last.key == key ? last.lookup : cell(key, row, column, true);
         } catch (MissingTerrainException missing) {
-            throw new Missing(missing);
+            // Near ground waits and tries again, unless the host is away. What a far column makes for near ground is not
+            // to be kept without fields: it goes on without them itself.
+            if (now.column || !without(key)) throw new Missing(missing);
+            // No field for now, and nothing kept, so that the answer comes when the square does.
+            now.missed = true;
+            noted.lacks(unheard());
+            return FieldShapes.Hit.NONE;
         }
         if (last == null || last.lookup != lookup) recent.set(new Recent(key, lookup));
         double reach = edged ? Math.min(FieldShapes.REACH, EDGE_BLOCKS * grid.groundMetresPerBlock(x + 0.5, z + 0.5)) : 0;
@@ -769,21 +864,102 @@ final class FieldRules {
 
     private static long key(int row, int column) { return (long) row << 32 | column & 0xFFFFFFFFL; }
 
-    /** A square's fields, loading them. The server thread never waits: it is told to ask again. */
-    private Lookup cell(long key, int row, int column) {
+    /** Whether ground over a square that cannot be had just now is made without it. */
+    private boolean without(long key) {
+        Failure failed = failures.get(key);
+        if (!away && (failed == null || !failed.givenUp())) return false;
+        if (!"Server thread".equals(Thread.currentThread().getName())) return true;
+        // The server thread is told to ask again while the square is asked for, or is due to be.
+        return failed != null && clock.getAsLong() < failed.until && !loading.containsKey(key);
+    }
+
+    /** The test for ground made without fields now: one for all made until the host is heard from or its time is up. */
+    private Unheard unheard() {
+        Unheard test = unheard;
+        if (test != null && test.getAsBoolean()) return test;
+        synchronized (answers) {
+            test = unheard;
+            if (test == null || !test.getAsBoolean()) unheard = test = new Unheard(answers, clock);
+            return test;
+        }
+    }
+
+    /**
+     * Whether ground made without fields may still be used: until the host is heard from, and not for long, and then never
+     * again. It holds only what it reads: a shared thread may outlive the world.
+     */
+    private static final class Unheard implements BooleanSupplier {
+        private final AtomicLong answers;
+        private final LongSupplier clock;
+        private final long heard, until;
+        private volatile boolean over;
+
+        Unheard(AtomicLong answers, LongSupplier clock) {
+            this.answers = answers;
+            this.clock = clock;
+            heard = answers.get();
+            until = clock.getAsLong() + KEPT_LACKING;
+        }
+
+        @Override public boolean getAsBoolean() {
+            if (!over && (answers.get() != heard || clock.getAsLong() >= until)) over = true;
+            return !over;
+        }
+    }
+
+    /**
+     * A square's fields, loading them on their own thread. The server thread never waits: it is told to ask again.
+     *
+     * @param hurried whether to wait only until the load has been on its way for {@link #patience}
+     */
+    private Lookup cell(long key, int row, int column, boolean hurried) {
         Lookup ready = cells.get(key);
         if (ready != null) return ready;
         if ("Server thread".equals(Thread.currentThread().getName())) {
             later(key, row, column);
             throw new MissingTerrainException("Field shapes here are not loaded yet");
         }
-        return RotatingCache.singleFlight(loading, key, () -> {
-            Lookup again = cells.get(key);
-            if (again != null) return again;
-            Lookup made = load(key, row, column);
-            cells.putIfAbsent(key, made);
-            return made;
+        Failure failed = failures.get(key);
+        if (failed != null && clock.getAsLong() < failed.until) throw new MissingTerrainException(failed.why.getMessage(), failed.why.trouble());
+        // While the host is away one square at a time is tried, and the rest of the ground is not held up for it.
+        if (hurried && away && !loading.isEmpty() && !loading.containsKey(key)) {
+            throw new MissingTerrainException("The field host is not answering");
+        }
+        Loading load = asking(key, row, column);
+        try {
+            if (!hurried) return load.lookup.get();
+            return load.lookup.get(Math.max(0, load.started + patience * 1_000_000 - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException late) {
+            throw new MissingTerrainException("Field shapes here are still loading");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new MissingTerrainException("Interrupted waiting for field shapes");
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
+            if (failure.getCause() instanceof Error error) throw error;
+            throw new MissingTerrainException("Field shapes failed: " + failure.getCause());
+        }
+    }
+
+    /** The load of a square on its way, started if there is none. It goes on whether or not it is waited for. */
+    private Loading asking(long key, int row, int column) {
+        Loading mine = new Loading(new CompletableFuture<>(), System.nanoTime()), other = loading.putIfAbsent(key, mine);
+        if (other != null) return other;
+        Thread.ofVirtual().name("earth-fields").start(() -> {
+            try {
+                Lookup made = cells.get(key);
+                if (made == null) {
+                    made = load(key, row, column);
+                    cells.putIfAbsent(key, made);
+                }
+                loading.remove(key, mine);
+                mine.lookup.complete(made);
+            } catch (Throwable failure) {
+                loading.remove(key, mine);
+                mine.lookup.completeExceptionally(failure);
+            }
         });
+        return mine;
     }
 
     private Lookup load(long key, int row, int column) {
@@ -791,31 +967,96 @@ final class FieldRules {
         if (failed != null && clock.getAsLong() < failed.until) throw new MissingTerrainException(failed.why.getMessage(), failed.why.trouble());
         // A hair wide, so that rounding never leaves one of the square's own points outside it.
         double hair = 1e-9;
+        long began = clock.getAsLong(), replies = areas.replies();
         try {
             Lookup made = areas.area(Math.max(-90, row * CELL - hair), column * CELL - hair,
                     Math.min(90, (row + 1) * CELL + hair), (column + 1) * CELL + hair);
+            // Only what came over the network says the host is there: a square from the disk cache says nothing of it.
+            if (replies < 0 || areas.replies() != replies) answered(true);
             failures.remove(key);
+            unreadable.remove(key);
             return made;
         } catch (MissingTerrainException missing) {
-            // Offline nothing will ever come, so the ground stays as it was; online it is asked for again, less and less often.
+            // Offline nothing will ever come, so the ground stays as it was.
             if (!online) return NOTHING;
-            long pause = failed == null ? FIRST_PAUSE : Math.min(failed.pause * 2, LONGEST_PAUSE);
-            if (failures.size() >= MOST_COLUMNS) failures.clear();
-            failures.put(key, new Failure(clock.getAsLong() + pause, pause, missing));
+            // A reply may have come before the failure.
+            boolean heard = replies >= 0 && areas.replies() != replies;
+            if (missing instanceof FieldShapes.Unreadable) {
+                if (replies < 0 || heard) answered(false);
+                // Still broken after its tries: no fields here, and that is kept.
+                if (unreadable.merge(key, 1, Integer::sum) >= UNREADABLE_TRIES) {
+                    failures.remove(key);
+                    return NOTHING;
+                }
+            } else if (heard) answered(false);
+            else silent(began);
+            failed(key, began, missing);
             throw missing;
         }
     }
 
-    /** Loads a square on its own thread, unless it is on its way or was lately refused. */
-    private void later(long key, int row, int column) {
-        Failure failed = failures.get(key);
-        if (failed != null && clock.getAsLong() < failed.until || !asked.add(key)) return;
-        Thread.ofVirtual().name("earth-fields").start(() -> {
-            try { cell(key, row, column); }
-            catch (MissingTerrainException expected) { /* remembered by load */ }
-            finally { asked.remove(key); }
+    /** Notes a square's failure and how long it is left alone. */
+    private synchronized void failed(long key, long began, MissingTerrainException why) {
+        failedSince = true;
+        long now = clock.getAsLong();
+        Failure before = failures.get(key);
+        // Its failures are counted while it is asked: one long after the last starts them anew.
+        boolean anew = before == null || !before.givenUp() && began - before.last > ASKING;
+        long first = anew ? now : before.first;
+        int tries = anew ? 1 : before.tries + 1;
+        boolean givenUp = tries >= SQUARE_TRIES && now - first >= SILENCE;
+        long pause = anew ? FIRST_PAUSE : Math.min(before.pause * 2, away || givenUp ? LONGEST_PAUSE : SHORT_PAUSE);
+        // Full: the square that failed longest ago is forgotten.
+        if (before == null && failures.size() >= MOST_COLUMNS) {
+            failures.entrySet().stream().min(java.util.Comparator.comparingLong(entry -> entry.getValue().last))
+                    .ifPresent(oldest -> failures.remove(oldest.getKey()));
+        }
+        failures.put(key, new Failure(now + pause, pause, why, first, now, tries, !anew && before.released));
+    }
+
+    /**
+     * Something came from the host, so it is not away. Where it was a square and loads had failed, the squares left alone
+     * are asked for again, each keeping the count of its failures: after the host was away, every one at once, and one not
+     * given up with its pauses short again; else each once ahead of its pause, so that one which fails by itself is asked
+     * for less and less often. Only loading a square forgets it.
+     */
+    private synchronized void answered(boolean loaded) {
+        lastAnswer = clock.getAsLong();
+        silentSince = -1;
+        away = false;
+        if (!loaded || !failedSince) return;
+        failedSince = false;
+        answers.incrementAndGet();
+        boolean back = wasAway;
+        wasAway = false;
+        failures.replaceAll((key, failed) -> {
+            if (!back && failed.released) return failed;
+            // One given up in the outage is given up again only once it has failed once more since: until then ground
+            // waits for it, however slowly it loads.
+            boolean again = back && failed.givenUp();
+            return new Failure(lastAnswer, back && !failed.givenUp() ? FIRST_PAUSE : failed.pause, failed.why,
+                    again ? lastAnswer - SILENCE : failed.first, again ? lastAnswer - 1 : failed.last, failed.tries, !back);
         });
     }
+
+    /** A load that began then got nothing from the host. */
+    private synchronized void silent(long began) {
+        // One that was on its way when the host last answered says nothing of it since.
+        if (began < lastAnswer) return;
+        long now = clock.getAsLong();
+        // Silence is counted while the host is asked: a failure long after the last one starts it anew.
+        if (silentSince < 0 || !away && began - lastSilent > ASKING) silentSince = began;
+        lastSilent = now;
+        if (now - silentSince >= SILENCE) away = wasAway = true;
+    }
+
+    /** Loads a square on its own thread, unless it was lately refused. */
+    private void later(long key, int row, int column) {
+        Failure failed = failures.get(key);
+        if (failed != null && clock.getAsLong() < failed.until) return;
+        asking(key, row, column);
+    }
+
     /**
      * Whether the fields under a square of blocks are all in memory; those that are not are set loading. Never loads on
      * the caller. The square is sampled no more than {@value #SAMPLE_METRES} m apart, its corners included, and each
@@ -856,7 +1097,7 @@ final class FieldRules {
     void prefetch(double south, double west, double north, double east) {
         for (int row = (int) Math.floor(south / CELL); row <= (int) Math.floor(north / CELL); row++) {
             for (int column = (int) Math.floor(west / CELL); column <= (int) Math.floor(east / CELL); column++) {
-                cell(key(row, column), row, column);
+                cell(key(row, column), row, column, false);
             }
         }
     }

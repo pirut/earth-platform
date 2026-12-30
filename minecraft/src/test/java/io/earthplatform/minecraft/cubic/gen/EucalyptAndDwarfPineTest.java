@@ -61,14 +61,14 @@ class EucalyptAndDwarfPineTest {
         SurfacePacketFixtures.biomes();
         // Trees only root in soil, and tags are empty until a world binds them.
         var registry = BuiltInRegistries.BLOCK;
-        tagsBefore = registry.getTags().collect(Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        tagsBefore = io.earthplatform.minecraft.cubic.TestTags.held(registry);
         var tags = new HashMap<>(tagsBefore);
         tags.put(BlockTags.DIRT, List.of(registry.wrapAsHolder(Blocks.DIRT), registry.wrapAsHolder(Blocks.GRASS_BLOCK)));
         registry.bindTags(tags);
     }
 
     @AfterAll static void restoreTags() {
-        if (tagsBefore != null) BuiltInRegistries.BLOCK.bindTags(tagsBefore);
+        if (tagsBefore != null) io.earthplatform.minecraft.cubic.TestTags.restore(BuiltInRegistries.BLOCK, tagsBefore);
     }
 
     private static int lowest(Species species) {
