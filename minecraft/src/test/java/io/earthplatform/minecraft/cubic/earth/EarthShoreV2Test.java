@@ -646,26 +646,103 @@ class EarthShoreV2Test {
 
     private static double tideAt(EarthTide tide, int row, int column) { return tide.at(90 - (row + 0.5) / PER, (column + 0.5) / PER - 180); }
 
+    /** A bay, as pixels from its north-west corner. */
+    private static final double BAY_NORTH = 52.6, BAY_WEST = 19;
+    private static final int BAY_TOP = row(BAY_NORTH) / 32 * 32, BAY_LEFT = column(BAY_WEST) / 32 * 32, BAY = 150 * 32;
+
+    /**
+     * A bay of 150 by 150 squares. Just south of it lies the ocean, behind a dike too thin for the coarse maps; the one way
+     * out, if {@code open}, leaves by the far corner and runs down the east side. A search looks at all the bay before it
+     * finds it. A lake with no way out lies west of it.
+     */
+    private static SyntheticWorld bay(boolean open) throws Exception {
+        DoubleBinaryOperator codes = onPixels(BAY_NORTH, BAY_WEST, (row, column) -> {
+            int j = row - BAY_TOP, i = column - BAY_LEFT;
+            if (j > BAY + 64) return WorldCoverSource.NO_DATA;
+            if (j >= BAY + 2 && j < BAY + 5 && i < BAY + 40) return WorldCoverSource.GRASSLAND;
+            boolean bay = i >= 0 && i < BAY && j >= 0, lake = i >= -2000 && i < -100 && j >= 0;
+            boolean out = open && (i >= BAY && i < BAY + 320 && j >= 0 && j < 64 || i >= BAY + 256 && i < BAY + 320 && j >= 0);
+            return bay || lake || out ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        });
+        SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, BAY_NORTH, BAY_WEST, (x, z) -> -3, (x, z) -> (int) codes.applyAsDouble(x, z));
+        pin(world.generator, true);
+        return world;
+    }
+
     @Test
     void aLongWayToTheSeaIsFoundFromEverywhere() throws Exception {
-        // A bay of 150 by 150 squares. Just south of it lies the ocean, behind a dike too thin for the coarse map; the one
-        // way out leaves by the far corner and runs down the east side. The search looks at all the bay before it finds it.
-        double lat = 52.6, lon = 19;
-        int top = row(lat) / 32 * 32, left = column(lon) / 32 * 32, side = 150 * 32;
-        Drawn cover = (row, column) -> {
-            int j = row - top, i = column - left;
-            if (j > side + 64) return WorldCoverSource.NO_DATA;
-            if (j >= side + 2 && j < side + 5 && i < side + 40) return WorldCoverSource.GRASSLAND;
-            boolean bay = i >= 0 && i < side && j >= 0, out = i >= side && i < side + 320 && j >= 0 && j < 64 || i >= side + 256 && i < side + 320 && j >= 0;
-            return bay || out ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
-        };
-        DoubleBinaryOperator codes = onPixels(lat, lon, cover);
-        try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, lat, lon, (x, z) -> -3, (x, z) -> (int) codes.applyAsDouble(x, z))) {
-            pin(world.generator, true);
-            for (int[] at : new int[][] {{side - 40, 300}, {side - 40, side - 100}, {2000, 2000}, {100, side - 100}, {30, side + 200}})
-                assertEquals(1, tideAt(new EarthTide(world.generator, world.cover), top + at[0], left + at[1]), "asked first, at row " + at[0] + ", column " + at[1]);
+        try (SyntheticWorld world = bay(true)) {
+            for (int[] at : new int[][] {{BAY - 40, 300}, {BAY - 40, BAY - 100}, {2000, 2000}, {100, BAY - 100}, {30, BAY + 200}})
+                assertEquals(1, tideAt(new EarthTide(world.generator, world.cover), BAY_TOP + at[0], BAY_LEFT + at[1]), "asked first, at row " + at[0] + ", column " + at[1]);
             EarthTide tide = new EarthTide(world.generator, world.cover);
-            for (int j = 20; j < side; j += 300) for (int i = 20; i < side; i += 300) assertEquals(1, tideAt(tide, top + j, left + i), "row " + j + ", column " + i);
+            for (int j = 20; j < BAY; j += 300) for (int i = 20; i < BAY; i += 300) assertEquals(1, tideAt(tide, BAY_TOP + j, BAY_LEFT + i), "row " + j + ", column " + i);
+        }
+    }
+
+    @Test
+    void tideIsTheSameWhicheverSearchEndsFirst() throws Exception {
+        List<int[]> places = new ArrayList<>();
+        for (int j = 40; j < BAY + 300; j += 700) for (int i = -1900; i < BAY + 400; i += 350) places.add(new int[] {j, i});
+        for (boolean open : new boolean[] {true, false}) try (SyntheticWorld world = bay(open)) {
+            double[] alone = new double[places.size()];
+            EarthTide first = new EarthTide(world.generator, world.cover);
+            for (int k = 0; k < alone.length; k++) alone[k] = tideAt(first, BAY_TOP + places.get(k)[0], BAY_LEFT + places.get(k)[1]);
+            int inBay = 0, inLake = 0;
+            for (int k = 0; k < alone.length; k++) {
+                int[] at = places.get(k);
+                // Clear of the ocean, whose tide runs over the thin dike's ends and no farther than its reach.
+                if (at[0] > BAY - 300) continue;
+                if (at[1] >= 0 && at[1] < BAY) { inBay++; assertEquals(open ? 1 : 0, alone[k], "bay, row " + at[0] + ", column " + at[1]); }
+                if (at[1] < -300) { inLake++; assertEquals(0, alone[k], "lake, row " + at[0] + ", column " + at[1]); }
+            }
+            assertTrue(inBay > 50 && inLake > 20, inBay + " and " + inLake);
+            for (int seed = 0; seed < 4; seed++) {
+                EarthTide tide = new EarthTide(world.generator, world.cover);
+                List<Integer> order = new ArrayList<>();
+                for (int k = 0; k < alone.length; k++) order.add(k);
+                Collections.shuffle(order, new Random(seed));
+                List<Future<Void>> asked = new ArrayList<>();
+                try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+                    for (int k : order) asked.add(pool.submit(() -> {
+                        int[] at = places.get(k);
+                        assertEquals(alone[k], tideAt(tide, BAY_TOP + at[0], BAY_LEFT + at[1]), "row " + at[0] + ", column " + at[1]);
+                        return null;
+                    }));
+                    for (Future<Void> one : asked) one.get();
+                }
+            }
+        }
+    }
+
+    /**
+     * The landing search asks on virtual threads, and the downloads they wait for run on virtual threads too. With all but
+     * two of their carriers taken, as on a small server, it must still come to an end.
+     */
+    @Test
+    void landingSearchEndsOnTwoCarriers() throws Exception {
+        // An island of low sand; the unmapped ocean begins 16 km off, several files of the map away.
+        DoubleBinaryOperator metres = (x, z) -> Math.hypot(x, z) < 300 ? 5 : Math.hypot(x, z) < 900 ? -2 : -20;
+        IntBinaryOperator cover = (x, z) -> Math.hypot(x, z) < 900 ? WorldCoverSource.BARE : Math.max(Math.abs(x), Math.abs(z)) < 16_000 ? WorldCoverSource.WATER : WorldCoverSource.NO_DATA;
+        int carriers = Integer.getInteger("jdk.virtualThreadScheduler.parallelism", Runtime.getRuntime().availableProcessors());
+        java.util.concurrent.CountDownLatch over = new java.util.concurrent.CountDownLatch(1), taken = new java.util.concurrent.CountDownLatch(Math.max(0, carriers - 2));
+        for (int i = 0; i < carriers - 2; i++) Thread.ofVirtual().start(() -> {
+            // Parked inside a monitor, so it keeps its carrier.
+            synchronized (new Object()) {
+                taken.countDown();
+                try { over.await(); }
+                catch (InterruptedException stop) { Thread.currentThread().interrupt(); }
+            }
+        });
+        ExecutorService caller = Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().factory());
+        try (SyntheticWorld world = world(metres, cover, true)) {
+            assertTrue(taken.await(20, java.util.concurrent.TimeUnit.SECONDS), "carriers were not taken");
+            java.lang.reflect.Method nearSea = io.earthplatform.minecraft.cubic.CubicEvents.class.getDeclaredMethod("nearSea", io.earthplatform.minecraft.cubic.gen.CubeGenerator.class, int[].class);
+            nearSea.setAccessible(true);
+            Future<Object> found = caller.submit(() -> nearSea.invoke(null, world.generator, new int[] {world.homeX, world.homeZ}));
+            assertEquals(true, found.get(90, java.util.concurrent.TimeUnit.SECONDS), "the island has sea all round");
+        } finally {
+            over.countDown();
+            caller.shutdownNow();
         }
     }
 
