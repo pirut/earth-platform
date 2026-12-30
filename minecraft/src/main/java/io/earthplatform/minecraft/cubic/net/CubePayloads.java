@@ -205,6 +205,56 @@ public final class CubePayloads {
         @Override public Type<FarRefused> type() { return TYPE; }
     }
 
+    /**
+     * Said ahead of the real far columns sent after it, whenever it changes: they are as the ground was {@code asOf} a
+     * moment of the server's count of changes, 0 where the server cannot say, and were sent after it had read the
+     * client's {@link FarCheck} number {@code heard}, 0 for none. {@code stamp} tells one run of a server from another.
+     */
+    public record FarAsOf(int stamp, int asOf, int heard) implements CustomPacketPayload {
+        public static final Type<FarAsOf> TYPE = new Type<>(id("far_as_of"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, FarAsOf> CODEC = StreamCodec.of(
+                (buf, p) -> { buf.writeInt(p.stamp); buf.writeVarInt(p.asOf); buf.writeVarInt(p.heard); },
+                buf -> new FarAsOf(buf.readInt(), buf.readVarInt(), buf.readVarInt()));
+        /** Rough size on the wire, for pacing. */
+        public static final int SIZE = 32;
+        @Override public Type<FarAsOf> type() { return TYPE; }
+    }
+
+    /**
+     * Far columns the client holds and asks for again, by {@link Far} key, each with what {@link FarAsOf} said of the
+     * one it holds, or 0. The server names those still the same in one {@link FarSame} and sends the others, as for
+     * {@link FarRequest}. {@code serial} is above 0 and used once.
+     */
+    public record FarCheck(int serial, int stamp, long[] keys, int[] asOf) implements CustomPacketPayload {
+        public static final int MAX_KEYS = FarRequest.MAX_KEYS;
+        public static final Type<FarCheck> TYPE = new Type<>(id("far_check"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, FarCheck> CODEC = StreamCodec.of((buf, p) -> {
+            buf.writeVarInt(p.serial);
+            buf.writeInt(p.stamp);
+            buf.writeLongArray(p.keys);
+            for (int asOf : p.asOf) buf.writeVarInt(asOf);
+        }, buf -> {
+            int serial = buf.readVarInt(), stamp = buf.readInt();
+            long[] keys = buf.readLongArray(null, MAX_KEYS);
+            int[] asOf = new int[keys.length];
+            for (int i = 0; i < asOf.length; i++) asOf[i] = buf.readVarInt();
+            return new FarCheck(serial, stamp, keys, asOf);
+        });
+        @Override public Type<FarCheck> type() { return TYPE; }
+    }
+
+    /**
+     * Of the columns in the {@link FarCheck} of this number, those that are still as the client holds them, a bit each
+     * in its order: they are not sent, and the server sends what changes in them from now on as if it had sent them.
+     */
+    public record FarSame(int serial, long[] same) implements CustomPacketPayload {
+        public static final Type<FarSame> TYPE = new Type<>(id("far_same"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, FarSame> CODEC = StreamCodec.of(
+                (buf, p) -> { buf.writeVarInt(p.serial); buf.writeLongArray(p.same); },
+                buf -> new FarSame(buf.readVarInt(), buf.readLongArray(null, (FarCheck.MAX_KEYS + 63) / 64)));
+        @Override public Type<FarSame> type() { return TYPE; }
+    }
+
     // Optional zoom patch payloads (registered on optional channels; EarthScale and VERSION stay byte-identical) -----
 
     private static int varIntSize(int v) {
@@ -453,6 +503,12 @@ public final class CubePayloads {
         registrar.optionalToClient(FarRefused.TYPE, FarRefused.CODEC, p -> { if (Loader.INSTANCE.isClient()) CubicClientReceiver.farRefused(p); });
         registrar.optionalToServer(FarForget.TYPE, FarForget.CODEC, (p, player) -> {
             if (CubicLevel.of(player.serverLevel()) instanceof ServerCubeWorld world) world.far().forget(player, p.keys());
+        });
+        // Without these the server sends again whatever is asked for, as before.
+        registrar.optionalToClient(FarAsOf.TYPE, FarAsOf.CODEC, p -> { if (Loader.INSTANCE.isClient()) CubicClientReceiver.farAsOf(p); });
+        registrar.optionalToClient(FarSame.TYPE, FarSame.CODEC, p -> { if (Loader.INSTANCE.isClient()) CubicClientReceiver.farSame(p); });
+        registrar.optionalToServer(FarCheck.TYPE, FarCheck.CODEC, (p, player) -> {
+            if (CubicLevel.of(player.serverLevel()) instanceof ServerCubeWorld world) world.far().check(player, p);
         });
     }
 }

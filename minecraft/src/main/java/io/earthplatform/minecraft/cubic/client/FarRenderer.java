@@ -275,6 +275,9 @@ public final class FarRenderer {
     private final Long2IntOpenHashMap requested = new Long2IntOpenHashMap();
     /** When each column was asked for, still in {@link #requested} or not. */
     private final FarAsks asks = new FarAsks();
+    /** How columns held are asked for again. */
+    private final FarChecks checks = new FarChecks(() -> io.earthplatform.minecraft.platform.ClientPlatform.INSTANCE.canSendToServer(CubePayloads.FarCheck.TYPE),
+            io.earthplatform.minecraft.platform.Loader.INSTANCE.isModLoaded("flashback") || io.earthplatform.minecraft.platform.Loader.INSTANCE.isModLoaded("replaymod"));
     /** Keys asked for that brought nothing back, which share half the window (see {@link FarUnanswered}). */
     private final FarUnanswered unanswered = new FarUnanswered();
     /**
@@ -610,6 +613,8 @@ public final class FarRenderer {
         /** About how much of Java's memory it takes, and what it holds as a number (see {@link FarContent}); a stand-in has none. */
         int ownBytes;
         final long print;
+        /** Which picture of the ground it is, in the server's words, or 0 (see {@link FarChecks#picture}). */
+        long picture;
         /**
          * Whether it is held only in case the view comes back (see {@link FarRenderer#rest}), the tick it was last
          * wanted before that, and its neighbours in {@link FarKept}.
@@ -1113,6 +1118,33 @@ public final class FarRenderer {
         });
     }
 
+    /** What the server says of the columns it sends next. */
+    public void asOf(CubePayloads.FarAsOf payload) { checks.said(payload); }
+
+    /** The server names columns that are still as they are here. */
+    public void same(CubePayloads.FarSame payload) {
+        if (closed) return;
+        checks.same(payload, (key, asked) -> {
+            inFlight.received();
+            answered(key);
+            Column have = columns.get(key);
+            // It counts as sent there, and is not here any more.
+            if (have == null || have.preview) changedColumns.dropped(key);
+            else {
+                // Not if a guess has come in place of the one asked about: that one is the same, and this is still to be asked for.
+                if (have.picture != 0) changedColumns.answered(key, false, FarAsks.NONE, asks.last(key, ticks), ticks, asked);
+                stillTheSame(have);
+            }
+        });
+    }
+
+    /** The same again, as most asked for after coming back are: its mesh stands, and its neighbours'. */
+    private void stillTheSame(Column have) {
+        unchanged++;
+        places.want(have.level, Far.x(have.key), Far.z(have.key), ticks);
+        if (!have.meshed && !have.building && have.due < 0) due(have, now() + FIRST_SETTLE_TICKS);
+    }
+
     /** A real column came: closes its request. */
     private void answered(long key) {
         again.answered(key);
@@ -1173,12 +1205,17 @@ public final class FarRenderer {
         @Nullable private Column made;
         @Nullable private Throwable failure;
         long unpackNanos;
+        /** What was said of it (see {@link FarChecks}). */
+        final long picture;
+        final int since;
 
         DecodeJob(CubePayloads.FarColumnData payload) {
             this.payload = payload;
             local = null;
             key = payload.key();
             preview = payload.preview();
+            picture = preview ? 0 : checks.picture();
+            since = preview ? FarAsks.NONE : checks.since();
         }
 
         DecodeJob(LocalPipe.FarColumn local) {
@@ -1186,6 +1223,8 @@ public final class FarRenderer {
             payload = null;
             key = local.key();
             preview = local.preview();
+            picture = FarChecks.picture(local.said());
+            since = checks.since(local.said());
         }
 
         /** Hands it to a decoder thread; false if that has no room for it yet. */
@@ -1238,7 +1277,8 @@ public final class FarRenderer {
                 PerfFailures.record(PerfFailures.Stage.PACKET_DECODE, failed);
                 column = null;
             }
-            applyDecoded(key, preview, payload, column);
+            if (column != null) column.picture = picture;
+            applyDecoded(key, preview, payload, column, since);
             work.installed();
             installedThisTick++;
             // A stand-in is charged what its unpacking took on the worker, as when it ran here: a burst of them must not
@@ -1276,7 +1316,7 @@ public final class FarRenderer {
         return column;
     }
 
-    private void applyDecoded(long key, boolean preview, @Nullable CubePayloads.FarColumnData payload, @Nullable Column column) {
+    private void applyDecoded(long key, boolean preview, @Nullable CubePayloads.FarColumnData payload, @Nullable Column column, int since) {
         previewsAsked.remove(key);
         if (preview) {
             // Checked again: the real column may have been read since this one came.
@@ -1295,12 +1335,10 @@ public final class FarRenderer {
         }
         if (!preview) {
             Column have = columns.get(key);
-            changedColumns.answered(key, have == null || have.preview, asks.firstOf(standInAsks, key, ticks), asks.last(key, ticks), ticks);
+            changedColumns.answered(key, have == null || have.preview, asks.firstOf(standInAsks, key, ticks), asks.last(key, ticks), ticks, since);
             if (have != null && !have.preview && have.print == column.print) {
-                // The same again, as most asked for after coming back are: its mesh stands, and its neighbours'.
-                unchanged++;
-                places.want(have.level, Far.x(key), Far.z(key), ticks);
-                if (!have.meshed && !have.building && have.due < 0) due(have, now() + FIRST_SETTLE_TICKS);
+                have.picture = column.picture;
+                stillTheSame(have);
                 return;
             }
         }
@@ -2186,13 +2224,18 @@ public final class FarRenderer {
             // A real column received and not read yet is on its way as much as one asked for; a stand-in waiting is not.
             planned = unanswered.next(plan, planned, most, window, requested.keySet(), onItsWay, keys);
             // With nothing left missing, those held that may have been built on since (see FarUnsure).
-            if (keys.isEmpty() && again.waiting(window)) {
+            boolean held = keys.isEmpty() && again.waiting(window);
+            if (held) {
                 again.next(most, window, askedAlready, keys);
                 askedAgain += keys.size();
             }
             if (keys.isEmpty()) break;
             for (int i = 0; i < keys.size(); i++) requested.put(keys.getLong(i), ticks);
-            send(keys);
+            if (held) {
+                asks.asked(keys, ticks);
+                server.accept(checks.ask(keys, key -> { Column have = columns.get(key); return have == null ? 0 : have.picture; }, ticks));
+            }
+            else send(keys);
             room -= keys.size();
         }
     }

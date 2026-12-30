@@ -77,8 +77,19 @@ final class FarTrip implements AutoCloseable {
     private final ArrayDeque<Way> way = new ArrayDeque<>();
     /** Whether each tick waits for all it gave to other threads. Off for measuring: things then take the time they take. */
     private final boolean inStep;
-    /** The far server's workers, in step only. */
-    private Counted making;
+    /** The server and its saves; and whether it is this trip's own, to be closed with it. */
+    private final Host host;
+    private final boolean alone;
+    /** The player, if on another machine: columns come as packets then, encoded. */
+    @javax.annotation.Nullable private final io.earthplatform.minecraft.cubic.far.FakeViewer remote;
+    private record Packet(int due, CustomPacketPayload payload) {}
+    private final ArrayDeque<Packet> packets = new ArrayDeque<>();
+    /** Whether both sides know how to say that a column is still the same (see {@link FarChecks}): if not, one of them is older. */
+    boolean checks;
+    /** Told of each packet to the server and to the client. */
+    Consumer<CustomPacketPayload> up = payload -> {}, down = payload -> {};
+    /** What the server's own thread spent, on all trips. */
+    static long serverNanos;
     /** The longest any one wait of a tick may take before the test fails, saying what for. */
     private static final long PATIENCE = 300_000_000_000L;
     int bx, bz, ticks, meshes, mostColumns;
@@ -94,25 +105,32 @@ final class FarTrip implements AutoCloseable {
 
     @SuppressWarnings("unchecked")
     FarTrip(Path world, CubeGenerator generator, long serverCacheBytes, boolean inStep) throws Exception {
-        this.inStep = inStep;
-        renderer = FarRendererFixture.renderer();
-        pipe = LocalPipe.attach(FarRendererFixture.DIMENSION);
-        columns = (Long2ObjectOpenHashMap<FarRenderer.Column>) get("columns");
-        requested = (Long2IntOpenHashMap) get("requested");
-        due = (java.util.Set<FarRenderer.Column>) get("dueColumns");
-        places = (FarPlaces<FarRenderer.Column>) get("places");
-        storage = new CubeStorage(world.resolve("cubes"));
-        codec = new CubeCodec(SurfacePacketFixtures.biomes());
-        // No replay recorder in a test: columns go from the server straight to the renderer.
-        Field bypass = LocalPipe.class.getDeclaredField("bypassDisabled");
-        bypass.setAccessible(true);
-        bypass.setInt(null, 1);
-        server = new FarServer(generator, storage, codec, SurfacePacketFixtures.biomes());
-        Class<?> recent = Class.forName(FarServer.class.getName() + "$Recent");
-        var small = recent.getDeclaredConstructor(long.class);
-        small.setAccessible(true);
-        FarRendererFixture.set(FarServer.class, server, "cache", small.newInstance(serverCacheBytes));
-        if (inStep) {
+        this(new Host(world, generator, serverCacheBytes, inStep), inStep, true, null);
+    }
+
+    /** One of several players of a server, each on a machine of its own; see {@link #tickAll}. */
+    FarTrip(Host host, boolean inStep) throws Exception { this(host, inStep, false, io.earthplatform.minecraft.cubic.far.FakeViewer.at(0, 0, true)); }
+
+    /** A far server and its saves. */
+    static final class Host implements AutoCloseable {
+        final CubeStorage storage;
+        final CubeCodec codec = new CubeCodec(SurfacePacketFixtures.biomes());
+        final FarServer server;
+        /** The far server's workers, in step only. */
+        private Counted making;
+
+        Host(Path world, CubeGenerator generator, long cacheBytes, boolean inStep) throws Exception {
+            storage = new CubeStorage(world.resolve("cubes"));
+            // No replay recorder in a test: columns go from the server straight to the renderer.
+            Field bypass = LocalPipe.class.getDeclaredField("bypassDisabled");
+            bypass.setAccessible(true);
+            bypass.setInt(null, 1);
+            server = new FarServer(generator, storage, codec, SurfacePacketFixtures.biomes());
+            Class<?> recent = Class.forName(FarServer.class.getName() + "$Recent");
+            var small = recent.getDeclaredConstructor(long.class);
+            small.setAccessible(true);
+            FarRendererFixture.set(FarServer.class, server, "cache", small.newInstance(cacheBytes));
+            if (!inStep) return;
             // Counts every job until it is done; the pool itself cannot say so for one just being begun.
             Object workers = of(server, "workers");
             making = new Counted((ExecutorService) of(workers, "threads"));
@@ -122,18 +140,54 @@ final class FarTrip implements AutoCloseable {
                 scan.join(PATIENCE / 1_000_000);
                 if (scan.isAlive()) throw new AssertionError("still looking over the saves after five minutes");
             }
-            // Frames have time enough for all that is ready.
-            set("installs", new FarInstallBudget(1000 * FarInstallBudget.TICK));
         }
-        player = player();
+
+        @Override public void close() throws java.io.IOException {
+            server.close();
+            // The server's look over the saves goes on past that, and would write to a folder being deleted.
+            for (Thread thread : Thread.getAllStackTraces().keySet())
+                if (thread.getName().equals("Far builds scan")) {
+                    try { thread.join(10_000); }
+                    catch (InterruptedException stop) { Thread.currentThread().interrupt(); }
+                }
+            storage.close();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private FarTrip(Host host, boolean inStep, boolean alone, @javax.annotation.Nullable io.earthplatform.minecraft.cubic.far.FakeViewer remote) throws Exception {
+        this.host = host;
+        this.alone = alone;
+        this.remote = remote;
+        this.inStep = inStep;
+        renderer = FarRendererFixture.renderer();
+        pipe = remote == null ? LocalPipe.attach(FarRendererFixture.DIMENSION) : null;
+        columns = (Long2ObjectOpenHashMap<FarRenderer.Column>) get("columns");
+        requested = (Long2IntOpenHashMap) get("requested");
+        due = (java.util.Set<FarRenderer.Column>) get("dueColumns");
+        places = (FarPlaces<FarRenderer.Column>) get("places");
+        storage = host.storage;
+        codec = host.codec;
+        server = host.server;
+        // Frames have time enough for all that is ready.
+        if (inStep) set("installs", new FarInstallBudget(1000 * FarInstallBudget.TICK));
+        player = remote != null ? remote : player();
         set("server", (Consumer<CustomPacketPayload>) payload -> {
-            if (!(payload instanceof CubePayloads.FarRequest request)) return;
-            asked.addElements(asked.size(), request.keys());
-            for (long key : request.keys()) askedAt.computeIfAbsent(key, none -> new it.unimi.dsi.fastutil.ints.IntArrayList()).add(ticks);
-            long[] keys = java.util.Arrays.stream(request.keys()).filter(key -> !lost.test(key)).toArray();
+            up.accept(payload);
+            long[] all = payload instanceof CubePayloads.FarRequest request ? request.keys() : payload instanceof CubePayloads.FarCheck check ? check.keys() : null;
+            if (all == null) return;
+            asked.addElements(asked.size(), all);
+            for (long key : all) askedAt.computeIfAbsent(key, none -> new it.unimi.dsi.fastutil.ints.IntArrayList()).add(ticks);
+            if (payload instanceof CubePayloads.FarCheck check) {
+                // Packets do not get lost by halves; which are is for the test to say, and it never means a part of one.
+                if (java.util.Arrays.stream(all).noneMatch(lost)) spent(() -> server.check(player, check));
+                return;
+            }
+            long[] keys = java.util.Arrays.stream(all).filter(key -> !lost.test(key)).toArray();
             // A request of nothing says something of its own.
-            if (keys.length > 0 || request.keys().length == 0) server.request(player, keys);
+            if (keys.length > 0 || all.length == 0) spent(() -> server.request(player, keys));
         });
+        set("checks", new FarChecks(() -> checks, false));
         apply = find("apply", MethodType.methodType(void.class, FarRenderer.PlanSnapshot.class));
         request = find("request", MethodType.methodType(void.class));
         stoodAt = find("stoodAt", MethodType.methodType(void.class, int.class, int.class));
@@ -208,7 +262,7 @@ final class FarTrip implements AutoCloseable {
 
     /** Waits for what this tick gave to other threads: columns to be made, a plan, and a list of columns to lay by, sorted. */
     private void finishTick() throws Exception {
-        int left = making.left();
+        int left = host.making.left();
         if (left > 0) throw late(left + " columns being made by the server");
         await((CompletableFuture<?>) get("pendingPlan"), "a plan being made");
         sorted();
@@ -249,6 +303,8 @@ final class FarTrip implements AutoCloseable {
         FarRendererFixture.set(Entity.class, player, "uuid", new UUID(1, 2));
         FarRendererFixture.set(Entity.class, player, "blockPosition", BlockPos.ZERO);
         var connection = FarRendererFixture.hollow(Wire.class);
+        connection.sent = new java.util.ArrayList<>();
+        connection.trip = this;
         FarRendererFixture.set(ServerCommonPacketListenerImpl.class, connection, "connection", FarRendererFixture.hollow(net.minecraft.network.Connection.class));
         FarRendererFixture.set(ServerPlayer.class, player, "connection", connection);
         Class<?> type = Class.forName(FarServer.class.getName() + "$Session");
@@ -267,8 +323,21 @@ final class FarTrip implements AutoCloseable {
 
     /** Its client does not know refusals: the renderer reads none. */
     private static final class Wire extends ServerGamePacketListenerImpl {
+        private List<CustomPacketPayload> sent;
+        private FarTrip trip;
+        private List<CustomPacketPayload> take() {
+            List<CustomPacketPayload> out = sent;
+            sent = new java.util.ArrayList<>();
+            return out;
+        }
+        @Override public void send(net.minecraft.network.protocol.Packet<?> packet) {
+            sent.add(((net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket) packet).payload());
+        }
+        @Override public void send(net.minecraft.network.protocol.Packet<?> packet, net.minecraft.network.PacketSendListener listener) { send(packet); }
         private Wire() { super(null, null, null, net.minecraft.server.network.CommonListenerCookie.createInitial(null, false)); }
-        @Override public boolean hasChannel(CustomPacketPayload.Type<?> type) { return false; }
+        @Override public boolean hasChannel(CustomPacketPayload.Type<?> type) {
+            return trip.checks && (type == CubePayloads.FarSame.TYPE || type == CubePayloads.FarAsOf.TYPE);
+        }
     }
 
     /** What the server believes this player has. */
@@ -284,7 +353,8 @@ final class FarTrip implements AutoCloseable {
     void go(int bx, int bz) throws Exception {
         this.bx = bx;
         this.bz = bz;
-        FarRendererFixture.set(Entity.class, player, "blockPosition", new BlockPos(bx, 100, bz));
+        if (remote != null) remote.move(bx, bz);
+        else FarRendererFixture.set(Entity.class, player, "blockPosition", new BlockPos(bx, 100, bz));
     }
 
     void stoodAt() throws Exception { call(stoodAt, renderer, bx, bz); }
@@ -360,8 +430,48 @@ final class FarTrip implements AutoCloseable {
 
     /** A tick of both sides, with {@code frames} frames, spread over {@code nanos}: for measuring only, as nothing in step needs time to pass. */
     void tick(int frames, long nanos) throws Exception {
+        clientTick(frames, nanos);
+        spent(() -> server.tick(List.of(player)));
+        serverSent();
+        if (inStep) finishTick();
+    }
+
+    private static void spent(Runnable work) {
+        long start = System.nanoTime();
+        try { work.run(); }
+        finally { serverNanos += System.nanoTime() - start; }
+    }
+
+    /** A tick of a server and all its players. */
+    static void tickAll(List<FarTrip> trips) throws Exception {
+        for (FarTrip trip : trips) trip.clientTick(1, 0);
+        List<ServerPlayer> players = trips.stream().map(trip -> trip.player).toList();
+        spent(() -> trips.get(0).server.tick(players));
+        for (FarTrip trip : trips) trip.serverSent();
+        for (FarTrip trip : trips) if (trip.inStep) trip.finishTick();
+    }
+
+    private void fromServer(CustomPacketPayload payload) {
+        if (payload instanceof CubePayloads.FarColumnData column) renderer.receive(column);
+        else if (payload instanceof CubePayloads.FarAsOf said) renderer.asOf(said);
+        else if (payload instanceof CubePayloads.FarSame named) renderer.same(named);
+    }
+
+    /** What the server sent this tick is on its way. */
+    private void serverSent() {
+        for (CustomPacketPayload payload : remote != null ? remote.take() : ((Wire) player.connection).take()) {
+            down.accept(payload);
+            packets.add(new Packet(ticks + Math.max(1, delay), payload));
+        }
+        if (delay > 0 || !way.isEmpty())
+            for (LocalPipe.FarColumn sent; (sent = LocalPipe.pollFarReal(FarRendererFixture.DIMENSION)) != null; ) way.add(new Way(ticks + delay, sent));
+        mostColumns = Math.max(mostColumns, columns.size());
+    }
+
+    private void clientTick(int frames, long nanos) throws Exception {
         long begun = System.nanoTime();
         set("ticks", ++ticks);
+        while (!packets.isEmpty() && packets.peek().due <= ticks) fromServer(packets.poll().payload);
         while (!way.isEmpty() && way.peek().due <= ticks) LocalPipe.sendFar(FarRendererFixture.DIMENSION, way.poll().column);
         renderer.leaveBehind(bx, bz);
         if (stoodAt != null) timed("stood", () -> stoodAt.invoke(renderer, bx, bz));
@@ -373,11 +483,6 @@ final class FarTrip implements AutoCloseable {
         mesh();
         plan();
         timed("request", () -> request.invoke(renderer));
-        server.tick(List.of(player));
-        if (delay > 0 || !way.isEmpty())
-            for (LocalPipe.FarColumn sent; (sent = LocalPipe.pollFarReal(FarRendererFixture.DIMENSION)) != null; ) way.add(new Way(ticks + delay, sent));
-        mostColumns = Math.max(mostColumns, columns.size());
-        if (inStep) finishTick();
     }
 
     boolean onItsWay(long key) { return way.stream().anyMatch(sent -> sent.column.key() == key); }
@@ -469,7 +574,7 @@ final class FarTrip implements AutoCloseable {
             values[i] = switch (parts[i].getName()) {
                 case "bx" -> bx;
                 case "bz" -> bz;
-                case "finest" -> Far.MIN_LEVEL;
+                case "finest" -> finestLevel;
                 case "hole" -> Far.hole();
                 case "outer" -> Far.outer();
                 case "lookZ" -> 1.0;
@@ -527,11 +632,14 @@ final class FarTrip implements AutoCloseable {
         }
     }
 
+    /** The finest level a view goes down to, as {@link FarZoom#finest}. */
+    static int finestLevel = Far.MIN_LEVEL;
+
     /** The columns a view from here draws: each level's own ring. */
     static LongArrayList view(int bx, int bz) {
         LongArrayList keys = new LongArrayList();
-        Far.around(bx, bz, Far.MIN_LEVEL, Far.hole(), Far.outer(), key -> {
-            if (!Far.refined(Far.level(key), Far.x(key), Far.z(key), bx, bz, Far.MIN_LEVEL)) keys.add(key);
+        Far.around(bx, bz, finestLevel, Far.hole(), Far.outer(), key -> {
+            if (!Far.refined(Far.level(key), Far.x(key), Far.z(key), bx, bz, finestLevel)) keys.add(key);
         });
         return keys;
     }
@@ -571,14 +679,14 @@ final class FarTrip implements AutoCloseable {
     private boolean ready(long key, int bx, int bz) {
         if (stands(key)) return true;
         int level = Far.level(key), x = Far.x(key), z = Far.z(key);
-        if (level == Far.MIN_LEVEL || !Far.refined(level, x, z, bx, bz, Far.MIN_LEVEL)) return false;
+        if (level == finestLevel || !Far.refined(level, x, z, bx, bz, finestLevel)) return false;
         for (int side = 0; side < 4; side++) if (!ready(Far.key(level - 1, 2 * x + (side & 1), 2 * z + (side >> 1)), bx, bz)) return false;
         return true;
     }
 
     /** Nothing left to ask for, to come or to mesh. */
     boolean settled() throws Exception {
-        return drawn(view(bx, bz)) == view(bx, bz).size() && requested.isEmpty() && way.isEmpty() && due.isEmpty() && building.isEmpty()
+        return drawn(view(bx, bz)) == view(bx, bz).size() && requested.isEmpty() && way.isEmpty() && packets.isEmpty() && due.isEmpty() && building.isEmpty()
                 && !LocalPipe.hasFar(FarRendererFixture.DIMENSION);
     }
 
@@ -594,15 +702,8 @@ final class FarTrip implements AutoCloseable {
     }
 
     @Override public void close() throws java.io.IOException {
-        LocalPipe.detach(FarRendererFixture.DIMENSION, pipe);
+        if (remote == null) LocalPipe.detach(FarRendererFixture.DIMENSION, pipe);
         renderer.close();
-        server.close();
-        // The server's look over the saves goes on past that, and would write to a folder being deleted.
-        for (Thread thread : Thread.getAllStackTraces().keySet())
-            if (thread.getName().equals("Far builds scan")) {
-                try { thread.join(10_000); }
-                catch (InterruptedException stop) { Thread.currentThread().interrupt(); }
-            }
-        storage.close();
+        if (alone) host.close();
     }
 }

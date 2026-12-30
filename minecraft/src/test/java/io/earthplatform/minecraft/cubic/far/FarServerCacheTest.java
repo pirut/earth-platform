@@ -160,7 +160,7 @@ class FarServerCacheTest {
                         int at = random.nextInt(keys), what = random.nextInt(100);
                         long key = Far.key(3, at, 0);
                         if (what < 45) {
-                            int epoch = cache.epoch(key);
+                            long epoch = cache.epoch(key);
                             FarServer.Entry made = entry(key, random.nextInt(1000));
                             shared.set(at, made);
                             cache.put(key, made, epoch);
