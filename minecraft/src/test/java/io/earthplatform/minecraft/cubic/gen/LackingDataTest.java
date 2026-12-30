@@ -53,7 +53,13 @@ class LackingDataTest {
             catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
         }
 
-        @Override protected void ground(int x, int z, int[] out) { out[0] = 70; out[1] = DRY; }
+        /** The ground cannot be told from a lake for want of data. */
+        volatile boolean flooded;
+        @Override protected void ground(int x, int z, int[] out) {
+            out[0] = flooded ? 66 : 70;
+            out[1] = flooded ? 80 : DRY;
+            if (flooded) lacked++;
+        }
         @Override protected Surface surface(int x, int z, int ground, int water, int slope) { return cover(100); }
         @Override protected Surface placementSurface(int x, int z, int ground, int water, int slope) {
             atOrigin.set(x >> 4 == 0 && z >> 4 == 0);
@@ -135,6 +141,49 @@ class LackingDataTest {
         int[] seen = new int[1];
         waitsFor(forest, maker, () -> seen[0] = blocks(trees, 16, false));
         assertEquals(grown, seen[0]);
+    }
+
+    @Test void heightsAndWaterReadWithoutTheirDataAreReadAnewOnceItIsThere() {
+        // Asked about before the cube column is made, once it is made, and by its highest ground alone.
+        for (int way = 0; way < 3; way++) {
+            Forest forest = new Forest();
+            forest.flooded = true;
+            if (way == 1) forest.highestSurface(0, 0);
+            if (way < 2) assertHeights(forest, 66, 80);
+            assertEquals(66, forest.maxGround(0, 0));
+            forest.flooded = false;
+            forest.stillGood = false;
+            assertHeights(forest, 70, SurfaceGenerator.DRY);
+            assertEquals(70, forest.maxGround(0, 0), "way " + way);
+        }
+    }
+
+    @Test void aKnownHeightIsNotToldOnceItsDataHasCome() {
+        Forest forest = new Forest();
+        forest.flooded = true;
+        forest.highestSurface(0, 0);
+        assertEquals(66, forest.surfaceYIfKnown(3, 3));
+        forest.stillGood = false;
+        assertEquals(CubeGenerator.UNKNOWN_Y, forest.surfaceYIfKnown(3, 3));
+        forest.flooded = false;
+        forest.highestSurface(0, 0);
+        assertEquals(70, forest.surfaceYIfKnown(3, 3));
+    }
+
+    @Test void treesListedAgainStandOnTheGroundTheDataTells() {
+        Forest forest = new Forest();
+        Trees trees = new Trees(forest);
+        forest.flooded = true;
+        assertEquals(0, blocks(trees, 16, false), "none grow in a lake");
+        forest.flooded = false;
+        forest.stillGood = false;
+        assertTrue(blocks(trees, 16, false) > 0);
+    }
+
+    private static void assertHeights(Forest forest, int ground, int water) {
+        assertEquals(ground, forest.surfaceY(3, 3));
+        assertEquals(water, forest.waterY(3, 3));
+        assertEquals((long) ground << 32 | water & 0xFFFFFFFFL, forest.groundAndWater(3, 3));
     }
 
     @Test void giantsListedWithoutTheirDataAreListedAgainWithIt() {

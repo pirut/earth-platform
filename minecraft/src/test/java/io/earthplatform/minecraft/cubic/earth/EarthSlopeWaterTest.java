@@ -268,6 +268,28 @@ class EarthSlopeWaterTest {
         } finally { server.stop(0); }
     }
 
+    @Test
+    void heightsKeptWithoutARefusedFileAreReadAnewWhenItComes() throws Exception {
+        int[] status = {403};
+        HttpServer server = answering(status);
+        try (SyntheticWorld world = new SyntheticWorld(SHADED, WATER); SurfaceWaterSource source = record(server)) {
+            RiverMap rivers = new RiverMap(source, null, 64);
+            EarthGenerator generator = generator(world, rivers, 4);
+            assertTrue(generator.waterY(world.homeX, world.homeZ) != DRY, "asked about before its column is made");
+            generator.lowestGround(world.homeX + 64 >> 4, world.homeZ >> 4);
+            assertTrue(generator.waterY(world.homeX + 64, world.homeZ) != DRY, "and after");
+            status[0] = 404;
+            forgetRefusals(source);
+            rivers.askRefused();
+            for (int wait = 0; wait < 1000 && rivers.arrivalCounter().getAsInt() == 0; wait++) Thread.sleep(10);
+            EarthGenerator whole = generator(world, rivers, 4);
+            for (int x : new int[] {0, 64}) {
+                assertEquals(DRY, generator.waterY(world.homeX + x, world.homeZ));
+                assertEquals(whole.surfaceY(world.homeX + x, world.homeZ), generator.surfaceY(world.homeX + x, world.homeZ));
+            }
+        } finally { server.stop(0); }
+    }
+
     /** Under a wall so many metres high from z = 230 on. */
     private static DoubleBinaryOperator under(double wall) { return (x, z) -> OPEN.applyAsDouble(x, z) + Math.clamp(3 * (z - 230), 0, wall); }
 
