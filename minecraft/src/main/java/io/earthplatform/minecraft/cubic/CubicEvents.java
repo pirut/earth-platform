@@ -747,7 +747,13 @@ public final class CubicEvents {
                                       @Nullable io.earthplatform.minecraft.cubic.play.EarthRules.Fare fare, @Nullable java.util.function.Consumer<Vec3> landed) {
         long trip = setOff.token;
         ResourceKey<Level> from = setOff.from;
-        CompletableFuture.supplyAsync(find, Util.ioPool()).whenComplete((spot, failure) -> source.getServer().execute(() -> {
+        CompletableFuture.supplyAsync(() -> {
+            int[] spot = find.get();
+            // The ground the server thread asks for in arrive: a spot that is not the search's or the scatter's own, such as
+            // one beside an enclosure, was never asked for. The columns round it come with the cubes the arrival waits for.
+            if (TRIPS.current(player.getUUID(), trip)) cubes.generator().landingY(spot[0], spot[1]);
+            return spot;
+        }, Util.ioPool()).whenComplete((spot, failure) -> source.getServer().execute(() -> {
             UUID id = player.getUUID();
             // A fetch for a trip since superseded or called off (a personal spawn given up, a newer trip) is dropped.
             if (!stillOn(source, player, setOff)) return; // told in one line when a death or another dimension called it off

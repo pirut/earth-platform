@@ -1,20 +1,21 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.MemoryPressure;
 import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongHeapPriorityQueue;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.BitSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import javax.annotation.Nullable;
 import net.minecraft.util.Mth;
 
 /**
@@ -82,7 +83,7 @@ final class EarthTide {
     private byte[] tile(long key) {
         byte[] known = tiles.get(key);
         if (known != null) return known;
-        return RotatingCache.singleFlight(tilesInFlight, key, () -> {
+        return RotatingCache.singleDownload(tilesInFlight, key, () -> {
             byte[] tile = tiles.get(key);
             if (tile == null) tiles.putIfAbsent(key, tile = compute((int) (key >> 32), (int) key));
             return tile;
@@ -193,153 +194,251 @@ final class EarthTide {
         return patch[row % PATCH * PATCH + column % PATCH];
     }
 
-    /** Marks in a chart: a square found to join the unmapped sea or not to, and one the search at hand has met. */
-    private static final byte JOINS = 4, BARRED = 8, MET = 16, FAR = 3;
+    /** A chart's distances, and its marks: a square found to join the unmapped sea, or not to. */
+    private static final byte FAR = 3, JOINS = 4, BARRED = 8;
+
+    /**
+     * A part of the sea, {@value #CHART} squares across, with as much round it as its ways are looked for in. A square's byte
+     * is how many squares it is from the unmapped sea by a coarse map, modulo 3, with its mark; or -1 where that map has
+     * no way for it. One search at a time writes to it. Whoever reads a mark too early only asks for a search.
+     */
+    private static final class Chart {
+        final long key;
+        final int top, left;
+        volatile byte[] squares;
+        /** Whether {@link #FINER} has drawn it. */
+        volatile boolean refined;
+
+        Chart(int row, int column) {
+            key = key(row, column);
+            top = row * CHART - AROUND;
+            left = column * CHART - AROUND;
+        }
+
+        int index(int row, int column) { return (row - top) * WIDE + column - left; }
+        int row(int k) { return top + k / WIDE; }
+        int column(int k) { return Math.floorMod(left + k % WIDE, 360 * PER / SQUARE); }
+    }
+
+    /** The square beside one in a chart, or -1 past the chart's edge: the lowest number first, as a search takes them. */
+    private static int beside(int k, int side) {
+        return switch (side) {
+            case 0 -> k - WIDE < 0 ? -1 : k - WIDE;
+            case 1 -> k % WIDE == 0 ? -1 : k - 1;
+            case 2 -> k % WIDE == WIDE - 1 ? -1 : k + 1;
+            default -> k + WIDE >= WIDE * WIDE ? -1 : k + WIDE;
+        };
+    }
+
+    private static boolean nearer(byte square, byte than) { return Math.floorMod((than & FAR) - (square & FAR), 3) == 1; }
+
+    private final ConcurrentHashMap<Long, CompletableFuture<Boolean>> searches = new ConcurrentHashMap<>();
 
     /**
      * Whether a square of open water joins the unmapped sea, by the chart it lies in: there is a way, or all the water the
      * square joins in the chart was looked at. So it hangs on the square's place alone, not on who asks or what was asked
-     * before, and one search answers for all the water it crossed.
+     * before, and one search answers for all the water it crossed. No lock is held while anything is read: the landing search
+     * asks on virtual threads, which would keep their carriers from the very downloads they wait for.
      */
     private boolean joins(int row, int column) {
-        int chartRow = row / CHART, chartColumn = column / CHART;
-        byte[] chart = chart(chartRow, chartColumn);
-        synchronized (chart) {
-            int start = (row - chartRow * CHART + AROUND) * WIDE + column - chartColumn * CHART + AROUND;
-            if (chart[start] < 0) return false;
-            if ((chart[start] & (JOINS | BARRED)) == 0) search(chart, chartRow * CHART - AROUND, chartColumn * CHART - AROUND, start);
-            return (chart[start] & JOINS) != 0;
+        Chart chart = chart(row / CHART, column / CHART);
+        int k = chart.index(row, column);
+        while (true) {
+            byte square = chart.squares[k];
+            if (square < 0 || (square & BARRED) != 0) return false;
+            if ((square & JOINS) != 0) return true;
+            // Another's search may have crossed other water, or drawn on a chart since dropped: then ask again.
+            RotatingCache.singleDownload(searches, chart.key, () -> {
+                if ((chart.squares[k] & (JOINS | BARRED)) == 0) find(chart, k);
+                return true;
+            });
         }
     }
 
-    /** Follows the coarse map's shortest way to the unmapped sea first, over squares the finest pixels show to be all water. */
-    private void search(byte[] chart, int top, int left, int start) {
+    /** Squares on the way to the unmapped sea, and squares read, up to which a search makes do with the coarsest map. */
+    private static final int NEAR = 128, FEW = 1 << 10;
+
+    /** Marks a square, whatever that takes. A finer chart changes how much is read, never the answer. */
+    private void find(Chart chart, int start) {
+        if (!chart.refined) {
+            if (near(chart.squares, start) && search(chart, start, FEW)) return;
+            chart.squares = draw(chart, chart.squares);
+            chart.refined = true;
+            if ((chart.squares[start] & (JOINS | BARRED)) != 0) return;
+        }
+        search(chart, start, Integer.MAX_VALUE);
+    }
+
+    private static boolean near(byte[] squares, int k) {
+        for (int steps = 0; steps < NEAR; steps++) {
+            if ((squares[k] & JOINS) != 0) return true;
+            int nearer = -1;
+            for (int side = 0; side < 4 && nearer < 0; side++) {
+                int next = beside(k, side);
+                if (next >= 0 && squares[next] >= 0 && nearer(squares[next], squares[k])) nearer = next;
+            }
+            if (nearer < 0) return true;
+            k = nearer;
+        }
+        return false;
+    }
+
+    /** Follows the chart's shortest way to the unmapped sea first, over squares the finest pixels show to be all water; false if it gives up after so many. */
+    private boolean search(Chart chart, int start, int most) {
+        byte[] squares = chart.squares;
         // First the nearest square to the unmapped sea, then the fewest steps from the start, so no search runs along the edge of it.
         LongHeapPriorityQueue queue = new LongHeapPriorityQueue();
         LongOpenHashSet blocks = new LongOpenHashSet();
-        IntArrayList met = new IntArrayList(), water = new IntArrayList();
+        IntOpenHashSet met = new IntOpenHashSet();
+        IntArrayList water = new IntArrayList();
         boolean joins = false;
-        try {
-            chart[start] |= MET;
-            met.add(start);
-            // Counted from the start, whose own way may be any length: what matters is which square is nearer.
-            queue.enqueue(1L << 20 + 2 * BITS | start);
-            while (!joins && !queue.isEmpty()) {
-                long first = queue.dequeueLong();
-                int k = (int) first & (1 << BITS) - 1, i = k % WIDE, j = k / WIDE;
-                int row = top + j, column = Math.floorMod(left + i, 360 * PER / SQUARE);
-                if (patches.get(patch(row, column)) == null && !blocks.contains(block(row, column))) ahead(blocks, chart, top, left, k, water.size() > FLOOD);
-                byte kind = square(row, column);
-                if (kind == LAND) continue;
-                water.add(k);
-                joins = kind == UNMAPPED;
-                for (int side = 0; side < 4 && !joins; side++) {
-                    int a = i + (side == 0 ? 1 : side == 1 ? -1 : 0), b = j + (side == 2 ? 1 : side == 3 ? -1 : 0), next = b * WIDE + a;
-                    if (a < 0 || b < 0 || a >= WIDE || b >= WIDE || chart[next] < 0 || (chart[next] & MET) != 0) continue;
-                    joins = (chart[next] & JOINS) != 0;
-                    chart[next] |= MET;
-                    met.add(next);
-                    // Side by side ways differ by one square at most, so three remainders tell which is shorter.
-                    long nearer = Math.floorMod((chart[next] & FAR) - (chart[k] & FAR) + 1, 3) - 1;
-                    queue.enqueue(((first >>> 2 * BITS) + nearer << BITS | (first >>> BITS & (1 << BITS) - 1) + 1) << BITS | next);
-                }
+        met.add(start);
+        // Counted from the start, whose own way may be any length: what matters is which square is nearer.
+        queue.enqueue(1L << 20 + 2 * BITS | start);
+        for (int read = 0; !joins && !queue.isEmpty(); read++) {
+            if (read >= most) return false;
+            long first = queue.dequeueLong();
+            int k = (int) first & (1 << BITS) - 1, row = chart.row(k), column = chart.column(k);
+            if (patches.get(patch(row, column)) == null && !blocks.contains(block(row, column))) ahead(blocks, chart, k, water.size() > FLOOD);
+            byte kind = square(row, column);
+            if (kind == LAND) continue;
+            water.add(k);
+            joins = kind == UNMAPPED;
+            for (int side = 0; side < 4 && !joins; side++) {
+                int next = beside(k, side);
+                if (next < 0 || squares[next] < 0 || (squares[next] & BARRED) != 0 || !met.add(next)) continue;
+                joins = (squares[next] & JOINS) != 0;
+                // Side by side ways differ by one square at most, so three remainders tell which is shorter.
+                long nearer = Math.floorMod((squares[next] & FAR) - (squares[k] & FAR) + 1, 3) - 1;
+                queue.enqueue(((first >>> 2 * BITS) + nearer << BITS | (first >>> BITS & (1 << BITS) - 1) + 1) << BITS | next);
             }
-            for (int m = 0; m < water.size(); m++) chart[water.getInt(m)] |= joins ? JOINS : BARRED;
-        } finally {
-            // A missing tile ends the search without an answer.
-            for (int m = 0; m < met.size(); m++) chart[met.getInt(m)] &= ~MET;
         }
-        if (!joins) chart[start] |= BARRED;
+        for (int m = 0; m < water.size(); m++) squares[water.getInt(m)] |= joins ? JOINS : BARRED;
+        if (!joins) squares[start] |= BARRED;
+        return true;
     }
 
     /** Squares across a block and a file of the land cover, the blocks a search fetches together, and the squares after which it fetches on all sides. */
-    private static final int BLOCK = 1024 / SQUARE, FILE = WorldCoverSource.SQUARE * PER / SQUARE, AHEAD = 32, FLOOD = 1 << 12;
+    private static final int BLOCK = 1024 / SQUARE, FILE = WorldCoverSource.SQUARE * PER / SQUARE, AHEAD = 12, FLOOD = 1 << 12;
 
-    /** Fetches the land cover a search is about to read: along the coarse map's shortest way on, or all the water next to a square. */
-    private void ahead(LongOpenHashSet blocks, byte[] chart, int top, int left, int from, boolean round) {
+    /** Fetches the land cover a search is about to read: along the chart's shortest way on, or all the water next to a square. It stops at known land. */
+    private void ahead(LongOpenHashSet blocks, Chart chart, int from, boolean round) {
+        byte[] squares = chart.squares;
         List<double[]> places = new ArrayList<>();
         IntArrayFIFOQueue queue = new IntArrayFIFOQueue();
-        BitSet seen = new BitSet(chart.length);
+        IntOpenHashSet seen = new IntOpenHashSet();
         queue.enqueue(from);
-        seen.set(from);
+        seen.add(from);
         while (!queue.isEmpty() && places.size() < AHEAD) {
-            int k = queue.dequeueInt(), i = k % WIDE, j = k / WIDE, row = top + j, column = Math.floorMod(left + i, 360 * PER / SQUARE);
-            if (blocks.add(block(row, column))) places.add(new double[] {latitude((long) row * SQUARE), longitude((long) column * SQUARE)});
+            int k = queue.dequeueInt(), row = chart.row(k), column = chart.column(k);
+            byte[] patch = patches.get(patch(row, column));
+            if (patch != null && patch[row % PATCH * PATCH + column % PATCH] == LAND) continue;
+            if (blocks.add(block(row, column)) && patch == null) places.add(new double[] {latitude((long) row * SQUARE), longitude((long) column * SQUARE)});
             for (int side = 0; side < 4; side++) {
-                int a = i + (side == 0 ? 1 : side == 1 ? -1 : 0), b = j + (side == 2 ? 1 : side == 3 ? -1 : 0), next = b * WIDE + a;
-                if (a < 0 || b < 0 || a >= WIDE || b >= WIDE || chart[next] < 0 || seen.get(next)) continue;
-                if (!round && Math.floorMod((chart[k] & FAR) - (chart[next] & FAR), 3) != 1) continue;
-                seen.set(next);
+                int next = beside(k, side);
+                if (next < 0 || squares[next] < 0 || (squares[next] & BARRED) != 0 || !round && !nearer(squares[next], squares[k]) || !seen.add(next)) continue;
                 queue.enqueue(next);
                 if (!round) break;
             }
         }
-        if (places.size() < 2) return;
-        // The search may never come to them all: whoever reads a block reports what is wrong with it.
-        try { cover.prefetch(places, 0); }
+        if (places.size() > 1) fetch(places, 0);
+    }
+
+    /** Fetches ahead. What is fetched may never be read: whoever reads it reports what is wrong with it. */
+    private void fetch(List<double[]> places, int overview) {
+        try { cover.prefetch(places, overview); }
         catch (MissingTerrainException missing) { }
     }
 
     private static long block(int row, int column) { return key(row / FILE * FILE + row % FILE / BLOCK, column / FILE * FILE + column % FILE / BLOCK); }
 
-    /** The overview with one pixel to a square; squares across a chart, as far as it looks round itself, and in all; bits that count them. */
-    private static final int OVERVIEW = 5, CHART = 128, AROUND = 512, WIDE = CHART + 2 * AROUND, BITS = 21;
+    /** The overview with one pixel to a square, and the finer one; squares across a chart, as far as it looks round itself, and in all; bits that count them. */
+    private static final int OVERVIEW = 5, FINER = 3, CHART = 128, AROUND = 512, WIDE = CHART + 2 * AROUND, BITS = 21;
     /** The charts used last, 1.3 MB each; one serves some 38 km of coast. A {@link RotatingCache} would keep at least 32. */
-    private final LinkedHashMap<Long, byte[]> charts = new LinkedHashMap<>(16, 0.75F, true) {
-        @Override protected boolean removeEldestEntry(Map.Entry<Long, byte[]> eldest) { return size() > 8; }
-    };
-    private final ConcurrentHashMap<Long, CompletableFuture<byte[]>> chartsInFlight = new ConcurrentHashMap<>();
+    private final LinkedHashMap<Long, Chart> charts = new LinkedHashMap<>(16, 0.75F, true);
+    private final ConcurrentHashMap<Long, CompletableFuture<Chart>> chartsInFlight = new ConcurrentHashMap<>();
 
     private int coarse(int row, int column) {
         if (row < 0 || row >= 180 * PER / SQUARE) return WorldCoverSource.SNOW_AND_ICE;
         return cover.code(90 - (row + 0.5) * SQUARE / PER, (column + 0.5) * SQUARE / PER - 180, OVERVIEW);
     }
 
+    /** Whether the finer map has water all over a square, as it does wherever the finest has. */
+    private boolean finer(int row, int column) {
+        final int pixel = 1 << FINER, across = SQUARE / pixel;
+        for (int j = 0; j < across; j++) for (int i = 0; i < across; i++)
+            if (!water(cover.code(90 - ((double) row * SQUARE + (j + 0.5) * pixel) / PER, ((double) column * SQUARE + (i + 0.5) * pixel) / PER - 180, FINER))) return false;
+        return true;
+    }
+
     /** Whether the coarse map lets a square join the unmapped sea; the finest pixels may still bar its way. */
     private boolean mayJoin(int row, int column) {
         if (!water(coarse(row, column))) return false;
         column = Math.floorMod(column, 360 * PER / SQUARE);
-        int chartRow = row / CHART, chartColumn = column / CHART;
-        return chart(chartRow, chartColumn)[(row - chartRow * CHART + AROUND) * WIDE + column - chartColumn * CHART + AROUND] >= 0;
+        Chart chart = chart(row / CHART, column / CHART);
+        byte square = chart.squares[chart.index(row, column)];
+        return square >= 0 && (square & BARRED) == 0;
     }
 
-    private byte[] chart(int row, int column) {
-        byte[] known;
-        synchronized (charts) { known = charts.get(key(row, column)); }
-        return known != null ? known : RotatingCache.singleFlight(chartsInFlight, key(row, column), () -> {
-            byte[] chart;
-            synchronized (charts) { chart = charts.get(key(row, column)); }
+    private Chart chart(int row, int column) {
+        long key = key(row, column);
+        Chart known;
+        synchronized (charts) { known = charts.get(key); }
+        return known != null ? known : RotatingCache.singleDownload(chartsInFlight, key, () -> {
+            Chart chart;
+            synchronized (charts) { chart = charts.get(key); }
             if (chart != null) return chart;
-            chart = computeChart(row, column);
-            synchronized (charts) { charts.put(key(row, column), chart); }
+            chart = new Chart(row, column);
+            chart.squares = draw(chart, null);
+            synchronized (charts) {
+                charts.put(key, chart);
+                for (var oldest = charts.values().iterator(); charts.size() > MemoryPressure.scaled(8); ) { oldest.next(); oldest.remove(); }
+            }
             return chart;
         });
     }
 
-    /** How many squares each square is from the unmapped sea by the coarse map, modulo 3, or -1 where it does not join it in the chart. */
-    private byte[] computeChart(int row, int column) {
-        double north = 90 - (row * CHART - AROUND) * (double) SQUARE / PER, west = (column * CHART - AROUND) * (double) SQUARE / PER - 180, size = WIDE * (double) SQUARE / PER;
-        try { cover.prefetch(north - size, west, north, west + size, OVERVIEW); }
-        catch (MissingTerrainException missing) { }
-        byte[] chart = new byte[WIDE * WIDE];
-        IntArrayFIFOQueue queue = new IntArrayFIFOQueue(4 * WIDE);
-        for (int j = 0; j < WIDE; j++) for (int i = 0; i < WIDE; i++) {
-            int code = coarse(row * CHART - AROUND + j, column * CHART - AROUND + i), k = j * WIDE + i;
-            // -2 is water no way has been found for yet.
-            chart[k] = (byte) (code == WorldCoverSource.NO_DATA ? 0 : code == WorldCoverSource.WATER ? -2 : -1);
-            if (chart[k] == 0) queue.enqueue(k);
+    /**
+     * Draws a chart: from the coarsest map, or again from the finer one over what the coarsest gave. Both have water wherever
+     * the finest pixels are all water, so they miss no way, and what the finer one has no way for is barred.
+     */
+    private byte[] draw(Chart chart, @Nullable byte[] coarse) {
+        if (coarse == null) {
+            double north = 90 - chart.top * (double) SQUARE / PER, west = chart.left * (double) SQUARE / PER - 180, size = WIDE * (double) SQUARE / PER;
+            try { cover.prefetch(north - size, west, north, west + size, OVERVIEW); }
+            catch (MissingTerrainException missing) { }
         }
+        byte[] squares = new byte[WIDE * WIDE];
+        IntArrayFIFOQueue queue = new IntArrayFIFOQueue(4 * WIDE);
+        LongOpenHashSet blocks = new LongOpenHashSet();
+        List<double[]> places = new ArrayList<>();
+        for (int k = 0; k < squares.length; k++) {
+            int row = chart.top + k / WIDE, column = chart.left + k % WIDE;
+            boolean out = coarse != null && (coarse[k] < 0 || (coarse[k] & BARRED) != 0);
+            int code = out ? WorldCoverSource.SNOW_AND_ICE : coarse(row, column);
+            // -2 is water no way has been found for yet.
+            squares[k] = (byte) (code == WorldCoverSource.NO_DATA ? 0 : code == WorldCoverSource.WATER ? -2 : -1);
+            if (squares[k] == 0) queue.enqueue(k);
+            else if (coarse != null && squares[k] == -2 && blocks.add(key(row / FILE * FILE + (row % FILE * SQUARE >> FINER + 10), chart.column(k) / FILE * FILE + (chart.column(k) % FILE * SQUARE >> FINER + 10))))
+                places.add(new double[] {latitude((long) row * SQUARE), longitude((long) chart.column(k) * SQUARE)});
+        }
+        if (places.size() > 1) fetch(places, FINER);
         while (!queue.isEmpty()) {
-            int k = queue.dequeueInt(), i = k % WIDE;
+            int k = queue.dequeueInt();
             for (int side = 0; side < 4; side++) {
-                if (side == 0 && i == WIDE - 1 || side == 1 && i == 0) continue;
-                int next = k + (side == 0 ? 1 : side == 1 ? -1 : side == 2 ? WIDE : -WIDE);
-                if (next < 0 || next >= chart.length || chart[next] != -2) continue;
-                chart[next] = (byte) ((chart[k] + 1) % 3);
+                int next = beside(k, side);
+                if (next < 0 || squares[next] != -2) continue;
+                if (coarse != null && !finer(chart.row(next), chart.column(next))) { squares[next] = -1; continue; }
+                squares[next] = (byte) ((squares[k] + 1) % 3);
                 queue.enqueue(next);
             }
         }
-        for (int k = 0; k < chart.length; k++) if (chart[k] == -2) chart[k] = -1;
-        return chart;
+        for (int k = 0; k < squares.length; k++) {
+            if (squares[k] == -2) squares[k] = -1;
+            if (coarse == null || coarse[k] < 0) continue;
+            if (squares[k] < 0) squares[k] = BARRED;
+            else squares[k] |= coarse[k] & (JOINS | BARRED);
+        }
+        return squares;
     }
 }
