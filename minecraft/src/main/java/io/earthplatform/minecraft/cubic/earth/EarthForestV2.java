@@ -119,8 +119,8 @@ final class EarthForestV2 {
     }
 
     /**
-     * The dwarf belt's ground. <b>The low dwarf pine shape plugs in here</b>, as this surface's trees; until there is one,
-     * the belt is grass and ferns.
+     * The dwarf belt's ground where no dwarf pine grows, and from afar where it does: grass and ferns. The belt with its pines
+     * is {@link EarthRegionalWoods#dwarfPineBelt}.
      */
     static Surface dwarfBelt(ModdedBiomes modded, BlockState grass, BlockState dirt) {
         return new Surface(modded.firClearing, grass, dirt, 0, 0, 0, 320, 330, true);
