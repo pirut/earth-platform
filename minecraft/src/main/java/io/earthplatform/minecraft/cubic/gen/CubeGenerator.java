@@ -196,8 +196,13 @@ public interface CubeGenerator {
     default void preparePreview(int x, int z, int finest) {}
     /** Loads whatever generating near a point will need, so the server thread never waits on it. Blocks; call off-thread. */
     default void prepare(int x, int z) {}
-    /** Loads only what the cubes about a point need, before {@link #prepare} loads the rest. Blocks; call off-thread. */
-    default void prepareNear(int x, int z) { prepare(x, z); }
+    /** Loads what the cubes about a point and the first far columns there need: a place got ready with nothing to follow. Blocks; call off-thread. */
+    default void prepareNear(int x, int z) { prepareNear(x, z, false); }
+    /**
+     * As {@link #prepareNear(int, int)}. With {@code awaited}, someone waits for the landing there and {@link #prepareFar}
+     * follows: only what the landing itself reads.
+     */
+    default void prepareNear(int x, int z, boolean awaited) { prepare(x, z); }
     /** Loads what {@link #prepare} does and what the far levels read as far as they reach, for a player arriving. Blocks; call off-thread. */
     default void prepareFar(int x, int z) { prepare(x, z); }
 }

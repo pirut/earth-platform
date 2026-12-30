@@ -334,7 +334,7 @@ final class EarthCommands {
             GeoPoint centre = here != null ? here : spawnPoint(source, earth);
             RandomSource random = RandomSource.create();
             // Begun before the search, with where it leaves from: a portal taken or a death meanwhile calls it off.
-            CubicEvents.TripStart start = CubicEvents.beginTrip(player);
+            CubicEvents.TripStart start = CubicEvents.beginTrip(source, player);
             CompletableFuture.supplyAsync(() -> randomLand(earth, random, border, centre, km), Util.ioPool())
                     .whenComplete((spot, failure) -> source.getServer().execute(() -> {
                         if (!CubicEvents.tripStillOn(source, player, start)) return;

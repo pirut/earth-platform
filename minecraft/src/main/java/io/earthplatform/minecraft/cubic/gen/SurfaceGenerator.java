@@ -66,7 +66,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      * tenths, else {@code broadleaf}. Plants: a roll in thousandths under {@code grass} gives grass
      * (or a fern when {@code ferns}), else under {@code flowers} a flower; on sand they are dead
      * bushes and cacti. {@code scrub} marks bare dirt that was coarse dirt in a world made without it, so
-     * dry-scrub plants still grow there as they would have on coarse dirt.
+     * dry-scrub plants still grow there as they would have on coarse dirt. No plant reads it under water; there Earth's
+     * generator marks with it a column of a lake or river that has a floe on it.
      */
     public record Surface(Holder<Biome> biome, BlockState top, BlockState under, int trees, int spruce, int birch,
                           int grass, int flowers, boolean ferns, Tree broadleaf, boolean scrub) {
@@ -224,6 +225,18 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      * or null to grow vanilla's tree for that family. Called only when {@link #customTrees()} is true.
      */
     @Nullable protected RegionalTrees.Species regionalTree(int x, int z, int y, Surface surface, Tree kind, long roll) { return null; }
+
+    /**
+     * Whether a regional species grows only those of its shapes that have its kind's leaves, so that a tree near and its
+     * crown in far terrain are one colour. Worlds made before that rule grow any.
+     */
+    protected boolean regionalLeavesByKind() { return false; }
+
+    /**
+     * Whether only the kinds of tree a column's cover names may grow on it: none that vanilla mixes among a kind, such as
+     * birch among a dark forest's oaks, and none that another mod adds.
+     */
+    protected boolean onlyNamedTrees(int x, int z) { return false; }
 
     /** Whether cacti may grow naturally at a column. */
     protected boolean cacti(int x, int z) { return true; }
@@ -510,8 +523,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     }
 
     /**
-     * Where the column is only ground, water and cover, it comes as runs alone ({@link FarColumn#packet}, no
-     * sections), which is far less to make, send and keep; anywhere else as {@link #farColumn} makes it.
+     * The column comes as runs alone ({@link FarColumn#packet}, no sections), which is far less to make, send and
+     * keep, trees and rock layers included; one too broken up to fit a packet comes as {@link #farColumn} makes it.
      */
     @Override public void farColumnCompact(int level, int columnX, int columnZ, FarColumn out) {
         farColumn(level, columnX, columnZ, out, true, false, true, false);
@@ -1004,7 +1017,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 else if (block instanceof RotatedPillarBlock && block != Blocks.MUDDY_MANGROVE_ROOTS) { int k = scratch.mark(i); scratch.logCount[k]++; scratch.logKind[k] = state; }
                 else if (block == Blocks.SNOW) { int k = scratch.mark(i); scratch.snowCount[k]++; }
             };
-            vegetation.trees(x0, baseY, z0, x0 + width - 1, baseY + height * v - 1, z0 + width - 1, giantsOnly, sink);
+            vegetation.trees(x0, baseY, z0, x0 + width - 1, baseY + height * v - 1, z0 + width - 1, giantsOnly, v < RegionalTrees.FLAT_MATS, sink);
             int touchedCount = scratch.slots.size();
             int[] leafCount = scratch.leafCount, logCount = scratch.logCount, snowCount = scratch.snowCount;
             BlockState[] leafKind = scratch.leafKind, logKind = scratch.logKind;

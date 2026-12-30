@@ -114,7 +114,7 @@ final class ImageryGround {
         double vegetation = reading.vegetation();
         if (wooded) {
             // Woods as thick as they look: half the usual trees where the canopy shows soil, more where it is lush.
-            int trees = (int) Math.round(Math.min(100, surface.trees() * (0.5 + 0.7 * vegetation)));
+            int trees = (int) Math.round(Math.min(Math.max(100, surface.trees()), surface.trees() * (0.5 + 0.7 * vegetation)));
             return trees == surface.trees() ? surface : with(surface, top, trees, surface.grass(), surface.flowers());
         }
         // Open land that looks dry and bare shows its soil, in patches as thick as the plants are thin.

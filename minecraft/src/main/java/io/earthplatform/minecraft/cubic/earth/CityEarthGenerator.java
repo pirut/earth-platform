@@ -139,12 +139,12 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=" + heights.stamp();
         };
     }
-    @Override public void prepareNear(int x, int z) {
+    @Override public void prepareNear(int x, int z, boolean awaited) {
         MinecraftServer current = server;
         if (skyline != null) skyline.hold();
         try {
             if (streetCities() && (current == null || !current.isSameThread())) CityArrival.prefetch(source, x, z);
-            super.prepareNear(x, z);
+            super.prepareNear(x, z, awaited);
         } finally { if (skyline != null) skyline.release(); }
     }
     private boolean onTick() {
@@ -586,7 +586,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             super.farColumn(level, cx, cz, out);
             job.sampling = false;
             overlay(level, cx, cz, out);
-            out.provisional = job.horizon != null && job.horizon.provisional();
+            out.provisional |= job.horizon != null && job.horizon.provisional();
         } finally { restoreFarJob(job.previous); }
     }
 
@@ -601,7 +601,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             super.farColumnCompact(level, cx, cz, out);
             job.sampling = false;
             overlay(level, cx, cz, out);
-            out.provisional = job.horizon != null && job.horizon.provisional();
+            out.provisional |= job.horizon != null && job.horizon.provisional();
         } finally { restoreFarJob(job.previous); }
     }
 
@@ -615,9 +615,9 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         finally { restoreFarJob(job.previous); }
     }
 
-    /** Only the skyline's heights can be missing from a column that was made. */
+    /** The skyline's heights can be missing from a column that was made, besides what the terrain itself guessed. */
     @Override public boolean farDataReady(int level, int x, int z) {
-        return level <= LAST_CITY_LEVEL || heights.ready(level, x, z);
+        return super.farDataReady(level, x, z) && (level <= LAST_CITY_LEVEL || heights.ready(level, x, z));
     }
 
     private FarJob beginFarJob(int level, int cx, int cz, boolean preview) {

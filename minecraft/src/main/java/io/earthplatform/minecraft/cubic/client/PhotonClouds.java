@@ -23,7 +23,7 @@ import net.minecraft.client.Minecraft;
  * moves between the Earth and another world.
  */
 final class PhotonClouds {
-    private static final String SCALE = "CLOUDS_SCALE", ALTITUDE = "CLOUDS_CUMULUS_ALTITUDE";
+    static final String SCALE = "CLOUDS_SCALE", ALTITUDE = "CLOUDS_CUMULUS_ALTITUDE";
     private static final String THICKNESS = "CLOUDS_CUMULUS_THICKNESS", HIGH_ALTITUDE = "CLOUDS_ALTOCUMULUS_ALTITUDE",
             HIGH_THICKNESS = "CLOUDS_ALTOCUMULUS_THICKNESS", HIGH_COVERAGE = "CLOUDS_ALTOCUMULUS_COVERAGE";
     /** Whether the loaded pack was given the Earth's clouds. */

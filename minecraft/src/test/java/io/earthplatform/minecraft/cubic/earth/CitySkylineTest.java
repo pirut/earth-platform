@@ -159,6 +159,29 @@ class CitySkylineTest {
         }
     }
 
+    /** The skyline adds to the flag: a column whose terrain was guessed stays provisional with every height there. */
+    @Test void aReadySkylineKeepsWhatTheTerrainGuessed() throws Exception {
+        int level = 6;
+        try (var server = HeightMapFixture.town((x, y) -> 400); var map = server.map(folder.resolve("cache"), true)) {
+            for (boolean compact : new boolean[] {false, true}) for (boolean guessed : new boolean[] {false, true}) try (var warm = builtUp(); var land = builtUp()) {
+                int cx = column(land.homeX, level), cz = column(land.homeZ, level);
+                awaited(streets(warm, map), level, cx, cz);
+                // Nothing of this land is loaded yet, so its elevation is asked for while the terrain is being made.
+                CityEarthGenerator city = streets(land, map);
+                FarColumn made = new FarColumn();
+                land.terrariumGate = tile -> {
+                    if (guessed) made.provisional = true;
+                    return true;
+                };
+                if (compact) city.farColumnCompact(level, cx, cz, made);
+                else city.farColumn(level, cx, cz, made);
+                assertTrue(land.terrariumRequests.get() > 0);
+                assertTrue(city.farDataReady(level, cx, cz), "the skyline has its heights");
+                assertEquals(guessed, made.provisional, compact ? "as runs" : "as sections");
+            }
+        }
+    }
+
     /** What a column is made from is settled at its first building, however much arrives while the rest is made. */
     @Test void aColumnNeverMixesMeasuredAndInferredHeights() throws Exception {
         try (var land = builtUp(); var server = HeightMapFixture.town((x, y) -> 1500); var map = server.map(folder.resolve("cache"), true)) {

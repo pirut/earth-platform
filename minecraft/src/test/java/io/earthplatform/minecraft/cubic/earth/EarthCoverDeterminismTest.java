@@ -186,8 +186,11 @@ class EarthCoverDeterminismTest {
                         ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
             Method glacier = EarthGenerator.class.getDeclaredMethod("glacierCell", int.class, int.class, int.class);
             glacier.setAccessible(true);
-            for (boolean previewFirst : new boolean[]{false, true}) {
-                EarthGenerator earth = city(world, CityEarthGenerator.Style.HORIZON_V3);
+            // Horizon v3 cities, and relief v3 alone: its open lakes ask for glaciers too.
+            for (boolean relief : new boolean[]{false, true}) for (boolean previewFirst : new boolean[]{false, true}) {
+                EarthGenerator earth = relief ? new EarthGenerator(1234L, EarthShorelineTest.biomes, settings, world.tiles, world.cover, null, null)
+                        : city(world, CityEarthGenerator.Style.HORIZON_V3);
+                if (relief) earth.enableReliefV3();
                 for (boolean preview : new boolean[]{previewFirst, !previewFirst, previewFirst}) {
                     earth.previewing(preview ? 8 : 0);
                     try {

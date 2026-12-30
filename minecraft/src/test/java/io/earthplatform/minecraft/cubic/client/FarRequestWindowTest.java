@@ -21,4 +21,13 @@ class FarRequestWindowTest {
         for (int tick = 0; tick < FarRequestWindow.TICKS; tick++) window.tick();
         assertEquals(192, window.size());
     }
+
+    @Test void sortingAReusedPlanLeavesItsSpareCapacityAlone() {
+        it.unimi.dsi.fastutil.longs.LongArrayList keys = new it.unimi.dsi.fastutil.longs.LongArrayList(100);
+        for (int i = 56; i >= 0; i--) keys.add(i);
+        keys.elements()[57] = -123;
+        FarRenderer.sortByRank(keys, key -> key / 7);
+        for (int i = 0; i < 57; i++) org.junit.jupiter.api.Assertions.assertEquals(i, keys.getLong(i));
+        org.junit.jupiter.api.Assertions.assertEquals(-123, keys.elements()[57]);
+    }
 }
