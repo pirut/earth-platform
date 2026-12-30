@@ -310,7 +310,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     }
     @Override public double scale(int x, int z) { return grid().groundMetresPerBlock(x, z); }
     @Override public boolean pathless(int x, int z, int step) { return snowedUnder(x, z, step); }
-    @Override public CityPlan.Ledge ledge(int x, int z, int step) { return super.ledge(x, z, step); }
+    @Override public BlockState ledge(int x, int z, int step) { return super.ledge(x, z, step); }
     @Override public boolean wildTurf(int x, int z, int y) { return super.wildTurf(x, z, y); }
 
     @Override public int realm(int x, int z) {

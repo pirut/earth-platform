@@ -23,7 +23,8 @@ final class MountainGround {
             GRAVEL = Blocks.GRAVEL.defaultBlockState(), ANDESITE = Blocks.ANDESITE.defaultBlockState(), TUFF = Blocks.TUFF.defaultBlockState(),
             BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), COARSE_DIRT = Blocks.COARSE_DIRT.defaultBlockState(),
             GRASS = Blocks.GRASS_BLOCK.defaultBlockState(), STONE = Blocks.STONE.defaultBlockState(),
-            MOSS = Blocks.MOSS_BLOCK.defaultBlockState(), PODZOL = Blocks.PODZOL.defaultBlockState();
+            MOSS = Blocks.MOSS_BLOCK.defaultBlockState(), PODZOL = Blocks.PODZOL.defaultBlockState(),
+            GRANITE = Blocks.GRANITE.defaultBlockState();
 
     /** Directions, over half a turn, in which streaks are drawn; ground between two of them blends both. */
     private static final int DIRECTIONS = 16;
@@ -215,28 +216,20 @@ final class MountainGround {
         return grey > (old ? 0.3 : 0.8) ? TUFF : BASALT;
     }
 
-    /** Rise per run from which bare rock is steep enough for a footpath to be laid in rock, and from which it lies a shade off the rock itself. */
-    static final double LEDGE = 0.35, FACE = 0.6;
+    /** Rise per run from which bare rock is steep enough for a footpath to be laid in rock. */
+    static final double LEDGE = 0.35;
 
     /**
-     * What a footpath across steep bare rock is laid in, or null where the ground is not drawn as rock. It goes by the block drawn there:
-     * one quiet shade off it on a face, and on gentler grey rock a grey between that and the brown of a path, so that one goes over into the other.
+     * What a footpath across layered rock is laid in, by the tone of the beds it crosses: a quiet shade off most of them. Beds are a few
+     * blocks thick and a path climbs through many, so one answer goes by those within a dozen blocks up and down.
      */
-    @Nullable static BlockState ledge(BlockState ground, double slope) {
-        if (slope < LEDGE) return null;
-        boolean face = slope >= FACE;
-        net.minecraft.world.level.block.Block rock = ground.getBlock();
-        if (rock == Blocks.CALCITE) return face ? GREY_ICE : ANDESITE;
-        if (rock == Blocks.DIORITE || rock == Blocks.GRAVEL) return ANDESITE;
-        // Grey walls are stone and andesite mixed: each a shade off the other, a path that swapped them would be lost.
-        if (rock == Blocks.STONE || rock == Blocks.ANDESITE) return face ? TUFF : GRAVEL;
-        if (rock == Blocks.TUFF) return face ? STONE : GRAVEL;
-        if (rock == Blocks.SMOOTH_BASALT || rock == Blocks.BLACKSTONE || rock == Blocks.DEEPSLATE) return TUFF;
-        if (rock == Blocks.SANDSTONE) return Blocks.CUT_SANDSTONE.defaultBlockState();
-        // Granite and these two are all but one colour.
-        if (rock == Blocks.GRANITE || rock == Blocks.TERRACOTTA || rock == Blocks.LIGHT_GRAY_TERRACOTTA) return Blocks.CUT_RED_SANDSTONE.defaultBlockState();
-        if (rock == Blocks.RED_SANDSTONE || ground.is(net.minecraft.tags.BlockTags.TERRACOTTA)) return Blocks.GRANITE.defaultBlockState();
-        return null;
+    static BlockState bedded(java.util.function.IntFunction<BlockState> beds, int y) {
+        int stone = 0, dark = 0, all = 0;
+        for (int k = -12; k <= 12; k += 2, all++) {
+            net.minecraft.world.level.block.Block bed = beds.apply(y + k).getBlock();
+            if (bed == Blocks.STONE) stone++; else if (bed == Blocks.RED_TERRACOTTA || bed == Blocks.BROWN_TERRACOTTA) dark++;
+        }
+        return 2 * stone > all ? TUFF : 2 * dark > all ? GRANITE : ANDESITE;
     }
 
     /**
@@ -245,11 +238,11 @@ final class MountainGround {
      */
     static BlockState dressed(BlockState path) {
         net.minecraft.world.level.block.Block rock = path.getBlock();
-        if (rock == Blocks.DIORITE) return Blocks.POLISHED_DIORITE.defaultBlockState();
         if (rock == Blocks.ANDESITE) return Blocks.POLISHED_ANDESITE.defaultBlockState();
-        if (rock == Blocks.GRANITE) return Blocks.POLISHED_GRANITE.defaultBlockState();
         if (rock == Blocks.TUFF) return Blocks.POLISHED_TUFF.defaultBlockState();
-        if (rock == Blocks.STONE || rock == Blocks.GRAVEL) return Blocks.COBBLESTONE.defaultBlockState();
+        if (rock == Blocks.STONE) return Blocks.COBBLESTONE.defaultBlockState();
+        if (rock == Blocks.GRANITE) return Blocks.POLISHED_GRANITE.defaultBlockState();
+        if (rock == Blocks.DEEPSLATE) return Blocks.POLISHED_DEEPSLATE.defaultBlockState();
         return path;
     }
 

@@ -408,11 +408,13 @@ public class EarthGenerator extends SurfaceGenerator {
         /** Whether relief v3 lays a floe on the surface made last. */
         boolean floe;
         int nearX = Integer.MIN_VALUE, nearZ = Integer.MIN_VALUE, nearY, nearWater, nearSlope;
-        /** A second memo for a surface asked for while another is being made, or null before the first. */
-        ColumnMemo aside;
+        /** What footpaths are laid in, by cell of {@link #LEDGE_CELL} blocks: a rock, or NO_LEDGE for their own surface. */
+        final long[] ledgeKeys = new long[LEDGE_MEMO];
+        final Object[] ledges = new Object[LEDGE_MEMO];
 
         ColumnMemo() {
             Arrays.fill(strataKeys, Long.MIN_VALUE);
+            Arrays.fill(ledgeKeys, Long.MIN_VALUE);
         }
     }
 
@@ -7631,7 +7633,7 @@ public class EarthGenerator extends SurfaceGenerator {
          * its outline drew a straight-edged green sheet. Towns tend and water theirs, however high they lie.
          */
         boolean wildTurf(int x, int z, int y) {
-            return reliefV3 && cover != null && y > SEA + 900 && thinTurf(local(x, z, y), y) > 0.25 && !inTown(x, z, 1) && !inTown(x, z, 60);
+            return reliefV3 && cover != null && y > SEA + 900 && thinTurf(local(x, z, y), y) > 0.25 && !inTown(x, z, 1) && !inTown(x, z, 64);
         }
 
     private static Surface wall(Surface s, BlockState rock) { return new Surface(s.biome(), rock, rock, 0, 0, 0, 0, 0, false); }
@@ -7663,33 +7665,82 @@ public class EarthGenerator extends SurfaceGenerator {
         return local.temperature() + 2.5 * patches.getValue(x / wide - 14.8, z / wide + 83.6) < 6.5;
     }
 
+    /** Blocks a stretch of footpath has one surface over, on a lattice fixed in the world, and across which a stretch in doubt follows its neighbours. */
+    private static final int LEDGE_CELL = 8, LEDGE_BROAD = 32, LEDGE_MEMO = 64;
+    private static final Object NO_LEDGE = new Object();
+
     /**
-     * What a footpath is laid in at a voxel where relief v3 draws steep bare rock, or null elsewhere: see {@link MountainGround#ledge}. It asks
-     * the very surface that is drawn there, so the path follows the rock and not a limit of its own.
+     * What a footpath is laid in where relief v3 draws steep bare rock, or null elsewhere. It is worked out once for a stretch, from the
+     * slope, the mapped cover and the kind of rock at the middle of the lattice cell and not from single blocks: scree, thin turf and
+     * beds change every few blocks, and a path that followed them came to pieces. No voxel size goes in, so near and far agree.
+     *
+     * @param x a point on the path's centre line, with {@code z}, so that its whole width has one answer
      */
-    @Nullable CityPlan.Ledge ledge(int x, int z, int voxel) {
-        if (!reliefV3 || cover == null) return null;
-        double slope = fall(x, z, voxel).slope();
-        if (slope < MountainGround.LEDGE) return null;
-        int level = Integer.numberOfTrailingZeros(voxel);
-        int[] at = new int[2];
-        ledgeGround(level, x + voxel, z, at); int east = at[0];
-        ledgeGround(level, x - voxel, z, at); int west = at[0];
-        ledgeGround(level, x, z + voxel, at); int south = at[0];
-        ledgeGround(level, x, z - voxel, at); int north = at[0];
-        ledgeGround(level, x, z, at);
-        // A plan can be asked for while a column's surface is still being made, whose notes this must not touch.
-        ColumnMemo own = columnMemo.get();
-        columnMemo.set(own.aside == null ? own.aside = new ColumnMemo() : own.aside);
-        try {
-            Surface drawn = surface(x, z, at[0], at[1], (Math.abs(east - west) + Math.abs(south - north)) / voxel, voxel);
-            BlockState path = MountainGround.ledge(drawn.top(), slope);
-            return path == null ? null : new CityPlan.Ledge(voxel > 1 ? MountainGround.dressed(path) : path, drawn.top() == GRAVEL ? STONE : drawn.top());
-        } finally { columnMemo.set(own); }
+    @Nullable BlockState ledge(int x, int z, int voxel) {
+        if (!reliefV3 || cover == null || quick()) return null;
+        int cx = Math.floorDiv(x, LEDGE_CELL), cz = Math.floorDiv(z, LEDGE_CELL);
+        ColumnMemo memo = columnMemo.get();
+        long key = (long) cx << 32 | cz & 0xFFFFFFFFL;
+        int slot = (int) HashCommon.mix(key) & LEDGE_MEMO - 1;
+        if (memo.ledgeKeys[slot] != key) {
+            BlockState made = ledgeAt(cx * LEDGE_CELL + LEDGE_CELL / 2, cz * LEDGE_CELL + LEDGE_CELL / 2);
+            memo.ledges[slot] = made == null ? NO_LEDGE : made;
+            memo.ledgeKeys[slot] = key;
+        }
+        if (memo.ledges[slot] == NO_LEDGE) return null;
+        BlockState path = (BlockState) memo.ledges[slot];
+        return voxel > 1 ? MountainGround.dressed(path) : path;
     }
 
-    private void ledgeGround(int level, int x, int z, int[] out) {
-        if (level > 0) farGround(level, x, z, out); else { out[0] = surfaceY(x, z); out[1] = waterY(x, z); }
+    @Nullable private BlockState ledgeAt(int x, int z) {
+        CoverMemo covers = coverMemo.get();
+        int code = cover(covers, x, z, 1);
+        if (code == WorldCoverSource.BUILT_UP) return null;
+        double slope = fall(x, z, 1).slope();
+        // Nothing below lays rock on gentler ground.
+        if (slope < 0.8 * MountainGround.LEDGE) return null;
+        int y = SEA + Mth.floor(survey(WATER_ZOOM).metres(x + 0.5, z + 0.5));
+        Strata.Layers beds = cachedStrata(x, z);
+        Surface scree = new Surface(stonyPeaks, GRAVEL, STONE, 0, 0, 0, 0, 0, false);
+        // Plateau tops keep their own ground.
+        if (beds != null && beds.dress(scree, y, 1, 1) == scree) beds = null;
+        Local local = local(x, z, y, false);
+        boolean arid = switch (local.zone()) {
+            case HOT_DESERT, HOT_STEPPE, TROPICAL_DRY, COLD_DESERT, COLD_STEPPE -> true;
+            default -> false;
+        };
+        int bare = bareRound(covers, x, z);
+        if (bare == 2 || bare == 3) bare = bareRound(covers, broad(x), broad(z));
+        double limit;
+        if (beds != null) limit = MountainGround.LEDGE;
+        // Dry country's slopes are sand and grit up to its cliffs.
+        else if (arid) limit = bare >= 3 && redRock(x, z) ? MountainGround.LEDGE : 0.95;
+        else if (bare >= 3) limit = MountainGround.LEDGE;
+        else if (code == WorldCoverSource.TREE_COVER) limit = 1.4;
+        else limit = thinTurf(local, y) > 0.5 ? MountainGround.LEDGE : 1;
+        // Where the slope is in doubt, the country round it decides, so that a path goes over once and not at every bump.
+        if (slope < 0.8 * limit || slope < 1.25 * limit && fall(broad(x), broad(z), 1).slope() < limit || inTown(x, z, 1)) return null;
+        if (beds != null) return MountainGround.bedded(beds::at, y);
+        if (arid) return MountainGround.bedded(this::band, y);
+        // On black lava stone, for the grey streams in it are tuff.
+        if (volcanic(x, z)) return STONE;
+        // Gentle limestone scree is mostly grey gravel and andesite; steeper it is pale diorite and calcite.
+        if (coolLimestone(local, x, z, 1)) return fall(broad(x), broad(z), 1).slope() < 0.45 ? TUFF : ANDESITE;
+        double kind = 0.75 * patches.getValue(x / 143.0 - 211.4, z / 143.0 + 17.6) + 0.25 * patches.getValue(x / 37.0 + 5.5, z / 37.0 - 119.1);
+        BlockState rock = maps == null ? STONE : ReliefRock.rock(rock(x, z), false, kind, y);
+        return rock == TUFF ? Blocks.DEEPSLATE.defaultBlockState() : rock == BASALT ? STONE : rock == DIORITE && rock(x, z) != EarthMaps.CARBONATE ? ANDESITE : TUFF;
+    }
+
+    private static int broad(int at) { return Math.floorDiv(at, LEDGE_BROAD) * LEDGE_BROAD + LEDGE_BROAD / 2; }
+
+    /** At how many of five points round a place the map shows bare ground, or snow, which holds on no steep face. */
+    private int bareRound(CoverMemo covers, int x, int z) {
+        int bare = 0;
+        for (int k = 0; k < 5; k++) {
+            int code = cover(covers, x + (k == 1 ? 12 : k == 2 ? -12 : 0), z + (k == 3 ? 12 : k == 4 ? -12 : 0), 1);
+            if (code == WorldCoverSource.BARE || code == WorldCoverSource.SNOW_AND_ICE) bare++;
+        }
+        return bare;
     }
 
     /**
@@ -8245,7 +8296,9 @@ public class EarthGenerator extends SurfaceGenerator {
     private boolean besideVolcano(int x, int z) {
         Volcanoes list = Volcanoes.get();
         ColumnMemo memo = frayedMemo(x, z);
-        return list != null && memo.frayValid && list.near(memo.frayLat, memo.frayLon, CONE_RADIUS, i -> true);
+        // Those already found to be too low for a cone are left out; finding out reads heights.
+        float[] feet = coneFeet;
+        return list != null && memo.frayValid && list.near(memo.frayLat, memo.frayLon, CONE_RADIUS, i -> feet == null || feet[i] != Float.POSITIVE_INFINITY);
     }
 
     private double coneFoot(Volcanoes list, int i) {

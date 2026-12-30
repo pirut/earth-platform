@@ -711,6 +711,88 @@ class MountainGroundTest {
         }
     }
 
+    /** How bright the game's textures come out on average, 0 to 255, for the grounds and paths below. */
+    private static double bright(net.minecraft.world.level.block.state.BlockState s) {
+        return switch (net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(s.getBlock()).getPath()) {
+            case "stone" -> 125; case "andesite", "polished_andesite" -> 136; case "tuff", "polished_tuff" -> 108; case "diorite" -> 189; case "calcite" -> 224;
+            case "gravel", "cobblestone" -> 127; case "coarse_dirt", "brown_concrete_powder" -> 93; case "dirt_path" -> 123; case "grass_block" -> 118; case "podzol" -> 66;
+            case "snow_block" -> 250; case "terracotta" -> 108; case "red_terracotta" -> 84; case "orange_terracotta" -> 102; case "brown_terracotta" -> 57;
+            case "white_terracotta" -> 183; case "light_gray_terracotta" -> 114; case "yellow_terracotta" -> 143; case "cyan_terracotta" -> 90; case "green_terracotta" -> 76;
+            case "sandstone" -> 204; case "deepslate" -> 80; case "granite" -> 115; case "sand" -> 209; case "dirt" -> 104; case "moss_block" -> 101;
+            default -> throw new AssertionError("no brightness for " + s);
+        };
+    }
+
+    /** A path up and along rough slopes is one long line: it goes over between rock and brown seldom, is seen beside its ground and is never loud, near and far. */
+    @Test void aPathOnRoughGroundIsLongPiecesOfOneQuietRock() throws Exception {
+        var wrong = new java.util.ArrayList<String>();
+        record Ground(String name, double lat, double lon, int mean, int summer, int rain, int koppen, java.util.function.IntBinaryOperator cover) {}
+        java.util.function.IntBinaryOperator mixed = (dx, dz) -> Math.floorMod(Math.floorDiv(dx, 30) * 7 + Math.floorDiv(dz, 30) * 13, 5) < 2 ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND;
+        for (Ground g : List.of(new Ground("scree", 45.97, 7.80, 2712, 2782, 12000, ClimateSource.ET, (dx, dz) -> WorldCoverSource.BARE),
+                new Ground("limestone", 46.38, 12.05, 2712, 2782, 12000, ClimateSource.ET, (dx, dz) -> WorldCoverSource.BARE),
+                new Ground("mixed turf", 45.97, 7.80, 2712, 2782, 12000, ClimateSource.ET, mixed),
+                new Ground("canyon beds", 36.07, -112.13, 2872, 2992, 3000, ClimateSource.BSK, (dx, dz) -> WorldCoverSource.SHRUBLAND)))
+            for (double slope : new double[] {0.40, 0.50, 0.62, 1.1}) {
+                var chelsa = EarthForestPlacementTest.chelsa(g.mean, g.summer, g.rain, g.koppen);
+                int foot = g.name.startsWith("canyon") ? 1300 : 2500;
+                try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, g.lat, g.lon, (dx, dz) -> foot + slope * dx + 1.5 * Math.sin(dx / 6.0 + dz / 17.0) * Math.sin(dz / 8.0), g.cover);
+                     var climate = new ClimateSource(java.net.URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, java.time.Duration.ofSeconds(10))) {
+                    EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(g.lat, g.lon), world.tiles, world.cover, climate, null);
+                    earth.enableAlpineFaces();
+                    earth.data(null, true, true);
+                    earth.enableReliefV3();
+                    if (g.name.startsWith("canyon")) {
+                        var field = EarthGenerator.class.getDeclaredField("strata");
+                        field.setAccessible(true);
+                        field.set(earth, new io.earthplatform.minecraft.cubic.gen.Strata(1, new io.earthplatform.minecraft.cubic.gen.Strata.Globe() {
+                            @Override public double metres(double x, double z) { return Math.abs(z - world.homeZ) > 8000 ? 2200 : 800; }
+                            @Override public double metresPerBlock(double z) { return 1; }
+                            @Override public boolean arid(double x, double z) { return true; }
+                        }, EarthShorelineTest.biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.BADLANDS)));
+                    }
+                    var brown = Blocks.DIRT_PATH.defaultBlockState();
+                    int changes = 0, inRock = 0, beside = 0, quiet = 0, all = 600;
+                    double off = 0;
+                    net.minecraft.world.level.block.state.BlockState last = null;
+                    var kinds = new java.util.TreeMap<String, Integer>();
+                    var grounds = new java.util.TreeMap<String, Integer>();
+                    int[] far = new int[9];
+                    for (int i = 0; i < all; i++) {
+                        int x = world.homeX + (int) Math.round(60 * Math.sin(i / 50.0)), z = world.homeZ + i - 300;
+                        var laid = earth.ledge(x, z, 1);
+                        var path = laid == null ? brown : laid;
+                        if (last != null && path != last) changes++;
+                        last = path;
+                        kinds.merge(path.getBlock().toString().replaceAll(".*:|}", ""), 1, Integer::sum);
+                        for (int voxel = 2; voxel <= 8; voxel *= 2) {
+                            var there = earth.ledge(Math.floorDiv(x, voxel) * voxel + voxel / 2, Math.floorDiv(z, voxel) * voxel + voxel / 2, voxel);
+                            if (there == null ? laid == null : laid != null && there == MountainGround.dressed(laid)) far[voxel]++;
+                        }
+                        if (laid == null) continue;
+                        inRock++;
+                        for (int side : new int[] {-3, 3}) {
+                            int bx = x + side, y = earth.surfaceY(bx, z);
+                            int steps = Math.abs(earth.surfaceY(bx + 1, z) - earth.surfaceY(bx - 1, z)) + Math.abs(earth.surfaceY(bx, z + 1) - earth.surfaceY(bx, z - 1));
+                            var ground = earth.surface(bx, z, y, EarthGenerator.DRY, steps, 1, null).top();
+                            grounds.merge(ground.getBlock().toString().replaceAll(".*:|}", ""), 1, Integer::sum);
+                            // Snow patches are brighter than any rock a path could be laid in.
+                            if (ground.is(Blocks.SNOW_BLOCK)) continue;
+                            double contrast = Math.abs(bright(path) - bright(ground));
+                            beside++;
+                            off += contrast;
+                            if (contrast >= 10 && contrast <= (g.name.equals("limestone") ? 90 : 60)) quiet++;
+                        }
+                    }
+                    String said = g.name + " at " + slope + ": in rock " + inRock + " of " + all + ", " + changes + " changes, off the ground by " + Math.round(off / Math.max(1, beside)) + ", quiet and seen "
+                            + 100 * quiet / Math.max(1, beside) + " %, as near at voxels 2, 4, 8: " + far[2] + " " + far[4] + " " + far[8] + ", " + kinds + " on " + grounds;
+                    System.out.println("path, " + said);
+                    // Limestone is brighter than any quiet rock. The bumps make a slope of 0.40 gentle enough for a brown path here and there.
+                    if (changes > 12 || far[2] < all * 0.97 || far[4] < all * 0.95 || far[8] < all * 0.93 || inRock > 0 && 100 * quiet < 80 * beside || off < 15 * beside || off > (g.name.equals("limestone") ? 70 : 40) * beside || !g.name.startsWith("mixed") && inRock < 0.95 * all) wrong.add(said);
+                } finally { chelsa.stop(0); }
+            }
+        assertTrue(wrong.isEmpty(), String.join("\n", wrong));
+    }
+
     /** Diorite, basalt and calcite lie under some tops of older worlds too, whose cliffs must stay stone. */
     @Test void onlyReliefV3NamesNewCliffRocks() throws Exception {
         try (var world = world(46, 8)) {
