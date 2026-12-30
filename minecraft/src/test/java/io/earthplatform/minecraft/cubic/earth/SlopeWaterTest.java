@@ -2,15 +2,24 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.earthplatform.geography.MissingTerrainException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -22,7 +31,8 @@ class SlopeWaterTest {
 
     /** Country where all is as on a shadowed mountainside until a test draws something else. */
     private static final class Country implements SlopeWater.Site {
-        At wet = WALL, sea = NOWHERE, shaded = EVERYWHERE, seen = NOWHERE, stream = NOWHERE;
+        At wet = WALL, sea = NOWHERE, shaded = EVERYWHERE, seen = NOWHERE, stream = NOWHERE, reservoir = NOWHERE;
+        double scale = 1;
         Metres metres = STEEP;
 
         @Override public boolean wet(int x, int z) { return wet.at(x, z); }
@@ -32,8 +42,10 @@ class SlopeWaterTest {
         @Override public boolean seenWet(int x, int z) { return seen.at(x, z); }
         @Override public boolean stream(int x, int z) { return stream.at(x, z); }
 
-        SlopeWater cover() { return new SlopeWater(this, 0.1, 0); }
-        SlopeWater record() { return new SlopeWater(this, 0.25, 0.1); }
+        @Override public boolean reservoir(int x, int z) { return reservoir.at(x, z); }
+        @Override public double metresPerBlock(int x, int z) { return scale; }
+
+        SlopeWater cover() { return new SlopeWater(this); }
     }
 
     private static final At NOWHERE = (x, z) -> false, EVERYWHERE = (x, z) -> true;
@@ -60,7 +72,6 @@ class SlopeWaterTest {
     void aMountainsideInShadowIsLand() {
         Country country = new Country();
         assertTrue(land(country.cover(), country.wet, 300));
-        assertTrue(land(country.record(), country.wet, 300));
     }
 
     @Test
@@ -74,6 +85,17 @@ class SlopeWaterTest {
     }
 
     @Test
+    void aValleyOnlyPartlyInShadowStaysForAStreamMayRunInIt() {
+        // Below the lower Grindelwald glacier a valley with the Weisse Luetschine in it is half in shadow, and the new lake at
+        // 1,338 m nine tenths, both over the old ice's heights. The walls that are none lie in shadow all but whole.
+        for (int[] lit : new int[][] {{-20, 1}, {-125, 1}, {-215, 0}}) {
+            Country country = new Country();
+            country.shaded = (x, z) -> z > lit[0];
+            assertEquals(lit[1] == 0, land(country.cover(), country.wet, 300), "lit up to " + lit[0]);
+        }
+    }
+
+    @Test
     void waterThatWasSeenOrThatAStreamFollowsStays() {
         Country seen = new Country(), stream = new Country(), little = new Country();
         seen.seen = (x, z) -> z < -80;
@@ -81,10 +103,8 @@ class SlopeWaterTest {
         little.seen = little.stream = (x, z) -> Math.hypot(x, z) < 24;
         for (Country country : List.of(seen, stream)) {
             assertFalse(land(country.cover(), country.wet, 300));
-            assertFalse(land(country.record(), country.wet, 300));
         }
         assertTrue(land(little.cover(), little.wet, 300), "a few cells of either are not enough");
-        assertTrue(land(little.record(), little.wet, 300));
     }
 
     @Test
@@ -108,10 +128,39 @@ class SlopeWaterTest {
     }
 
     @Test
-    void aNarrowRiverOfTheRecordStays() {
+    void aGorgeInShadowStaysAndAWallIsLandWhateverABlockIsAcross() {
+        // The Truemmelbach's gorge is some 40 m wide, and the stream and its falls run in it.
+        for (double scale : new double[] {0.5, 0.56, 0.69, 1, 1.4, 2}) {
+            Country wall = new Country(), gorge = new Country();
+            wall.scale = gorge.scale = scale;
+            wall.wet = (x, z) -> WALL.at((int) Math.round(x * scale), (int) Math.round(z * scale));
+            gorge.wet = (x, z) -> Math.abs(x * scale - 40 * Math.sin(z * scale / 90)) < 20 && Math.abs(z * scale) < 280;
+            wall.metres = gorge.metres = (x, z) -> 2000 + 0.6 * z * scale + 0.1 * x * scale;
+            assertTrue(land(wall.cover(), wall.wet, (int) (300 / scale)), scale + " m a block");
+            assertFalse(land(gorge.cover(), gorge.wet, (int) (300 / scale)), scale + " m a block");
+        }
+    }
+
+    @Test
+    void slopesPoolsAndSizeAreInMetres() {
+        // Ground that falls 4 cm in the metre is gentle however many blocks a metre is, and a tarn 40 m across a pool.
+        for (double scale : new double[] {0.5, 1, 2}) {
+            Country gentle = new Country(), tarn = new Country(), large = new Country();
+            gentle.scale = tarn.scale = large.scale = scale;
+            gentle.wet = tarn.wet = (x, z) -> Math.abs(x * scale) < 240 && Math.abs(z * scale) < 480;
+            gentle.metres = (x, z) -> 2000 + 0.04 * z * scale;
+            tarn.metres = (x, z) -> 2000 + (Math.max(Math.abs(x * scale), Math.abs(z * scale)) < 48 ? 0 : 0.6 * z * scale);
+            large.wet = (x, z) -> Math.abs(x * scale) < 620 && Math.abs(z * scale) < 620;
+            large.metres = (x, z) -> 2000 + 0.6 * z * scale;
+            for (Country country : List.of(gentle, tarn, large)) assertFalse(country.cover().mountainside(100, 100, 1), scale + " m a block");
+        }
+    }
+
+    @Test
+    void aReservoirNewerThanTheSurveyStays() {
         Country country = new Country();
-        country.wet = (x, z) -> Math.abs(x - 40 * Math.sin(z / 90.0)) < 14 && Math.abs(z) < 280;
-        assertFalse(land(country.record(), country.wet, 300));
+        country.reservoir = (x, z) -> z < -80;
+        assertFalse(land(country.cover(), country.wet, 300));
     }
 
     @Test
@@ -139,6 +188,116 @@ class SlopeWaterTest {
             assertTrue(finder.mountainside(0, 0, 1));
             assertFalse(finder.mountainside(208, 8, 1));
         }
+    }
+
+    @Test
+    void aTipSeenWetOrOnAStreamOrUnderOpenSkyStays() {
+        At tip = (x, z) -> x >= 104 && x < 120 && z >= 0 && z < 16;
+        for (BiConsumer<Country, At> as : List.<BiConsumer<Country, At>>of((c, t) -> { }, (c, t) -> c.seen = t, (c, t) -> c.stream = t, (c, t) -> c.shaded = (x, z) -> !t.at(x, z))) {
+            Country country = new Country();
+            country.wet = (x, z) -> x < 96 && x >= -104 && Math.abs(z) < 120 || tip.at(x, z);
+            as.accept(country, tip);
+            boolean alike = country.seen == NOWHERE && country.stream == NOWHERE && country.shaded == EVERYWHERE;
+            SlopeWater finder = country.cover();
+            assertEquals(alike, finder.mountainside(110, 8, 1));
+            assertTrue(finder.mountainside(0, 0, 1));
+        }
+    }
+
+    @Test
+    void whatDataIsMissingForIsNotJudgedNorKeptNorAskedForAgainAtOnce() {
+        String[] names = {"wet", "sea", "metres", "shaded", "seen", "stream", "reservoir"};
+        for (int kind = 0; kind < names.length; kind++) {
+            Country country = new Country();
+            boolean[] refused = {true};
+            AtomicInteger asked = new AtomicInteger();
+            At missing = (x, z) -> {
+                if (refused[0] && z < -100) { asked.incrementAndGet(); throw new MissingTerrainException("refused"); }
+                return false;
+            };
+            Metres heights = country.metres;
+            switch (kind) {
+                case 0 -> country.wet = (x, z) -> missing.at(x, z) | WALL.at(x, z);
+                case 1 -> country.sea = missing;
+                case 2 -> country.metres = (x, z) -> { missing.at(x, z); return heights.at(x, z); };
+                case 3 -> country.shaded = (x, z) -> !missing.at(x, z);
+                case 4 -> country.seen = missing;
+                case 5 -> country.stream = missing;
+                default -> country.reservoir = missing;
+            }
+            SlopeWater finder = country.cover();
+            AtomicLong now = new AtomicLong(Long.MAX_VALUE - 5);
+            finder.clock = now::get;
+            for (int[] p : columns(WALL, 300, 7)) assertThrows(MissingTerrainException.class, () -> finder.mountainside(p[0], p[1], 1), names[kind]);
+            assertEquals(0, finder.judged(), names[kind]);
+            // Each tile of the body notes it for itself, so only a few walk it before all wait.
+            assertTrue(asked.get() < 40, names[kind] + " asked for " + asked.get() + " times");
+            refused[0] = false;
+            now.addAndGet(SlopeWater.RETRY + 1);
+            assertTrue(land(finder, WALL, 300), names[kind]);
+        }
+    }
+
+    @Test
+    void anInterruptedThreadGivesUpAndThoseItWaitedForOrThatWaitedForItDoNot() throws Exception {
+        for (boolean leads : new boolean[] {true, false}) {
+            Country country = new Country();
+            CountDownLatch reached = new CountDownLatch(1), go = new CountDownLatch(1);
+            Metres heights = country.metres;
+            country.metres = (x, z) -> {
+                reached.countDown();
+                try { go.await(); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new MissingTerrainException("Interrupted while waiting for Earth data");
+                }
+                return heights.at(x, z);
+            };
+            SlopeWater finder = country.cover();
+            Object[] got = new Object[2];
+            Thread[] threads = new Thread[2];
+            for (int t = 0; t < 2; t++) {
+                int me = t;
+                threads[t] = new Thread(() -> {
+                    try { got[me] = finder.mountainside(me * 40, 0, 1); }
+                    catch (Throwable thrown) { got[me] = thrown; }
+                });
+                threads[t].start();
+                if (t == 0) assertTrue(reached.await(20, TimeUnit.SECONDS));
+            }
+            for (int wait = 0; wait < 2000 && threads[1].getState() != Thread.State.WAITING; wait++) Thread.sleep(5);
+            int one = leads ? 0 : 1;
+            threads[one].interrupt();
+            threads[one].join(20_000);
+            assertInstanceOf((Class<?>) (leads ? MissingTerrainException.class : LakeLevels.Interrupted.class), got[one]);
+            go.countDown();
+            threads[1 - one].join(20_000);
+            assertEquals(true, got[1 - one], leads ? "it takes over" : "it is not disturbed");
+        }
+    }
+
+    @Test
+    void threadsThatComeInColdShareOneWalkAndOneThatComesLaterStopsAtWhatIsKnown() throws Exception {
+        Country country = new Country();
+        country.wet = (x, z) -> Math.abs(x) < 500 && Math.abs(z) < 500;
+        AtomicInteger heights = new AtomicInteger();
+        country.metres = (x, z) -> { heights.incrementAndGet(); return STEEP.at(x, z); };
+        int cells = (2 * 500 / SlopeWater.CELL) * (2 * 500 / SlopeWater.CELL), threads = 8;
+        SlopeWater finder = country.cover();
+        CyclicBarrier together = new CyclicBarrier(threads);
+        try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+            List<Future<Boolean>> all = new ArrayList<>();
+            for (int t = 0; t < threads; t++) {
+                int x = -480 + 130 * t, z = t % 2 == 0 ? -400 : 400;
+                all.add(pool.submit(() -> { together.await(); return finder.mountainside(x, z, 1); }));
+            }
+            for (Future<Boolean> one : all) assertTrue(one.get());
+        }
+        assertTrue(heights.get() < 3 * cells, "the ground of " + cells + " cells was read " + heights.get() + " times");
+        assertTrue(finder.followed.get() < 4L * cells, cells + " cells followed as " + finder.followed.get());
+        long before = finder.followed.get();
+        for (int x = -480; x < 480; x += 60) assertTrue(finder.mountainside(x, 7, 1));
+        assertEquals(before, finder.followed.get());
     }
 
     @Test

@@ -113,8 +113,15 @@ public final class RiverMap {
         int cursor;
     }
 
-    /** One traced square: strength per pixel (0 to 255), cell maxima, and optional drainage-backing bitset. */
-    private record Traced(long key, byte[] strength, byte[] cells, long[] drained) {
+    /** One traced square: strength per pixel (0 to 255), cell maxima, optional drainage-backing bitset, and whether occurrence was refused and until when that is believed. */
+    private record Traced(long key, byte[] strength, byte[] cells, long[] drained, boolean refused, long until) {
+        Traced(long key, byte[] strength, byte[] cells, long[] drained) {
+            this(key, strength, cells, drained, false, 0);
+        }
+
+        /** Whether it was made without occurrence the server refused, and is to be made again. */
+        boolean stale() { return refused && System.nanoTime() - until >= 0; }
+
         Traced(long key, byte[] strength, byte[] cells) {
             this(key, strength, cells, null);
         }
@@ -302,6 +309,11 @@ public final class RiverMap {
         return source.occurrence(latitude, longitude);
     }
 
+    /** As {@link #occurrence}, but missing where the record was refused ({@link SurfaceWaterSource#certainOccurrence}). */
+    public int certainOccurrence(double latitude, double longitude) {
+        return source.certainOccurrence(latitude, longitude);
+    }
+
     /**
      * The greatest strength, 0 to 1, of any pixel within about {@value #CELL} pixels (half a
      * kilometre) of a latitude and longitude: zero means no river near.
@@ -380,17 +392,17 @@ public final class RiverMap {
         Last cached = recent.get();
         int c = cached.cursor;
         Traced hit = cached.tiles[c];
-        if (hit != null && hit.key == key) return hit;
+        if (hit != null && hit.key == key && !hit.stale()) return hit;
         for (int i = 0; i < Last.SLOTS; i++) {
             Traced t = cached.tiles[i];
-            if (t != null && t.key == key) {
+            if (t != null && t.key == key && !t.stale()) {
                 cached.cursor = i;
                 return t;
             }
         }
         Traced traced;
         synchronized (memory) { traced = memory.get(key); }
-        if (traced == null) {
+        if (traced == null || traced.stale()) {
             CompletableFuture<Traced> mine = new CompletableFuture<>(), shared = inFlight.putIfAbsent(key, mine);
             if (shared == null) {
                 try {
@@ -399,7 +411,7 @@ public final class RiverMap {
                     if (made == null) {
                         var inputs = new GlobalElevation.Inputs();
                         made = trace(key, tx * TILE, ty * TILE, prefetch, inputs);
-                        if (inputs.clean) writeTracedCache(tx, ty, made);
+                        if (inputs.clean && !made.refused) writeTracedCache(tx, ty, made);
                     }
                     synchronized (memory) {
                         memory.putAndTrim(key, made, maxTiles);
@@ -501,15 +513,17 @@ public final class RiverMap {
         if (streams != null) Thread.ofVirtual().start(MemoryPressure.wrapChild(streams));
         int[] occurrence;
         float[] streamValues;
+        boolean[] refused = new boolean[1];
         try {
-            occurrence = source.riverWindow(originX, originY, span, NONE);
+            occurrence = source.riverWindow(originX, originY, span, NONE, refused);
             streamValues = streams == null ? null : finished(streams);
         } finally {
             if (streams != null) streams.cancel(true);
         }
         if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while tracing rivers");
         // Both sources must agree. A narrow stream may be invisible in the satellite data.
-        if (occurrence == null && streamValues == null) return new Traced(key, DRY_PIXELS, DRY_CELLS);
+        long until = refused[0] ? System.nanoTime() + RangeFiles.FORBIDDEN_TTL_NANOS : 0;
+        if (occurrence == null && streamValues == null) return new Traced(key, DRY_PIXELS, DRY_CELLS, null, refused[0], until);
         float[] strength = trace(occurrence, streamValues, span, originX, originY, globalJoin);
         byte[] out = new byte[TILE * TILE], cells = new byte[(TILE / CELL) * (TILE / CELL)];
         for (int j = 0; j < TILE; j++) for (int i = 0; i < TILE; i++) {
@@ -519,8 +533,8 @@ public final class RiverMap {
             if (value > (cells[cell] & 0xFF)) cells[cell] = (byte) value;
         }
         long[] drainedBits = packDrained(streamValues, span, margin);
-        if (drainedBits == null && Arrays.equals(cells, DRY_CELLS)) return new Traced(key, DRY_PIXELS, DRY_CELLS);
-        return new Traced(key, out, cells, drainedBits);
+        if (drainedBits == null && Arrays.equals(cells, DRY_CELLS)) return new Traced(key, DRY_PIXELS, DRY_CELLS, null, refused[0], until);
+        return new Traced(key, out, cells, drainedBits, refused[0], until);
     }
 
     /** Packs drainage stream presence (dilated by {@value #SNAP} pixels) into the interior tile bitset, or null when dry. */

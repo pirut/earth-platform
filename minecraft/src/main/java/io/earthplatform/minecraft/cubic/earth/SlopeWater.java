@@ -1,39 +1,53 @@
 package io.earthplatform.minecraft.cubic.earth;
 
-import io.earthplatform.geography.globe.RotatingCache;
+import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator.HydroCache;
+import it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 /**
- * Tells mountainsides in shadow, which the maps read as water, from water that is there, in worlds with
+ * Tells mountainsides in shadow, which the land cover reads as water, from water that is there, in worlds with
  * {@code earth.hydrology=v4}. Asked only about water {@link LakeLevels} has no level for.
  *
  * <p>The country is laid out in {@link LakeLevels}' cells, fixed in world coordinates. A body is every cell of water
- * joined side by side to the one asked about, ice water too, however far it reaches. It is judged whole, over its cells in
+ * joined side by side to the one asked about, however far it reaches. It is judged whole, over its cells in
  * one fixed order, or left as it is where it is too large or joins the sea, which is the same from whichever of its
- * cells it is asked: nothing about the asker, a cube's border, the far view or a thread can reach the answer.
+ * cells it is asked: nothing about the asker, a cube's border, the far view or a thread can reach the answer. All
+ * lengths are metres on the ground, by the scale at the body's first cell, for a block is not the same length
+ * everywhere.
  *
- * <p>A body is a mountainside if all of this holds:
+ * <p>A body is a mountainside if all of this holds, and stays water in any doubt:
  * <ul>
  * <li>hardly any of its ground is level, and it climbs more than {@value #CLIMB} metres, its lowest and highest tenth aside;
- * <li>most of it lies in the shadow of higher ground as the satellites pass, half the year at least ({@link Site#shaded}). A new
- *   lake where a glacier lay is as steep in an older survey, but lies under open sky;
+ * <li>it is a broad sheet. A long narrow one may be a gorge in shadow, with a stream or a fall in it;
+ * <li>all but a scrap of it lies in the shadow of higher ground as the satellites pass, half the year at least
+ *   ({@link Site#shaded}). A new lake where a glacier lay is as steep in an older survey, but lies under open sky, and a valley
+ *   with a stream in it is in shadow only in part;
  * <li>hardly any of it was seen under water most of the time, and no stream drained from the elevation follows it, as one
  *   does every steep river large enough to be mapped;
- * <li>it holds no level pool, as a tarn joined to the shadow over it is.
+ * <li>it holds no level pool, as a tarn joined to the shadow over it is, and no reservoir newer than the survey.
  * </ul>
- * A body of a few cells beside a mountainside is a tip of it that the cells cut off, and goes with it.
+ * A body of a few cells beside a mountainside is a tip of it that the cells cut off, and goes with it if it lies in
+ * shadow and was never seen wet.
  *
- * <p>Safe from any thread. What it reads through must give the same answer every time and must not call back into it.
+ * <p>Safe from any thread. What it reads through must give the same answer every time and must not call back into it. Where
+ * that throws, for data that is missing or refused, so does this, and nothing of the body is kept: it is judged when
+ * the data is there. Until {@link #RETRY} has gone by it throws at once, so a refusing server is not asked, nor the body
+ * followed, again for every column. A thread interrupted while it waits for another gets {@link LakeLevels.Interrupted}.
  */
 final class SlopeWater {
     /** What the map and the land have at a block. */
     interface Site {
-        /** Whether there is water of the kind judged, by the very rule the world's columns are made by. */
+        /** Whether the land cover has water there, or nothing at all as over the open sea. */
         boolean wet(int x, int z);
 
         /** Whether that water is the sea or joins it, so that nothing joined to it is judged. */
@@ -41,6 +55,9 @@ final class SlopeWater {
 
         /** The surveyed height in metres, or NaN where there is none. */
         double metres(int x, int z);
+
+        /** Metres on the ground a block is across. */
+        default double metresPerBlock(int x, int z) { return 1; }
 
         /** Whether higher ground keeps the sun off as the satellites pass, half the year at least. */
         boolean shaded(int x, int z);
@@ -50,54 +67,82 @@ final class SlopeWater {
 
         /** Whether a stream drained from the elevation runs there. */
         boolean stream(int x, int z);
+
+        /** Whether the water there is a reservoir newer than the survey, which reads the valley under it. */
+        default boolean reservoir(int x, int z) { return false; }
     }
 
     static final int CELL = LakeLevels.CELL;
     /** Cells across a tile. */
     private static final int SIDE = 16, WORDS = SIDE * SIDE / 64;
-    /** Most cells of a body that is judged, 1.3 square kilometres, and the farthest it may reach either way, in cells. */
-    static final int MOST = 20000, REACH = 1024;
-    /** Most cells of a tip beside a mountainside, and how many cells off that may lie. */
-    static final int TIP = 8, TIP_REACH = 2;
+    /** Most ground, in square metres, of a body that is judged, and the farthest it may reach either way, in metres. */
+    static final double MOST = 1_280_000, REACH = 8192;
+    /** Most cells followed whatever the scale. */
+    private static final int MOST_CELLS = 60_000;
+    /** Most ground, in square metres, of a tip beside a mountainside, and how many metres off that may lie. */
+    static final double TIP = 512, TIP_REACH = 16;
     /** Least climb in metres between a body's lowest and highest tenth. */
     static final double CLIMB = 24;
     /** Slope under which ground may lie under a river or lake the survey blurred, and under which it was measured level. */
     static final double GENTLE = 0.05, LEVEL = 0.02;
-    /** Cells of measured level ground joined that make a pool, some 2,000 square metres; fewer are a bench in the scree. */
-    static final int POOL = 32;
+    /** The share of a body's ground that is less than {@link #GENTLE} from which it is no mountainside. */
+    static final double GENTLE_SHARE = 0.1;
+    /** Metres of water a broad place has every way, and the least share of a body that is such: shadows of walls have two fifths and more, gorges a fifth at most. */
+    static final double BROAD = 20, BROAD_SHARE = 0.3;
+    /** Measured level ground joined, in square metres, that makes a pool; less is a bench in the scree. */
+    static final double POOL = 2048;
     /** The share of a body's cells, one in so many, that may be seen wet or follow a stream. */
     private static final int FEW = 10;
-    /** Blocks either way over which a cell's slope is read. */
-    private static final int RUN = 12;
+    /** Metres either way over which a cell's slope is read, on the body's own cells: past them may stand a gorge's walls. */
+    private static final double RUN = 12;
+    /** The least share of a body that lies in shadow: walls have 0.96 and more, the most a real new lake was found with is 0.9. */
+    static final double SHADED_SHARE = 0.95;
     /** Most cells of a body asked whether they lie in shadow, spread evenly over it. */
     private static final int SKY = 200;
     private static final int[] DX = {1, 0, -1, 0}, DZ = {0, 1, 0, -1};
     private static final long[] DRY = new long[2 * WORDS];
 
     private final Site site;
-    private final double gentleShare, wideShare;
     /** A tile's cells of water, and after them which of those are sea. */
     private final HydroCache<long[]> tiles = new HydroCache<>(1 << 13);
     /** A tile's cells whose answer is known, and after them which of those lie on a mountainside. */
     private final HydroCache<long[]> known = new HydroCache<>(1 << 13);
-    /** Bodies being judged, by their first cell. */
-    private final ConcurrentHashMap<Long, CompletableFuture<Boolean>> judging = new ConcurrentHashMap<>();
+    /** The walks going on now, by the cells they have come to. */
+    private final ConcurrentHashMap<Long, Walk> walks = new ConcurrentHashMap<>();
+    /** How long, in nanoseconds, data that was missing is not asked for again. */
+    static final long RETRY = TimeUnit.SECONDS.toNanos(10);
+    /** The tiles where data was missing, and when that may be tried again. No answer: only a wait. */
+    private final ConcurrentHashMap<Long, Long> lacking = new ConcurrentHashMap<>();
+    private static final int MOST_LACKING = 1 << 14;
+    /** For tests. */
+    LongSupplier clock = System::nanoTime;
+    private final AtomicLong walkIds = new AtomicLong();
+    /** Cells followed so far, for tests. */
+    final AtomicLong followed = new AtomicLong();
 
-    /**
-     * @param gentleShare the share of a body's ground that is less than {@link #GENTLE} from which it is no mountainside
-     * @param wideShare   the least share of a body's cells with water on every side for two cells, so that narrow water,
-     *                    which may be a stream too small to have been drained, stays
-     */
-    SlopeWater(Site site, double gentleShare, double wideShare) {
-        this.site = site;
-        this.gentleShare = gentleShare;
-        this.wideShare = wideShare;
+    /** One thread's way over a body. Of two that meet, the later waits for the earlier, or for one that has seen it all, so that no two ever wait for each other. */
+    private static final class Walk {
+        final long id;
+        final CompletableFuture<Boolean> answer = new CompletableFuture<>();
+        final LongArrayList cells = new LongArrayList();
+        final LongOpenHashSet in = new LongOpenHashSet();
+        volatile boolean over;
+
+        Walk(long id) { this.id = id; }
     }
+
+    SlopeWater(Site site) { this.site = site; }
 
     void shed() {
         tiles.shed();
         known.shed();
     }
+
+    /** Tiles of water and of answers held, for tests. */
+    int held() { return tiles.size() + known.size(); }
+
+    /** Tiles of answers held, for tests. */
+    int judged() { return known.size(); }
 
     /**
      * Whether the water at a column, or in a voxel {@code size} blocks across with this column in its middle, is a
@@ -127,70 +172,151 @@ final class SlopeWater {
 
     private boolean wet(int cx, int cz) { return has(tile(cx, cz), 0, bit(cx, cz)); }
 
+    /** Metres across a cell, or NaN where the world has none. */
+    private double span(long at) {
+        double metres = CELL * site.metresPerBlock(middle(x(at)), middle(z(at)));
+        return metres > 0 && Double.isFinite(metres) ? metres : Double.NaN;
+    }
+
     private long[] tile(int cx, int cz) {
         long at = tileOf(cx, cz);
         long[] tile = tiles.get(at);
         if (tile != null) return tile;
+        checkLacking(at);
         tile = new long[2 * WORDS];
         boolean any = false;
-        for (int k = 0; k < SIDE * SIDE; k++) {
-            int bx = middle(x(at) * SIDE + k % SIDE), bz = middle(z(at) * SIDE + k / SIDE);
-            if (!site.wet(bx, bz)) continue;
-            any = true;
-            tile[k >> 6] |= 1L << (k & 63);
-            if (site.sea(bx, bz)) tile[WORDS + (k >> 6)] |= 1L << (k & 63);
+        try {
+            for (int k = 0; k < SIDE * SIDE; k++) {
+                int bx = middle(x(at) * SIDE + k % SIDE), bz = middle(z(at) * SIDE + k / SIDE);
+                if (!site.wet(bx, bz)) continue;
+                any = true;
+                tile[k >> 6] |= 1L << (k & 63);
+                if (site.sea(bx, bz)) tile[WORDS + (k >> 6)] |= 1L << (k & 63);
+            }
+        } catch (MissingTerrainException missing) {
+            lack(at);
+            throw missing;
         }
         tiles.put(at, any ? tile : DRY);
         return any ? tile : DRY;
     }
 
-    /** The answer for a cell of water. */
-    private boolean cell(int cx, int cz) {
-        long[] answers = known.get(tileOf(cx, cz));
-        int k = bit(cx, cz);
-        if (answers != null && has(answers, 0, k)) return has(answers, WORDS, k);
-        LongArrayList body = new LongArrayList();
-        LongOpenHashSet in = new LongOpenHashSet();
-        boolean whole = follow(cx, cz, MOST, body, in), slope = false;
-        if (whole) {
-            // What is found must not hang on the cell it began at.
-            long[] cells = body.toLongArray();
-            Arrays.sort(cells);
-            slope = cells.length > TIP ? judged(cells, in) : tip(cells, in);
-        }
-        keep(body, slope);
-        return slope;
+    private void checkLacking(long tile) {
+        Long until = lacking.isEmpty() ? null : lacking.get(tile);
+        if (until == null) return;
+        if (clock.getAsLong() - until < 0) throw new MissingTerrainException("Data to judge water by was missing a moment ago");
+        lacking.remove(tile, until);
     }
 
-    /** Follows a body from one of its cells. False if it is larger than {@code most}, reaches too far or joins the sea; what was followed then has that answer too. */
-    private boolean follow(int cx, int cz, int most, LongArrayList body, LongOpenHashSet in) {
+    /** Notes that a tile's data was missing, unless this thread was only interrupted. */
+    private void lack(long tile) {
+        if (Thread.currentThread().isInterrupted()) return;
+        if (lacking.size() >= MOST_LACKING) lacking.clear();
+        lacking.put(tile, clock.getAsLong() + RETRY);
+    }
+
+    /** What is known of a cell of water: null for nothing yet. */
+    private Boolean knownAt(int cx, int cz) {
+        long[] answers = known.get(tileOf(cx, cz));
+        int k = bit(cx, cz);
+        return answers != null && has(answers, 0, k) ? (Boolean) has(answers, WORDS, k) : null;
+    }
+
+    /** The answer for a cell of water. Threads that come in by different cells of a body share the walk over it. */
+    private boolean cell(int cx, int cz) {
+        while (true) {
+            Boolean found = knownAt(cx, cz);
+            if (found != null) return found;
+            checkLacking(tileOf(cx, cz));
+            Walk mine = new Walk(walkIds.incrementAndGet());
+            Walk other;
+            try {
+                Object end = follow(cx, cz, mine);
+                if (end instanceof Boolean answer) {
+                    keep(mine.cells, answer);
+                    mine.answer.complete(answer);
+                    return answer;
+                }
+                other = (Walk) end;
+                if (other == null) {
+                    boolean slope = whole(mine);
+                    keep(mine.cells, slope);
+                    mine.answer.complete(slope);
+                    return slope;
+                }
+                // Those who wait for this one go on with it.
+                boolean answer = await(other);
+                keep(mine.cells, answer);
+                mine.answer.complete(answer);
+                return answer;
+            } catch (LakeLevels.Interrupted interrupted) {
+                mine.answer.completeExceptionally(interrupted);
+                // Another thread's interruption is not this one's.
+                if (Thread.currentThread().isInterrupted()) throw interrupted;
+            } catch (Throwable failure) {
+                if (failure instanceof MissingTerrainException) for (int c = 0; c < mine.cells.size(); c++) lack(tileOf(x(mine.cells.getLong(c)), z(mine.cells.getLong(c))));
+                // Nor is what this one could not have for being interrupted missing for those who wait for it.
+                mine.answer.completeExceptionally(Thread.currentThread().isInterrupted() ? LakeLevels.interrupted() : failure);
+                throw failure;
+            } finally {
+                for (int c = 0; c < mine.cells.size(); c++) walks.remove(mine.cells.getLong(c), mine);
+            }
+        }
+    }
+
+    private static boolean await(Walk other) {
+        try {
+            return other.answer.get();
+        } catch (InterruptedException interrupted) {
+            throw LakeLevels.interrupted();
+        } catch (ExecutionException failed) {
+            throw LakeLevels.rethrown(failed);
+        }
+    }
+
+    /**
+     * Follows a body from one of its cells. What it comes back with is a Boolean where the answer is plain on the
+     * way, as every cell of a body has the same one: false at the sea or past any size that is judged, or what a cell
+     * is known to have. It is another thread's walk over the same body where that is the one to wait for, and null
+     * where the body was followed to its end.
+     */
+    private Object follow(int cx, int cz, Walk walk) {
+        double span = span(key(cx, cz));
+        if (Double.isNaN(span)) { walk.cells.add(key(cx, cz)); return false; }
+        // The scale hardly changes over a body, but it does: with half as much again to spare it is too large by any cell's.
+        double most = Math.min(MOST_CELLS, 1.5 * MOST / (span * span) + 1), reach = 1.5 * REACH / span + 1;
         int west = cx, east = cx, north = cz, south = cz;
-        body.add(key(cx, cz));
-        in.add(key(cx, cz));
-        for (int head = 0; head < body.size(); head++) {
-            int ax = x(body.getLong(head)), az = z(body.getLong(head));
+        walk.cells.add(key(cx, cz));
+        walk.in.add(key(cx, cz));
+        for (int head = 0; head < walk.cells.size(); head++) {
+            long at = walk.cells.getLong(head);
+            int ax = x(at), az = z(at);
+            followed.incrementAndGet();
             if (has(tile(ax, az), WORDS, bit(ax, az))) return false;
+            Boolean found = knownAt(ax, az);
+            if (found != null) return found;
+            Walk other = walks.putIfAbsent(at, walk);
+            if (other != null && other != walk) {
+                if (other.id < walk.id || other.over) return other;
+                walks.put(at, walk);
+            }
             west = Math.min(west, ax);
             east = Math.max(east, ax);
             north = Math.min(north, az);
             south = Math.max(south, az);
-            if (Math.max(east - west, south - north) >= REACH) return false;
+            if (Math.max(east - west, south - north) >= reach) return false;
             for (int d = 0; d < 4; d++) {
                 int nx = ax + DX[d], nz = az + DZ[d];
-                if (wet(nx, nz) && in.add(key(nx, nz))) body.add(key(nx, nz));
+                if (wet(nx, nz) && walk.in.add(key(nx, nz))) walk.cells.add(key(nx, nz));
             }
-            if (body.size() > most) return false;
+            if (walk.cells.size() > most) return false;
         }
-        return true;
-    }
-
-    /** Threads that come in by different cells of a body share the reading of its ground. */
-    private boolean judged(long[] cells, LongOpenHashSet in) {
-        return RotatingCache.singleFlight(judging, cells[0], () -> slopes(cells, in));
+        walk.over = true;
+        return null;
     }
 
     private synchronized void keep(LongArrayList body, boolean slope) {
-        it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<long[]> changed = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+        Long2ObjectOpenHashMap<long[]> changed = new Long2ObjectOpenHashMap<>();
         for (int c = 0; c < body.size(); c++) {
             int cx = x(body.getLong(c)), cz = z(body.getLong(c)), k = bit(cx, cz);
             long at = tileOf(cx, cz);
@@ -205,68 +331,145 @@ final class SlopeWater {
         changed.forEach(known::putOrReplace);
     }
 
-    /** Whether a few cells lie beside a larger body that is a mountainside. That one is never a tip itself, so this goes one step and no further. */
-    private boolean tip(long[] cells, LongOpenHashSet in) {
+    /** The answer for a body followed to its end. What is found must not hang on the cell it began at. */
+    private boolean whole(Walk walk) {
+        long[] cells = walk.cells.toLongArray();
+        Arrays.sort(cells);
+        double span = span(cells[0]);
+        if (Double.isNaN(span)) return false;
+        return cells.length * span * span <= TIP ? tip(cells, walk.in, span) : slopes(cells, walk.in, span);
+    }
+
+    /** Whether a few cells in shadow lie beside a larger body that is a mountainside. That one is never a tip itself, so this goes one step and no further. */
+    private boolean tip(long[] cells, LongOpenHashSet in, double span) {
+        int shaded = 0;
+        for (long at : cells) {
+            int bx = middle(x(at)), bz = middle(z(at));
+            if (site.seenWet(bx, bz) || site.stream(bx, bz)) return false;
+            if (site.shaded(bx, bz)) shaded++;
+        }
+        if (shaded * 2 <= cells.length) return false;
+        int reach = cellsOf(TIP_REACH, span);
         LongOpenHashSet asked = new LongOpenHashSet();
-        for (long at : cells) for (int j = -TIP_REACH; j <= TIP_REACH; j++) for (int i = -TIP_REACH; i <= TIP_REACH; i++) {
+        for (long at : cells) for (int j = -reach; j <= reach; j++) for (int i = -reach; i <= reach; i++) {
             int cx = x(at) + i, cz = z(at) + j;
             if (in.contains(key(cx, cz)) || !wet(cx, cz) || !asked.add(key(cx, cz))) continue;
-            LongArrayList other = new LongArrayList();
-            follow(cx, cz, TIP, other, new LongOpenHashSet());
-            if (other.size() > TIP && cell(cx, cz)) return true;
+            if (!small(cx, cz, 2 * cells.length + (int) (2 * TIP / (span * span)) + 2) && cell(cx, cz)) return true;
         }
         return false;
     }
 
-    private boolean slopes(long[] cells, LongOpenHashSet in) {
-        int n = cells.length, read = 0, gentle = 0;
-        double[] metres = new double[n];
-        boolean[] level = new boolean[n];
-        for (int c = 0; c < n; c++) {
-            int bx = middle(x(cells[c])), bz = middle(z(cells[c]));
-            double here = site.metres(bx, bz);
-            double slope = Math.hypot(site.metres(bx + RUN, bz) - site.metres(bx - RUN, bz), site.metres(bx, bz + RUN) - site.metres(bx, bz - RUN)) / (2 * RUN);
-            if (Double.isNaN(here) || Double.isNaN(slope)) continue;
-            metres[read++] = here;
-            if (slope < GENTLE) gentle++;
-            // Too much of it lies level already, whatever the rest is like.
-            if (gentle >= gentleShare * n) return false;
-            level[c] = slope < LEVEL;
+    /** Whether a cell's body is a tip by its own measure; one of more than {@code most} cells is none. */
+    private boolean small(int cx, int cz, int most) {
+        LongArrayList body = new LongArrayList();
+        LongOpenHashSet in = new LongOpenHashSet();
+        body.add(key(cx, cz));
+        in.add(key(cx, cz));
+        long first = key(cx, cz);
+        for (int head = 0; head < body.size(); head++) {
+            if (body.size() > most) return false;
+            long at = body.getLong(head);
+            first = Math.min(first, at);
+            for (int d = 0; d < 4; d++) {
+                int nx = x(at) + DX[d], nz = z(at) + DZ[d];
+                if (wet(nx, nz) && in.add(key(nx, nz))) body.add(key(nx, nz));
+            }
         }
-        if (read * 2 < n || gentle >= gentleShare * read) return false;
+        double span = span(first);
+        return !(body.size() * span * span > TIP);
+    }
+
+    /** So many metres in whole cells, one at least. */
+    private static int cellsOf(double metres, double span) { return (int) Math.max(1, Math.round(metres / span)); }
+
+    private boolean slopes(long[] cells, LongOpenHashSet in, double span) {
+        int n = cells.length;
+        if (n * span * span > MOST || n > MOST_CELLS) return false;
+        int west = Integer.MAX_VALUE, east = Integer.MIN_VALUE, north = Integer.MAX_VALUE, south = Integer.MIN_VALUE;
+        for (long at : cells) {
+            west = Math.min(west, x(at));
+            east = Math.max(east, x(at));
+            north = Math.min(north, z(at));
+            south = Math.max(south, z(at));
+        }
+        if (Math.max(east - west, south - north) * span >= REACH) return false;
+        if (broadShare(cells, in, span) < BROAD_SHARE) return false;
+        Long2DoubleOpenHashMap heights = new Long2DoubleOpenHashMap(n);
+        heights.defaultReturnValue(Double.NaN);
+        double[] metres = new double[n];
+        int read = 0;
+        for (long at : cells) {
+            double here = site.metres(middle(x(at)), middle(z(at)));
+            if (Double.isNaN(here)) continue;
+            heights.put(at, here);
+            metres[read++] = here;
+        }
+        if (read * 2 < n) return false;
         Arrays.sort(metres, 0, read);
         if (!(metres[read * 9 / 10] - metres[read / 10] > CLIMB)) return false;
-        int wide = 0, seen = 0, streams = 0;
+        int run = cellsOf(RUN, span), gentle = 0;
+        LongOpenHashSet level = new LongOpenHashSet();
+        for (long at : cells) {
+            if (Double.isNaN(heights.get(at))) continue;
+            double slope = Math.hypot(rise(heights, at, 1, 0, run), rise(heights, at, 0, 1, run)) / span;
+            if (slope < GENTLE) gentle++;
+            if (slope < LEVEL) level.add(at);
+        }
+        if (gentle >= GENTLE_SHARE * read) return false;
+        int seen = 0, streams = 0;
         for (long at : cells) {
             int bx = middle(x(at)), bz = middle(z(at));
             if (site.seenWet(bx, bz) && ++seen * FEW >= n || site.stream(bx, bz) && ++streams * FEW >= n) return false;
-            if (wideShare > 0 && wide(at, in)) wide++;
         }
-        if (wide < wideShare * n) return false;
         int asked = 0, shaded = 0, step = Math.max(1, n / SKY);
         for (int c = step / 2; c < n; c += step, asked++) if (site.shaded(middle(x(cells[c])), middle(z(cells[c])))) shaded++;
-        return shaded * 2 > asked && !pool(cells, level, in);
-    }
-
-    private static boolean wide(long at, LongOpenHashSet in) {
-        for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) if (!in.contains(key(x(at) + i, z(at) + j))) return false;
+        if (shaded < SHADED_SHARE * asked || pool(cells, level, (int) Math.max(1, Math.round(POOL / (span * span))))) return false;
+        for (long at : cells) if (site.reservoir(middle(x(at)), middle(z(at)))) return false;
         return true;
     }
 
-    /** Whether level cells lie joined as a pool; of the record's water, which misses none in the open, only what was seen wet. */
-    private boolean pool(long[] cells, boolean[] level, LongOpenHashSet in) {
-        LongOpenHashSet flat = new LongOpenHashSet();
-        for (int c = 0; c < cells.length; c++) if (level[c] && (wideShare == 0 || site.seenWet(middle(x(cells[c])), middle(z(cells[c]))))) flat.add(cells[c]);
+    /** Metres the body's own ground climbs a cell along one axis, from as far as {@code run} cells either way; 0 where it is one cell wide. */
+    private static double rise(Long2DoubleOpenHashMap heights, long at, int dx, int dz, int run) {
+        double here = heights.get(at), up = here, down = here;
+        int cells = 0;
+        for (int side = -1; side <= 1; side += 2) for (int r = run; r > 0; r--) {
+            double there = heights.get(key(x(at) + side * r * dx, z(at) + side * r * dz));
+            if (Double.isNaN(there)) continue;
+            if (side < 0) down = there; else up = there;
+            cells += r;
+            break;
+        }
+        return cells == 0 ? 0 : (up - down) / cells;
+    }
+
+    /** The share of a body's cells with {@link #BROAD} metres of it every way, between those of the two whole numbers of cells round that, so that it is about the same at any scale. */
+    private static double broadShare(long[] cells, LongOpenHashSet in, double span) {
+        double reach = Math.max(1, BROAD / span - 0.5);
+        int less = (int) reach, near = 0, far = 0;
+        for (long at : cells) if (broad(at, in, less)) {
+            near++;
+            if (reach > less && broad(at, in, less + 1)) far++;
+        }
+        return (near + (reach - less) * (far - near)) / cells.length;
+    }
+
+    private static boolean broad(long at, LongOpenHashSet in, int reach) {
+        for (int j = -reach; j <= reach; j++) for (int i = -reach; i <= reach; i++) if (!in.contains(key(x(at) + i, z(at) + j))) return false;
+        return true;
+    }
+
+    /** Whether so many level cells lie joined as a pool. */
+    private static boolean pool(long[] cells, LongOpenHashSet level, int least) {
         LongArrayList pool = new LongArrayList();
-        for (int c = 0; c < cells.length; c++) {
-            if (!flat.remove(cells[c])) continue;
+        for (long start : cells) {
+            if (!level.remove(start)) continue;
             pool.clear();
-            pool.add(cells[c]);
+            pool.add(start);
             for (int head = 0; head < pool.size(); head++) for (int d = 0; d < 4; d++) {
                 long next = key(x(pool.getLong(head)) + DX[d], z(pool.getLong(head)) + DZ[d]);
-                if (flat.remove(next)) pool.add(next);
+                if (level.remove(next)) pool.add(next);
             }
-            if (pool.size() >= POOL) return true;
+            if (pool.size() >= least) return true;
         }
         return false;
     }

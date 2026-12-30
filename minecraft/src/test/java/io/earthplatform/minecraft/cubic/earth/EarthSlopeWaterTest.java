@@ -2,10 +2,15 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.Drainage;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.RiverMap;
 import io.earthplatform.geography.globe.SurfaceWaterSource;
@@ -90,21 +95,194 @@ class EarthSlopeWaterTest {
     }
 
     @Test
-    void aShadowedBandOfTheRecordIsLandButForAStreamThatRunsDownIt() throws Exception {
-        try (SyntheticWorld world = new SyntheticWorld(SHADED, GRASS); Record none = new Record(world, 20, false); Record often = new Record(world, 70, false); Record stream = new Record(world, 20, true)) {
-            int before = wet(columns(world, generator(world, none.map, 3), inOrder(), true));
-            assertTrue(before > BODY / 2, "v3 is left as it is: " + before);
-            assertEquals(0, wet(columns(world, generator(world, none.map, 4), inOrder(), true)));
+    void waterOfTheRecordStaysThoughItLiesInShadow() throws Exception {
+        // Stigfossen at Trollstigen: the fall is a patch of the record 50 to 90 m wide on a shaded wall, rarely seen wet, with
+        // no stream drained along it. Nothing tells it from a shadow, so all such water is left as v3 has it.
+        try (SyntheticWorld world = new SyntheticWorld(SHADED, GRASS); Record none = new Record(world, 20, false); Record stream = new Record(world, 20, true)) {
+            for (Record record : List.of(none, stream)) {
+                int[] before = columns(world, generator(world, record.map, 3), inOrder(), true);
+                assertTrue(wet(before) > BODY / 2, "v3: " + wet(before));
+                assertArrayEquals(before, columns(world, generator(world, record.map, 4), inOrder(), true));
+            }
+        }
+    }
+
+    @Test
+    void waterOfTheLandCoverThatWasSeenOrThatAStreamFollowsStays() throws Exception {
+        try (SyntheticWorld world = new SyntheticWorld(SHADED, WATER); Record seldom = new Record(world, 20, false, false); Record often = new Record(world, 70, false, false); Record stream = new Record(world, 20, true, false)) {
+            assertEquals(0, wet(columns(world, generator(world, seldom.map, 4), inOrder(), true)));
             assertTrue(wet(columns(world, generator(world, often.map, 4), inOrder(), true)) > BODY / 2, "seen wet most of the time");
-            int[] kept = columns(world, generator(world, stream.map, 4), inOrder(), true);
-            assertTrue(wet(kept) > BODY / 20 && wet(kept) < BODY / 2, "a narrow stream: " + wet(kept));
-            for (int k = 0; k < SIDE * SIDE; k++) if (kept[2 * k + 1] != DRY) assertTrue(Math.abs(k % SIDE * STEP - HALF) < 75, "beside the stream");
+            assertTrue(wet(columns(world, generator(world, stream.map, 4), inOrder(), true)) > BODY / 2, "a stream drained through it");
+        }
+    }
+
+    /** A world whose blocks are so many metres across at home, the country laid out in metres. */
+    private static SyntheticWorld scaled(double latitude, double metres, DoubleBinaryOperator ground, IntBinaryOperator water) throws Exception {
+        EarthSettings settings = new EarthSettings(latitude, -75.8, metres / Math.cos(Math.toRadians(latitude)), MercatorGrid.PROJECTION_ID);
+        return new SyntheticWorld(EarthShorelineTest.biomes, settings, (x, z) -> ground.applyAsDouble(x * metres, z * metres), (x, z) -> water.applyAsInt((int) Math.round(x * metres), (int) Math.round(z * metres)));
+    }
+
+    @Test
+    void aBlockOfAnotherLengthChangesNoAnswer() throws Exception {
+        // The same place in worlds with their homes on the spot and far to the north or south of it, and at 2 m a block.
+        for (double metres : new double[] {0.7, 1, 1.4, 2}) {
+            try (SyntheticWorld world = scaled(36.2, metres, SHADED, WATER)) {
+                assertEquals(0, wet(columns(world, generator(world, null, 4), inOrder(), true)), metres + " m a block");
+            }
+            try (SyntheticWorld world = scaled(36.2, metres, OPEN, WATER)) {
+                assertTrue(wet(columns(world, generator(world, null, 4), inOrder(), true)) > BODY / 2 / (metres * metres), "under open sky, " + metres + " m a block");
+            }
+        }
+        // South of the equator the sun stands in the north.
+        try (SyntheticWorld world = scaled(-36.2, 1, (x, z) -> SHADED.applyAsDouble(x, -z), WATER)) {
+            assertEquals(0, wet(columns(world, generator(world, null, 4), inOrder(), true)));
+        }
+    }
+
+    private static SlopeWater slopes(EarthGenerator generator) throws Exception {
+        Field field = EarthGenerator.class.getDeclaredField("coverSlopes");
+        field.setAccessible(true);
+        return (SlopeWater) field.get(generator);
+    }
+
+    private static void forgetRefusals(Object source) throws Exception {
+        var forget = source.getClass().getDeclaredMethod("forgetRefusals");
+        forget.setAccessible(true);
+        forget.invoke(source);
+    }
+
+    @Test
+    void whereTheRecordIsRefusedWaterStaysUntilItCanBeRead() throws Exception {
+        int[] status = {403};
+        HttpServer server = LocalServers.create();
+        server.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(status[0], -1);
+            exchange.close();
+        });
+        server.start();
+        try (SyntheticWorld world = new SyntheticWorld(SHADED, WATER);
+             SurfaceWaterSource source = new SurfaceWaterSource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(5))) {
+            RiverMap rivers = new RiverMap(source, null, 64);
+            EarthGenerator generator = generator(world, rivers, 4);
+            long[] later = {0};
+            slopes(generator).clock = () -> System.nanoTime() + later[0];
+            int[] refused = columns(world, generator, inOrder(), true);
+            assertTrue(wet(refused) > BODY / 2, "as the older rules have it: " + wet(refused));
+            assertEquals(0, slopes(generator).judged());
+            // Now the server says there is no such file: water was never seen here.
+            status[0] = 404;
+            forgetRefusals(source);
+            later[0] = SlopeWater.RETRY;
+            assertEquals(0, wet(columns(world, generator, inOrder(), true)));
+            status[0] = 403;
+            forgetRefusals(source);
+            generator.shedCaches();
+            assertEquals(0, wet(columns(world, generator, inOrder(), true)), "an absent file is an answer and is kept");
+        } finally { server.stop(0); }
+    }
+
+    @Test
+    void whereTheLandCoverIsRefusedNothingIsJudgedAndNothingKept() throws Exception {
+        int[] status = {403};
+        HttpServer server = LocalServers.create();
+        server.start();
+        try (SyntheticWorld world = new SyntheticWorld(SHADED, WATER)) {
+            server.createContext("/", exchange -> {
+                if (status[0] != 200) exchange.sendResponseHeaders(status[0], -1);
+                else {
+                    var from = (java.net.HttpURLConnection) world.coverBase.resolve(exchange.getRequestURI().getPath().substring(1)).toURL().openConnection();
+                    from.setRequestProperty("Range", exchange.getRequestHeaders().getFirst("Range"));
+                    int code = from.getResponseCode();
+                    byte[] body = code == 206 ? from.getInputStream().readAllBytes() : new byte[0];
+                    if (code == 206) exchange.getResponseHeaders().set("Content-Range", from.getHeaderField("Content-Range"));
+                    exchange.sendResponseHeaders(code, body.length == 0 ? -1 : body.length);
+                    exchange.getResponseBody().write(body);
+                }
+                exchange.close();
+            });
+            try (WorldCoverSource cover = new WorldCoverSource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(5))) {
+                EarthGenerator generator = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(), world.tiles, cover, null, null, null);
+                generator.enableHydrologyV4();
+                SlopeWater slopes = slopes(generator);
+                long[] later = {0};
+                slopes.clock = () -> System.nanoTime() + later[0];
+                for (int k = 0; k < 3; k++) assertThrows(MissingTerrainException.class, () -> slopes.mountainside(world.homeX, world.homeZ, 1));
+                assertFalse(columns(world, generator, inOrder(), true).length == 0, "the ground does not wait");
+                assertEquals(0, slopes.held());
+                status[0] = 200;
+                forgetRefusals(cover);
+                later[0] = SlopeWater.RETRY;
+                assertTrue(slopes.mountainside(world.homeX, world.homeZ, 1));
+            }
+        } finally { server.stop(0); }
+    }
+
+    @Test
+    void waterOfAnotherBodyAcrossADryGapIsNoReasonAndNoOrderChangesIt() throws Exception {
+        // Some fifteen blocks from the shaded slope lies water that joins the sea to the south and a glacier to the north, so
+        // that LakeLevels tells either of the two for it, whichever it met first.
+        IntBinaryOperator water = (x, z) -> x >= -145 || x < -300 ? WATER.applyAsInt(x, z)
+                : z > 260 ? WorldCoverSource.NO_DATA : z < -260 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.WATER;
+        var shadedSlope = EarthGenerator.class.getDeclaredMethod("shadedSlope", int.class, int.class, int.class);
+        shadedSlope.setAccessible(true);
+        try (SyntheticWorld world = new SyntheticWorld(SHADED, water)) {
+            List<int[]> at = new ArrayList<>();
+            for (int size = 1; size <= 32; size *= 2) for (int z = -200; z < 200; z += 16) for (int x = -160; x < 0; x += 5) at.add(new int[] {x, z, size});
+            boolean[] want = null;
+            for (int round = 0; round < 5; round++) {
+                List<Integer> order = new ArrayList<>(IntStream.range(0, at.size()).boxed().toList());
+                if (round == 1) Collections.reverse(order);
+                if (round > 1) Collections.shuffle(order, new Random(round));
+                EarthGenerator generator = generator(world, null, 4);
+                // Water met first at one end or the other.
+                if (round > 0) shadedSlope.invoke(generator, world.homeX - 220, world.homeZ + (round % 2 == 0 ? 250 : -250), 1);
+                boolean[] got = new boolean[at.size()];
+                for (int k : order) got[k] = (boolean) shadedSlope.invoke(generator, world.homeX + at.get(k)[0], world.homeZ + at.get(k)[1], at.get(k)[2]);
+                if (want == null) want = got;
+                for (int k = 0; k < want.length; k++) assertEquals(want[k], got[k], "round " + round + " at " + at.get(k)[0] + ", " + at.get(k)[1] + " of " + at.get(k)[2]);
+            }
+            for (int k = 0; k < want.length; k++) if (inBody(at.get(k)[0], at.get(k)[1])) assertTrue(want[k], "at " + at.get(k)[0] + ", " + at.get(k)[1] + " of " + at.get(k)[2]);
+            // Whatever LakeLevels met first, and tells for a column at the edge of either water, is not asked.
+            Field lakes = EarthGenerator.class.getDeclaredField("lakeLevels");
+            lakes.setAccessible(true);
+            for (LakeLevels.Water told : List.of(LakeLevels.Water.SEA, LakeLevels.Water.GLACIER)) {
+                EarthGenerator generator = generator(world, null, 4);
+                lakes.set(generator, new LakeLevels((x, z) -> told, (x, z) -> 500));
+                for (int k = 0; k < want.length; k += 7) assertEquals(want[k], shadedSlope.invoke(generator, world.homeX + at.get(k)[0], world.homeZ + at.get(k)[1], at.get(k)[2]));
+            }
+        }
+    }
+
+    @Test
+    void aReservoirsFillStandsBesideAShadowAndAShadowGivesNone() throws Exception {
+        // A reservoir at 100 m west of home and low land its water drowned east of it. South of that a shaded wall read as water.
+        IntBinaryOperator water = (x, z) -> x >= -400 && x < 0 && Math.abs(z) < 300 || x >= 30 && x < 230 && z >= 310 && z < 570 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        DoubleBinaryOperator ground = (x, z) -> x < 6 ? 100 : 96 + 0.5 * Math.clamp(z - 300, 0, 300) + 3 * Math.clamp(z - 600, 0, 500);
+        try (SyntheticWorld world = new SyntheticWorld(ground, water)) {
+            EarthGenerator generator = generator(world, null, 4);
+            EarthLakeLevelsTest.drown(generator, world, water, ground);
+            int[] out = new int[2];
+            int shaded = 0;
+            for (int z = 180; z <= 250; z += 10) for (int x = 40; x < 150; x += 10) {
+                generator.ground(world.homeX + x, world.homeZ + z, out);
+                assertEquals(EarthGenerator.SEA + 100, out[1], "the reservoir's fill at " + x + ", " + z);
+            }
+            for (int far = 1; far <= 5; far++) {
+                generator.farGround(far, world.homeX + 96, world.homeZ + 224, out);
+                assertEquals(EarthGenerator.SEA + 100, out[1], "level " + far);
+            }
+            for (int z = 340; z <= 540; z += 10) for (int x = 60; x < 200; x += 10) {
+                generator.ground(world.homeX + x, world.homeZ + z, out);
+                assertEquals(DRY, out[1], "the wall at " + x + ", " + z);
+                shaded++;
+            }
+            assertTrue(shaded > 0);
         }
     }
 
     @Test
     void nearAndFarAgreeAndNoOrderOrThreadChangesABlock() throws Exception {
-        for (IntBinaryOperator cover : List.of(WATER, GRASS)) try (SyntheticWorld world = new SyntheticWorld(SHADED, cover); Record record = cover == GRASS ? new Record(world, 20, false) : null) {
+        for (boolean recorded : new boolean[] {false, true}) try (SyntheticWorld world = new SyntheticWorld(SHADED, WATER); Record record = recorded ? new Record(world, 20, false, false) : null) {
             RiverMap rivers = record == null ? null : record.map;
             int[] first = columns(world, generator(world, rivers, 4), inOrder(), false);
             List<Integer> order = inOrder();
@@ -116,7 +294,7 @@ class EarthSlopeWaterTest {
             // The far view first.
             for (int far = 5; far >= 1; far--) for (int z = -HALF; z < HALF; z += 1 << far) for (int x = -HALF; x < HALF; x += 1 << far) {
                 generator.farGround(far, world.homeX + x, world.homeZ + z, out);
-                assertEquals(DRY, out[1], (cover == GRASS ? "record" : "cover") + ", level " + far + " at " + x + ", " + z);
+                assertEquals(DRY, out[1], "level " + far + " at " + x + ", " + z);
             }
             assertArrayEquals(first, columns(world, generator, order, true));
             assertEquals(0, wet(first));
@@ -130,7 +308,10 @@ class EarthSlopeWaterTest {
         final RiverMap map;
 
         @SuppressWarnings("unchecked")
-        Record(SyntheticWorld world, int percent, boolean stream) throws Exception {
+        Record(SyntheticWorld world, int percent, boolean stream) throws Exception { this(world, percent, stream, true); }
+
+        /** @param river whether the river map has it for a river, not only the record for water now and then */
+        Record(SyntheticWorld world, int percent, boolean stream, boolean river) throws Exception {
             map = new RiverMap(source, new Drainage(world.tiles, null, 4), 256);
             MercatorGrid grid = new MercatorGrid(world.generator.settings().metresPerBlock());
             GeoPoint home = grid.geographic(world.homeX, world.homeZ);
@@ -149,10 +330,10 @@ class EarthSlopeWaterTest {
                     double x = grid.blockX(at) - world.homeX, z = grid.blockZ(at) - world.homeZ;
                     boolean in = inBody(x, z);
                     int k = py * TILE + px;
-                    if (in) {
+                    if (in && stream && Math.abs(x) < 40) drained[k >> 6] |= 1L << (k & 63);
+                    if (in && river) {
                         strength[k] = (byte) 255;
                         cells[py / CELL * (TILE / CELL) + px / CELL] = (byte) 255;
-                        if (stream && Math.abs(x) < 40) drained[k >> 6] |= 1L << (k & 63);
                     }
                     int sx = column % side, sy = row % side;
                     long key = (long) (row / side * 64 + column / side) << 32 | sy / TILE * across + sx / TILE;

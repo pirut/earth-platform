@@ -39,6 +39,10 @@ public final class SurfaceWaterSource implements AutoCloseable {
     private static final int TILE = 256, MAX_BLOCK_BYTES = 1 << 20, DIRECTORY_BYTES = 4096;
 
     private static final byte[] EMPTY = new byte[0];
+    /** What every block of a refused file is. */
+    private static final byte[] REFUSED_BLOCK = new byte[0];
+    /** When a refused file is asked for again, by its square. */
+    private final Map<Integer, Long> refusedUntil = new ConcurrentHashMap<>();
     private final URI base;
     private final Path cacheRoot;
     private final boolean allowNetwork;
@@ -59,6 +63,8 @@ public final class SurfaceWaterSource implements AutoCloseable {
     /** Where one file's blocks are; no blocks for a square without a file. */
     private record Index(int width, int height, int compression, long[] offsets, long[] counts) {
         static final Index MISSING = new Index(0, 0, 1, new long[0], new long[0]);
+        /** Nothing for now: the server refused the file, which it may well have. */
+        static final Index REFUSED = new Index(0, 0, 1, new long[0], new long[0]);
     }
 
     /**
@@ -85,7 +91,9 @@ public final class SurfaceWaterSource implements AutoCloseable {
      * Occurrence (0 to 100 percent) at a pixel, counted east from 180 W and south from
      * {@value #NORTH} N; east wraps round the globe, and outside the data it is 0.
      */
-    public int occurrence(int column, int row) {
+    public int occurrence(int column, int row) { return occurrence(column, row, false); }
+
+    private int occurrence(int column, int row, boolean certain) {
         if (row < 0 || row >= DOWN) return 0;
         column = Math.floorMod(column, ACROSS);
         int squareColumn = column / (SQUARE * PIXELS_PER_DEGREE), squareRow = row / (SQUARE * PIXELS_PER_DEGREE);
@@ -107,6 +115,11 @@ public final class SurfaceWaterSource implements AutoCloseable {
             }
             if (block == null) {
                 block = block(square, index);
+                if (block == REFUSED_BLOCK) {
+                    // Not remembered: the file may be there when the server is asked again.
+                    if (certain) throw new MissingTerrainException("Surface water " + name(squareRow, squareColumn) + " was refused");
+                    return 0;
+                }
                 int next = (c + 1) & (Last.SLOTS - 1);
                 cached.keys[next] = key;
                 cached.blocks[next] = block;
@@ -123,7 +136,10 @@ public final class SurfaceWaterSource implements AutoCloseable {
      * means every pixel is dry. Visit each intersecting TIFF block once, even at the short
      * final block of a 10-degree square. The next square starts a fresh block grid.
      */
-    int[] riverWindow(int column, int row, int span, int threshold) {
+    int[] riverWindow(int column, int row, int span, int threshold) { return riverWindow(column, row, span, threshold, new boolean[1]); }
+
+    /** As above, telling in {@code refused[0]} whether some of it reads dry only because the server refused a file. */
+    int[] riverWindow(int column, int row, int span, int threshold, boolean[] refused) {
         int side = SQUARE * PIXELS_PER_DEGREE, across = Math.ceilDiv(side, TILE);
         int[] out = null;
         for (int y = Math.max(0, -row); y < span && row + y < DOWN; ) {
@@ -135,6 +151,7 @@ public final class SurfaceWaterSource implements AutoCloseable {
                 int width = Math.min(span - x, Math.min(side - px, TILE - px % TILE));
                 int square = (row + y) / side * 64 + gx / side;
                 byte[] data = block(square, py / TILE * across + px / TILE);
+                if (data == REFUSED_BLOCK) refused[0] = true;
                 if (data.length != 0) {
                     for (int j = 0; j < height; j++) {
                         int src = (py % TILE + j) * TILE + px % TILE, dst = (y + j) * span + x;
@@ -158,6 +175,14 @@ public final class SurfaceWaterSource implements AutoCloseable {
         return occurrence((int) Math.floor((longitude + 180) * PIXELS_PER_DEGREE), (int) Math.floor((NORTH - latitude) * PIXELS_PER_DEGREE));
     }
 
+    /**
+     * As {@link #occurrence(double, double)}, but missing where it is 0 only because the server refused the file, as a
+     * filtered network does. Such a file is asked for again later. For what is kept once it is made.
+     */
+    public int certainOccurrence(double latitude, double longitude) {
+        return occurrence((int) Math.floor((longitude + 180) * PIXELS_PER_DEGREE), (int) Math.floor((NORTH - latitude) * PIXELS_PER_DEGREE), true);
+    }
+
     static String name(int squareRow, int squareColumn) {
         int north = NORTH - squareRow * SQUARE, west = squareColumn * SQUARE - 180;
         return String.format(Locale.ROOT, "occurrence_%d%s_%d%sv1_4_2021.tif",
@@ -171,6 +196,7 @@ public final class SurfaceWaterSource implements AutoCloseable {
             if (hit != null) return hit;
         }
         Index header = index(square);
+        if (header == Index.REFUSED) return REFUSED_BLOCK;
         if (index >= header.offsets.length) return EMPTY;
         byte[] decoded = files.singleFlight(inFlight, key, () -> {
             byte[] data = readBlock(square, index, header);
@@ -187,7 +213,14 @@ public final class SurfaceWaterSource implements AutoCloseable {
 
     private Index index(int square) {
         CompletableFuture<Index> have = indexes.get(square);
-        if (have != null && have.isDone() && !have.isCompletedExceptionally()) return have.join();
+        if (have != null && have.isDone() && !have.isCompletedExceptionally()) {
+            Index index = have.join();
+            if (index != Index.REFUSED) return index;
+            // Kept until its wait is over, so all who ask meanwhile get the same answer.
+            Long until = refusedUntil.get(square);
+            if (until != null && System.nanoTime() - until < 0) return index;
+            indexes.remove(square, have);
+        }
         CompletableFuture<Index> mine = new CompletableFuture<>(), shared = indexes.putIfAbsent(square, mine);
         if (shared == null) {
             try { mine.complete(readIndex(square)); }
@@ -217,7 +250,12 @@ public final class SurfaceWaterSource implements AutoCloseable {
         }
         if (!allowNetwork) throw new MissingTerrainException("Surface water " + name + " not cached and network access is disabled");
         URI uri = base.resolve(name);
-        byte[] head = files.fetchOrMark(uri, 0, 8, missing);
+        RangeFiles.FetchResult result = files.fetchOrMarkResult(uri, 0, 8, missing);
+        if (result.isForbidden()) {
+            refusedUntil.put(square, System.nanoTime() + RangeFiles.FORBIDDEN_TTL_NANOS);
+            return Index.REFUSED;
+        }
+        byte[] head = result.bytes();
         if (head == null) return Index.MISSING;
         if (head.length < 8) throw new IOException("Short surface water header " + name);
         ByteOrder order = head[0] == 'I' ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN;
@@ -233,6 +271,12 @@ public final class SurfaceWaterSource implements AutoCloseable {
         });
         if (cached != null) DiskCache.save(cached, save(index));
         return index;
+    }
+
+    /** For tests: as when a refusal's wait has gone by. */
+    void forgetRefusals() {
+        files.forgetRefusals();
+        refusedUntil.clear();
     }
 
     interface Ranges { byte[] read(long offset, int length) throws IOException, InterruptedException; }
