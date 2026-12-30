@@ -7711,8 +7711,10 @@ public class EarthGenerator extends SurfaceGenerator {
         };
         int bare = bareRound(covers, x, z);
         if (bare == 2 || bare == 3) bare = bareRound(covers, broad(x), broad(z));
+        // Lava comes before the climate, as in the ground itself: a dry volcano is no canyon.
+        boolean lava = beds == null && bare >= 3 && volcanic(x, z);
         double limit;
-        if (beds != null) limit = MountainGround.LEDGE;
+        if (beds != null || lava) limit = MountainGround.LEDGE;
         // Dry country's slopes are sand and grit up to its cliffs.
         else if (arid) limit = bare >= 3 && redRock(x, z) ? MountainGround.LEDGE : 0.95;
         else if (bare >= 3) limit = MountainGround.LEDGE;
@@ -7721,8 +7723,9 @@ public class EarthGenerator extends SurfaceGenerator {
         // Where the slope is in doubt, the country round it decides, so that a path goes over once and not at every bump.
         if (slope < 0.8 * limit || slope < 1.25 * limit && fall(broad(x), broad(z), 1).slope() < limit || inTown(x, z, 1)) return null;
         if (beds != null) return MountainGround.bedded(beds::at, y);
-        if (arid) return MountainGround.bedded(this::band, y);
         // On black lava stone, for the grey streams in it are tuff.
+        if (lava) return STONE;
+        if (arid) return MountainGround.bedded(this::band, y);
         if (volcanic(x, z)) return STONE;
         // Gentle limestone scree is mostly grey gravel and andesite; steeper it is pale diorite and calcite.
         if (coolLimestone(local, x, z, 1)) return fall(broad(x), broad(z), 1).slope() < 0.45 ? TUFF : ANDESITE;

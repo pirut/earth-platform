@@ -24,7 +24,7 @@ final class MountainGround {
             BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), COARSE_DIRT = Blocks.COARSE_DIRT.defaultBlockState(),
             GRASS = Blocks.GRASS_BLOCK.defaultBlockState(), STONE = Blocks.STONE.defaultBlockState(),
             MOSS = Blocks.MOSS_BLOCK.defaultBlockState(), PODZOL = Blocks.PODZOL.defaultBlockState(),
-            GRANITE = Blocks.GRANITE.defaultBlockState();
+            DRIPSTONE = Blocks.DRIPSTONE_BLOCK.defaultBlockState();
 
     /** Directions, over half a turn, in which streaks are drawn; ground between two of them blends both. */
     private static final int DIRECTIONS = 16;
@@ -224,24 +224,24 @@ final class MountainGround {
      * blocks thick and a path climbs through many, so one answer goes by those within a dozen blocks up and down.
      */
     static BlockState bedded(java.util.function.IntFunction<BlockState> beds, int y) {
-        int stone = 0, dark = 0, all = 0;
+        int grey = 0, dusty = 0, all = 0;
         for (int k = -12; k <= 12; k += 2, all++) {
             net.minecraft.world.level.block.Block bed = beds.apply(y + k).getBlock();
-            if (bed == Blocks.STONE) stone++; else if (bed == Blocks.RED_TERRACOTTA || bed == Blocks.BROWN_TERRACOTTA) dark++;
+            if (bed == Blocks.STONE || bed == Blocks.TUFF || bed == Blocks.DEEPSLATE) grey++; else if (bed == Blocks.LIGHT_GRAY_TERRACOTTA) dusty++;
         }
-        return 2 * stone > all ? TUFF : 2 * dark > all ? GRANITE : ANDESITE;
+        // Dripstone is a dusty tan, duller than red and orange beds and lighter than brown ones, but all but the colour of light grey terracotta.
+        return 2 * grey > all ? TUFF : 2 * dusty > all ? ANDESITE : DRIPSTONE;
     }
 
     /**
      * The same path in a far voxel: the dressed twin of its rock, all but the same colour. Far drawing evens the tops of natural ground out from
-     * voxel to voxel, which would break up a line one voxel wide; dressed stone it keeps as it stands.
+     * voxel to voxel, which would break up a line one voxel wide; dressed stone it keeps as it stands. Dripstone it keeps too.
      */
     static BlockState dressed(BlockState path) {
         net.minecraft.world.level.block.Block rock = path.getBlock();
         if (rock == Blocks.ANDESITE) return Blocks.POLISHED_ANDESITE.defaultBlockState();
         if (rock == Blocks.TUFF) return Blocks.POLISHED_TUFF.defaultBlockState();
         if (rock == Blocks.STONE) return Blocks.COBBLESTONE.defaultBlockState();
-        if (rock == Blocks.GRANITE) return Blocks.POLISHED_GRANITE.defaultBlockState();
         if (rock == Blocks.DEEPSLATE) return Blocks.POLISHED_DEEPSLATE.defaultBlockState();
         return path;
     }

@@ -713,7 +713,7 @@ final class CityPlan {
                         default -> IRON_BARS.defaultBlockState();
                     };
                 // Under a path in rock the ground stays as it is, and what fills a dip is the path's own rock.
-                if (ledge != null && y <= roadY && y >= roadBed) return y > Math.min(ground, roadY - 1) ? ledge : shoreState(y, voxel);
+                if (ledge != null && y <= roadY && y >= (shore == null ? low : roadBed)) return y > Math.min(ground, roadY - 1) ? ledge : shoreState(y, voxel);
                 if (y == roadY) return crossing && !junction && voxel == 1 ? WHITE_CONCRETE.defaultBlockState()
                         : road.paving(junction || wet && road.design != null, voxel).defaultBlockState();
                 if (y < roadY && y >= (shore == null ? low : roadBed)) return STONE.defaultBlockState();

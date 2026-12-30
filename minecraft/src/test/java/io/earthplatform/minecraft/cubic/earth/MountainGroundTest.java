@@ -711,17 +711,20 @@ class MountainGroundTest {
         }
     }
 
-    /** How bright the game's textures come out on average, 0 to 255, for the grounds and paths below. */
-    private static double bright(net.minecraft.world.level.block.state.BlockState s) {
-        return switch (net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(s.getBlock()).getPath()) {
-            case "stone" -> 125; case "andesite", "polished_andesite" -> 136; case "tuff", "polished_tuff" -> 108; case "diorite" -> 189; case "calcite" -> 224;
-            case "gravel", "cobblestone" -> 127; case "coarse_dirt", "brown_concrete_powder" -> 93; case "dirt_path" -> 123; case "grass_block" -> 118; case "podzol" -> 66;
-            case "snow_block" -> 250; case "terracotta" -> 108; case "red_terracotta" -> 84; case "orange_terracotta" -> 102; case "brown_terracotta" -> 57;
-            case "white_terracotta" -> 183; case "light_gray_terracotta" -> 114; case "yellow_terracotta" -> 143; case "cyan_terracotta" -> 90; case "green_terracotta" -> 76;
-            case "sandstone" -> 204; case "deepslate" -> 80; case "granite" -> 115; case "sand" -> 209; case "dirt" -> 104; case "moss_block" -> 101;
-            default -> throw new AssertionError("no brightness for " + s);
+    /** The game's textures on average, red, green and blue from 0 to 255, for the grounds and paths below. */
+    private static int[] colour(net.minecraft.world.level.block.state.BlockState s) {
+        String name = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(s.getBlock()).getPath();
+        return switch (name) {
+            case "stone" -> new int[] {125, 125, 125}; case "andesite" -> new int[] {136, 136, 137}; case "tuff" -> new int[] {108, 109, 103}; case "diorite" -> new int[] {189, 188, 189};
+            case "calcite" -> new int[] {223, 224, 221}; case "gravel" -> new int[] {132, 127, 127}; case "coarse_dirt" -> new int[] {119, 86, 59}; case "dirt_path" -> new int[] {148, 122, 65};
+            case "grass_block" -> new int[] {100, 129, 60}; case "podzol" -> new int[] {92, 63, 24}; case "snow_block" -> new int[] {249, 254, 254}; case "deepslate" -> new int[] {80, 80, 83};
+            case "dripstone_block" -> new int[] {134, 108, 93}; case "terracotta" -> new int[] {152, 94, 68}; case "light_gray_terracotta" -> new int[] {135, 107, 98};
+            case "smooth_basalt", "basalt" -> new int[] {73, 72, 78}; case "blackstone" -> new int[] {42, 36, 42};
+            default -> throw new AssertionError("no colour for " + s);
         };
     }
+
+    private static double bright(int[] c) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
 
     /** A path up and along rough slopes is one long line: it goes over between rock and brown seldom, is seen beside its ground and is never loud, near and far. */
     @Test void aPathOnRoughGroundIsLongPiecesOfOneQuietRock() throws Exception {
@@ -731,7 +734,9 @@ class MountainGroundTest {
         for (Ground g : List.of(new Ground("scree", 45.97, 7.80, 2712, 2782, 12000, ClimateSource.ET, (dx, dz) -> WorldCoverSource.BARE),
                 new Ground("limestone", 46.38, 12.05, 2712, 2782, 12000, ClimateSource.ET, (dx, dz) -> WorldCoverSource.BARE),
                 new Ground("mixed turf", 45.97, 7.80, 2712, 2782, 12000, ClimateSource.ET, mixed),
-                new Ground("canyon beds", 36.07, -112.13, 2872, 2992, 3000, ClimateSource.BSK, (dx, dz) -> WorldCoverSource.SHRUBLAND)))
+                new Ground("canyon beds", 36.07, -112.13, 2872, 2992, 3000, ClimateSource.BSK, (dx, dz) -> WorldCoverSource.SHRUBLAND),
+                // Lava in dry country is lava and no canyon: Teide.
+                new Ground("dry lava", 28.27, -16.64, 2872, 2992, 3000, ClimateSource.BSK, (dx, dz) -> WorldCoverSource.BARE)))
             for (double slope : new double[] {0.40, 0.50, 0.62, 1.1}) {
                 var chelsa = EarthForestPlacementTest.chelsa(g.mean, g.summer, g.rain, g.koppen);
                 int foot = g.name.startsWith("canyon") ? 1300 : 2500;
@@ -752,7 +757,9 @@ class MountainGroundTest {
                     }
                     var brown = Blocks.DIRT_PATH.defaultBlockState();
                     int changes = 0, inRock = 0, beside = 0, quiet = 0, all = 600;
-                    double off = 0;
+                    double off = 0, apart = 0;
+                    int seen = 0;
+                    boolean canyon = g.name.startsWith("canyon"), loud = g.name.equals("limestone") || g.name.equals("dry lava");
                     net.minecraft.world.level.block.state.BlockState last = null;
                     var kinds = new java.util.TreeMap<String, Integer>();
                     var grounds = new java.util.TreeMap<String, Integer>();
@@ -777,17 +784,20 @@ class MountainGroundTest {
                             grounds.merge(ground.getBlock().toString().replaceAll(".*:|}", ""), 1, Integer::sum);
                             // Snow patches are brighter than any rock a path could be laid in.
                             if (ground.is(Blocks.SNOW_BLOCK)) continue;
-                            double contrast = Math.abs(bright(path) - bright(ground));
+                            int[] a = colour(path), b = colour(ground);
+                            double contrast = Math.abs(bright(a) - bright(b)), distance = Math.sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
                             beside++;
                             off += contrast;
-                            if (contrast >= 10 && contrast <= (g.name.equals("limestone") ? 90 : 60)) quiet++;
+                            apart += distance;
+                            if (distance >= 25) seen++;
+                            if (contrast >= (canyon ? 0 : 10) && contrast <= (loud ? 90 : 60)) quiet++;
                         }
                     }
-                    String said = g.name + " at " + slope + ": in rock " + inRock + " of " + all + ", " + changes + " changes, off the ground by " + Math.round(off / Math.max(1, beside)) + ", quiet and seen "
+                    String said = g.name + " at " + slope + ": in rock " + inRock + " of " + all + ", " + changes + " changes, off the ground by " + Math.round(off / Math.max(1, beside)) + ", in colour by " + Math.round(apart / Math.max(1, beside)) + " and by 25 or more on " + 100 * seen / Math.max(1, beside) + " %, quiet and seen "
                             + 100 * quiet / Math.max(1, beside) + " %, as near at voxels 2, 4, 8: " + far[2] + " " + far[4] + " " + far[8] + ", " + kinds + " on " + grounds;
                     System.out.println("path, " + said);
-                    // Limestone is brighter than any quiet rock. The bumps make a slope of 0.40 gentle enough for a brown path here and there.
-                    if (changes > 12 || far[2] < all * 0.97 || far[4] < all * 0.95 || far[8] < all * 0.93 || inRock > 0 && 100 * quiet < 80 * beside || off < 15 * beside || off > (g.name.equals("limestone") ? 70 : 40) * beside || !g.name.startsWith("mixed") && inRock < 0.95 * all) wrong.add(said);
+                    // Limestone is brighter than any quiet rock. Canyon paths differ in colour more than in light, and one bed has the path's own tone. The bumps make a slope of 0.40 gentle enough for a brown path here and there.
+                    if (changes > 12 || far[2] < all * 0.97 || far[4] < all * 0.95 || far[8] < all * 0.93 || inRock > 0 && 100 * quiet < 80 * beside || off < (canyon ? 0 : 15) * beside || off > (loud ? 70 : 40) * beside || 100 * seen < 80 * beside || apart < 30 * beside || !g.name.startsWith("mixed") && inRock < 0.95 * all) wrong.add(said);
                 } finally { chelsa.stop(0); }
             }
         assertTrue(wrong.isEmpty(), String.join("\n", wrong));
