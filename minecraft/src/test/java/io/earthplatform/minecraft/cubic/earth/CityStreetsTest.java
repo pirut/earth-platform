@@ -432,6 +432,276 @@ class CityStreetsTest {
             }
     }
 
+    /** A bridge along these points, in pieces like the map's; {@code tile} is a tile border as x, or NaN. */
+    private static List<Road> pieces(double[][] at, int[] layers, double tile) {
+        double[] from = new double[at.length];
+        for (int i = 1; i < at.length; i++) from[i] = from[i - 1] + Math.hypot(at[i][0] - at[i - 1][0], at[i][1] - at[i - 1][1]);
+        List<Road> out = new ArrayList<>();
+        double length = from[at.length - 1];
+        for (int i = 1; i < at.length; i++) {
+            double[] a = at[i - 1], b = at[i];
+            int layer = layers[(i - 1) % layers.length];
+            if (!(a[0] < tile + 38 && b[0] > tile - 38)) {
+                out.add(new Road(a[0], a[1], b[0], b[1], "minor", false, true, false, layer, Math.min(100, from[i - 1]), Math.min(100, length - from[i]), info("Italy", true)));
+                continue;
+            }
+            // Each tile has the line up to 38 blocks past its border, and its end there is rounded.
+            double west = Math.max(a[0], tile - 38), east = Math.min(b[0], tile + 38), rise = (b[1] - a[1]) / (b[0] - a[0]);
+            out.add(new Road(a[0], a[1], east, a[1] + (east - a[0]) * rise + (east < b[0] ? .3 : 0), "minor", false, true, false, layer,
+                    Math.min(100, from[i - 1]), 100, info("Italy", true)));
+            out.add(new Road(west, a[1] + (west - a[0]) * rise - (west > a[0] ? .3 : 0), b[0], b[1], "minor", false, true, false, layer,
+                    100, Math.min(100, length - from[i]), info("Italy", true)));
+        }
+        return out;
+    }
+
+    /** A river ten or twenty blocks below its banks, with a bridge of this length from x = 0 and streets that lead to it. */
+    private static Town river(int length, double turn, double bend, int[] layers, double tile, int depth, int every, List<Road> below) {
+        int n = Math.max(1, (length + every - 1) / every);
+        double[][] at = new double[n + 1][];
+        for (int i = 0; i <= n; i++) {
+            double t = Math.min(length, i * every), side = bend * Math.sin(Math.PI * t / length);
+            at[i] = new double[] {t * Math.cos(turn) - side * Math.sin(turn), 32 + t * Math.sin(turn) + side * Math.cos(turn)};
+        }
+        List<Road> roads = new ArrayList<>(pieces(at, layers, tile));
+        roads.addAll(below);
+        roads.add(road(-80 * Math.cos(turn), 32 - 80 * Math.sin(turn), 0, 32, "minor", false, true, "Italy"));
+        roads.add(road(at[n][0], at[n][1], at[n][0] + 80 * Math.cos(turn), at[n][1] + 80 * Math.sin(turn), "minor", false, true, "Italy"));
+        IntBinaryOperator along = (x, z) -> (int) Math.round(x * Math.cos(turn) + (z - 32) * Math.sin(turn));
+        var town = new Town((x, z) -> along.applyAsInt(x, z) < 12 || along.applyAsInt(x, z) > length - 12 ? 88 : 88 - depth - 6, "Italy", new Features(List.of(), roads));
+        town.water = (x, z) -> along.applyAsInt(x, z) < 12 || along.applyAsInt(x, z) > length - 12 ? -100 : 88 - depth;
+        return town;
+    }
+
+    @Test void bridgeIsOneFromBankToBank() {
+        for (int length : new int[] {120, 250, 400, 1200}) for (int kind = 0; kind < 6; kind++) for (int depth : new int[] {8, 20}) {
+            double turn = kind == 1 ? .5 : 0, bend = kind == 2 ? length / 8.0 : 0;
+            int[] layers = kind == 3 ? new int[] {1, 2, 1, 1, 3} : new int[] {1};
+            double tile = kind == 4 ? length * .4 : kind == 5 ? length * .5 : Double.NaN;
+            int every = kind == 5 ? length : 50;
+            List<Road> below = new ArrayList<>();
+            for (int x = 60; x < length - 50; x += 90) below.add(road(x * Math.cos(turn) + 100 * Math.sin(turn), 32 + x * Math.sin(turn) - 100 * Math.cos(turn),
+                    x * Math.cos(turn) - 100 * Math.sin(turn), 32 + x * Math.sin(turn) + 100 * Math.cos(turn), "minor", false, true, "Italy"));
+            String where = length + " long, kind " + kind + ", " + depth + " deep";
+            Town first = river(length, turn, bend, layers, tile, depth, every, below), second = river(length, turn, bend, layers, tile, depth, every, below);
+            double[] line = new double[length + 1];
+            var decks = new java.util.IdentityHashMap<CityDecks.Bridge, Boolean>();
+            List<Road> bridge = first.features.roads().stream().filter(Road::bridge).toList();
+            for (Road r : bridge) decks.put(first.streets.bridge(r), true);
+            assertEquals(1, decks.size(), where + ": one bridge");
+            for (int i = bridge.size() - 1; i >= 0; i--) {
+                Road r = bridge.get(i);
+                for (double t = 0; t <= 1; t += .125) for (double off = -3; off <= 3; off += 1.5) {
+                    double span = Math.hypot(r.endX() - r.x(), r.endZ() - r.z()), dx = (r.endX() - r.x()) / span, dz = (r.endZ() - r.z()) / span;
+                    double x = r.x() + t * span * dx - off * dz, z = r.z() + t * span * dz + off * dx;
+                    assertEquals(first.streets.bridge(r).at(r, x, z), second.streets.bridge(r).at(r, x, z), 1e-9, where + ": from both ends");
+                }
+            }
+            for (int i = 0; i <= length; i++) {
+                double side = bend * Math.sin(Math.PI * i / length), x = i * Math.cos(turn) - side * Math.sin(turn), z = 32 + i * Math.sin(turn) + side * Math.cos(turn);
+                Road r = bridge.stream().min(java.util.Comparator.comparingDouble(b -> java.awt.geom.Line2D.ptSegDist(b.x(), b.z(), b.endX(), b.endZ(), x, z))).orElseThrow();
+                line[i] = first.streets.bridge(r).at(r, x, z);
+                assertTrue(line[i] >= 87.5, where + ": as high as its banks at " + i + ": " + line[i]);
+                if (i > 0) assertTrue(Math.abs(line[i] - line[i - 1]) <= .55, where + ": step at " + i + ": " + line[i - 1] + " to " + line[i]);
+            }
+            assertEquals(88, line[0], .6, where);
+            assertEquals(88, line[length], .6, where);
+            if (length > 400) continue;
+            // Every column of the deck, near and far.
+            int depthOf = (int) Math.ceil(length * Math.sin(turn) + bend) + 32;
+            var cells = first.area(0, 16, (int) (length * Math.cos(turn)) - 1, depthOf);
+            int seen = 0;
+            for (int x = 1; x < cells.length; x++) for (int z = 1; z < depthOf; z++) {
+                int here = deck(cells[x][z]);
+                if (here == NONE) continue;
+                seen++;
+                for (int other : new int[] {deck(cells[x - 1][z]), deck(cells[x][z - 1])})
+                    if (other != NONE) assertTrue(Math.abs(here - other) <= 1, where + ": step at " + x + ", " + (z + 16) + ": " + other + " to " + here);
+                int air = air(cells[x][z]);
+                assertTrue(air >= 3, where + ": " + air + " clear at " + x + ", " + (z + 16));
+            }
+            assertTrue(seen > length * 5, where + ": " + seen);
+            for (int level = 1; level <= 3; level++) {
+                int step = 1 << level;
+                for (int cx = 0; cx * 16 * step < cells.length; cx++) for (int cz = 0; cz * 16 * step < depthOf; cz++) {
+                    var plan = first.plan(cx, cz, level);
+                    for (int i = 0; i < 256; i++) {
+                        int x = (cx * 16 + (i & 15)) * step + step / 2, z = (cz * 16 + (i >> 4)) * step + step / 2 - 16;
+                        if (x >= cells.length || z < 0 || z >= depthOf || plan.cells[i] == null || deck(cells[x][z]) == NONE) continue;
+                        assertEquals(deck(cells[x][z]) >> 1, plan.cells[i].top(), 1, where + ": level " + level + " at " + x + ", " + z);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Height of a bridge's paving in half blocks, or {@link #NONE} for a column without one or with a railing. */
+    private static int deck(CityPlan.Cell cell) {
+        if (cell == null || halves(cell) == NONE) return NONE;
+        int y = halves(cell) + 1 >> 1;
+        BlockState rail = cell.state(y + 1, 1, CitySampling.NEAR), below = cell.state(cell.top() - 1, 1, CitySampling.NEAR);
+        return rail != null && !rail.isAir() || below == null || !below.is(STONE_BRICKS) ? NONE : halves(cell);
+    }
+
+    @Test void bridgeHasNoGapWhereTwoPiecesMeet() {
+        var town = new Town((x, z) -> x > 10 && x < 90 ? 50 : 64, "Italy", new Features(List.of(), List.of(road(-60, 32, 0, 32, "minor", false, true, "Italy"),
+                road(0, 32, 48.5, 32, "minor", true, true, "Italy"), road(48.5, 32, 100, 32, "minor", true, true, "Italy"), road(100, 32, 160, 32, "minor", false, true, "Italy"))));
+        var cells = town.area(0, 24, 100, 16);
+        for (int x = 0; x < 100; x++) for (int z = 5; z < 11; z++) assertNotEquals(NONE, halves(cells[x][z]), "gap at " + x + ", " + (z + 24));
+    }
+
+    @Test void bridgeClearsAStreetAtAnyAngle() {
+        for (double slope : new double[] {1 / 3.0, 1 / 6.0, 1 / 12.0}) {
+            var town = new Town(FLAT, "Italy", new Features(List.of(), List.of(road(-100, 32, 0, 32, "minor", false, true, "Italy"),
+                    road(0, 32, 96, 32, "minor", true, true, "Italy"), road(96, 32, 200, 32, "minor", false, true, "Italy"),
+                    road(48 - 150, 32 - 150 * slope, 48 + 150, 32 + 150 * slope, "minor", false, true, "Italy"))));
+            var cells = town.area(0, 16, 96, 32);
+            int under = 0;
+            for (int x = 30; x < 66; x++) for (int z = 0; z < 32; z++) {
+                double off = Math.abs((x + .5 - 48) * slope - (z + 16.5 - 32)) / Math.hypot(1, slope);
+                if (off > 3.5 || Math.abs(z + 16.5 - 32) > 4) continue;
+                under++;
+                assertTrue(air(cells[x][z]) >= 3, slope + ": " + air(cells[x][z]) + " at " + x + ", " + (z + 16));
+            }
+            assertTrue(under > 60, "" + under);
+        }
+    }
+
+    @Test void widthOfTheApproachesGoesOverTheBridge() {
+        List<Road> roads = new ArrayList<>();
+        for (double[] part : new double[][] {{-80, 20, 0}, {20, 60, 1}, {60, 100, 1}, {100, 200, 0}})
+            roads.add(new Road(part[0], 32, part[1], 32, "primary", false, part[2] > 0, false, (int) part[2], 0, 0,
+                    new RoadInfo(0, false, false, 0, part[2] > 0 ? 0 : 14, 0, "", "", "Italy", false)));
+        var town = new Town(FLAT, "Italy", new Features(List.of(), roads));
+        for (int x : new int[] {10, 40, 80}) assertEquals(14, IntStream.range(0, 64).filter(z -> carriage(town.cell(x, z))).count(), 1, "at " + x);
+    }
+
+    @Test void longerThanTheLimitEveryPieceFallsBackTheSameWay() {
+        Town town = river(CityDecks.LONGEST + 800, 0, 0, new int[] {1}, Double.NaN, 8, 50, List.of());
+        double last = Double.NaN;
+        for (Road r : town.features.roads()) if (r.bridge()) {
+            var deck = town.streets.bridge(r);
+            assertEquals(0, deck.width);
+            for (double x = r.x(); x < r.endX(); x++) {
+                double here = deck.at(r, x, 32);
+                assertTrue(here > 80, "over the water at " + x);
+                if (!Double.isNaN(last)) assertEquals(last, here, .5, "step at " + x);
+                last = here;
+            }
+        }
+        assertEquals(88, last, .6);
+    }
+
+    @Test void rampEndsOnTheDeckItJoins() {
+        List<Road> roads = new ArrayList<>(List.of(road(-60, 32, 0, 32, "primary", false, true, "Italy"), road(0, 32, 80, 32, "primary", true, true, "Italy"),
+                road(80, 32, 160, 32, "primary", true, true, "Italy"), road(160, 32, 220, 32, "primary", false, true, "Italy"),
+                road(80, 32, 130, 90, "primary", true, true, "Italy"), road(130, 90, 170, 136, "primary", false, true, "Italy")));
+        var town = new Town(FLAT, "Italy", new Features(List.of(), roads));
+        Road main = roads.get(2), ramp = roads.get(4);
+        assertEquals(town.streets.bridge(roads.get(1)), town.streets.bridge(main));
+        assertNotEquals(town.streets.bridge(main), town.streets.bridge(ramp));
+        assertEquals(town.streets.bridge(main).at(main, 80, 32), town.streets.bridge(ramp).at(ramp, 80, 32), .01);
+        assertEquals(69, town.streets.bridge(main).at(main, 80, 32), .01);
+        assertEquals(64, town.streets.bridge(ramp).at(ramp, 130, 90), .01);
+    }
+
+    @Test void decksAboveEachOtherLeaveRoomAndMissingTilesAreNotGuessed() {
+        List<Road> roads = new ArrayList<>(List.of(road(-100, 32, 0, 32, "minor", false, true, "Italy"), road(200, 32, 300, 32, "minor", false, true, "Italy"),
+                road(100, -200, 100, -70, "minor", false, true, "Italy"), road(100, 130, 100, 300, "minor", false, true, "Italy"), road(-100, -68, 300, 132, "minor", false, true, "Italy")));
+        for (int i = 0; i < 4; i++) roads.add(new Road(i * 50, 32, i * 50 + 50, 32, "minor", false, true, false, 1, 0, 0, info("Italy", true)));
+        for (int i = 0; i < 4; i++) roads.add(new Road(100, -70 + i * 50, 100, -20 + i * 50, "minor", false, true, false, 2, 0, 0, info("Italy", true)));
+        var town = new Town(FLAT, "Italy", new Features(List.of(), roads));
+        double low = town.streets.bridge(roads.get(6)).at(roads.get(6), 100, 32), high = town.streets.bridge(roads.get(11)).at(roads.get(11), 100, 32);
+        assertTrue(low >= 69, "over the street: " + low);
+        assertTrue(high >= low + 4.5, low + " below " + high);
+        boolean[] missing = {true};
+        var streets = new CityStreets(town, (x, z, width) -> {
+            if (missing[0] && x + width > 170) throw new IllegalStateException("tile");
+            return town.local(x, z, width);
+        }, town::local, f -> new CityBuilding(f, 1234, town));
+        for (int i = 5; i < 9; i++) {
+            Road r = roads.get(i);
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> streets.bridge(r).at(r, r.x() + 25, 32));
+        }
+        missing[0] = false;
+        for (int i = 5; i < 9; i++) assertEquals(town.streets.bridge(roads.get(i)).at(roads.get(i), i * 50 - 225, 32), streets.bridge(roads.get(i)).at(roads.get(i), i * 50 - 225, 32));
+    }
+
+    @Test void pierNeverStandsAboveItsDeck() {
+        var town = new Town((x, z) -> x > 16 && x < 34 ? 90 : 64, "Italy", new Features(List.of(), List.of(road(0, 8.5, 60, 8.5, "minor", true, true, "Italy"))));
+        for (int x = 18; x < 32; x++) for (int z = 6; z < 11; z++) {
+            var cell = town.cell(x, z);
+            for (int y = cell.top() + 1; y <= 92; y++) {
+                BlockState above = cell.state(y, 1, CitySampling.NEAR);
+                assertTrue(above != null && (above.isAir() || above.getBlock() instanceof SlabBlock), "earth on the deck at " + x + ", " + y + ", " + z);
+            }
+        }
+    }
+
+    @Test void wideStreetsBendOthersTheSameFromEveryChunkAndLevel() {
+        IntBinaryOperator land = (x, z) -> 64 + Math.floorDiv(x + 2 * z, 12);
+        for (double width : new double[] {16, 24, 34}) {
+            var wide = new RoadInfo(0, false, false, 0, width, 0, "", "", "Italy", true);
+            var town = new Town(land, "Italy", new Features(List.of(), List.of(new Road(19, -1, 100, 5, "primary", false, false, false, 0, 0, 0, wide),
+                    new Road(-80, 33, 100, 35, "primary", false, false, false, 0, 0, 0, wide), road(-3, -80, 1, 120, "minor", false, true, "Italy"),
+                    road(14, -80, 17, 120, "minor", false, true, "Italy"))));
+            for (int z = -8; z < 40; z++) for (int x = -8; x < 40; x++) town.streets.doorstep(x, z);
+            // The widest two lie edge to edge, with their middles almost six blocks apart in height.
+            var cells = town.area(0, 0, 32, 48);
+            for (int x = 0; x < 32; x++) for (int z = 0; z < 48; z++) {
+                int here = halves(cells[x][z]);
+                if (here == NONE) continue;
+                if (x > 0 && halves(cells[x - 1][z]) != NONE) assertTrue(Math.abs(here - halves(cells[x - 1][z])) <= 2, width + ": step at " + x + ", " + z);
+                if (z > 0 && halves(cells[x][z - 1]) != NONE) assertTrue(Math.abs(here - halves(cells[x][z - 1])) <= 2, width + ": step at " + x + ", " + z + ": " + halves(cells[x][z - 1]) + " to " + here);
+            }
+            for (int level = 1; level < 3; level++) {
+                int step = 1 << level;
+                var far = town.plan(0, 0, level);
+                for (int i = 0; i < 256; i++) {
+                    int x = (i & 15) * step + step / 2, z = (i >> 4) * step + step / 2;
+                    if (x >= 32 || z >= 48 || halves(cells[x][z]) == NONE || far.cells[i] == null || cells[x][z].top() != halves(cells[x][z]) >> 1) continue;
+                    assertEquals(cells[x][z].top(), far.cells[i].top(), width + ": level " + level + " at " + x + ", " + z);
+                }
+            }
+        }
+    }
+
+    @Test void courtsEndWithoutAStraightLine() {
+        // Closely built all over, with tall houses only west of x = 0. The built share is between the two limits.
+        List<Building> houses = new ArrayList<>();
+        for (int i = -16; i < 16; i++) for (int j = -8; j < 16; j++) houses.add(house(houses.size() + 1, i * 32 + 5, j * 32 + 5, 21, 21, i < 0 ? 24 : 12));
+        var town = new Town(FLAT, "Australia", new Features(houses, List.of()));
+        for (int z = 0; z < 128; z++) {
+            if (Math.floorMod(z, 32) >= 4 && Math.floorMod(z, 32) < 27) continue;
+            var cells = town.area(-64, z, 128, 1);
+            for (int x = -64; x < 64; x++) if (x < -12 || x > -4) assertEquals(x < -8, paving(cells[x + 64][0]) != null, "at " + x + ", " + z);
+        }
+    }
+
+    @Test void smallStreetsAreLeftOutFarAwayUnlessPaved() {
+        var roads = List.of(road(-60, 8, 200, 8, "service", false, true, "Italy"), road(60, -60, 60, 200, "primary", false, true, "Italy"));
+        var open = new Town(FLAT, "Italy", new Features(List.of(), roads));
+        assertFalse(open.streets.pavable(roads.getFirst(), 2));
+        var far = open.plan(0, 0, 2);
+        for (int i = 0; i < 256; i++) if (Math.abs((i & 15) * 4 + 2 - 60) > 12) assertNull(far.cells[i]);
+        var town = new Town(FLAT, "Italy", new Features(centre(9), List.of(road(-60, 0, 200, 0, "service", false, true, "Italy"))));
+        assertTrue(town.streets.pavable(town.features.roads().getFirst(), 2));
+        assertNotNull(town.plan(0, 0, 2).cells[5]);
+    }
+
+    @Test void dirtHasNoHalfBlocks() {
+        var info = info("Italy", false);
+        var town = new Town((x, z) -> 64 + Math.floorDiv(x, 8), "Italy", new Features(List.of(), List.of(
+                new Road(-60, 8, 200, 8, "track", true, false, false, 0, 0, 0, info), new Road(-60, 40, 200, 40, "track", true, true, false, 1, 0, 0, info))));
+        var cells = town.area(0, 0, 64, 48);
+        int seen = 0;
+        for (int x = 0; x < 64; x++) for (int z = 0; z < 48; z++) if (cells[x][z] != null) {
+            seen++;
+            assertEquals(highest(cells[x][z], town.land(x, z)), cells[x][z].sky(), "at " + x + ", " + z);
+        }
+        assertTrue(seen > 300, "" + seen);
+    }
+
     private static RoadInfo info(String country, boolean urban) { return new RoadInfo(0, false, false, 0, 0, 0, "", "", country, urban); }
 
     @Test void bridgeIsAsWideAsItsStreet() {
