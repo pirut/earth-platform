@@ -202,7 +202,7 @@ Estonian Topographic Database (ETAK) watercourses, 2026-11-14, Republic of Eston
 
 "IS 50V Vatnafar" by Náttúrufræðistofnun (Natural Science Institute of Iceland), release 29 January 2025, changed by Earth Platform, is licensed under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/, dataset record https://gatt.natt.is/geonetwork/srv/api/records/83E61CBF-8498-4259-A40C-3B628EA34FB7.
 
-Earth Platform changes the data: it keeps rivers, streams, waterfalls and rapids, turns river areas into centre lines with a width, reprojects, rounds, simplifies and joins the lines, and orders them downstream. To find the direction the build also uses "IS 50V Strandlína" (coastline, release 23 November 2026, same institute, [CC BY 4.0](https://gatt.natt.is/geonetwork/srv/api/records/FE3E66F8-7749-409A-8795-02207CE27613)) and Copernicus DEM GLO-30 heights (credited above); neither is stored in the file. The bundled data file stays under CC BY 4.0, not under the mod's LGPL-3.0 licence. Nothing in the game uses it yet.
+Earth Platform changes the data: it keeps rivers, streams, waterfalls and rapids, turns river areas into centre lines with a width, reprojects, rounds, simplifies and joins the lines. The file has no flow direction. The build also uses "IS 50V Strandlína" (coastline, release 23 November 2026, same institute, [CC BY 4.0](https://gatt.natt.is/geonetwork/srv/api/records/FE3E66F8-7749-409A-8795-02207CE27613)) to find where river areas open onto the sea; the coastline is not stored in the file. The bundled data file stays under CC BY 4.0, not under the mod's LGPL-3.0 licence. Nothing in the game uses it yet.
 
 ## Ecoregions: RESOLVE Ecoregions 2017 (bundled)
 
