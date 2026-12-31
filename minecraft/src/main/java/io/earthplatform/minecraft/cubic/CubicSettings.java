@@ -21,6 +21,8 @@ import io.earthplatform.geography.globe.MapterhornElevation;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.RemaElevation;
+import io.earthplatform.geography.globe.RoadMap;
+import io.earthplatform.geography.globe.RoadlessGround;
 import io.earthplatform.geography.globe.RemaSource;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.UsgsElevation;
@@ -159,6 +161,10 @@ public final class CubicSettings {
                 String cities = properties.getProperty("earth.cities", "");
                 if (!cities.isEmpty() && !CitySource.ID.equals(cities))
                     throw new IllegalStateException("Unsupported city data '" + cities + "' in " + file);
+                // Worlds made before, and those with cities, keep the ground their roads were built on.
+                String roadsId = properties.getProperty("earth.roads", "");
+                if (!roadsId.isEmpty() && !RoadlessGround.ID.equals(roadsId))
+                    throw new IllegalStateException("Unsupported roads '" + roadsId + "' in " + file);
                 String cityStyle = properties.getProperty("earth.cityStyle", "");
                 CityEarthGenerator.Style style;
                 try { style = CityEarthGenerator.Style.parse(cityStyle); }
@@ -176,7 +182,8 @@ public final class CubicSettings {
                         : streamsId.isEmpty() ? rivers(globalRiverJoin) : riversAndStreams(globalRiverJoin, elevationId);
                 BareEarth ground = land == null || groundId.isEmpty() ? null : bareEarth(elevationId);
                 EarthGenerator earth = cities.isEmpty()
-                        ? new EarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground)
+                        ? new EarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground,
+                                roadsId.isEmpty() ? null : new RoadMap(folder, !Boolean.getBoolean("earthplatform.earth.offline")))
                         : new CityEarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground,
                                 folder, !Boolean.getBoolean("earthplatform.earth.offline"), style,
                                 style.atLeast(CityEarthGenerator.Style.STREETS_V4) ? buildingHeights() : null, !landmarks.isEmpty());
@@ -260,6 +267,7 @@ public final class CubicSettings {
         Properties properties = new Properties();
         earth(properties, earth, name);
         if (cities) {
+            properties.remove("earth.roads");
             properties.setProperty("earth.cities", CitySource.ID);
             properties.setProperty("earth.cityStyle", cityStyleSetting().pin());
             String landmarks = landmarksSetting();
@@ -300,6 +308,8 @@ public final class CubicSettings {
         if (!"false".equals(System.getProperty("earthplatform.earth.maps"))) properties.setProperty("earth.maps", EarthMaps.ID);
         if (!"false".equals(System.getProperty("earthplatform.earth.realms"))) properties.setProperty("earth.plants", PLANT_REALMS);
         if (!"false".equals(System.getProperty("earthplatform.earth.forests"))) properties.setProperty("earth.forests", ForestTypes.ID);
+        // Not in worlds with cities, whose roads need it: see pinEarth.
+        if (!"false".equals(System.getProperty("earthplatform.earth.roadless"))) properties.setProperty("earth.roads", RoadlessGround.ID);
         // Pinned only when off, so a world made without the setting, or with it on, has no such line and keeps coarse dirt.
         pinCoarseDirt(properties, coarseDirtOn());
         pinCaveLavaDepth(properties, caveLavaDepthSetting());
