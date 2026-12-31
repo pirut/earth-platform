@@ -26,7 +26,7 @@ public final class CitySource {
     private static final URI PLANET = URI.create("https://tiles.openfreemap.org/planet/");
     private final CityTiles tiles;
     private final GlobeProjection projection;
-    private final boolean rich, uses, ruins;
+    private final boolean rich, uses;
     private final RegionLookup regions;
     private final RotatingCache<Long, Index> indices = new RotatingCache<>(24);
     private final ConcurrentHashMap<Long, CompletableFuture<Index>> inflight = new ConcurrentHashMap<>();
@@ -131,18 +131,17 @@ public final class CitySource {
         this(world, projection, online, regions, uses, false);
     }
 
-    /** With {@code ruins}, a building the map marks as one has the use {@link CityUse#RUINS}, also where no other use is read. */
+    /** With {@code ruins} as well as {@code uses}, a building the map marks as one can have the use {@link CityUse#RUINS}. */
     public CitySource(Path world, GlobeProjection projection, boolean online, RegionLookup regions, boolean uses, boolean ruins) {
-        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online, uses || ruins), projection, true, uses, ruins, regions);
+        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online, uses, uses && ruins), projection, true, uses, regions);
     }
 
     CitySource(CityTiles tiles, GlobeProjection projection) {
-        this(tiles, projection, false, false, false, null);
+        this(tiles, projection, false, false, null);
     }
 
-    private CitySource(CityTiles tiles, GlobeProjection projection, boolean rich, boolean uses, boolean ruins, RegionLookup regions) {
+    private CitySource(CityTiles tiles, GlobeProjection projection, boolean rich, boolean uses, RegionLookup regions) {
         this.tiles = tiles;
-        this.ruins = ruins;
         this.uses = uses;
         this.projection = projection;
         this.rich = rich;
@@ -282,13 +281,13 @@ public final class CitySource {
         final List<Lot> lots = new ArrayList<>();
         final List<Road> roads = new ArrayList<>();
     }
-    /** {@code raw} is the footprint in its tile's grid, kept only when the source reads uses or ruins. */
+    /** {@code raw} is the footprint in its tile's grid, kept only when the source reads uses. */
     private record Lot(Building building, Rectangle2D bounds, int edges, CityTile.Building raw) {}
     private static final double URBAN_RADIUS = 64;
     private static final int URBAN_BUILDINGS = 4;
     private record Piece(int x, int z, Lot lot) {}
 
-    /** One tile's copy of a building on or near its edge, with its reach in the tile's own grid. Only for a source that reads uses or ruins. */
+    /** One tile's copy of a building on or near its edge, with its reach in the tile's own grid. Only for a source that reads uses. */
     private static final class Copy {
         static final Comparator<Copy> ORDER = Comparator.<Copy>comparingInt(c -> c.ty).thenComparingInt(c -> c.tx)
                 .thenComparingInt(c -> c.west).thenComparingInt(c -> c.north).thenComparingInt(c -> c.east).thenComparingInt(c -> c.south)
@@ -454,7 +453,7 @@ public final class CitySource {
                 for (Lot lot : bin.lots) {
                     if (!lot.bounds.intersects(x-1, z-1, width+2, width+2)) continue;
                     Building b = lot.building;
-                    if (lot.edges != 0 || uses || ruins) {
+                    if (lot.edges != 0 || uses) {
                         b = stitched.get(lot);
                         if (b == null) {
                             b = join(lot);
@@ -476,14 +475,7 @@ public final class CitySource {
         // Read a neighbour only for a footprint crossing a tile edge. MVT's overlap makes
         // the same building share positive area, unlike adjoining houses along a party wall.
         Building join(Lot lot) {
-            if (!uses) {
-                Building joined = lot.edges == 0 ? lot.building : joinAsAsked(lot);
-                if (!ruins) return joined;
-                // The outline stays the one of those styles, but a point in any copy counts, or it would depend on the side that asked.
-                Copy own = new Copy(tx, ty, lot, evidence, edition);
-                List<Copy> copies = lot.edges == 0 ? List.of(own) : copies(own);
-                return use(copies, 0, joined) == CityUse.RUINS ? joined.withUse(CityUse.RUINS) : joined;
-            }
+            if (!uses) return joinAsAsked(lot);
             // The whole footprint is known only now, so this is where its use is decided, whether or not joining changed it.
             Copy own = new Copy(tx, ty, lot, evidence, edition);
             List<Copy> copies = own.whole() && lot.edges == 0 ? List.of(own) : copies(own);
@@ -508,12 +500,18 @@ public final class CitySource {
             }
             double scale = projection.groundMetresPerBlock((west + east) / 2, (north + south) / 2);
             long squareMetres = Math.round(areaSize(outline) / 2 * scale * scale);
-            return whole.withUse(use(copies, squareMetres, whole));
+            var pieces = copies.stream().map(c -> new CityUses.Piece(c.tx, c.ty, c.lot.raw.rings(), c.uses)).toList();
+            CityUse use = CityUses.of(pieces, squareMetres, whole.height, whole.base, whole.base == 0 && whole.height <= CityUse.TALLEST_RUIN);
+            // The roof of a temple, mapped as a part of its own, needs what is under it.
+            if (use == CityUse.RUINS && copies.stream().anyMatch(this::carries)) use = CityUses.of(pieces, squareMetres, whole.height, whole.base, false);
+            return whole.withUse(use);
         }
 
-        private CityUse use(List<Copy> copies, long squareMetres, Building whole) {
-            return CityUses.of(copies.stream().map(c -> new CityUses.Piece(c.tx, c.ty, c.lot.raw.rings(), c.uses)).toList(),
-                    squareMetres, whole.height, whole.base, ruins);
+        /** Whether a raised part of a building is mapped over a copy. */
+        private boolean carries(Copy copy) {
+            for (var part : tiles.at(copy.tx, copy.ty).tile().buildings)
+                if (part.base() > 0 && CityUses.over(part.rings(), copy.lot.raw.rings())) return true;
+            return false;
         }
 
         /** Every copy of a building in the tiles about it, itself first, found over the edges each copy crosses. */
@@ -830,7 +828,7 @@ public final class CitySource {
         }
         if (box == null || box.isEmpty() || box.getWidth() > 4096 || box.getHeight() > 4096) return null;
         Building house = new Building(identity(box, b.height(), b.base()), rings, b.height(), b.base(), b.colour());
-        return new Lot(house, box, edges, uses || ruins ? b : null);
+        return new Lot(house, box, edges, uses ? b : null);
     }
 
     private static long identity(Rectangle2D b, int h, int base) {

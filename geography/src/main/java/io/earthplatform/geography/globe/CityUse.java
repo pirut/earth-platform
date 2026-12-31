@@ -6,10 +6,13 @@ package io.earthplatform.geography.globe;
  */
 public enum CityUse {
     HEALTH, EDUCATION, WORSHIP, CIVIC, CULTURE, LODGING, INDUSTRIAL, RETAIL, FOOD, OFFICE, HOME,
-    /** What is left of a building. Only for sources that are asked for ruins, see {@link CitySource}. */
+    /** What is left of a building at most {@link #TALLEST_RUIN} high. Only for sources that are asked for ruins, see {@link CitySource}. */
     RUINS,
     /** Nothing on the map says, and neither does the building's shape. Always the answer in styles before streets-v4. */
     UNKNOWN;
+
+    /** The highest mapped building, in metres, that can be a ruin. What is higher than that still stands. */
+    public static final int TALLEST_RUIN = 20;
 
     /**
      * The use an OpenMapTiles {@code poi} feature gives the building it stands in, or UNKNOWN when it says nothing. The
@@ -34,7 +37,15 @@ public enum CityUse {
     static boolean whole(String kind, String subclass) {
         return kind.equals("place_of_worship") || !kind.equals("office") && switch (subclass.isEmpty() ? kind : subclass) {
             case "hospital", "school", "kindergarten", "college", "university", "place_of_worship", "town_hall", "townhall",
-                    "hotel", "hostel", "motel", "museum", "theatre", "cinema", "stadium" -> true;
+                    "hotel", "hostel", "motel", "museum", "theatre", "cinema", "stadium", "castle" -> true;
+            default -> false;
+        };
+    }
+
+    /** Whether a point with no use of its own still says that a building stands there, whatever ruins are beside it. */
+    static boolean stands(String kind, String subclass) {
+        return switch (subclass.isEmpty() ? kind : subclass) {
+            case "station", "bus_station", "ferry_terminal", "palace", "fort", "monument" -> true;
             default -> false;
         };
     }

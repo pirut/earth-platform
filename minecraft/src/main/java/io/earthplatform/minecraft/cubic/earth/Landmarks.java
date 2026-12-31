@@ -46,6 +46,8 @@ final class Landmarks {
     private static final double EDGE = 30_000_000;
 
     private final List<Placed> placed = new ArrayList<>();
+    /** Those of them that keep trees away. */
+    private final List<Placed> open;
     private final int sea;
     /** Only a test has another one. */
     LongSupplier clock = System::nanoTime;
@@ -73,6 +75,7 @@ final class Landmarks {
             int first = grid.wrapsEastWest() ? (int) Math.ceil((-EDGE - at[0])/around) : 0, last = grid.wrapsEastWest() ? (int) Math.floor((EDGE - at[0])/around) : 0;
             for (int k = first; k <= last; k++) placed.add(new Placed(mark, at[0] + k*around, at[1], rx, rz, fx, fz));
         }
+        open = placed.stream().filter(p -> p.mark.open() > 0).toList();
     }
 
     private static double[] unit(double x, double z, double length) {
@@ -104,7 +107,7 @@ final class Landmarks {
 
     /** Whether a place is kept free of trees for a landmark. */
     boolean open(int x, int z, Ground ground) {
-        for (Placed p : placed) if (p.mark.open() > 0 && p.near(x, z, 1) && p.open(p.settled(ground), x, z)) return true;
+        for (Placed p : open) if (p.near(x, z, 1) && p.open(p.settled(ground), x, z)) return true;
         return false;
     }
 

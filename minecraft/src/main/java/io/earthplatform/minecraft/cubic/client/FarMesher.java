@@ -476,8 +476,8 @@ final class FarMesher {
         if (first == null) return null;
         if (!mixed) return cover;
         BlockState[] next = scratch.temp;
-        if (!evenCoverPass(cover, next, groundRows, job.drops(), job.level(), naturalTable(), scratch.seen, scratch.counts)) return cover;
-        evenCoverPass(next, cover, groundRows, job.drops(), job.level(), naturalTable(), scratch.seen, scratch.counts);
+        if (!evenCoverPass(cover, cover, next, groundRows, job.drops(), job.level(), naturalTable(), scratch.seen, scratch.counts)) return cover;
+        evenCoverPass(cover, next, cover, groundRows, job.drops(), job.level(), naturalTable(), scratch.seen, scratch.counts);
         return cover;
     }
 
@@ -505,12 +505,16 @@ final class FarMesher {
         }
         if (first == null) return null;
         if (!mixed) return coverA;
-        if (!evenCoverPass(coverA, coverB, groundRows, drops, level, naturalTbl, seen, counts)) return coverA;
-        evenCoverPass(coverB, coverA, groundRows, drops, level, naturalTbl, seen, counts);
+        if (!evenCoverPass(coverA, coverA, coverB, groundRows, drops, level, naturalTbl, seen, counts)) return coverA;
+        evenCoverPass(coverA, coverB, coverA, groundRows, drops, level, naturalTbl, seen, counts);
         return coverA;
     }
 
-    private static boolean evenCoverPass(BlockState[] src, BlockState[] dst, int[] groundRows, char[] drops, int level, byte[] naturalTbl,
+    /**
+     * One pass from {@code src} to {@code dst}. {@code made} is the ground before any pass, which says what is built. It may be
+     * {@code dst} itself, as each cell of it is read before it is written.
+     */
+    private static boolean evenCoverPass(BlockState[] made, BlockState[] src, BlockState[] dst, int[] groundRows, char[] drops, int level, byte[] naturalTbl,
                                          BlockState[] seen, int[] counts) {
         boolean changed = false;
         // Three quarters of a voxel: more than a road climbs from one to the next, less than anything that stands out.
@@ -522,8 +526,8 @@ final class FarMesher {
                 continue;
             }
             int x = cell & 15, z = cell >> 4, same = 0;
-            boolean built = !natural(naturalTbl, own);
-            int height = groundRows[cell] * voxel - drops[cell];
+            boolean built = !natural(naturalTbl, made[cell]);
+            int height = !built ? 0 : groundRows[cell] * voxel - drops[cell];
             BlockState best = null;
             int bestCount = 0;
             int kinds = 0;

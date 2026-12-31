@@ -77,12 +77,14 @@ final class CityBuilding {
 
     // Warm-coast forms in detailed worlds. Zero keeps the original styles.
     private static final int BALCONY = 1, GLASS = 2, MEDITERRANEAN = 3, MODERN = 4, COTTAGE = 5;
-    // What is left of a building: a low solid block with sloping sides, as the tombs of a desert, or broken walls.
-    private static final int MASTABA = 1, WALLS = 2;
-    /** The tallest mapped building that is drawn as a ruin. What is higher than that still stands. */
-    private static final int TALLEST_RUIN = 20;
+    // What is left of a building: a low solid block with sloping sides, as the tombs of a desert, broken walls, or low steps.
+    private static final int MASTABA = 1, WALLS = 2, MOUND = 3;
+    /** Square metres, without its courtyards, over which a ruin is a platform or a pyramid, not a house that lost its roof. */
+    private static final int LARGE_RUIN = 2000;
     private static final Palette DESERT_RUIN = new Palette(SANDSTONE, CUT_SANDSTONE, SANDSTONE, SANDSTONE, SANDSTONE, SANDSTONE);
     private static final Palette RUIN = new Palette(STONE_BRICKS, COBBLESTONE, STONE_BRICKS, STONE_BRICKS, STONE_BRICKS, STONE_BRICKS);
+    private static final Palette JUNGLE_RUIN = new Palette(MOSSY_STONE_BRICKS, STONE_BRICKS, STONE_BRICKS, STONE_BRICKS, STONE_BRICKS, STONE_BRICKS);
+    private static final Palette LAVA_RUIN = new Palette(ANDESITE, COBBLESTONE, ANDESITE, ANDESITE, ANDESITE, ANDESITE);
     // Rooftop kit: a stair and lift housing, or a small group of plant units.
     private static final int CORE = 1, PLANT = 2;
     // Stucco in the proportions seen along warm, sunny waterfronts: white, cream, peach.
@@ -307,6 +309,8 @@ final class CityBuilding {
     /** What closes a gap beside the front door where a window would lose its light to a wall. */
     Block pane(int height) { return height == 1 && sill(1) ? wall : palette.glazing; }
     Block floor() { return palette.floor; }
+    /** What fills the gap between a slope and the lowest floor. */
+    Block foundation() { return ruin != 0 ? wall : STONE_BRICKS; }
 
     static long mix(long value) {
         value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
@@ -397,15 +401,18 @@ final class CityBuilding {
         int realm = terrain.realm(x, z);
         boolean warm = latitude < 36 || realm == Ecoregions.INDOMALAYAN;
         boolean stone = realm == Ecoregions.PALEARCTIC && latitude >= 42;
-        if (use == CityUse.RUINS && feature.base() == 0 && feature.height() <= TALLEST_RUIN) {
+        if (streets && use == CityUse.RUINS && feature.base() == 0) {
             // The map has no heights for these, only its usual ones for a house.
-            boolean desert = realm == Ecoregions.PALEARCTIC && latitude > 14 && latitude < 34;
-            double filled = CityHome.area(outline)/((hi - lo)*(to - from));
-            ruin = desert && filled > .8 && rings.size() == 1 ? MASTABA : WALLS;
+            boolean desert = realm == Ecoregions.PALEARCTIC && latitude > 14 && latitude < 34 && terrain.dry(x, z);
+            double covered = 2*CityHome.area(outline), half = Math.min(depth, reach)*scale;
+            for (double[] ring : rings) covered -= CityHome.area(ring);
+            ruin = covered*scale*scale > LARGE_RUIN ? MOUND : desert && rings.size() == 1 && covered > .8*(hi - lo)*(to - from) ? MASTABA : WALLS;
             ground = bottom = Math.max(terrain.land(x, z), terrain.water(x, z));
-            height = 3 + (int) Math.floorMod(hash >>> 5, 2) + (Math.min(depth, reach)*scale > 6 ? 1 : 0);
+            height = ruin == MOUND ? rings.size() > 1 ? 4 : half > 30 ? 8 : half > 18 ? 6 : 4 : 3 + (int) Math.floorMod(hash >>> 5, 2) + (half > 6 ? 1 : 0);
             top = ground + height;
-            palette = desert ? DESERT_RUIN : RUIN;
+            // Sandstone, the mossy stone of south Asia's temples, the lava of Mexico's, and gray stone for the rest.
+            palette = desert ? DESERT_RUIN : realm == Ecoregions.INDOMALAYAN ? JUNGLE_RUIN
+                    : latitude < 30 && (realm == Ecoregions.NEARCTIC || realm == Ecoregions.NEOTROPIC) ? LAVA_RUIN : RUIN;
             wall = roofMaterial = palette.wall;
             tower = house = coastal = home = mansard = hipped = parapet = solidRail = terraced = false;
             look = hash;
@@ -720,7 +727,10 @@ final class CityBuilding {
     record Slice(CityBuilding building, int x, int z, int roof, int eave, int along, int u, int v, Direction wall,
                  boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset,
                  double end, int kit, int face, int door, boolean closing) {
-        int bottom() { return building.bottom; }
+        /** Broken walls and mounds follow the ground, each column from its own, which is kept as their eave. */
+        int bottom() { return building.ruin > MASTABA ? eave : building.bottom; }
+        /** Whether it stands on the ground, not over it. */
+        boolean grounded() { return building.ruin != 0 || building.bottom == building.ground; }
         /** What stands here without rooms, for planning them: walls, windows, doorway, floors and air. */
         BlockState shell(int y) {
             int h = y - building.bottom;
@@ -871,8 +881,13 @@ final class CityBuilding {
     /** What is left of a ruin at a point, or null where that is no more than the ground. */
     private Slice ruined(double x, double z, int voxel, double distance, double along, double end, int face, Direction out) {
         double u = ax*x + az*z - mid, v = ax*z - az*x - across;
-        int roof;
-        if (ruin == MASTABA) {
+        int roof, base = bottom, bx = (int) Math.floor(x), bz = (int) Math.floor(z);
+        if (ruin != MASTABA) base = Math.max(terrain.land(bx, bz), terrain.water(bx, bz));
+        if (ruin == MOUND) {
+            // Steps two blocks high, up to a flat top over the middle half.
+            double tread = rings.size() > 1 ? 2 : Math.max(2, Math.min(depth, reach)/height);
+            roof = base + (int) Math.min(height, 2 + 2*Math.floor(distance/tread));
+        } else if (ruin == MASTABA) {
             // Steep sides, and a top that has lost a course here and there.
             roof = top - (distance < 1 ? height > 3 ? 2 : 1 : distance < 2 && height > 3 ? 1 : 0);
             if (voxel == 1 && distance >= 2 && Math.floorMod(patch(u, v), 5) == 0) roof--;
@@ -881,10 +896,10 @@ final class CityBuilding {
             // The walls go up and down along each side, and best stand at the corners.
             double at = along/4, low = Math.floor(at), t = at - low;
             double left = (1-t)*Math.floorMod(patch(low, face), 8) + t*Math.floorMod(patch(low+1, face), 8);
-            roof = bottom + Math.min(height, (int) Math.round((left/7)*height*1.1) + (end < 1.5 ? 1 : 0));
-            if (roof <= bottom) return null;
+            roof = base + Math.min(height, (int) Math.round((left/7)*height*1.1) + (end < 1.5 ? 1 : 0));
+            if (roof <= base) return null;
         }
-        return new Slice(this, (int) Math.floor(x), (int) Math.floor(z), roof, top, (int) Math.floor(along), (int) Math.floor(u), (int) Math.floor(v),
+        return new Slice(this, bx, bz, roof, ruin == MASTABA ? top : base, (int) Math.floor(along), (int) Math.floor(u), (int) Math.floor(v),
                 out, distance < 1.05, false, end < 1, false, false, distance, end, 0, face, 0, false);
     }
 

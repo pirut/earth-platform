@@ -132,7 +132,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         super(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth);
         this.style = java.util.Objects.requireNonNull(style);
         source = style.atLeast(Style.HORIZON_V3)
-                ? new CitySource(world, grid(), online, CityRegions::at, style.atLeast(Style.STREETS_V4), landmarks)
+                ? new CitySource(world, grid(), online, CityRegions::at, streetCities(), landmarks)
                 : new CitySource(world, grid(), online);
         this.skyline = style.atLeast(Style.STREETS_V4) ? skyline : null;
         this.heights = this.skyline == null ? CityHeightSource.INFERRED : new CitySkyline(grid(), skyline, this::onTick);
@@ -275,6 +275,17 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         }
         warmCoasts.put(key, warm);
         return warm;
+    }
+
+    /** Under 350 mm a year, or without a climate map the ecoregions of deserts and of the rivers that run through them. */
+    @Override public boolean dry(int x, int z) {
+        var point = grid().tryBlockCentre(x, z);
+        if (point == null) return false;
+        var climate = cityClimate == null ? null : cityClimate.at(point.latitude(), point.longitude(), 0);
+        if (climate != null) return climate.precipitation() < 350;
+        Ecoregions map = Ecoregions.get();
+        int biome = map == null ? Ecoregions.NONE : map.biome(map.ecoregion(point.latitude(), point.longitude()));
+        return biome == Ecoregions.DESERT || biome == Ecoregions.FLOODED_GRASSLAND;
     }
 
     /** Sparse sea-level probes reach the inland side of a coastal downtown, at most 1.28 km. */

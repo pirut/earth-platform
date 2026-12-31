@@ -203,6 +203,20 @@ class FarCoverTest {
         assertNull(evenCover(1, ground)[7 * 16 + 7], "level 1 keeps the wool");
     }
 
+    /** Planks at the foot of a cliff take the look of the meadow beside them, and then not that of the cliff. */
+    @Test void whatIsBuiltIsToldFromTheGroundBeforeAnythingIsEvened() {
+        BlockState grass = Blocks.GRASS_BLOCK.defaultBlockState(), rock = Blocks.STONE.defaultBlockState();
+        BlockState[] ground = new BlockState[256];
+        for (int cell = 0; cell < 256; cell++) ground[cell] = cell >> 4 < 6 ? rock : grass;
+        int planks = 5 * 16 + 5;
+        ground[planks] = Blocks.OAK_PLANKS.defaultBlockState();
+        LevelChunkSection section = section(ground);
+        for (int cell = 0; cell < 6 * 16; cell++) if (cell != planks) for (int y = 1; y <= 3; y++) section.setBlockState(cell & 15, y, cell >> 4, rock, false);
+        section.recalcBlockCounts();
+        for (int level : new int[] {2, 3, 5}) for (BlockState[] cover : both(level, section, new char[256]))
+            assertEquals(grass, cover[planks], "level " + level);
+    }
+
     /** A statue on a pedestal in a walled yard, a voxel wide, and beside it the same block lying on the yard. */
     @Test void whatStandsHighOverTheGroundRoundItKeepsItsOwnMaterial() {
         BlockState yard = Blocks.STONE_BRICKS.defaultBlockState(), statue = Blocks.WAXED_OXIDIZED_COPPER.defaultBlockState();
