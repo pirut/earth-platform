@@ -315,6 +315,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         long key=((long)i << 32) ^ (j & 0xffffffffL);
         Boolean cached=strands.get(key);
         if (cached != null) return cached;
+        freshCover();
         int bare=0;
         boolean known=true;
         for (int dz=-24; dz<=24; dz+=8) for (int dx=-24; dx<=24; dx+=8) {

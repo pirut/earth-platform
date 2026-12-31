@@ -613,6 +613,7 @@ class EarthShoreV2Test {
                     cover.askRefused();
                     Thread.sleep(10);
                 }
+                ground(city, x, z, out);
                 assertEquals(WorldCoverSource.BARE, whenThere(() -> city.cover(x, z, 1)));
                 assertTrue(whenThere(() -> city.mayHaveBare(x, z, 16)) && city.bare(x, z), "the beach is known once the file is there");
                 // And the ground is what it is in a world that never lacked the file.

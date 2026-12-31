@@ -185,9 +185,9 @@ public class EarthGenerator extends SurfaceGenerator {
     public static final String FOREST_V2 = "v2";
     boolean reliefV1, reliefV2, shoreV1, forestV1;
     /** Shore v2's coast, or null in every other world. */
-    @Nullable private volatile EarthShoreV2 shoreV2;
+    @Nullable private EarthShoreV2 shoreV2;
     /** Shore v2 only: the way from the sea into a town's docks. */
-    @Nullable private volatile EarthDocks docks;
+    @Nullable private EarthDocks docks;
     private boolean reliefV3, forestV2;
 
     /** Keeps hydrology caches registered with {@link MemoryPressure} once all cache fields are initialized. */
@@ -1101,6 +1101,7 @@ public class EarthGenerator extends SurfaceGenerator {
             return;
         }
         double steep = Math.min(2.5, Math.sqrt(sample[0] * sample[0] + sample[1] * sample[1]));
+        freshCover();
         CoverMemo memo = cover == null ? null : coverMemo();
         if (cover != null && bridgeDeck(memo, x, z, voxel)) {
             int surface = bridged(dem, memo, x, z, voxel);
@@ -1388,7 +1389,7 @@ public class EarthGenerator extends SurfaceGenerator {
             @Override public long lackMark() { return EarthGenerator.this.lackMark(); }
             @Override public java.util.function.BooleanSupplier lackedSince(long mark) { return EarthGenerator.this.lackedSince(mark); }
             @Override public void known(int x0, int z0, int x1, int z1) {
-                coverMemo();
+                freshCover();
                 for (int k = 0; k < 9; k++) {
                     GeoPoint point = grid.tryGeographic(x0 + (x1 - x0) * (k % 3) / 2.0, z0 + (z1 - z0) * (k / 3) / 2.0);
                     if (point != null) cover.certainCode(point.latitude(), point.longitude(), 0);
@@ -2855,7 +2856,7 @@ public class EarthGenerator extends SurfaceGenerator {
         final IceMargin[] margins = new IceMargin[1024];
         /** Allocated only by horizon-v3's drowned-ground lookup. */
         DrownedMemo drowned;
-        /** {@link #mapArrivals} as the memo was begun: what it holds may hang on a file that was refused then. */
+        /** {@link #cachesAsOf} as the memo was begun: what it holds may hang on a file that was refused then. */
         final int asOf;
         CoverMemo(int asOf) {
             this.asOf = asOf;
@@ -2870,24 +2871,27 @@ public class EarthGenerator extends SurfaceGenerator {
     }
     private final ThreadLocal<CoverMemo> coverMemo = new ThreadLocal<>();
 
-    /** This thread's memo. With docks a new one once a file has come that had been refused, as with all else that was read from it. */
+    /** This thread's memo, a new one once the caches were begun anew. */
     private CoverMemo coverMemo() {
         CoverMemo memo = coverMemo.get();
-        int asOf = docks == null ? 0 : mapArrivals.getAsInt();
-        if (memo != null && memo.asOf == asOf) return memo;
-        if (docks != null) forget(asOf);
-        coverMemo.set(memo = new CoverMemo(asOf));
+        int asOf = cachesAsOf;
+        if (memo == null || memo.asOf != asOf) coverMemo.set(memo = new CoverMemo(asOf));
         return memo;
     }
 
-    /** {@link #mapArrivals} when the land cover's caches were last begun anew. */
-    private int cachesAsOf;
+    /** {@link #mapArrivals} when all that is kept of the land cover was last begun anew. Written last, so who reads it sees the new caches. */
+    private volatile int cachesAsOf;
 
     /**
-     * Drops all that was kept of the land cover, once for each refused file that has come: a refused one reads as the open
-     * sea, and a dock's way would start from there for the rest of the session.
+     * With docks, drops all that was kept of the land cover once a refused file has come: a refused one reads as the open
+     * sea, and a dock's way would start from there for the rest of the session. Asked at each column, not at each read.
      */
-    private synchronized void forget(int asOf) {
+    void freshCover() {
+        if (docks != null && mapArrivals.getAsInt() != cachesAsOf) forget();
+    }
+
+    private synchronized void forget() {
+        int asOf = mapArrivals.getAsInt();
         if (asOf == cachesAsOf) return;
         for (HydroCache<?> cache : new HydroCache<?>[] {reaches, waterCells, strayCells, coverWater, riverNodes, townClimbs, crests, mayDrown,
                 openSea, slopeTiles, slopes, icyCells, glacierFed, levelCells, saltPans, surveys}) cache.clear();
@@ -3728,7 +3732,7 @@ public class EarthGenerator extends SurfaceGenerator {
         return found;
     }
 
-    private volatile OpenSea seaFinder = new OpenSea(this::coverWater);
+    private OpenSea seaFinder = new OpenSea(this::coverWater);
 
     /** {@link #joinsOpenSea} in worlds whose lakes have one level, where the answer depends on the place alone ({@link OpenSea}). */
     boolean followsToSea(int x, int z) {

@@ -154,7 +154,7 @@ final class EarthDocks {
         byte[] tile = tile(x, z);
         if (tile == NONE) return Integer.MAX_VALUE;
         if (tile[CLEAR + point(x, z)] != 0) return direct(tile, point(x, z), x, z, over);
-        byte[] patch = patch(waters, x, z, () -> water(tile, corner(x), corner(z)));
+        byte[] patch = patch(waters, x, z, () -> water(corner(x), corner(z)));
         if (patch == NONE) return Integer.MAX_VALUE;
         byte slack = patch[(over ? PATCH * PATCH : 0) + column(x, z)];
         // Far levels have water where the finest land cover has none.
@@ -169,7 +169,7 @@ final class EarthDocks {
     int beside(int x, int z) {
         byte[] tile = tile(x, z);
         if (tile == NONE) return Integer.MAX_VALUE;
-        byte[] patch = patch(banks, x, z, () -> bank(tile, corner(x), corner(z)));
+        byte[] patch = patch(banks, x, z, () -> bank(corner(x), corner(z)));
         byte slack = patch == NONE ? FREE : patch[column(x, z)];
         return slack == FREE ? Integer.MAX_VALUE : slack;
     }
@@ -179,7 +179,7 @@ final class EarthDocks {
         byte[] tile = tile(x, z);
         if (tile == NONE) return false;
         if (tile[CLEAR + point(x, z)] != 0) return true;
-        byte[] patch = patch(joins, x, z, () -> join(tile, corner(x), corner(z)));
+        byte[] patch = patch(joins, x, z, () -> join(corner(x), corner(z)));
         return patch != NONE && patch[column(x, z)] != 0;
     }
 
@@ -241,8 +241,8 @@ final class EarthDocks {
     }
 
     /** The slack of a patch's columns under the sea's level, and then over it. */
-    private byte[] water(byte[] tile, int x, int z) {
-        Around around = new Around(tile, x, z, CREEK);
+    private byte[] water(int x, int z) {
+        Around around = new Around(x, z, CREEK);
         if (!around.docks) return NONE;
         byte[] all = new byte[2 * PATCH * PATCH], under = around.water(false), over = around.beside ? around.water(true) : under;
         for (int k = 0; k < PATCH * PATCH; k++) {
@@ -256,8 +256,8 @@ final class EarthDocks {
     }
 
     /** How far under the sea's level the ground of a patch may lie. */
-    private byte[] bank(byte[] tile, int x, int z) {
-        Around around = new Around(tile, x, z, CREEK + BANK);
+    private byte[] bank(int x, int z) {
+        Around around = new Around(x, z, CREEK + BANK);
         if (!around.docks) return NONE;
         byte[] bank = around.bank(around.water(false)), all = new byte[PATCH * PATCH];
         for (int k = 0; k < all.length; k++) all[k] = bank[around.at(k)];
@@ -265,8 +265,8 @@ final class EarthDocks {
     }
 
     /** 1 at a patch's columns joined to the sea by water. */
-    private byte[] join(byte[] tile, int x, int z) {
-        Around around = new Around(tile, x, z, CREEK);
+    private byte[] join(int x, int z) {
+        Around around = new Around(x, z, CREEK);
         int[] off = around.join();
         if (off == null) return NONE;
         byte[] all = new byte[PATCH * PATCH];
@@ -274,7 +274,7 @@ final class EarthDocks {
             int at = around.at(k);
             boolean joined = off[at] != NOWHERE;
             // Far levels have water where the finest land cover has none.
-            if (!around.wet(at)) for (int j = -1, p = point(x + k % PATCH, z + k / PATCH); j <= 1; j++) for (int i = -1; i <= 1; i++) joined |= (tile[p + j * KEPT + i] & 0xFF) != FAR;
+            if (!around.wet(at)) for (int j = -1, p = point(x + k % PATCH, z + k / PATCH); j <= 1; j++) for (int i = -1; i <= 1; i++) joined |= (around.tile[p + j * KEPT + i] & 0xFF) != FAR;
             all[k] = (byte) (joined ? 1 : 0);
         }
         return all;
@@ -289,8 +289,9 @@ final class EarthDocks {
         /** Whether any point near has a dock's water, or water beside the sea's. */
         final boolean docks, beside;
 
-        Around(byte[] tile, int x, int z, int margin) {
-            this.tile = tile;
+        Around(int x, int z, int margin) {
+            // Asked for by who makes the patch, which then lacks what the tile does.
+            tile = tile(x, z);
             this.margin = margin;
             x0 = x - margin;
             z0 = z - margin;
@@ -515,7 +516,8 @@ final class EarthDocks {
             int from = MARGIN - EDGE - 2 * LAKE - CLIMB;
             for (int j = from; j < SPAN - from; j++) for (int i = from; i < SPAN - from; i++) {
                 int k = j * SPAN + i;
-                if (town(k) && wet(k) && tidal(k) && level(k) >= 0 && world.beside(x(k), z(k))) climbs[0].add(k);
+                // A climb begins where the level part ends, so it says nothing new of that.
+                if ((far[k] & 0xFF) > SIDE * LEVEL / STEP && town(k) && wet(k) && world.beside(x(k), z(k)) && tidal(k) && level(k) >= 0) climbs[0].add(k);
             }
             follow(climbs, beside, 0, held);
             // From the lakes' shores the leave to stand as high as they do wears off, half a block to a point.
@@ -549,7 +551,7 @@ final class EarthDocks {
         private boolean clear(int k, byte[] far) {
             if ((far[k] & 0xFF) > SIDE * (LEVEL + GENTLE * RAMP + (STEEP - GENTLE) * RISE) / STEP - 2 * SLANT) return false;
             for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) if (far[k + j * SPAN + i] == (byte) FAR) return false;
-            for (int n = 0; n < 8; n++) if (!open(k, next(k, n))) return false;
+            for (int n = 0; n < 4; n++) if (!open(k, next(k, n))) return false;
             for (int e = -1; e <= 1; e += 2) for (int f = -1; f <= 0; f++)
                 if (!open(k + e * SPAN + f, k + e * SPAN + f + 1) || !open(k + e + f * SPAN, k + e + (f + 1) * SPAN)) return false;
             return true;
@@ -569,7 +571,7 @@ final class EarthDocks {
                 int times = d >= level || town(k) ? 1 : WILD;
                 for (int n = 0; n < 8; n++) {
                     int to = next(k, n), step = n < 4 ? SIDE : SLANT;
-                    if (to < 0 || !wet(to) || far[to] != (byte) FAR || !open(k, to)) continue;
+                    if (to < 0 || far[to] != (byte) FAR || d + times * step + home(to) >= at.length || !wet(to) || !open(k, to)) continue;
                     int height = level(to);
                     if (height > HELD / 2) held[2 * SIDE * (LAKE - Math.min(LAKE, Math.abs(height - HELD)))].add(k);
                     else {
@@ -592,6 +594,7 @@ final class EarthDocks {
                 for (int q = 0; q < EVERY * EVERY; q++) {
                     int di = q % EVERY, dj = q / EVERY, k = (b + dj) * SPAN + a + di;
                     boolean middle = (di == EVERY / 2 || di == EVERY / 2 - 1) && (dj == EVERY / 2 || dj == EVERY / 2 - 1);
+                    if (home(k) >= at.length + SIDE * REACH) continue;
                     if (all ? levels[k] == 0 : middle && wet(k) && open(x(k), z(k), x, z) && tidal(k)) at[0].add(k);
                 }
             }
@@ -601,10 +604,16 @@ final class EarthDocks {
                 near[k] = (byte) d;
                 for (int n = 0; n < 8; n++) {
                     int to = next(k, n), then = d + (n < 4 ? SIDE : SLANT);
-                    if (to >= 0 && then < at.length && near[to] == (byte) FAR && wet(to) && open(k, to) && tidal(to)) at[then].add(to);
+                    if (to >= 0 && then < at.length && near[to] == (byte) FAR && then + home(to) < at.length + SIDE * REACH && wet(to) && open(k, to) && tidal(to)) at[then].add(to);
                 }
             }
             return near;
+        }
+
+        /** The least way from a point to those that tell of the tile's: what lies too far for its way to come there is not read. */
+        private static int home(int k) {
+            int i = k % SPAN, j = k / SPAN, edge = MARGIN - EDGE - 2 * LAKE, end = SPAN - 1 - edge;
+            return SIDE * Math.max(0, Math.max(Math.max(edge - i, i - end), Math.max(edge - j, j - end)));
         }
 
         private boolean tidal(int k) { return level(k) <= EarthGenerator.TIDAL; }
@@ -624,8 +633,14 @@ final class EarthDocks {
             if (wet[a] == SEA && wet[b] == SEA) return true;
             int from = Math.min(a, b), apart = Math.abs(a - b), shift = apart == 1 ? 0 : apart == SPAN ? 2 : apart == SPAN + 1 ? 4 : 6;
             int known = ways[from] >> shift & 3;
-            if (known == 0) ways[from] |= (byte) ((known = open(x(a), z(a), x(b), z(b)) ? 1 : 2) << shift);
+            if (known == 0) ways[from] |= (byte) ((known = shift >= 4 && round(a, b) || open(x(a), z(a), x(b), z(b)) ? 1 : 2) << shift);
             return known == 1;
+        }
+
+        /** Whether the way between two points at a slant is open round both corners: then nothing can part them, and no ground is read. */
+        private boolean round(int a, int b) {
+            int c = a / SPAN * SPAN + b % SPAN, d = b / SPAN * SPAN + a % SPAN;
+            return wet(c) && wet(d) && open(a, c) && open(c, b) && open(a, d) && open(d, b);
         }
 
         private boolean open(int xa, int za, int xb, int zb) {

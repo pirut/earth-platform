@@ -338,12 +338,16 @@ class EarthDocksTest {
                 return () -> { noted.incrementAndGet(); return lacking.get(); };
             }
         });
-        assertTrue(docks.slack(-300, 20, false) > 0);
+        // By a quay the way is followed block by block, and that is kept by itself.
+        assertTrue(docks.slack(-300, 20, false) > 0 && docks.slack(-300, 1, false) > 0 && docks.beside(-300, -1) > 0);
         int once = noted.get();
         assertTrue(once > 0 && docks.slack(-300, 20, false) > 0 && noted.get() > once, "each who asks hears that it lacks data");
         lacking.set(false);
-        assertEquals(0, docks.slack(-300, 20, false));
-        assertEquals(0, docks.slack(-300, 20, false));
+        for (int again = 0; again < 2; again++) {
+            assertEquals(0, docks.slack(-300, 20, false));
+            assertEquals(0, docks.slack(-300, 1, false));
+            assertEquals(0, docks.beside(-300, -1));
+        }
     }
 
     /** Who waits while another makes what then no longer stands makes it anew. */
