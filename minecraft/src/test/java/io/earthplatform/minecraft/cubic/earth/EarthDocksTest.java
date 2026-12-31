@@ -90,13 +90,25 @@ class EarthDocksTest {
         assertEquals(4, before);
     }
 
-    /** A few pixels of water in a quay take the harbour's level; a basin by itself does not. */
+    /** A few pixels of water in a quay take the harbour's level, and low ground beside them rises to it; a basin by itself does not. */
     @Test
     void puddlesTakeTheHarboursLevel() {
         for (int wide : new int[] {4, 11, 30}) {
             EarthDocks docks = new EarthDocks(world((x, z) -> x >= 0 || z >= 0 && z < WIDE || x >= -400 && x < -400 + wide && z >= -4 - wide && z < -4 ? WET : TOWN));
             for (int x = -400; x < -400 + wide; x++) for (int z = -4 - Math.min(wide, 6); z < -4; z++)
                 assertEquals(wide < 12 ? 0 : FREE, docks.slack(x, z, true), wide + " wide, at " + x + " " + z);
+        }
+        // On low ground, beside the canal's own bank, and at patches' edges.
+        EarthDocks alone = new EarthDocks(world((x, z) -> x >= 0 || z >= 0 && z < WIDE ? WET : TOWN, (x, z) -> -3, (x, z) -> -3));
+        for (int wide : new int[] {4, 11, 30}) for (int west : new int[] {-400, -390, -388}) {
+            IntBinaryOperator cover = (x, z) -> x >= 0 || z >= 0 && z < WIDE || x >= west && x < west + wide && z >= -4 - wide && z < -4 ? WET : TOWN;
+            EarthDocks docks = new EarthDocks(world(cover, (x, z) -> -3, (x, z) -> -3));
+            for (int k = 0; k < Math.min(wide, 11); k++) for (int off = 1; off <= 12; off++) {
+                int bank = wide < 12 && off <= 6 ? off / 2 : FREE;
+                for (int x : new int[] {west - off, west + wide - 1 + off})
+                    assertEquals(Math.min(bank, alone.beside(x, -5 - k)), docks.beside(x, -5 - k), wide + " wide, " + off + " beside it, at " + x + " " + (-5 - k));
+                if (wide < 12) assertEquals(Math.min(bank, alone.beside(west + k, -4 - wide - off)), docks.beside(west + k, -4 - wide - off), wide + " wide, " + off + " behind it");
+            }
         }
     }
 
@@ -406,5 +418,49 @@ class EarthDocksTest {
         refused.set(false);
         assertEquals(canal(TOWN).slack(-1000, 20, false), docks.slack(-1000, 20, false));
         assertEquals(0, docks.slack(-300, 20, false));
+    }
+
+    /** While the map is refused, column after column asks in vain, and little is set aside for each. */
+    @Test
+    void askingInVainCostsLittle() {
+        EarthDocks.World map = world((x, z) -> WET);
+        EarthDocks docks = new EarthDocks(new EarthDocks.World() {
+            @Override public int cover(int x, int z) { return map.cover(x, z); }
+            @Override public boolean sea(int sx, int sz) { return map.sea(sx, sz); }
+            @Override public int level(int x, int z) { return map.level(x, z); }
+            @Override public int ground(int x, int z) { return map.ground(x, z); }
+            @Override public boolean beside(int x, int z) { return map.beside(x, z); }
+            @Override public void known(int x0, int z0, int x1, int z1) { throw new IllegalStateException("refused"); }
+        });
+        var threads = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        for (int k = 0; k < 20; k++) assertThrows(IllegalStateException.class, () -> docks.slack(-1000, 20, false));
+        long before = threads.getCurrentThreadAllocatedBytes();
+        for (int k = 0; k < 100; k++) assertThrows(IllegalStateException.class, () -> docks.slack(-1000, 20, false));
+        long each = (threads.getCurrentThreadAllocatedBytes() - before) / 100;
+        assertTrue(each < 100_000, each + " bytes for each");
+    }
+
+    /** A thread goes on with the tile it asked last, but not once what that lacked has come, nor in another tile. */
+    @Test
+    void theTileAskedLastIsAskedWhetherItStands() {
+        AtomicBoolean there = new AtomicBoolean();
+        AtomicInteger asked = new AtomicInteger();
+        EarthDocks.World map = world((x, z) -> x >= 0 || z >= 0 && z < WIDE ? WET : TOWN), wild = world((x, z) -> x >= 0 ? WET : TOWN);
+        EarthDocks docks = new EarthDocks(new EarthDocks.World() {
+            @Override public int cover(int x, int z) { return (there.get() ? map : wild).cover(x, z); }
+            @Override public boolean sea(int sx, int sz) { return there.get() && map.sea(sx, sz); }
+            @Override public int level(int x, int z) { return map.level(x, z); }
+            @Override public int ground(int x, int z) { return map.ground(x, z); }
+            @Override public boolean beside(int x, int z) { return map.beside(x, z); }
+            @Override public void known(int x0, int z0, int x1, int z1) { asked.incrementAndGet(); }
+            @Override public BooleanSupplier lackedSince(long mark) { return there.get() ? null : () -> !there.get(); }
+        });
+        for (int x = -300; x > -400; x--) assertEquals(FREE, docks.slack(x, 20, false));
+        assertEquals(1, asked.get(), "one tile for them all");
+        there.set(true);
+        assertEquals(0, docks.slack(-400, 20, false), "made anew");
+        assertEquals(FREE, docks.slack(-9000, 20, false));
+        assertEquals(0, docks.slack(-400, 20, false));
+        assertEquals(3, asked.get());
     }
 }

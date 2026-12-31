@@ -71,7 +71,7 @@ final class EarthDocks {
 
         Store(int size) { made = new HydroCache<>(size); }
 
-        byte[] get(int x, int z, Supplier<byte[]> maker) {
+        Made get(int x, int z, Supplier<byte[]> maker) {
             long key = HashCommon.mix((long) x << 32 | z & 0xFFFFFFFFL);
             // Asking whether it stands also notes that what this thread is making lacks the data too. What another
             // thread was making as the data came does not stand, and is made again.
@@ -86,7 +86,7 @@ final class EarthDocks {
                     made.putOrReplace(key, fresh);
                     return fresh;
                 });
-                if (known.stands()) return known.all;
+                if (known.stands()) return known;
             }
         }
     }
@@ -184,7 +184,7 @@ final class EarthDocks {
     }
 
     private static byte[] patch(Store store, int x, int z, Supplier<byte[]> maker) {
-        return store.get(Math.floorDiv(x, PATCH), Math.floorDiv(z, PATCH), maker);
+        return store.get(Math.floorDiv(x, PATCH), Math.floorDiv(z, PATCH), maker).all;
     }
 
     private static int corner(int at) { return Math.floorDiv(at, PATCH) * PATCH; }
@@ -237,7 +237,29 @@ final class EarthDocks {
 
     private byte[] tile(int x, int z) {
         int tx = Math.floorDiv(x, TILE * STEP), tz = Math.floorDiv(z, TILE * STEP);
-        return tiles.get(tx, tz, () -> new Reading(tx, tz).read());
+        Last last = this.last.get();
+        if (last.tile == null || last.x != tx || last.z != tz || !last.tile.stands()) {
+            last.tile = null;
+            last.tile = tiles.get(tx, tz, () -> read(tx, tz));
+            last.x = tx;
+            last.z = tz;
+        }
+        return last.tile.all;
+    }
+
+    /** The tile a thread asked last: far from any dock most columns need no more, and take no lock. */
+    private static final class Last {
+        @Nullable Made tile;
+        int x, z;
+    }
+
+    private final ThreadLocal<Last> last = ThreadLocal.withInitial(Last::new);
+
+    /** Makes a tile. Whether its maps are there is asked first: while one is refused, column after column asks for the tile in vain. */
+    private byte[] read(int tx, int tz) {
+        int x = (tx * TILE - MARGIN) * STEP, z = (tz * TILE - MARGIN) * STEP, beyond = EVIDENCE + TOWN * BLOCK;
+        world.known(x - beyond, z - beyond, x + SPAN * STEP + beyond, z + SPAN * STEP + beyond);
+        return new Reading(tx, tz).read();
     }
 
     /** The slack of a patch's columns under the sea's level, and then over it. */
@@ -259,7 +281,15 @@ final class EarthDocks {
     private byte[] bank(int x, int z) {
         Around around = new Around(x, z, CREEK + BANK);
         if (!around.docks) return NONE;
-        byte[] bank = around.bank(around.water(false)), all = new byte[PATCH * PATCH];
+        byte[] slack = around.water(false), over = null;
+        // Puddles that take the harbour's level have banks too: all that a patch's ground may lie beside, found as in the water's own patch.
+        for (int j = CREEK; j < around.across - CREEK; j++) for (int i = CREEK; i < around.across - CREEK; i++) {
+            int at = j * around.across + i;
+            if (slack[at] != FREE || !around.wet(at)) continue;
+            if (over == null) over = around.beside ? around.water(true) : slack;
+            if (over[at] == FREE) around.puddle(at, slack, over);
+        }
+        byte[] bank = around.bank(slack), all = new byte[PATCH * PATCH];
         for (int k = 0; k < all.length; k++) all[k] = bank[around.at(k)];
         return all;
     }
@@ -490,8 +520,6 @@ final class EarthDocks {
         }
 
         byte[] read() {
-            int beyond = EVIDENCE + TOWN * BLOCK;
-            world.known(x0 * STEP - beyond, z0 * STEP - beyond, (x0 + SPAN) * STEP + beyond, (z0 + SPAN) * STEP + beyond);
             int across = SPAN / EVERY + 2;
             boolean any = false;
             for (int k = 0; k < sea.length; k++) any |= sea[k] = world.sea(x0 / EVERY - 1 + k % across, z0 / EVERY - 1 + k / across);
