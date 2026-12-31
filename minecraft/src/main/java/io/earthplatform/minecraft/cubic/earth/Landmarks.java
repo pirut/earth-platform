@@ -548,6 +548,10 @@ final class Landmarks {
             this.step = step;
         }
 
+        /** Where a cell is. */
+        int x(int cell) { return x0 + (cell & 15)*step; }
+        int z(int cell) { return z0 + (cell >> 4)*step; }
+
         /** Whether a landmark fills a cell, also one just outside the column. */
         boolean fills(int i, int j) {
             if (i >= 0 && j >= 0 && i < 16 && j < 16) return cells[j*16 + i] != null;

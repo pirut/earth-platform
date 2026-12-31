@@ -19,7 +19,7 @@ final class TokyoTowerModel {
     static LandmarkModel whole() {
         Builder b = new Builder(-44, 44, 0, HEIGHT, -44, 44);
         int orange = b.matter(Matter.of(Blocks.ORANGE_CONCRETE, Blocks.ORANGE_CONCRETE, 8)), white = b.matter(Matter.of(Blocks.WHITE_CONCRETE, Blocks.WHITE_CONCRETE, 8));
-        int wall = b.matter(Blocks.LIGHT_GRAY_CONCRETE), roof = b.matter(Blocks.SMOOTH_STONE), glass = b.matter(Matter.of(Blocks.GRAY_STAINED_GLASS, Blocks.GRAY_CONCRETE, 1)), pier = b.matter(Blocks.SMOOTH_STONE);
+        int wall = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.SMOOTH_STONE, 1)), roof = b.matter(Blocks.SMOOTH_STONE), glass = b.matter(Matter.of(Blocks.GRAY_STAINED_GLASS, Blocks.GRAY_CONCRETE, 1)), pier = b.matter(Blocks.SMOOTH_STONE);
         // The building between the legs, five floors of it.
         b.box(-22, 22, 0, 20, -30, 30, wall).box(-22, 22, 19, 20, -30, 30, roof);
         b.add(-22, 22, 0, 18, -30, 30, (x, y, z) -> y % 4 > 1.5 && (Math.abs(x) > 21 || Math.abs(z) > 29) && Math.floorMod((int) Math.floor(x+z), 6) > 0, glass);
@@ -31,7 +31,7 @@ final class TokyoTowerModel {
             for (int i = 0; i+1 < TAPER.length; i++) {
                 double y0 = TAPER[i][0], r0 = TAPER[i][1], y1 = TAPER[i+1][0], r1 = TAPER[i+1][1], thick = y0 < 40 ? 2.1 : y0 < 106 ? 1.5 : y0 < 190 ? 1.1 : .8;
                 b.limb(sx*r0, y0, sz*r0, thick, sx*r1, y1, sz*r1, thick, paint);
-                split(b, sx*r0, y0, sz*r0, sx*r1, y1, sz*r1, orange, white, 1, y0 < 120 ? 8 : 4);
+                split(b, sx*r0, y0, sz*r0, sx*r1, y1, sz*r1, orange, white, 1, y0 < 120 ? 16 : 4);
             }
         }
         // Arches between the feet, then ever smaller panels up to the mast.
@@ -51,7 +51,7 @@ final class TokyoTowerModel {
             }
         }
         // The shaft of the lifts, up the middle.
-        b.box(-3, 3, 20, DECK, -3, 3, wall);
+        b.box(-2.5, 2.5, 20, DECK, -2.5, 2.5, wall);
         b.line(0, .1, 0, 0, HEIGHT*.36, 0, orange, 8, 64);
         split(b, 0, 120, 0, 0, HEIGHT-.2, 0, orange, white, 1, 64);
 

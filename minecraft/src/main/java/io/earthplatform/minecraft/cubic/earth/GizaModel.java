@@ -19,7 +19,7 @@ final class GizaModel {
         double half = 115.15, full = 146.6, high = 138.5;
         Builder b = new Builder(-116, 116, 0, high, -116, 116);
         int stone = b.matter(Blocks.SANDSTONE), worn = b.matter(Matter.of(Blocks.CUT_SANDSTONE, Blocks.SANDSTONE, 1)), dark = b.matter(Matter.of(Blocks.BROWN_TERRACOTTA, Blocks.SANDSTONE, 1));
-        b.add(-116, 116, 0, high, -116, 116, (x, y, z) -> stepped(x, y, z, half, half, full), (x, y, z) -> course(y) % 5 == 3 ? worn : stone);
+        b.add(-116, 116, 0, high, -116, 116, (x, y, z) -> stepped(x, y, z, half, half, full), (x, y, z) -> worn(x, y, z, half, half, full) ? worn : stone);
         // The old way in, 17 m up the north side, and the one people use, 7 m up and to the right of it.
         b.add(-12, 1, 6, 20, 80, 116, (x, y, z) -> z > half*(1-(y-COURSE)/full) - 3 && (Math.abs(x+7.3) < 2.2 && y > 16 && y < 20 || Math.abs(x+11) < 1 && y > 6 && y < 8.5), dark);
         return b.build();
@@ -39,7 +39,7 @@ final class GizaModel {
             if (y < 0) return out < half;
             // The casing stands out over the rough stone it has fallen from.
             return cased(x, y, z, casing) ? out < half*(1-y/full) : stepped(x, y, z, half-1.6, half-1.6, full*(half-1.6)/half) || y < 1.5 && out < half;
-        }, (x, y, z) -> cased(x, y, z, casing) ? smooth : y < 1.5 ? granite : course(y) % 5 == 3 ? worn : stone);
+        }, (x, y, z) -> cased(x, y, z, casing) ? smooth : y < 1.5 ? granite : worn(x, y, z, half, half, full) ? worn : stone);
         return b.build();
     }
 
@@ -49,6 +49,7 @@ final class GizaModel {
     /** The lower edge of the casing is ragged. */
     private static boolean cased(double x, double y, double z, double edge) {
         double along = Math.abs(x) > Math.abs(z) ? z + 60 : x;
+        if (y < edge-5 || y > edge+5) return y > edge;
         return y > edge + Math.sin(along*.45)*1.6 + Math.sin(along*.17 + 2)*2.4;
     }
 
@@ -62,12 +63,16 @@ final class GizaModel {
         }, (x, y, z) -> {
             double out = Math.max(Math.abs(x)/halfX, Math.abs(z)/halfZ);
             // Seven of its sixteen courses of granite are still there, more of them by the way in.
-            return y < 7 + (z > Math.abs(x) ? 5 : 0) && out > 1 - (y+2)/full - .05 ? granite : course(y) % 5 == 3 ? worn : stone;
+            return y < 7 + (z > Math.abs(x) ? 5 : 0) && out > 1 - (y+2)/full - .05 ? granite : worn(x, y, z, halfX, halfZ, full) ? worn : stone;
         });
         return b.build();
     }
 
     private static int course(double y) { return (int) (y/COURSE); }
+    /** Every fifth step is of a slightly other stone, where it can be seen. */
+    private static boolean worn(double x, double y, double z, double halfX, double halfZ, double full) {
+        return course(y) % 5 == 3 && Math.max(Math.abs(x)/halfX, Math.abs(z)/halfZ) > 1 - (y+6)/full;
+    }
     private static boolean stepped(double x, double y, double z, double halfX, double halfZ, double full) {
         double left = 1 - course(y)*COURSE/full;
         return Math.abs(x) < halfX*left && Math.abs(z) < halfZ*left;

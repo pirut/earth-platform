@@ -6,7 +6,8 @@ import net.minecraft.world.level.block.Blocks;
 
 /**
  * Stonehenge as it stands today: x east, z north of the middle of its ring. The ring is 30 m across, its uprights stand about
- * 4.1 m out of the ground and its lintels are .8 m thick; the trilithons rise to 6 and 7.3 m. Each stone is where
+ * 4.1 m out of the ground and its lintels are .8 m thick; the trilithons rise to 6 m and a stone of the great one to 6.7. The gaps between
+ * uprights are drawn a little wider than they are, or they would close up in blocks of a metre. Each stone is where
  * OpenStreetMap's outlines have it, by the numbers the stones have had since Petrie.
  */
 final class StonehengeModel {
@@ -40,7 +41,7 @@ final class StonehengeModel {
         for (double[] s : BLUE) b.line(s[0], .1, s[1], s[0], s[2]-.1, s[1], blue, 1);
         for (int n : RING) {
             double at = at(n), high = n == 11 ? 2.4 : 4.1;
-            upright(b, RADIUS*sin(at), RADIUS*cos(at), n == 11 ? .6 : 1.08, .68, at+90, high, n%3 == 0 ? worn : sarsen);
+            upright(b, RADIUS*sin(at), RADIUS*cos(at), n == 11 ? .6 : .8, .62, at+90, high, n%3 == 0 ? worn : sarsen);
         }
         for (int n : LINTELS) beam(b, RADIUS, at(n), at(n)+12, 4.1, 5.1, lintel);
         // The horseshoe, open to the northeast: pairs 51-52, 53-54 and 57-58 are whole, 56 and 60 stand alone.
@@ -60,20 +61,19 @@ final class StonehengeModel {
     /** A stone on its narrow end, its broad side along a bearing. The top is a little narrower. */
     private static void upright(Builder b, double x, double z, double half, double thick, double bearing, double high, int stone) {
         b.slab(x, z, half, thick, bearing, 0, high-1, stone).slab(x, z, half*.9, thick, bearing, high-1, high, stone);
-        double dx = sin(bearing)*.45, dz = cos(bearing)*.45;
-        b.line(x-dx, .1, z-dz, x-dx, high-.1, z-dz, stone, 2).line(x+dx, .1, z+dz, x+dx, high-.1, z+dz, stone, 4);
+        b.line(x, .1, z, x, high-.1, z, stone, 8);
     }
     private static void beam(Builder b, double r, double from, double to, double low, double high, int stone) {
         double x0 = r*sin(from), z0 = r*cos(from), x1 = r*sin(to), z1 = r*cos(to), mid = (from+to)/2;
         b.slab((x0+x1)/2, (z0+z1)/2, Math.hypot(x1-x0, z1-z0)/2 + .1, .6, mid+90, low, high, stone);
-        b.line(x0, low+.5, z0, x1, low+.5, z1, stone, 4);
+        b.line(x0, low+.5, z0, x1, low+.5, z1, stone, 8);
     }
     private static void pair(Builder b, double x, double z, double bearing, double high, int stone, int lintel) {
-        double dx = sin(bearing)*1.55, dz = cos(bearing)*1.55;
-        upright(b, x-dx, z-dz, 1.15, .7, bearing, high-1, stone);
-        upright(b, x+dx, z+dz, 1.15, .7, bearing, high-1, stone);
-        b.slab(x, z, 2.5, .7, bearing, high-1, high, lintel);
-        b.line(x-dx*1.4, high-.5, z-dz*1.4, x+dx*1.4, high-.5, z+dz*1.4, lintel, 4);
+        double dx = sin(bearing)*1.8, dz = cos(bearing)*1.8;
+        upright(b, x-dx, z-dz, .85, .65, bearing, high-1, stone);
+        upright(b, x+dx, z+dz, .85, .65, bearing, high-1, stone);
+        b.slab(x, z, 2.65, .65, bearing, high-1, high, lintel);
+        b.line(x-dx*1.4, high-.5, z-dz*1.4, x+dx*1.4, high-.5, z+dz*1.4, lintel, 8);
     }
     private static double sin(double degrees) { return Math.sin(Math.toRadians(degrees)); }
     private static double cos(double degrees) { return Math.cos(Math.toRadians(degrees)); }

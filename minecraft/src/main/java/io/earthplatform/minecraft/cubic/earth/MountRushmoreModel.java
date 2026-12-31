@@ -22,7 +22,7 @@ final class MountRushmoreModel {
     static LandmarkModel whole() {
         Builder b = new Builder(-46, 26, -60, -4, -6, 36);
         int rock = b.matter(Blocks.STONE), rough = b.matter(Matter.of(Blocks.ANDESITE, Blocks.STONE, 1));
-        int face = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.SMOOTH_STONE, 6)), shade = b.matter(Matter.of(Blocks.GRAY_CONCRETE, Blocks.GRAY_CONCRETE, 6)), hair = b.matter(Matter.of(Blocks.POLISHED_ANDESITE, Blocks.POLISHED_ANDESITE, 6));
+        int face = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.SMOOTH_STONE, 6)), shade = b.matter(Matter.of(Blocks.COBBLED_DEEPSLATE, Blocks.COBBLED_DEEPSLATE, 7)), hair = b.matter(Matter.of(Blocks.POLISHED_ANDESITE, Blocks.POLISHED_ANDESITE, 6));
         // The cliff they come out of: back to the ridge, and further out the lower it gets.
         b.add(-46, 26, -60, -7, -6, 36, (x, y, z) -> {
             double out = out(x), top = -9 - Math.max(0, z-out+9)*.8 + Math.sin(x*.7)*1.2;
@@ -32,7 +32,7 @@ final class MountRushmoreModel {
         b.add(-1, 22, CHIN-13, CHIN+2, 8, 30, (x, y, z) -> {
             double u = x-10.5, down = CHIN+2-y;
             return Math.abs(u) < 4.5 + down*.45 && z < 22.5 + Math.min(3, down*.35) - sq(u/9)*4;
-        }, (x, y, z) -> Math.abs(Math.abs(x-10.5) - 1 - (CHIN+2-y)*.28) < .6 ? shade : face);
+        }, (x, y, z) -> Math.abs(Math.abs(x-10.5) - 1 - (CHIN+2-y)*.28) < .6 ? hair : face);
         for (int i = 0; i < HEADS.length; i++) head(b, i, face, shade, hair);
         return b.build();
     }
@@ -55,8 +55,11 @@ final class MountRushmoreModel {
             return w < surface(who, u, y-chin) && w > -11;
         }, (x, y, z) -> {
             double u = Math.abs((x-h[0])*cos - (z-h[1])*sin), v = y-chin;
-            if (v > 10.2 && v < 12.4 && u > 1.5 && u < 4.7) return shade;
+            if (v > 10.3 && v < 12.1 && u > 1.7 && u < 4.3) return shade;
             if (v > 4.2 && v < 5.1 && u < 2.7) return shade;
+            // The shadows beside a nose and under it.
+            double side = 1 + (13-v)*.13;
+            if (v > 6.4 && v < 10.3 && u > side && u < side+.9 || v > 5.6 && v < 6.4 && u < 1.9) return hair;
             // Glasses are only hinted at in the stone too: the bridge and the rims.
             if (who == ROOSEVELT && v > 5.1 && v < 7 && u < 3.4) return hair;
             if (who == LINCOLN && (v < 3.4 || u > 4.7 && v < 9)) return hair;
