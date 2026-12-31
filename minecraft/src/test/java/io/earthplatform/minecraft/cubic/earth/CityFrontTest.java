@@ -688,7 +688,7 @@ class CityFrontTest {
             var plan = home.home ? home.rooms().plan : null;
             if (plan == null) continue;
             homes++;
-            int above = home.bottom() + plan.floors() * home.storey, doors = 0;
+            int above = CityHomeTest.level(home, plan.floors()), doors = 0;
             for (int z = -10; z < 24; z++) for (int x = id * 50 - 10; x < id * 50 + 24; x++) {
                 if (HomeCell.element(home.door().at(x, 0, 1, z)) == Element.DOOR) doors++;
                 var s = home.sample(x + .5, z + .5, 1);

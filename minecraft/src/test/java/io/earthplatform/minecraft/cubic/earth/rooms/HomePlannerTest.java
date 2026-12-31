@@ -165,7 +165,7 @@ class HomePlannerTest {
     }
 
     /** Pieces built from blocks a lamp can stand on. Written out here, not asked of the planner. */
-    private static final Set<Furniture> FLAT_TOPS = EnumSet.of(Furniture.NIGHTSTAND, Furniture.DESK, Furniture.SMALL_TABLE,
+    private static final Set<Furniture> FLAT_TOPS = EnumSet.of(Furniture.NIGHTSTAND, Furniture.DRESSER, Furniture.DESK, Furniture.SMALL_TABLE,
             Furniture.TABLE, Furniture.BIG_TABLE, Furniture.COUNTER);
     private static final Set<Furniture> TABLES = EnumSet.of(Furniture.SMALL_TABLE, Furniture.TABLE, Furniture.BIG_TABLE);
 
@@ -210,7 +210,15 @@ class HomePlannerTest {
                     if (h == 0) {
                         assertTrue(s.inside(x + side.dx, z + side.dz), where + " opens into the outer wall");
                         for (int k = 1; k <= 2; k++) assertTrue(HomeCell.passable(plan.at(x + side.dx, f, k, z + side.dz)), where + " opens into a wall");
-                    } else assertEquals(Element.STAIR, HomeCell.element(plan.at(x + side.dx, up, nextH, z + side.dz)), where + " has no next step");
+                    } else {
+                        // The next step is straight ahead, or in winding stairs to the side, and leads the way it is reached.
+                        boolean on = false;
+                        for (Side to : Side.values()) {
+                            int next = plan.at(x + to.dx, up, nextH, z + to.dz);
+                            on |= to != side.opposite() && HomeCell.element(next) == Element.STAIR && HomeCell.facing(next) == to;
+                        }
+                        assertTrue(on, where + " has no next step");
+                    }
                 } else if (e == Element.OPENING) {
                     assertEquals(0, h);
                     for (Side side : Side.values()) {
@@ -257,7 +265,7 @@ class HomePlannerTest {
                         int[] at = queue.remove();
                         area++;
                         int cell = plan.at(s.minX + at[0], f, 1, s.minZ + at[1]);
-                        if (HomeCell.element(cell) == Element.FURNITURE && HomeCell.furniture(cell) != Furniture.RUG && HomeCell.furniture(cell) != Furniture.BIG_RUG) {
+                        if (HomeCell.element(cell) == Element.FURNITURE && !HomeCell.furniture(cell).walkable()) {
                             full++;
                             has.merge(HomeCell.furniture(cell), 1, Integer::sum);
                         }
@@ -1027,6 +1035,59 @@ class HomePlannerTest {
         return hash[0];
     }
 
+    /** Houses of five to seven blocks between their walls: straight stairs would leave a middle floor with nothing but a landing. */
+    @Test
+    void narrowHousesHaveWindingStairsWhereTheyLeaveMoreRoom() {
+        int winding = 0, houses = 0, beds = 0, middle = 0;
+        for (int w = 6; w <= 8; w++) for (int d = 8; d <= 12; d++) for (int id = 0; id < 6; id++) {
+            HomeFixture home = HomeFixture.of("terrace", HomeFixture.rectangle(w, d), 0, 1, true, 3, id * 7919L + 13, 4, 4, 4);
+            HomePlan plan = HomePlanner.plan(home.shape());
+            HomeShape s = home.shape();
+            if (!plan.furnished()) continue;
+            houses++;
+            assertTrue(new HomeWalk(s, plan).passes(.9), home.name());
+            Set<Side> ways = new HashSet<>();
+            boolean[] bed = {false};
+            each(s, plan, (x, f, h, z, cell) -> {
+                if (f == 0 && HomeCell.element(cell) == Element.STAIR) ways.add(HomeCell.facing(cell));
+                if (f == 1 && HomeCell.element(cell) == Element.FURNITURE && HomeCell.furniture(cell) == Furniture.BED) bed[0] = true;
+            });
+            if (ways.size() > 1) winding++;
+            middle++;
+            if (bed[0]) beds++;
+        }
+        assertTrue(houses > 60, houses + " houses");
+        assertTrue(winding > 10, winding + " of " + houses + " have winding stairs");
+        // The smallest have 24 blocks a floor, too few for a bedroom beside the way up.
+        assertTrue(beds >= .8 * middle, "a bed on " + beds + " of " + middle + " middle floors");
+    }
+
+    /** From the street people would see the back of whatever stands there. */
+    @Test
+    void nothingTallStandsBeforeGlassDownToTheFloor() {
+        int before = 0, panes = 0;
+        for (int w = 9; w <= 14; w++) for (int id = 0; id < 12; id++) {
+            HomeShape.Builder b = new HomeShape.Builder(0, 0, w, 11).floors(4, 4).seed(id * 7919L + 5).use(HomeUse.DETACHED);
+            for (int z = 0; z < 11; z++) for (int x = 0; x < w; x++) {
+                if (x > 0 && z > 0 && x < w - 1 && z < 10) {
+                    b.inside(x, z);
+                    continue;
+                }
+                b.outerWall(x, z);
+                if (z == 0) b.street(x, z);
+                if (z == 10 && x > 0 && x < w - 1) b.window(x, 0, z).pane(x, 0, z);
+            }
+            HomePlan plan = HomePlanner.plan(b.build());
+            assertTrue(plan.furnished());
+            for (int x = 1; x < w - 1; x++) {
+                panes++;
+                int cell = plan.at(x, 0, 1, 9);
+                if (HomeCell.element(cell) == Element.FURNITURE && !HomeCell.furniture(cell).walkable() && !HomeCell.furniture(cell).thin()) before++;
+            }
+        }
+        assertTrue(before <= .1 * panes, "furniture before " + before + " of " + panes + " panes");
+    }
+
     @Test
     void theSameHomeIsTheSameOnEveryThread() {
         int[] once = HOMES.stream().mapToInt(h -> print(h.shape(), plan(h))).toArray();
@@ -1126,10 +1187,10 @@ class HomePlannerTest {
         double median = nanos[nanos.length / 2] / 1e6;
         System.out.printf("Planning: median %.3f ms, p99 %.3f ms, most %.3f ms. Plan size: median %d bytes, p99 %d, most %d; left open-plan: most %d%n", median,
                 nanos[nanos.length * 99 / 100] / 1e6, nanos[nanos.length - 1] / 1e6,
-                bytes.get(bytes.size() / 2), bytes.get(bytes.size() * 99 / 100), bytes.getLast(), Collections.max(open));
+                bytes.get(bytes.size() / 2), bytes.get(bytes.size() * 99 / 100), bytes.getLast(), open.isEmpty() ? 0 : Collections.max(open));
         // Loose, because shared build machines stall. The printed numbers are the ones to read.
         assertTrue(median < 5, "median " + median + " ms");
-        assertTrue(bytes.getLast() < 40_000 && Collections.max(open) < 4_000);
+        assertTrue(bytes.getLast() < 40_000 && (open.isEmpty() || Collections.max(open) < 4_000));
     }
 
     /** Only runs when asked for: set EARTH_HOME_PLANS to the folder for the pictures. */

@@ -316,7 +316,7 @@ class CityRoofTest {
             var plan = home.rooms().plan;
             assertNotNull(plan);
             assertTrue(plan.floors() >= 1);
-            int above = home.bottom() + plan.floors() * home.storey, doors = 0;
+            int above = CityHomeTest.level(home, plan.floors()), doors = 0;
             for (int z = -14; z < 26; z++) for (int x = -14; x < 26; x++) {
                 if (HomeCell.element(home.door().at(x, 0, 1, z)) == Element.DOOR) doors++;
                 var slice = home.sample(x + .5, z + .5, 1);
@@ -335,11 +335,11 @@ class CityRoofTest {
         for (CityRoofKit kit : KITS) for (int id = 0; id < 40; id++) for (int neighbours : new int[]{0, 11, 15, 21}) for (double w : new double[]{9, 16, 26}) {
             var plain = new Building(id, List.of(box(0, 0, w, 12)), 5, 0, "", null, CityUse.HOME);
             var b = new CityBuilding(plain, 1234, new Grown(kit, neighbours));
-            // The guess is so many storeys of three blocks and a roof.
-            int walls = (b.rise > 0 ? b.height - b.rise - 1 : b.height - 2);
-            assertEquals(0, walls % 3, b.height + " high with a roof of " + b.rise);
-            assertEquals(3, b.storey);
-            int storeys = walls / 3;
+            // The guess is so many storeys and a roof. Those of a home are four blocks high, so that three are clear.
+            int each = b.home ? 4 : 3, walls = b.rise > 0 ? b.height - b.rise - (b.home ? 0 : 1) : b.height - (b.home ? 1 : 2);
+            assertEquals(0, walls % each, b.height + " high with a roof of " + b.rise);
+            assertEquals(each, b.storey);
+            int storeys = walls / each;
             assertEquals(storeys <= 3, b.house, storeys + " storeys, " + b.height + " high");
             if (storeys == 3) three++;
             if (b.home) assertEquals(storeys, (Math.min(b.top, b.top - b.rise) - b.bottom()) / b.storey, "storeys that fit");
@@ -380,15 +380,23 @@ class CityRoofTest {
 
     @Test void aRoofLeavesMappedHousesTheirStoreys() {
         for (CityRoofKit kit : KITS) for (int height = 5; height <= 14; height++) {
-            int storeys = CityHome.storeys(height), whole = height - 3 * storeys >= 2 ? storeys : storeys - 1, slopes = 0;
+            // Three clear blocks and a floor in every storey, two in the highest, under a roof of one at least.
+            int whole = Math.max(1, (height - 2 + 1) / 4), slopes = 0;
             for (int depth = 5; depth <= 15; depth++) for (int id = 0; id < 20; id++) {
                 var b = new Land(kit).add(id, height, CityUse.HOME, box(0, 0, 15, depth));
                 if (b.roof == null) continue;
                 slopes++;
                 String what = height + " m high, " + depth + " deep, roof " + b.rise;
                 assertTrue(b.rise >= 1, "still a roof");
-                assertTrue((b.top - b.rise - b.bottom()) / b.storey >= whole, what);
-                if (b.home && b.rooms().plan != null) assertTrue(b.rooms().plan.floors() >= whole, what);
+                int room = b.top - b.rise - b.bottom();
+                assertTrue((b.home ? CityHome.fit(room, b.storey) : room / b.storey) >= whole, what);
+                if (b.home && b.rooms().plan != null) {
+                    assertTrue(b.rooms().plan.floors() >= whole, what);
+                    for (int f = 0; f < b.rooms().plan.floors() - 1; f++) {
+                        // Six blocks under the lowest roof there is hold two storeys only if both are low.
+                        assertTrue(b.rooms().plan.floorHeight(f) >= 4 || room == 6 && b.rise == 1, what + " has a low room");
+                    }
+                }
             }
             assertTrue(slopes > 0 || kit.houses() < 20 || height > kit.tallest() + 3, "pitched roofs " + slopes);
         }

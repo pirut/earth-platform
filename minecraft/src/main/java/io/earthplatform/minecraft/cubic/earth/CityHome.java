@@ -235,6 +235,39 @@ final class CityHome {
     /** The storeys of a real building from its height in metres. Where people mapped storeys, the map gives 3.66 m for each. */
     static int storeys(int height) { return (int) Math.round(height / 3.66); }
 
+    /** Blocks from one floor of a home to the next: the floor, and three clear ones to stand up and look round in. */
+    static final int STOREY = 4;
+
+    /**
+     * Blocks from one floor to the next in a home with so many between its lowest floor and its roof. Only six hold two low storeys
+     * and no better two: a single one would leave a house of two storeys without its stairs.
+     */
+    static int storey(int room) { return squeezed(room) ? 3 : STOREY; }
+
+    /** Whether the storeys in so many blocks are lower than in one block more. */
+    static boolean squeezed(int room) { return room == 6; }
+
+    /** How many storeys fit between the lowest floor and the roof, see {@link #heights}. */
+    static int fit(int room, int storey) { return Math.max(0, storey == STOREY ? (room + 1) / storey : room / storey); }
+
+    /**
+     * The storeys that fit between the lowest floor of a home and its roof, each with its floor. All are {@link #STOREY} blocks high
+     * but the highest one, which has what the others leave: a block less and still two clear ones, or a block more.
+     */
+    static int[] heights(int room, int storey) {
+        int count = fit(room, storey);
+        int[] heights = new int[count];
+        java.util.Arrays.fill(heights, storey);
+        if (count > 0) heights[count - 1] = Math.min(room - (count - 1) * storey, STOREY + 1);
+        return heights;
+    }
+
+    /** The highest roof that leaves a house as many storeys as its mapped height can hold. It is two blocks high or more if there is room for that. */
+    static int roof(int height) {
+        for (int room = height - 2; room >= STOREY; room--) if (room % STOREY == 0 || room % STOREY == 3) return height - room;
+        return 1;
+    }
+
     static double area(double[] ring) {
         double twice = 0;
         for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) twice += ring[j] * ring[i + 1] - ring[i] * ring[j + 1];
@@ -294,7 +327,8 @@ final class CityHome {
         ground.columns = new Columns(x0, z0, wide, columns);
         home.keep(ground.columns);
         for (int i = 0; i < columns.length; i++) if (columns[i] != null) ground.shut(x0 + i % wide, z0 + i / wide);
-        int floors = Math.max(0, (lid - home.bottom()) / home.storey);
+        int[] heights = heights(lid - home.bottom(), home.storey);
+        int floors = heights.length;
         for (int i = 0; i < columns.length; i++) {
             int x = x0 + i % wide, z = z0 + i / wide;
             CityBuilding.Slice s = columns[i];
@@ -303,13 +337,14 @@ final class CityHome {
             else if (s != null) {
                 shape.outerWall(x, z);
                 if (s.face() == street && !s.corner()) shape.street(x, z);
-                for (int f = 0; f < floors; f++) for (int h = 1; h <= 2; h++)
-                    if (s.shell(home.bottom() + f * home.storey + h).is(home.glazing())) shape.window(x, f, z);
-                for (int f = hidden(home, lots, columns, i, x0, z0, wide, floors) - 1; f >= 0; f--) shape.lined(x, f, z);
+                for (int f = 0; f < floors; f++) for (int h = 1; h < heights[f]; h++)
+                    if (s.shell(home.bottom() + f * home.storey + h).is(home.glazing())) {
+                        shape.window(x, f, z);
+                        if (h == 1) shape.pane(x, f, z);
+                    }
+                for (int f = hidden(home, lots, columns, i, x0, z0, wide, heights) - 1; f >= 0; f--) shape.lined(x, f, z);
             }
         }
-        int[] heights = new int[floors];
-        java.util.Arrays.fill(heights, home.storey);
         return shape.floors(heights).ways((x, z, out) -> {
             Porch porch = ground.porch(x, z, out);
             return porch == null ? HomeShape.Ways.NONE : porch.built() ? porch.length() + (porch.inTheLane() ? IN_THE_LANE : 0) : 0;
@@ -326,7 +361,8 @@ final class CityHome {
     }
 
     /** Up to which floor a wall block has the home itself or a home next door on every side, so that nobody outside sees it. */
-    private static int hidden(CityBuilding home, List<Lot> lots, CityBuilding.Slice[] columns, int i, int x0, int z0, int wide, int floors) {
+    private static int hidden(CityBuilding home, List<Lot> lots, CityBuilding.Slice[] columns, int i, int x0, int z0, int wide, int[] heights) {
+        int floors = heights.length;
         for (int step : new int[]{-wide, -1, 1, wide}) {
             int n = i + step;
             if (columns[n] != null) continue;
@@ -336,7 +372,8 @@ final class CityHome {
                 if (x < other.west || x > other.east || z < other.north || z > other.south || other.building.base() != 0 || other.building.height() >= CityMassing.MIN_HEIGHT) continue;
                 CityBuilding next = home.terrain().building(other.building, home.seed);
                 CityBuilding.Slice wall = next.home && next.bottom() <= home.bottom() + 1 ? next.column(x, z, 1) : null;
-                if (wall != null) up = Math.max(up, (wall.roof() + 1 - home.bottom()) / home.storey);
+                if (wall == null) continue;
+                while (up < floors && home.bottom() + up * home.storey + heights[up] <= wall.roof() + 1) up++;
             }
             floors = Math.min(floors, up);
             if (floors <= 0) return 0;

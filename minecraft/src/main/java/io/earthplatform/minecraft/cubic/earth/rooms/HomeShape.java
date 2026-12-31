@@ -11,7 +11,7 @@ public final class HomeShape {
     private final byte[] cells;
     private final boolean[] street, entry, implied, barred, taken;
     // One bit per floor.
-    private final int[] windows, lined;
+    private final int[] windows, panes, lined;
     /** What the ground is like outside. Working it out can be slow, so the planner asks only where it wants to put the front door. */
     final Ways ways;
 
@@ -35,6 +35,7 @@ public final class HomeShape {
         barred = b.barred.clone();
         taken = b.taken.clone();
         windows = b.windows.clone();
+        panes = b.panes.clone();
         lined = b.lined.clone();
         ways = b.ways;
         implied = new boolean[cells.length];
@@ -77,6 +78,8 @@ public final class HomeShape {
     boolean barred(int index) { return barred[index] || taken[index]; }
     boolean taken(int index) { return taken[index]; }
     int windows(int index) { return windows[index]; }
+    /** One bit for each floor on which the glass reaches down to the floor. */
+    int panes(int index) { return panes[index]; }
     /** One bit for each floor on which nobody outside sees this wall block. */
     int lined(int index) { return lined[index]; }
 
@@ -85,7 +88,7 @@ public final class HomeShape {
         private final int minX, minZ, width, depth;
         private final byte[] cells;
         private final boolean[] street, entry, barred, taken;
-        private final int[] windows, lined;
+        private final int[] windows, panes, lined;
         private Ways ways = (x, z, out) -> 0;
         private int[] heights = {};
         private long seed;
@@ -104,6 +107,7 @@ public final class HomeShape {
             barred = new boolean[cells.length];
             taken = new boolean[cells.length];
             windows = new int[cells.length];
+            panes = new int[cells.length];
             lined = new int[cells.length];
         }
 
@@ -137,6 +141,8 @@ public final class HomeShape {
         public Builder window(int x, int z) { windows[index(x, z)] = -1; return this; }
         /** An outer wall block that is glass on one floor. Pass it to outerWall as well. */
         public Builder window(int x, int floor, int z) { windows[index(x, z)] |= 1 << floor; return this; }
+        /** A window with glass right down to the floor, so that whatever stands before it shows from the street. Pass it to window as well. */
+        public Builder pane(int x, int floor, int z) { panes[index(x, z)] |= 1 << floor; return this; }
         /** An outer wall block between two homes, which on this floor can have the finish of the inner walls. Pass it to outerWall as well. */
         public Builder lined(int x, int floor, int z) { lined[index(x, z)] |= 1 << floor; return this; }
         /** One height per floor, from the ground up, each counted from floor block to floor block. */

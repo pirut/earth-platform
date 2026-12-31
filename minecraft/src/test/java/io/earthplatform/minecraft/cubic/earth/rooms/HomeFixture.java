@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth.rooms;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
@@ -77,9 +78,11 @@ record HomeFixture(int index, String name, String kind, int angle, HomeShape sha
         return new double[]{-w/2, -d/2, w/2, -d/2, w/2, d/2 - cutD, w/2 - cutW, d/2 - cutD, w/2 - cutW, d/2, -w/2, d/2};
     }
 
+    /** As the city builder has them: four blocks a storey, what is left over in the last one, and two low storeys where there is no room for more. */
     static int[] storeys(int floors, int style) {
         int[] heights = new int[floors];
-        for (int f = 0; f < floors; f++) heights[f] = style == 0 ? 4 : style == 1 && f == 0 ? 4 : 3;
+        Arrays.fill(heights, style == 4 && floors == 2 ? 3 : 4);
+        if (style == 2 || style == 3) heights[floors - 1] = style == 2 ? 3 : 5;
         return heights;
     }
 

@@ -143,7 +143,7 @@ class CityBuildingTest {
         assertTrue(map.asked.isEmpty(), "only rooms pay for the surroundings");
         assertSame(middle, middle.whole());
         assertTrue(middle.house);
-        assertEquals(3, middle.storey);
+        assertEquals(4, middle.storey, "three clear blocks and a floor");
         assertEquals(Math.abs(middle.az), 1, "the longest wall is the one shared with next door");
         var around = middle.nearby(16);
         assertEquals(List.of(10L, 12L), around.buildings().stream().map(Building::id).toList());

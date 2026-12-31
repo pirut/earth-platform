@@ -13,6 +13,7 @@ import java.util.Arrays;
 public final class HomePlanner {
     private static final int MAX_FLOORS = 8, MIN_HEIGHT = 3, MAX_HEIGHT = 8, MIN_AREA = 16, MAX_AREA = 900, MAX_SIDE = 128;
     private static final int PLACES = 3, MORE_PLACES = 40, FIRST_TRIES = 4, MORE_TRIES = 8, LAST_TRIES = 30, MAX_WALL = 4;
+    private static final int ENOUGH = 4;
 
     private final HomeShape shape;
     private final Site site;
@@ -106,8 +107,8 @@ public final class HomePlanner {
 
     private HomePlan.Reason check() {
         if (site.area + site.scraps < MIN_AREA) return HomePlan.Reason.TOO_SMALL;
-        // Slanted walls pinch off a block or two at the corners. More than that is two buildings.
-        if (site.scraps * 12 > site.area) return HomePlan.Reason.BROKEN;
+        // Slanted walls pinch off a block or two at the corners, or a small back room. More than that is two buildings.
+        if (site.scraps * 5 > site.area) return HomePlan.Reason.BROKEN;
         if (site.area < MIN_AREA) return HomePlan.Reason.TOO_SMALL;
         if (site.area > MAX_AREA) return HomePlan.Reason.TOO_LARGE;
         return site.largestSquare(site.inside, new byte[site.size]) < 3 ? HomePlan.Reason.TOO_THIN : HomePlan.Reason.NONE;
@@ -225,6 +226,9 @@ public final class HomePlanner {
         }
     }
 
+    /** What a furnished home has in a block so far. */
+    short get(int floor, int height, int cell) { return cells[(layers[floor] + height) * shape.width * shape.depth + site.shapeIndex(cell)]; }
+
     /** True for an outer wall block that the way to the front door runs through. */
     boolean leadsOut(int cell) { return passage[cell]; }
 
@@ -232,13 +236,29 @@ public final class HomePlanner {
         flooded = new boolean[site.size];
         queue = new int[site.area];
         int floors = shape.floors();
-        // If the first few staircases cut off part of the home, look at many more before giving up.
-        for (int round = 0; round < 2; round++) {
-            Stairs[] places = floors == 1 ? new Stairs[]{Stairs.none(1, site.size)}
+        HomePlan.Reason reason = HomePlan.Reason.NO_STAIRS;
+        // If the first few staircases cut off part of the home, look at many more, then at winding ones, and in the end wall a corner up:
+        // stairs to every floor matter more.
+        Furnisher[] kept = null;
+        int least = Integer.MAX_VALUE;
+        for (int round = 0; round < (kept == null ? 5 : 3); round++) {
+            Stairs[] places = floors == 1 ? new Stairs[]{Stairs.none(1, site.size)} : round == 2 || round == 3 ? Stairs.findWinding(site, entrance, dice, MORE_PLACES)
                     : Stairs.find(site, entrance, dice, round == 0 ? PLACES : MORE_PLACES, round == 0);
-            if (places.length == 0) return HomePlan.Reason.NO_STAIRS;
-            Furnisher[] done = divide(places, round);
+            if (places.length == 0) continue;
+            reason = HomePlan.Reason.NO_ROOMS;
+            Furnisher[] done = divide(places, round > 2 ? 2 : Math.min(round, 1));
             if (done == null) continue;
+            int lacks = lacks(done);
+            if (lacks < least) {
+                least = lacks;
+                kept = done;
+            }
+            // Winding stairs take less of a narrow house, and can leave room for what the straight ones do without.
+            if (least > 0 && round < 2 && floors > 1) round = 1;
+            else break;
+        }
+        if (kept != null) {
+            Furnisher[] done = kept;
             int plane = shape.width * shape.depth;
             cells = new short[plane * layers[floors]];
             rooms = new byte[plane * floors];
@@ -250,7 +270,23 @@ public final class HomePlanner {
                     if ((lined >> f & 1) != 0) for (int h = 1; h < shape.floorHeight(f); h++) put(f, h, at, HomeCell.WALL);
             return HomePlan.Reason.NONE;
         }
-        return HomePlan.Reason.NO_ROOMS;
+        return reason;
+    }
+
+    /** How many upper floors have no bed, and whether the home has no toilet. */
+    private static int lacks(Furnisher[] done) {
+        int lacks = 0;
+        boolean bath = false;
+        for (Furnisher furnisher : done) {
+            boolean bed = furnisher.floor == 0;
+            for (int k = 0; k < furnisher.layout.reached; k++) {
+                Room room = furnisher.layout.type[furnisher.layout.order[k]];
+                bed |= room == Room.BEDROOM;
+                bath |= room == Room.BATHROOM || room == Room.TOILET;
+            }
+            if (!bed) lacks++;
+        }
+        return bath ? lacks : lacks + 1;
     }
 
     /** Divides every floor and hangs the doors, or gives null if that cannot be done well enough. */
@@ -259,23 +295,25 @@ public final class HomePlanner {
         Layout[] best = new Layout[floors], trial = new Layout[floors];
         Stairs stairs = null;
         float most = -500;
+        int work = 0;
         for (Stairs place : places) {
-            if (cutsOff(place, round > 0)) continue;
+            if (cutsOff(place, round)) continue;
             float total = place.score;
             // Two floors are enough to judge a staircase by, unless that has failed once.
             for (int f = 0; f < (round == 0 ? Math.min(floors, 2) : floors); f++) {
-                trial[f] = tryFloor(place, f, trial[f], floors == 1 ? FIRST_TRIES * 4 : FIRST_TRIES * (round * 2 + 1), 0, false, round > 0);
+                trial[f] = tryFloor(place, f, trial[f], floors == 1 ? FIRST_TRIES * 4 : FIRST_TRIES * (round * 2 + 1), 0, false, round);
                 total += trial[f].score;
                 if (total < -500) break;
             }
+            // The second time round the first few staircases that work will do.
+            if (total > -500 && round > 0 && ++work == ENOUGH && total <= most) break;
             if (total <= most) continue;
             most = total;
             stairs = place;
             Layout[] swap = best;
             best = trial;
             trial = swap;
-            // The second time round any staircase that works will do.
-            if (round > 0) break;
+            if (work == ENOUGH) break;
         }
         if (stairs == null) return null;
         Furnisher[] done = new Furnisher[floors];
@@ -283,7 +321,7 @@ public final class HomePlanner {
         for (int f = 0; f < floors; f++) {
             // The first floor up is where a bathroom goes. If it found no room there, a higher floor has to.
             best[f] = tryFloor(stairs, f, best[f], f < 2 ? MORE_TRIES : FIRST_TRIES + MORE_TRIES,
-                    LAST_TRIES, f > 0 && !bath, round > 0);
+                    LAST_TRIES, f > 0 && !bath, round);
             if (best[f].score < -500) return null;
             done[f] = new Furnisher(this, site, best[f], stairs, f, entrance, dice);
             if (!done[f].hangDoors()) return null;
@@ -297,7 +335,7 @@ public final class HomePlanner {
     private int[] queue;
 
     /** True if stairs leave too much of a floor out of reach, or part of the way up, however the rooms are laid out. Quick to see, and spares a lot of tries. */
-    private boolean cutsOff(Stairs stairs, boolean lastResort) {
+    private boolean cutsOff(Stairs stairs, int resort) {
         for (int f = 0; f < shape.floors(); f++) {
             byte[] use = stairs.use[f];
             if (stairs.ends[f].length == 0) continue;
@@ -315,7 +353,7 @@ public final class HomePlanner {
             for (int end : stairs.ends[f]) if (!seen[end]) return true;
             if (f == 0 && !seen[entrance]) return true;
             for (int i : site.blocks) if (use[i] == Stairs.NONE) open++;
-            if (open - count > Layout.mostLost(site, lastResort)) return true;
+            if (open - count > Layout.mostLost(site, resort)) return true;
         }
         return false;
     }
@@ -326,7 +364,7 @@ public final class HomePlanner {
      * Keeps the better of what is there and some fresh tries, and goes on a while if the best is still flawed.
      * A layout that belongs to other stairs is not reused.
      */
-    private Layout tryFloor(Stairs stairs, int floor, Layout have, int tries, int extra, boolean bath, boolean lastResort) {
+    private Layout tryFloor(Stairs stairs, int floor, Layout have, int tries, int extra, boolean bath, int resort) {
         Layout best = have, other = spares[floor];
         if (best == null) best = new Layout(site, floor);
         if (other == null) other = new Layout(site, floor);
@@ -337,8 +375,8 @@ public final class HomePlanner {
         other.owner = stairs;
         best.needsBath = bath;
         other.needsBath = bath;
-        best.lastResort = lastResort;
-        other.lastResort = lastResort;
+        best.resort = resort;
+        other.resort = resort;
         // Small floors are quick to divide and hard to divide well.
         tries = tries * Math.clamp(100 / site.area, 1, 3);
         for (int k = 0; k < tries || k < tries + extra && best.flawed; k++) {
@@ -367,14 +405,14 @@ public final class HomePlanner {
 
     private void writeStairs(Stairs stairs) {
         for (int f = 0; f < shape.floors() - 1; f++) {
-            int height = shape.floorHeight(f), step = site.step[stairs.climb[f].ordinal()], first = stairs.first[f];
+            int height = shape.floorHeight(f);
             for (int k = 1; k <= height; k++) {
-                int at = first + step * (k - 1);
-                for (int h = 1; h < k; h++) put(f, h, at, HomeCell.WALL);
-                if (k < height) put(f, k, at, HomeCell.stair(stairs.climb[f]));
-                put(f + 1, 0, at - step, HomeCell.OPENING);
+                int at = stairs.steps[f][k - 1];
+                if (!stairs.over(f) && at != stairs.foot[f]) for (int h = 1; h < k; h++) put(f, h, at, HomeCell.WALL);
+                if (k < height) put(f, k, at, HomeCell.stair(stairs.climb[f][k - 1]));
+                if (k > 1 || Stairs.opensEarly(height)) put(f + 1, 0, k > 1 ? stairs.steps[f][k - 2] : stairs.foot[f], HomeCell.OPENING);
             }
-            put(f + 1, 0, first + step * (height - 1), HomeCell.stair(stairs.climb[f]));
+            put(f + 1, 0, stairs.steps[f][height - 1], HomeCell.stair(stairs.climb[f][height - 1]));
         }
     }
 

@@ -15,6 +15,8 @@ final class Site {
     final int[] windows;
     /** The floors on which a block has a window right beside it, one bit each. */
     final int[] beside;
+    /** The same for glass that reaches down to the floor. */
+    final int[] shown;
     private final short[] xs, zs;
     /** Every block of the inside, in reading order. */
     int[] blocks = {};
@@ -34,6 +36,8 @@ final class Site {
         outerWall = new boolean[size];
         windows = new int[size];
         beside = new int[size];
+        shown = new int[size];
+        int[] panes = new int[size];
         int[] piece = new int[size], queue = new int[size];
         for (int z = 0, i = 0; z < shape.depth; z++) for (int x = 0; x < shape.width; x++, i++) {
             int at = (z + 1) * stride + x + 1;
@@ -42,6 +46,7 @@ final class Site {
             else if (cell == HomeShape.OUTER_WALL) {
                 outerWall[at] = true;
                 windows[at] = shape.windows(i);
+                panes[at] = shape.panes(i);
             }
         }
         int pieces = 0, best = 0, total = 0;
@@ -69,7 +74,10 @@ final class Site {
         int listed = 0;
         if (best > 0) for (int i = 0; i < size; i++) if (piece[i] == best) {
             blocks[listed++] = i;
-            for (int s : step) beside[i] |= windows[i + s];
+            for (int s : step) {
+                beside[i] |= windows[i + s];
+                shown[i] |= panes[i + s];
+            }
             inside[i] = true;
             minX = Math.min(minX, x(i));
             maxX = Math.max(maxX, x(i));

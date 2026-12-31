@@ -34,6 +34,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.CarpetBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
@@ -164,7 +165,7 @@ class CityHomeTest {
             town.road(-40, -14, 60, -14, "residential");
             if (!home.home || home.rooms().plan == null) continue;
             var plan = home.rooms().plan;
-            int above = home.bottom() + plan.floors() * home.storey;
+            int above = level(home, plan.floors());
             if (above + home.storey <= home.top) attics++;
             for (int z = -14; z < 26; z++) for (int x = -14; x < 26; x++) {
                 var slice = home.sample(x + .5, z + .5, 1);
@@ -181,7 +182,9 @@ class CityHomeTest {
                 }
             }
         }
-        assertTrue(attics > 10 && filled > 100, "pitched roofs must be part of this: " + attics + ", " + filled + " blocks filled");
+        assertTrue(attics > 10, "pitched roofs must be part of this: " + attics);
+        // The storeys take all the height there is, so there is no gap left to fill.
+        assertEquals(0, filled);
     }
 
     @Test void aBugInThePlannerLeavesAPlainBuilding() {
@@ -253,7 +256,8 @@ class CityHomeTest {
         BlockState at(int x, int y, int z) { return near(List.of(x >> 4, y >> 4, z >> 4)).blocks.getBlockState(x & 15, y & 15, z & 15); }
         boolean free(int x, int y, int z) {
             BlockState state = at(x, y, z);
-            return state.getBlock() instanceof DoorBlock || state.getBlock() instanceof CarpetBlock
+            // A curtain stands flat against the wall, and leaves as much room as a person takes.
+            return state.getBlock() instanceof DoorBlock || state.getBlock() instanceof CarpetBlock || state.getBlock() instanceof TrapDoorBlock && state.getValue(TrapDoorBlock.OPEN)
                     || state.getFluidState().isEmpty() && state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty();
         }
         boolean stand(int x, int y, int z) { return free(x, y, z) && free(x, y + 1, z) && !free(x, y - 1, z); }
@@ -361,7 +365,7 @@ class CityHomeTest {
                 assertInstanceOf(DoorBlock.class, world.at(front.x, home.bottom() + 1, front.z).getBlock());
                 var reached = world.walk(home, front.x, home.bottom() + 1, front.z);
                 for (int f = 0; f < plan.floors(); f++) {
-                    int y = home.bottom() + f * home.storey + 1, open = 0, got = 0;
+                    int y = level(home, f) + 1, open = 0, got = 0;
                     for (int z = (int) home.minZ; z <= home.maxZ; z++) for (int x = (int) home.minX; x <= home.maxX; x++) {
                         if (plan.room(x, f, z) == null || !world.stand(x, y, z)) continue;
                         open++;
@@ -399,10 +403,10 @@ class CityHomeTest {
                 for (int i = 0; i < 4096; i++) if (a.getBlockState(i & 15, i >> 8, i >> 4 & 15) != b.getBlockState(i & 15, i >> 8, i >> 4 & 15)) {
                     int x = c.get(0) * 16 + (i & 15), y = c.get(1) * 16 + (i >> 8), z = c.get(2) * 16 + (i >> 4 & 15);
                     BlockState now = b.getBlockState(i & 15, i >> 8, i >> 4 & 15);
-                    // The sill under a window upstairs: the first block over a floor of an outer wall, in the wall's own block.
+                    // Storeys of a home are a block higher, and windows upstairs have a sill. That is all in the plain building, without its rooms.
                     if (homes.stream().anyMatch(home -> {
                         var column = home.column(x + .5, z + .5, 1);
-                        return column != null && column.edge() && y > home.bottom() + home.storey && (y - home.bottom()) % home.storey == 1 && now.is(home.wall);
+                        return column != null && y > home.bottom() + 3 && y <= home.top && now == column.shell(y);
                     })) sills[0]++;
                     else changed.put(new BlockPos(x, y, z), now);
                 }
@@ -479,7 +483,7 @@ class CityHomeTest {
                     if (!plan.furnished()) continue;
                     // And on up the stairs, to nearly every block of every storey.
                     for (int f = 0; f < plan.floors(); f++) {
-                        int feet = home.bottom() + f * home.storey + 1, open = 0, got = 0;
+                        int feet = level(home, f) + 1, open = 0, got = 0;
                         for (int z = (int) home.minZ; z <= home.maxZ; z++) for (int x = (int) home.minX; x <= home.maxX; x++) {
                             if (plan.room(x, f, z) == null || !world.stand(x, feet, z)) continue;
                             open++;
@@ -947,7 +951,7 @@ class CityHomeTest {
             for (int z = 0; z < 13; z++) for (int x = 0; x < 11; x++) {
                 var slice = home.sample(x + .5, z + .5, 1);
                 if (!slice.edge()) continue;
-                for (int floor = 0; home.bottom() + (floor + 1) * home.storey < home.top - 3; floor++) for (int h = 1; h < home.storey; h++) {
+                for (int floor = 0; home.bottom() + (floor + 1) * home.storey < home.top - 1; floor++) for (int h = 1; h < home.storey; h++) {
                     int y = home.bottom() + floor * home.storey + h;
                     boolean glass = slice.state(y, 1, CitySampling.NEAR).is(home.glazing());
                     // The rooms change nothing about it, and nor does looking from far away at full size.
@@ -982,12 +986,13 @@ class CityHomeTest {
             for (int z = (int) Math.floor(home.minZ); z <= home.maxZ; z++) for (int x = (int) Math.floor(home.minX); x <= home.maxX; x++) {
                 var slice = home.sample(x + .5, z + .5, 1);
                 if (slice == null || slice.closing()) continue;
-                for (int f = 0; home.bottom() + f * home.storey < slice.roof(); f++) {
-                    BlockState state = slice.state(home.bottom() + f * home.storey, 1, CitySampling.NEAR);
+                // The highest storey can be a block higher or lower than the others, and has a ceiling too.
+                for (int f = 0; f <= (plan == null ? 0 : plan.floors()) && (plan == null ? home.bottom() : level(home, f)) < slice.roof(); f++) {
+                    BlockState state = slice.state(plan == null ? home.bottom() : level(home, f), 1, CitySampling.NEAR);
                     if (plan != null && f < plan.floors() && HomeCell.element(plan.at(x, f, 0, z)) == Element.OPENING) {
                         boolean flight = false;
                         // Over the flight, and over the block in front of its first step.
-                        for (int h = 0; h < home.storey; h++) flight |= HomeCell.element(plan.at(x, f - 1, h, z)) == Element.STAIR;
+                        for (int h = 0; h < plan.floorHeight(f - 1); h++) flight |= HomeCell.element(plan.at(x, f - 1, h, z)) == Element.STAIR;
                         for (Direction side : Direction.Plane.HORIZONTAL) {
                             int step = plan.at(x + side.getStepX(), f - 1, 1, z + side.getStepZ());
                             flight |= HomeCell.element(step) == Element.STAIR && CityHome.compass(step) == side;
@@ -1003,6 +1008,13 @@ class CityHomeTest {
             }
         }
         assertTrue(homes > 80 && floors > 20000 && stairs > 200, homes + " homes, " + floors + " floor blocks, " + stairs + " over stairs");
+    }
+
+    /** The height of the floor of a storey, or for the storey after the last that of the ceiling. */
+    static int level(CityBuilding home, int floor) {
+        int y = home.bottom();
+        for (int f = 0; f < floor; f++) y += home.rooms().plan.floorHeight(f);
+        return y;
     }
 
     private static Building home(Town town, int angle) {
