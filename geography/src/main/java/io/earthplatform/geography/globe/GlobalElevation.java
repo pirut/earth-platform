@@ -26,20 +26,19 @@ public final class GlobalElevation {
     private final GlobalElevation bathymetry;
     /** Whether a tile that says it is not {@link Reading#clean} is asked for each time rather than remembered by the thread. */
     private final boolean certain;
-    private final ThreadLocal<Last> last = ThreadLocal.withInitial(Last::new);
+    private final ThreadTiles<float[]> recent = new ThreadTiles<>(8);
+    private final ThreadLocal<Last> last = ThreadLocal.withInitial(() -> new Last(recent.slots()));
 
-    /** A thread's 8-slot MRU tile cache, and room for one kernel's pixels. */
+    /** The tiles a thread read last, and room for one kernel's pixels. */
     private static final class Last {
-        private static final int SLOTS = 8;
-        final long[] keys = {-1L, -1L, -1L, -1L, -1L, -1L, -1L, -1L};
-        final float[][] tiles = new float[SLOTS][];
-        int cursor;
+        final ThreadTiles.Slots<float[]> tiles;
         final float[] kernel = new float[16];
         // Allocated only for grid sampling. Each instance is local to a thread, zoom and data source.
         Rows rows;
         Depths depths;
         /** Whether a tile read since this was last cleared is not to be kept. */
         boolean passing;
+        Last(ThreadTiles.Slots<float[]> tiles) { this.tiles = tiles; }
     }
 
     /** Separable cubic interpolation. Adjacent block rows often use the same four source rows. */
@@ -386,32 +385,18 @@ public final class GlobalElevation {
 
     private float[] tile(Last cached, int tx, int ty) {
         long key = ((long) tx << 32) | (ty & 0xFFFFFFFFL);
-        long[] keys = cached.keys;
-        int c = cached.cursor;
-        if (keys[c] == key) return cached.tiles[c];
-        for (int i = 0; i < Last.SLOTS; i++) {
-            if (keys[i] == key) {
-                cached.cursor = i;
-                return cached.tiles[i];
-            }
-        }
-        float[] loaded;
+        float[] tile = cached.tiles.get(key);
+        if (tile != null) return tile;
         if (certain) {
             Reading read = tiles.reading(zoom, tx, ty);
-            loaded = read.values;
-            if (!read.clean) {
-                cached.passing = true;
-                return loaded;
-            }
+            tile = read.values;
+            if (read.clean) cached.tiles.put(key, tile);
+            else cached.passing = true;
         } else {
-            loaded = tiles.tile(zoom, tx, ty);
-            if (!tiles.lasting()) return loaded;
+            tile = tiles.tile(zoom, tx, ty);
+            if (tiles.lasting()) cached.tiles.put(key, tile);
         }
-        int next = (c + 1) & (Last.SLOTS - 1);
-        keys[next] = key;
-        cached.tiles[next] = loaded;
-        cached.cursor = next;
-        return loaded;
+        return tile;
     }
 
     /**

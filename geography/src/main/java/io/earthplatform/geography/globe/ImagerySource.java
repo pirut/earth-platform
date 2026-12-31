@@ -42,14 +42,8 @@ public final class ImagerySource implements AutoCloseable {
     private final RangeFiles files;
     private final LruMap<Long, int[]> memory = new LruMap<>(64);
     private final Map<Long, CompletableFuture<int[]>> inFlight = new ConcurrentHashMap<>();
-    private final ThreadLocal<Last> recent = ThreadLocal.withInitial(Last::new);
-
-    private static final class Last {
-        private static final int SLOTS = 8;
-        final long[] keys = {-1L, -1L, -1L, -1L, -1L, -1L, -1L, -1L};
-        final int[][] tiles = new int[SLOTS][];
-        int cursor;
-    }
+    /** The tiles each thread read last, which skip the shared memory's lock. */
+    private final ThreadTiles<int[]> recent = new ThreadTiles<>(8);
 
     /**
      * @param base             URI prefix; tiles are fetched from {@code base + z/y/x.jpg}
@@ -95,25 +89,11 @@ public final class ImagerySource implements AutoCloseable {
         py = Math.clamp(py, 0, across - 1);
         int tx = (int) (px >> 8), ty = (int) (py >> 8);
         long key = (long) zoom << 58 | (long) tx << 29 | ty;
-        Last cached = recent.get();
-        int[] tile = null;
-        int c = cached.cursor;
-        if (cached.keys[c] == key) tile = cached.tiles[c];
-        else {
-            for (int i = 0; i < Last.SLOTS; i++) {
-                if (cached.keys[i] == key) {
-                    cached.cursor = i;
-                    tile = cached.tiles[i];
-                    break;
-                }
-            }
-            if (tile == null) {
-                tile = tile(zoom, tx, ty);
-                int next = (c + 1) & (Last.SLOTS - 1);
-                cached.keys[next] = key;
-                cached.tiles[next] = tile;
-                cached.cursor = next;
-            }
+        ThreadTiles.Slots<int[]> cached = recent.mine();
+        int[] tile = cached.get(key);
+        if (tile == null) {
+            tile = tile(zoom, tx, ty);
+            cached.put(key, tile);
         }
         return tile.length == 0 ? NO_DATA : tile[(int) ((py & 255) << 8 | (px & 255))];
     }

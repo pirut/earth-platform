@@ -59,6 +59,7 @@ public final class WorldCoverSource implements AutoCloseable {
     private final LruMap<Long, byte[]> memory;
     private final Map<Long, CompletableFuture<byte[]>> inFlight;
     /** Each thread's last block, so reads that stay in one block skip the shared cache. */
+    private final ThreadTiles<byte[]> blocks;
     private final ThreadLocal<Last> recent;
 
     /**
@@ -67,13 +68,12 @@ public final class WorldCoverSource implements AutoCloseable {
      * remembered each avoids returning to the shared memory LRU and its lock.
      */
     private static final class Last {
-        final long[] keys = new long[16];
-        final byte[][] blocks = new byte[16][];
+        final ThreadTiles.Slots<byte[]> blocks;
         // Adjacent columns share the full-resolution row, even when their overviews differ.
         double latitude = Double.NaN;
         int south;
         long row;
-        Last() { java.util.Arrays.fill(keys, -1); }
+        Last(ThreadTiles.Slots<byte[]> blocks) { this.blocks = blocks; }
     }
 
     /**
@@ -94,7 +94,8 @@ public final class WorldCoverSource implements AutoCloseable {
         headers = new ConcurrentHashMap<>();
         memory = new LruMap<>(64);
         inFlight = new ConcurrentHashMap<>();
-        recent = ThreadLocal.withInitial(Last::new);
+        ThreadTiles<byte[]> all = blocks = new ThreadTiles<>(16);
+        recent = ThreadLocal.withInitial(() -> new Last(all.slots()));
         refusals = new Refusals();
         patient = false;
     }
@@ -108,6 +109,7 @@ public final class WorldCoverSource implements AutoCloseable {
         headers = same.headers;
         memory = same.memory;
         inFlight = same.inFlight;
+        blocks = same.blocks;
         recent = same.recent;
         refusals = same.refusals;
         patient = true;
@@ -155,17 +157,16 @@ public final class WorldCoverSource implements AutoCloseable {
         long px = Math.min(last, Math.min(full - 1, (long) fx) >> overview), py = Math.min(last, cached.row >> overview);
         long key = blockKey(square, overview, (int) (py >> 10), (int) (px >> 10));
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> 60);
-        if (cached.keys[slot] != key) {
-            byte[] read = block(square, overview, (int) (py >> 10), (int) (px >> 10), certain);
-            if (read == REFUSED_BLOCK) {
+        byte[] block = cached.blocks.get(slot, key);
+        if (block == null) {
+            block = block(square, overview, (int) (py >> 10), (int) (px >> 10), certain);
+            if (block == REFUSED_BLOCK) {
                 // Not remembered: the file may be there when the server is asked again.
                 if (certain) throw HostBackoff.refused(base.resolve(name(south, west)), 0, HEADER_BYTES, "Land cover");
                 return NO_DATA;
             }
-            cached.blocks[slot] = read;
-            cached.keys[slot] = key;
+            cached.blocks.put(slot, key, block);
         }
-        byte[] block = cached.blocks[slot];
         if (block.length == 0) return NO_DATA;
         return block[(int) ((py & 1023) << 10 | (px & 1023))] & 0xFF;
     }
@@ -326,7 +327,8 @@ public final class WorldCoverSource implements AutoCloseable {
             byte[] hit = memory.get(key);
             if (hit != null) return hit;
         }
-        byte[] decoded = files.singleFlight(inFlight, key, () -> {
+        byte[] held = blocks.held(key);
+        byte[] decoded = held != null ? held : files.singleFlight(inFlight, key, () -> {
             try {
                 byte[] read = readBlock(square, overview, index, header, level, patient);
                 // Before anyone can read it: whoever asks once the count has moved waits for this.
