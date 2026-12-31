@@ -269,7 +269,7 @@ final class Landmarks {
         private int level(Ground land) {
             int[] heights = new int[48];
             for (int i = 0; i < heights.length; i++) {
-                double turn = Math.PI*2*i/heights.length, mx = Math.sin(turn)*mark.reach(), mz = Math.cos(turn)*mark.reach();
+                double turn = Math.PI*2*i/heights.length, mx = Math.sin(turn)*Landmark.RING, mz = Math.cos(turn)*Landmark.RING;
                 heights[i] = land.land((int) Math.floor(x + mx*rx + mz*fx), (int) Math.floor(z + mx*rz + mz*fz));
             }
             Arrays.sort(heights);

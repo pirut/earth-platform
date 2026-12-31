@@ -9,7 +9,8 @@ import java.util.function.Supplier;
  * {@link Landmarks#ID}, or saved worlds would no longer match their own ground.
  *
  * @param bearing  where it faces, in degrees clockwise from true north: its model's z axis
- * @param reach    how far the model and the mapped buildings it takes the place of go from its middle, in metres
+ * @param reach    how far the model and the mapped buildings it takes the place of go from its middle, in metres. Nothing of
+ *                 it may lie further out: it is not asked for there
  * @param model    the whole of it, from its foot on the ground up
  * @param claim    which mapped buildings it takes the place of
  */
@@ -26,7 +27,7 @@ record Landmark(String id, double latitude, double longitude, double bearing, Fo
         /** The same, but it is the model's height 0 that is level with that ground, and the model goes on below it, down a cliff. */
         LEDGE(false),
         /**
-         * The middle height of the ground in a ring round it, as far out as its reach: for what the elevation data has a part of,
+         * The middle height of the ground in a ring {@link Landmark#RING} round it: for what the elevation data has a part of,
          * so that the ground at its own coordinates is no guide.
          */
         LEVEL(true);
@@ -39,6 +40,8 @@ record Landmark(String id, double latitude, double longitude, double bearing, Fo
     /** Whether a mapped building makes way, from the middle of its outline in the model's metres. */
     @FunctionalInterface interface Claim { boolean takes(double x, double z); }
 
+    /** How far out a {@link Footing#LEVEL} asks for the ground, in metres. */
+    static final int RING = 165;
     /** How far from its coordinates a {@link Footing#SUMMIT} is looked for, in metres. */
     static final int SUMMIT_REACH = 160;
     /**
@@ -78,13 +81,13 @@ record Landmark(String id, double latitude, double longitude, double bearing, Fo
             letter(8, 'O', 34.134124, -118.321282, 174, 8.8),
             letter(9, 'D', 34.134084, -118.321122, 182, 8.5),
             // Its legs are at the corners of a square whose sides OpenStreetMap has at 33.5 and 123.5 degrees.
-            new Landmark("tokyo-tower", 35.658592, 139.745452, 123.5, Footing.GROUND, 68,
+            new Landmark("tokyo-tower", 35.658592, 139.745452, 123.5, Footing.GROUND, 70,
                     // Its own parts: those up the middle, and those that follow a leg. Others stand just outside.
                     once(TokyoTowerModel::whole), (x, z) -> Math.hypot(x, z) < 30 || Math.abs(Math.abs(x)-Math.abs(z)) < 14 && Math.hypot(x, z) < 66),
             new Landmark("pyramid-of-khufu", 29.979173, 31.134216, 0, Footing.GROUND, 166,
                     once(GizaModel::khufu), (x, z) -> Math.hypot(x, z) < 15),
             // The elevation data still has a part of this one, up to 19 m high along its south side.
-            new Landmark("pyramid-of-khafre", 29.975989, 31.130733, 0, Footing.LEVEL, 165,
+            new Landmark("pyramid-of-khafre", 29.975989, 31.130733, 0, Footing.LEVEL, 192,
                     // With the small ruin before that side, which the map has too.
                     once(GizaModel::khafre), (x, z) -> Math.hypot(x, z) < 15 || Math.hypot(x-1.5, z+146) < 8),
             new Landmark("pyramid-of-menkaure", 29.972509, 31.128261, 0, Footing.GROUND, 76,

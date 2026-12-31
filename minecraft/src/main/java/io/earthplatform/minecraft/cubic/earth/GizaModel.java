@@ -20,8 +20,9 @@ final class GizaModel {
         Builder b = new Builder(-116, 116, 0, high, -116, 116);
         int stone = b.matter(Blocks.SANDSTONE), worn = b.matter(Matter.of(Blocks.CUT_SANDSTONE, Blocks.SANDSTONE, 1)), dark = b.matter(Matter.of(Blocks.BROWN_TERRACOTTA, Blocks.SANDSTONE, 1));
         b.add(-116, 116, 0, high, -116, 116, (x, y, z) -> stepped(x, y, z, half, half, full), (x, y, z) -> worn(x, y, z, half, half, full) ? worn : stone);
-        // The old way in, 17 m up the north side, and the one people use, 7 m up and to the right of it.
-        b.add(-12, 1, 6, 20, 80, 116, (x, y, z) -> z > half*(1-(y-COURSE)/full) - 3 && (Math.abs(x+7.3) < 2.2 && y > 16 && y < 20 || Math.abs(x+11) < 1 && y > 6 && y < 8.5), dark);
+        // The old way in, 17 m up the north side and 7.3 m east of its middle, and the one people use, 7 m up in the middle.
+        b.add(-2, 10, 6, 20, 80, 116, (x, y, z) -> stepped(x, y, z, half, half, full) && z > half*(1 - course(y)*COURSE/full) - 3
+                && (Math.abs(x-7.3) < 2.2 && y > 16 && y < 20 || Math.abs(x) < 1 && y > 6 && y < 8), dark);
         return b.build();
     }
 
@@ -32,7 +33,7 @@ final class GizaModel {
         int stone = b.matter(Blocks.SANDSTONE), worn = b.matter(Matter.of(Blocks.CUT_SANDSTONE, Blocks.SANDSTONE, 1)), smooth = b.matter(Matter.of(Blocks.SMOOTH_QUARTZ, Blocks.SMOOTH_QUARTZ, 2)), granite = b.matter(Matter.of(Blocks.POLISHED_GRANITE, Blocks.SANDSTONE, 1));
         // The ground before the south side, where the elevation data has a part of the pyramid, and the ruin of a small one on it.
         int sand = b.matter(Blocks.SAND);
-        b.add(-100, 72, -6, 5, -163, -100, (x, y, z) -> y < court(x, z), sand);
+        b.add(-100, 72, -6, 9, -163, -100, (x, y, z) -> y < court(x, z), sand);
         for (int i = 0; i < 3; i++) b.box(-9+i*2, 12-i*2, -3, 2+i*1.5, -159+i*2, -133-i*2, stone);
         b.add(-109, 109, -6, high, -109, 109, (x, y, z) -> {
             double out = Math.max(Math.abs(x), Math.abs(z));
@@ -43,8 +44,11 @@ final class GizaModel {
         return b.build();
     }
 
-    /** Falls to the east as the plateau does, and more so further out. */
-    private static double court(double x, double z) { return Math.clamp(-x*.04, -3.5, 4)*Math.clamp(.5 + (-108-z)/100, .5, 1); }
+    /** Falls to the east as the plateau does, and more so further out. Its last 15 m there go up again to the ground beside it. */
+    private static double court(double x, double z) {
+        double level = Math.clamp(-x*.04, -3.5, 4)*Math.clamp(.5 + (-108-z)/100, .5, 1), beside = 8 + (z+100)*.19;
+        return level + Math.max(0, beside-level)*Math.clamp((x-57)/15, 0, 1);
+    }
 
     /** The lower edge of the casing is ragged. */
     private static boolean cased(double x, double y, double z, double edge) {

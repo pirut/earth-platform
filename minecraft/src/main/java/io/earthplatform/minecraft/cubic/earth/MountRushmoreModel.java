@@ -28,11 +28,14 @@ final class MountRushmoreModel {
             double out = out(x), top = -9 - Math.max(0, z-out+9)*.8 + Math.sin(x*.7)*1.2;
             return y < top && z < out - 3 + Math.max(0, CHIN+1-y)*.34 + Math.sin(x*.55 + y*.3)*1.1;
         }, (x, y, z) -> Math.sin(x*.9 + Math.sin(y*.4)*2) > .55 ? rough : rock);
-        // Washington's collar and the lapels of his coat, which is as far as they got.
-        b.add(-1, 22, CHIN-13, CHIN+2, 8, 30, (x, y, z) -> {
-            double u = x-10.5, down = CHIN+2-y;
-            return Math.abs(u) < 4.5 + down*.45 && z < 22.5 + Math.min(3, down*.35) - sq(u/9)*4;
-        }, (x, y, z) -> Math.abs(Math.abs(x-10.5) - 1 - (CHIN+2-y)*.28) < .6 ? hair : face);
+        // The lapels of Washington's coat, which is as far as they got. Out as far as the real cliff is there, or it would be inside it.
+        b.add(-1, 22, CHIN-19, CHIN-2, 8, 32, (x, y, z) -> {
+            double u = x-10.5, down = CHIN-2-y;
+            return Math.abs(u) < 7 + Math.min(12, down)*.3 && z < 25 + Math.min(4.5, down*.45) - sq(u/9)*3;
+        }, (x, y, z) -> {
+            double down = CHIN-2-y, lapel = Math.abs(x-10.5) - (6.5 - down*.45);
+            return down < 13.5 && Math.abs(lapel) < 1.1 ? face : Math.abs(lapel+1.6) < .5 && down < 11 ? hair : rock;
+        });
         for (int i = 0; i < HEADS.length; i++) head(b, i, face, shade, hair);
         return b.build();
     }
