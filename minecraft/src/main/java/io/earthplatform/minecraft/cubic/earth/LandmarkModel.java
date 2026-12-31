@@ -28,6 +28,10 @@ final class LandmarkModel {
      */
     record Line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, int finest, int coarsest) {
         boolean in(int step) { return step >= finest && step <= coarsest; }
+        /** Whether it can have anything in a box of the model's metres. */
+        boolean near(double minX, double maxX, double minZ, double maxZ) {
+            return Math.max(x0, x1) >= minX && Math.min(x0, x1) <= maxX && Math.max(z0, z1) >= minZ && Math.min(z0, z1) <= maxZ;
+        }
         double length() { return Math.sqrt((x1-x0)*(x1-x0) + (y1-y0)*(y1-y0) + (z1-z0)*(z1-z0)); }
     }
 
@@ -59,11 +63,12 @@ final class LandmarkModel {
         int n = 0, highest = 0;
         for (int c = 0; c < nx*nz; c++) {
             first[c] = n;
-            for (int r = 0; r < b.rows; ) {
-                byte kind = b.cells[c*b.rows + r];
+            byte[] cells = b.cells[c];
+            for (int r = 0; r < cells.length; ) {
+                byte kind = cells[r];
                 int end = r + 1;
-                while (end < b.rows && b.cells[c*b.rows + end] == kind) end++;
-                if (kind == 0 && end == b.rows) break;
+                while (end < cells.length && cells[end] == kind) end++;
+                if (kind == 0 && end == cells.length) break;
                 if (n == e.length) { e = Arrays.copyOf(e, n*2); k = Arrays.copyOf(k, n*2); }
                 e[n] = (short) end;
                 k[n++] = kind;
@@ -128,7 +133,8 @@ final class LandmarkModel {
     static final class Builder {
         private final double minX, minZ, floor;
         private final int nx, nz, rows;
-        private final byte[] cells;
+        /** By column, each only as high as anything in it. */
+        private final byte[][] cells;
         private final List<Matter> matters = new ArrayList<>();
         private final List<Line> lines = new ArrayList<>();
 
@@ -139,7 +145,8 @@ final class LandmarkModel {
             nx = (int) Math.ceil((maxX-this.minX)*FINE);
             nz = (int) Math.ceil((maxZ-this.minZ)*FINE);
             rows = (int) Math.ceil((maxY-floor)*FINE);
-            cells = new byte[nx*nz*rows];
+            cells = new byte[nx*nz][];
+            Arrays.fill(cells, new byte[0]);
         }
 
         int matter(Matter matter) {
@@ -155,11 +162,14 @@ final class LandmarkModel {
             int r0 = Math.max(0, (int) Math.floor((y0-floor)*FINE)), r1 = Math.min(rows, (int) Math.ceil((y1-floor)*FINE));
             for (int j = j0; j < j1; j++) for (int i = i0; i < i1; i++) {
                 double x = minX + (i+.5)/FINE, z = minZ + (j+.5)/FINE;
-                int column = (j*nx + i)*rows;
+                byte[] column = cells[j*nx + i];
                 for (int r = r0; r < r1; r++) {
                     double y = floor + (r+.5)/FINE;
-                    if (solid.has(x, y, z)) cells[column + r] = (byte) paint.at(x, y, z);
+                    if (!solid.has(x, y, z)) continue;
+                    if (r >= column.length) column = Arrays.copyOf(column, Math.min(rows, Math.max(r+1, column.length*3/2)));
+                    column[r] = (byte) paint.at(x, y, z);
                 }
+                cells[j*nx + i] = column;
             }
             return this;
         }
@@ -169,6 +179,13 @@ final class LandmarkModel {
 
         Builder box(double x0, double x1, double y0, double y1, double z0, double z1, int matter) {
             return add(x0, x1, y0, y1, z0, z1, (x, y, z) -> x >= x0 && x < x1 && y >= y0 && y < y1 && z >= z0 && z < z1, matter);
+        }
+
+        /** An upright slab, its long side along a direction in degrees from ahead to the right. */
+        Builder slab(double x, double z, double half, double thick, double along, double y0, double y1, int matter) {
+            double sin = Math.sin(Math.toRadians(along)), cos = Math.cos(Math.toRadians(along)), r = Math.hypot(half, thick);
+            return add(x-r, x+r, y0, y1, z-r, z+r, (px, py, pz) -> py >= y0 && py < y1
+                    && Math.abs((px-x)*sin + (pz-z)*cos) <= half && Math.abs((px-x)*cos - (pz-z)*sin) <= thick, matter);
         }
 
         Builder ball(double x, double y, double z, double rx, double ry, double rz, Paint paint) {

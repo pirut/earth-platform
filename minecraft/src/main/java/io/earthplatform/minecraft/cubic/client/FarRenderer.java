@@ -2394,6 +2394,12 @@ public final class FarRenderer {
     private int groundFrom;
     /** The finest of those the finest level has been chosen from since the player was put where they are. */
     private int choseFrom;
+    /** A player moving less than this in a tick, about a walk, is slow. */
+    private static final double SLOW_BLOCKS = 0.3;
+    /** How many ticks on end the margin alone holds a slow player's level coarser before it lets go: five seconds. */
+    static final int REST_TICKS = 100;
+    /** The ticks on end that has been so, and the coarsest level the rule without the margin gave in them. */
+    private int heldTicks, heldAt;
 
     /**
      * Chooses the finest level for where the player is, and returns how high over the ground that is. The margin
@@ -2402,6 +2408,11 @@ public final class FarRenderer {
      * stood one level coarser than before for as long as the player stayed there. Ground may load after the teleport,
      * so the margin is also left out, once, when the ground is read from a column finer than any since then. A coarser
      * one does not count, and each level counts once, so columns coming and going cannot make the level flap.
+     *
+     * <p>Nor does the margin hold for a player come to rest, or barely moving: it may put a change off, not leave a
+     * coarser world for good. Once it alone has held the level for {@link #REST_TICKS} on end, the level is the one
+     * the rule gives without it. A height swinging over a threshold starts the count anew each time it is over, so
+     * the level stays.
      */
     double chooseFinest(double x, double y, double z, double blocksPerSecond, boolean blockLevel) {
         double dx = x - choseX, dy = y - choseY, dz = z - choseZ;
@@ -2413,6 +2424,16 @@ public final class FarRenderer {
         int current = put || groundFrom < choseFrom ? Far.FINEST_LEVEL : finest;
         choseFrom = put ? groundFrom : Math.min(choseFrom, groundFrom);
         finest = finest(height, blocksPerSecond, current, blockLevel);
+        int plain = finest(height, blocksPerSecond, Far.FINEST_LEVEL, blockLevel);
+        // A paused player stands still but keeps its speed, which the speed's own margin goes by.
+        boolean slow = blocksPerSecond < SLOW_BLOCKS * 20 && dx * dx + dy * dy + dz * dz < SLOW_BLOCKS * SLOW_BLOCKS;
+        if (plain < finest && slow) {
+            heldAt = heldTicks == 0 ? plain : Math.max(heldAt, plain);
+            if (++heldTicks >= REST_TICKS) {
+                finest = heldAt;
+                heldTicks = 0;
+            }
+        } else heldTicks = 0;
         return height;
     }
 
