@@ -287,6 +287,38 @@ class TurbinesTest {
         }
     }
 
+    @Test void bladesAreStraightAtEveryHeightAndLevel() {
+        for (int height = 45; height <= 260; height += 5) for (int pose = 0; pose < Turbines.POSES; pose++) for (int step = 1; step <= 8; step *= 2) {
+            LandmarkModel model = Turbines.model(height, pose);
+            Landmarks marks = new Landmarks(new MercatorGrid(1), EarthGenerator.SEA,
+                    List.of(new Landmark("turbine", 0, 0, 270, Landmark.Footing.MAST, 100, 0, () -> model, (x, z) -> false)));
+            int width = 16*step, ground = EarthGenerator.SEA;
+            double blade = height/3.0, hub = height-blade;
+            boolean[] tips = new boolean[3];
+            for (int cz = Math.floorDiv(-96, width); cz <= 96/width; cz++) for (int cx = Math.floorDiv(-16, width); cx <= 16/width; cx++) {
+                Landmarks.Stamp stamp = marks.stamp(cx*width, cz*width, step, (x, z) -> ground);
+                if (stamp != null) for (int i = 0; i < 256; i++) {
+                    Landmarks.Column c = stamp.cells[i];
+                    if (c == null) continue;
+                    double z = cz*width + ((i >> 4) + .5)*step - .5;
+                    for (int y = Math.floorDiv(ground, step)*step; y < ground + height + 8; y += step) {
+                        if (c.over(y) || c.under(y) || c.state(y, CitySampling.NEAR) == null) continue;
+                        // North is to the right of what faces west.
+                        double up = c.shown(y) - ground - 1 + (step == 1 ? .5 : 0), least = Math.hypot(z, up-hub) - height*.04 - 2;
+                        for (int k = 0; k < 3; k++) {
+                            double turn = Math.toRadians(120*k + 120.0*pose/Turbines.POSES), tx = -Math.sin(turn)*blade, ty = Math.cos(turn)*blade;
+                            double t = Math.clamp((z*tx + (up-hub)*ty)/(blade*blade), 0, 1), off = Math.hypot(z-t*tx, up-hub-t*ty);
+                            least = Math.min(least, off - height*.0085);
+                            tips[k] |= Math.hypot(z-tx, up-hub-ty) < 1.5*step + 1;
+                        }
+                        if (!c.grounded) assertTrue(least <= 1.1*step + .8, height + " m, pose " + pose + ", voxels of " + step + ": " + z + " " + up + " is off by " + least);
+                    }
+                }
+            }
+            assertTrue(tips[0] && tips[1] && tips[2], height + " m, pose " + pose + ", voxels of " + step + ": a tip is gone");
+        }
+    }
+
     @Test void itIsMadeOfWhatStaysAsItIs() {
         for (LandmarkModel.Matter matter : Turbines.model(120, 0).matters)
             assertTrue(matter.near().isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO) && !matter.near().isRandomlyTicking());

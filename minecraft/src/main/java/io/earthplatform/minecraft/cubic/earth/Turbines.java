@@ -79,7 +79,13 @@ final class Turbines {
                 double share = along/blade;
                 return share >= 0 && share <= 1 && across <= (share < .2 ? root*(.6 + 2*share) : root - (root-.3)*(share-.2)/.8);
             }, thin);
-            b.line(0, hub, rotor, (blade-.25)*sin, hub + (blade-.25)*cos, rotor, thin, 8);
+            // In small steps to the side and up, so that voxels of any size it goes through share sides and it holds together by itself.
+            int steps = (int) Math.ceil(4*blade);
+            for (int i = 0; i < steps; i++) {
+                double from = (blade-.25)*i/steps, to = (blade-.25)*(i+1)/steps;
+                b.line(from*sin, hub + from*cos, rotor, to*sin, hub + from*cos, rotor, thin, 8);
+                b.line(to*sin, hub + from*cos, rotor, to*sin, hub + to*cos, rotor, thin, 8);
+            }
         }
         b.line(0, .5, 0, 0, hub, 0, white, 8);
         return b.build();
