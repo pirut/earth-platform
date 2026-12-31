@@ -184,24 +184,32 @@ final class SeaFloor {
         float[] make() {
             for (int j = -AROUND; j <= AROUND && open; j++) for (int i = -AROUND; i <= AROUND && open; i++)
                 for (long word : cell(i * SIDE, j * SIDE).water) open &= word == -1L;
-            double[] coarse = new double[WIDE * WIDE], fine = new double[WIDE * WIDE], real = new double[WIDE * WIDE];
-            float[] around = new float[25];
+            double[] coarse = new double[WIDE * WIDE], fine = new double[WIDE * WIDE], real = new double[WIDE * WIDE], known = new double[WIDE * WIDE];
+            float[] around = new float[75];
             for (int j = 0; j < WIDE; j++) for (int i = 0; i < WIDE; i++) {
                 int px = i - EDGE, pz = j - EDGE, at = j * WIDE + i;
-                int wet = 0;
+                int wet = 0, sure = 0;
                 for (int k = 0; k < 25; k++) {
                     int nx = px + 2 * (k % 5 - 2), nz = pz + 2 * (k / 5 - 2);
-                    if (open || water(nx, nz)) around[wet++] = coarse(nx, nz);
+                    if (!open && !water(nx, nz)) continue;
+                    float depth = coarse(nx, nz);
+                    around[wet++] = depth;
+                    // The pits stand along the land, so a reading clear of it has three votes.
+                    if (!open && !clear(nx, nz)) continue;
+                    around[wet++] = depth;
+                    around[wet++] = depth;
+                    if (depth > 0.5) sure++;
                 }
                 double most = believable(around, wet);
-                coarse[at] = Math.min(coarse(px, pz), most);
+                known[at] = ramp(sure, 2, 9);
+                coarse[at] = Math.min(open ? coarse(px, pz) : offshore(px, pz, most), most);
                 fine[at] = Math.min(fine(px, pz), Math.max(most, 4 + 2 * coarse[at]));
                 real[at] = real(fine[at], coarse[at]);
             }
             float[] out = new float[2 * SPAN * SPAN];
             for (int j = -1; j <= SIDE; j++) for (int i = -1; i <= SIDE; i++) {
                 int at = (j + EDGE) * WIDE + i + EDGE, to = (j + 1) * SPAN + i + 1;
-                double depth = Math.max(coarse[at], open ? 0 : offshore(i, j));
+                double depth = coarse[at];
                 if (real[at] > 0) {
                     // The finer tiles count in full only a point inside their real depths, so the way over is a slope.
                     double sum = 0;
@@ -214,38 +222,43 @@ final class SeaFloor {
                     depth += (fine[at] - depth) * real[at] * (count == 0 ? 1 : Mth.clamp(2 * sum / count - 1, 0, 1));
                 }
                 out[to + SPAN * SPAN] = REACH * STEP;
-                out[to] = (float) (open ? deeper(depth, SHALLOW) : ashore(i, j, depth, out, to + SPAN * SPAN));
+                out[to] = (float) (open ? deeper(depth, SHALLOW) : ashore(i, j, depth, known[at], out, to + SPAN * SPAN));
             }
             return out;
         }
 
         /**
-         * The depth of the water off the shore a point by it lies on. The bathymetry's pixels there hold land and sea in one and
-         * read shallow, so a pale rim in their squares lay round every coast; how the floor falls away from the true
-         * shore is for {@link #shelf} to say.
+         * A point's depth in the bathymetry; by the shore the depth of the water off it. The pixels there hold land and sea in
+         * one and read too shallow, or are thrown into pits, so a rim in their squares lay round every coast. How the
+         * floor falls away from the true shore is for {@link #shelf} to say.
          */
-        private double offshore(int i, int j) {
-            if (!water(i, j) || clear(i, j)) return 0;
+        private double offshore(int i, int j, double most) {
+            double own = coarse(i, j);
+            if (clear(i, j)) return own;
             double sum = 0, weights = 0;
-            for (int dj = -3; dj <= 3; dj++) for (int di = -3; di <= 3; di++) {
+            for (int dj = -4; dj <= 4; dj++) for (int di = -4; di <= 4; di++) {
                 int away = di * di + dj * dj;
-                if (away == 0 || away > 10 || !water(i + di, j + dj) || !clear(i + di, j + dj)) continue;
+                if (away == 0 || away > 18 || !clear(i + di, j + dj)) continue;
                 double depth = coarse(i + di, j + dj);
-                if (depth <= 0.5) continue;
+                if (depth <= 0.5 || depth > most) continue;
                 sum += depth / away;
                 weights += 1.0 / away;
             }
+            if (weights == 0) return own;
             // Fewer such points count for less, so that none is a step.
-            return weights == 0 ? 0 : 0.85 * sum / weights * ramp(weights, 0, 0.6);
+            return Math.max(0, own) + (sum / weights - Math.max(0, own)) * ramp(weights, 0, 0.5);
         }
 
         /** Whether a point's bathymetry has no land in it. */
-        private boolean clear(int i, int j) { return water(i + 2, j) && water(i - 2, j) && water(i, j + 2) && water(i, j - 2); }
+        private boolean clear(int i, int j) {
+            return water(i, j) && water(i + 2, j) && water(i - 2, j) && water(i, j + 2) && water(i, j - 2)
+                    && water(i + 1, j + 1) && water(i - 1, j + 1) && water(i + 1, j - 1) && water(i - 1, j - 1);
+        }
 
         private static final int[] DX = {1, 1, 0, -1, -1, -1, 0, 1}, DZ = {0, 1, 1, 1, 0, -1, -1, -1};
 
         /** The floor of a point with land about, whose way to the shore goes into {@code out}. */
-        private double ashore(int i, int j, double depth, float[] out, int to) {
+        private double ashore(int i, int j, double depth, double known, float[] out, int to) {
             int shores = 0;
             double nearest = water(i, j) ? REACH : 0;
             for (int d = 0; d < 8; d++) {
@@ -259,18 +272,25 @@ final class SeaFloor {
             }
             out[to] = (float) (nearest * STEP);
             int wet = 0;
-            double unknown = 0;
+            double unknown = 0, near = 0, nears = 0;
             for (int d = 0; d <= 8; d++) for (int k = d == 8 ? 8 : 2; k <= 8; k *= 2) {
                 int px = d == 8 ? i : i + DX[d] * k, pz = d == 8 ? j : j + DZ[d] * k;
                 if (!water(px, pz)) continue;
                 wet++;
                 // Along any shore the bathymetry's wide pixels blur land over a strip of water. Off the shore they know none.
-                if (coarse(px, pz) <= 0.5) unknown += clear(px, pz) ? 1 : 0.35;
+                double there = coarse(px, pz);
+                if (there <= 0.5) unknown += clear(px, pz) ? 1 : 0.25;
+                else {
+                    near += Math.min(there, UNKNOWN) / k;
+                    nears += 1.0 / k;
+                }
             }
-            double lost = wet == 0 ? 0 : ramp(unknown / wet, 0.14, 0.45), within = ramp(shores / 8.0, 0.55, 0.95);
+            double lost = wet == 0 ? 0 : ramp(unknown / wet, 0.05, 0.4), within = (1 - known) * ramp(shores / 8.0, 0.55, 0.95);
             if (lost == 0 && within == 0) return deeper(depth, SHALLOW);
             double cap = cap(i, j);
-            double floor = deeper(depth, SHALLOW + lost * (Mth.clamp(cap, SHALLOW, UNKNOWN) - SHALLOW));
+            // Water it does not know lies as deep as what it knows close by, or as the country round it lets it.
+            double most = Mth.clamp(cap, SHALLOW, UNKNOWN), beside = nears == 0 ? most : Mth.clamp(near / nears, SHALLOW, most);
+            double floor = deeper(depth, SHALLOW + lost * (most + (beside - most) * ramp(nears, 0, 1.5) - SHALLOW));
             return floor - within * Math.max(0, floor - Math.max(SHALLOW, enclosed(cap, nearest * STEP)));
         }
 
