@@ -24,18 +24,17 @@ public final class GlobalElevation {
     private final int zoom;
     private final int tilesAcross;
     private final GlobalElevation bathymetry;
-    private final ThreadLocal<Last> last = ThreadLocal.withInitial(Last::new);
+    private final ThreadTiles<float[]> recent = new ThreadTiles<>(8);
+    private final ThreadLocal<Last> last = ThreadLocal.withInitial(() -> new Last(recent.slots()));
 
-    /** A thread's 8-slot MRU tile cache, and room for one kernel's pixels. */
+    /** The tiles a thread read last, and room for one kernel's pixels. */
     private static final class Last {
-        private static final int SLOTS = 8;
-        final long[] keys = {-1L, -1L, -1L, -1L, -1L, -1L, -1L, -1L};
-        final float[][] tiles = new float[SLOTS][];
-        int cursor;
+        final ThreadTiles.Slots<float[]> tiles;
         final float[] kernel = new float[16];
         // Allocated only for grid sampling. Each instance is local to a thread, zoom and data source.
         Rows rows;
         Depths depths;
+        Last(ThreadTiles.Slots<float[]> tiles) { this.tiles = tiles; }
     }
 
     /** Separable cubic interpolation. Adjacent block rows often use the same four source rows. */
@@ -366,22 +365,12 @@ public final class GlobalElevation {
 
     private float[] tile(Last cached, int tx, int ty) {
         long key = ((long) tx << 32) | (ty & 0xFFFFFFFFL);
-        long[] keys = cached.keys;
-        int c = cached.cursor;
-        if (keys[c] == key) return cached.tiles[c];
-        for (int i = 0; i < Last.SLOTS; i++) {
-            if (keys[i] == key) {
-                cached.cursor = i;
-                return cached.tiles[i];
-            }
+        float[] tile = cached.tiles.get(key);
+        if (tile == null) {
+            tile = tiles.tile(zoom, tx, ty);
+            if (tiles.lasting()) cached.tiles.put(key, tile);
         }
-        float[] loaded = tiles.tile(zoom, tx, ty);
-        if (!tiles.lasting()) return loaded;
-        int next = (c + 1) & (Last.SLOTS - 1);
-        keys[next] = key;
-        cached.tiles[next] = loaded;
-        cached.cursor = next;
-        return loaded;
+        return tile;
     }
 
     /**

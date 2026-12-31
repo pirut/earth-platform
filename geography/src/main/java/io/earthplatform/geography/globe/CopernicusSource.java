@@ -57,20 +57,28 @@ public final class CopernicusSource implements AutoCloseable {
     private final Map<Integer, CompletableFuture<Header>> headers = new ConcurrentHashMap<>();
     private final LruMap<Long, Block> memory = new LruMap<>(32);
     private final Map<Long, CompletableFuture<Block>> inFlight = new ConcurrentHashMap<>();
-    /** Each thread's 8-slot MRU block cache, so seam reads skip the shared synchronized LRU. */
-    private final ThreadLocal<Last> recent = ThreadLocal.withInitial(Last::new);
+    /** The blocks each thread read last, so seam reads skip the shared synchronized LRU. */
+    private final ThreadTiles<Block> recent = new ThreadTiles<>(8);
+    /** Times this thread was told a square has no file only because the server refused it. */
+    private final ThreadLocal<long[]> refused = ThreadLocal.withInitial(() -> new long[1]);
 
-    private static final class Last {
-        private static final int SLOTS = 8;
-        final long[] keys = {-1L, -1L, -1L, -1L, -1L, -1L, -1L, -1L};
-        final Block[] blocks = new Block[SLOTS];
-        int cursor;
-        /** Times this thread was told a square has no file only because the server refused it. */
-        long refused;
+    /**
+     * A decoded block, cut to the part inside the image: {@code width} metres to a row, {@link #STRIP} rows to an array.
+     * In one array a whole block is a few bytes over 4 MiB, for which Java's collector sets aside two 4 MiB regions of
+     * memory and leaves most of the second empty.
+     */
+    private record Block(int width, float[][] strips) implements ThreadTiles.Sized {
+        @Override public long bytes() {
+            long bytes = 0;
+            for (float[] strip : strips) bytes += ThreadTiles.bytes(strip);
+            return bytes;
+        }
     }
-
-    /** A decoded block, cut to the part inside the image: {@code width} x {@code height} metres. */
-    private record Block(int width, int height, float[] metres) {}
+    /**
+     * Rows in one array of a block: a quarter of a MiB at the usual width. The collector sets memory aside for an array of
+     * over half a region, and with 2 GB a region is 1 MiB: twice the rows would be over it by the array's header.
+     */
+    static final int STRIP_BITS = 6, STRIP = 1 << STRIP_BITS;
 
     /**
      * @param base              URI prefix the files are named under
@@ -93,7 +101,7 @@ public final class CopernicusSource implements AutoCloseable {
      * How often this thread has read a square as having no file on the strength of a 403 alone, which may heal. Work
      * between two equal answers read only squares that stand as they were: there, or confirmed to have no file.
      */
-    long refused() { return recent.get().refused; }
+    long refused() { return refused.get()[0]; }
 
     /** Whether the degree square holding a point has a file; squares of open ocean have none. */
     public boolean covers(double latitude, double longitude) {
@@ -159,27 +167,14 @@ public final class CopernicusSource implements AutoCloseable {
         int square = square(south, west);
         int blockRow = row / level.tileHeight, blockColumn = column / level.tileWidth;
         long key = blockKey(square, overview, blockRow, blockColumn);
-        Last cached = recent.get();
-        Block block = null;
-        int c = cached.cursor;
-        if (cached.keys[c] == key) block = cached.blocks[c];
-        else {
-            for (int i = 0; i < Last.SLOTS; i++) {
-                if (cached.keys[i] == key) {
-                    cached.cursor = i;
-                    block = cached.blocks[i];
-                    break;
-                }
-            }
-            if (block == null) {
-                block = block(square, overview, level, blockRow, blockColumn);
-                int next = (c + 1) & (Last.SLOTS - 1);
-                cached.keys[next] = key;
-                cached.blocks[next] = block;
-                cached.cursor = next;
-            }
+        ThreadTiles.Slots<Block> cached = recent.mine();
+        Block block = cached.get(key);
+        if (block == null) {
+            block = block(square, overview, level, blockRow, blockColumn);
+            cached.put(key, block);
         }
-        return block.metres[(row - blockRow * level.tileHeight) * block.width + column - blockColumn * level.tileWidth];
+        int y = row - blockRow * level.tileHeight;
+        return block.strips[y >> STRIP_BITS][(y & STRIP - 1) * block.width + column - blockColumn * level.tileWidth];
     }
 
     // Files and blocks -----------------------------------------------------------------------------
@@ -212,7 +207,9 @@ public final class CopernicusSource implements AutoCloseable {
         }
         Header header = header(square);
         int across = Math.ceilDiv(level.width, level.tileWidth), index = row * across + column;
-        Block decoded = files.singleFlight(inFlight, key, () -> readBlock(square, overview, index, row, column, header, level), "Copernicus elevation block");
+        Block held = recent.held(key);
+        Block decoded = held != null ? held
+                : files.singleFlight(inFlight, key, () -> readBlock(square, overview, index, row, column, header, level), "Copernicus elevation block");
         synchronized (memory) {
             memory.putAndTrim(key, decoded, maxBlocksInMemory);
         }
@@ -243,7 +240,7 @@ public final class CopernicusSource implements AutoCloseable {
 
     private Header header(int square) {
         Header header = known(square);
-        if (header == Header.FORBIDDEN) recent.get().refused++;
+        if (header == Header.FORBIDDEN) refused.get()[0]++;
         return header;
     }
 
@@ -343,7 +340,7 @@ public final class CopernicusSource implements AutoCloseable {
         if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 byte[] raw = DiskCache.read(cached);
-                Block decoded = new Block(width, height, decode(raw, header, level, width, height));
+                Block decoded = new Block(width, decode(raw, header, level, width, height));
                 files.diskHits.incrementAndGet();
                 return decoded;
             } catch (IOException corrupt) {
@@ -353,22 +350,29 @@ public final class CopernicusSource implements AutoCloseable {
         if (index >= level.offsets.length) throw new MissingTerrainException("Copernicus block outside " + name);
         long offset = level.offsets[index], count = level.counts[index];
         // An empty block is all sea.
-        if (offset == 0 || count == 0) return new Block(width, height, new float[width * height]);
+        if (offset == 0 || count == 0) return new Block(width, strips(width, height));
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized Copernicus block in " + name);
         if (!allowNetwork) throw new MissingTerrainException("Copernicus block of " + name + " not cached and network access is disabled");
         String message = "Copernicus block of " + name + " is missing";
         byte[] raw = files.fetchNeeded(uri(name), offset, (int) count, message);
-        Block decoded = files.accept(uri(name), offset, count, message, raw, bytes -> new Block(width, height, decode(bytes, header, level, width, height)));
+        Block decoded = files.accept(uri(name), offset, count, message, raw, bytes -> new Block(width, decode(bytes, header, level, width, height)));
         if (cached != null) DiskCache.save(cached, raw);
         return decoded;
     }
 
+    /** Arrays for a block, {@link #STRIP} rows in each and the rest in the last. */
+    static float[][] strips(int width, int height) {
+        float[][] strips = new float[Math.ceilDiv(height, STRIP)][];
+        for (int i = 0; i < strips.length; i++) strips[i] = new float[width * Math.min(STRIP, height - i * STRIP)];
+        return strips;
+    }
+
     /**
-     * A block's metres, cut to {@code width} x {@code height}. With the floating-point predictor
+     * A block's metres, cut to {@code width} x {@code height}, in {@link #strips}. With the floating-point predictor
      * each row holds its values' bytes as four planes, most significant first, each byte stored as
      * its difference from the byte before it along the row.
      */
-    static float[] decode(byte[] raw, Header header, Level level, int width, int height) throws IOException {
+    static float[][] decode(byte[] raw, Header header, Level level, int width, int height) throws IOException {
         int rowBytes = level.tileWidth * 4, size = rowBytes * level.tileHeight;
         byte[] bytes;
         if (!header.deflate) {
@@ -382,21 +386,22 @@ public final class CopernicusSource implements AutoCloseable {
                 throw new IOException("Malformed Copernicus block", malformed);
             }
         }
-        float[] metres = new float[width * height];
+        float[][] strips = strips(width, height);
         int tw = level.tileWidth;
         for (int y = 0; y < height; y++) {
-            int at = y * rowBytes;
+            int at = y * rowBytes, to = (y & STRIP - 1) * width;
+            float[] metres = strips[y >> STRIP_BITS];
             if (header.predicted) {
                 for (int i = 1; i < rowBytes; i++) bytes[at + i] += bytes[at + i - 1];
                 for (int x = 0; x < width; x++)
-                    metres[y * width + x] = Float.intBitsToFloat((bytes[at + x] & 0xFF) << 24 | (bytes[at + tw + x] & 0xFF) << 16
+                    metres[to + x] = Float.intBitsToFloat((bytes[at + x] & 0xFF) << 24 | (bytes[at + tw + x] & 0xFF) << 16
                             | (bytes[at + 2 * tw + x] & 0xFF) << 8 | bytes[at + 3 * tw + x] & 0xFF);
             } else {
                 ByteBuffer row = ByteBuffer.wrap(bytes).order(header.bigEndian ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN);
-                for (int x = 0; x < width; x++) metres[y * width + x] = row.getFloat(at + 4 * x);
+                for (int x = 0; x < width; x++) metres[to + x] = row.getFloat(at + 4 * x);
             }
         }
-        return metres;
+        return strips;
     }
 
     /** Reads the image file directories of a tiled 32-bit float single-band TIFF: the image and its overviews. */
