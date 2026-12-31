@@ -14,19 +14,20 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
  * gaps between such pixels, so as not to lose a stream under trees or a wadi. Among buildings the same faint pixels are the
  * shadows of towers, wet roofs and yards, and the gaps it closes are lawns: on Liberty Island it laid 25 m of water that was never
  * seen from the harbour's edge to the foot of Fort Wood. So a body of its water, all pixels of it within
- * {@value #LINK} of each other, is held against the land cover. One at least half on built-up land is ground if it was never
- * seen wet {@value #SEEN} percent of the time anywhere, no stream drained from the elevation runs in it, the land cover has no
+ * {@value #LINK} of each other, is held against the land cover. One at least half on built-up land is ground if water was not
+ * seen {@value #SEEN} percent of the time anywhere in it, no stream drained from the elevation runs in it, the land cover has no
  * water in it, and
  * <ul>
  * <li>it meets no water of the land cover either; or
- * <li>it was never seen at all, and sticks out from one shore and leads nowhere.
+ * <li>it was never seen at all, meets one shore with a third of it at most, and leads nowhere.
  * </ul>
- * Everything else stays: a canal that meets another or a harbour, and all that lies on fields, sand, marsh or under trees, where
- * faint pixels are as often a stream as not.
+ * Everything else stays: a canal that meets another or a harbour, a wash that fills once in a few years, and all that lies on
+ * fields, grass, sand, marsh or under trees, where faint pixels are as often a stream as not.
  *
  * <p>A body is judged whole, on the record's own pixels, so its answer is the same whichever column or level of detail asks. One
  * of more than {@value #MOST} pixels stays unjudged.
  */
+
 final class FaintRivers {
     /** What is known of the record's pixels, by column and row. A read that a server refused throws, so that no answer is kept without it. */
     interface Site {
@@ -46,8 +47,8 @@ final class FaintRivers {
     /** Land cover pixels in one of the record's. */
     static final int PARTS = 9;
     /** Percent of the time from which water that was seen speaks for itself. */
-    static final int SEEN = 25;
-    /** Percent under which the river map takes a pixel for never seen. */
+    static final int SEEN = 10;
+    /** Percent up to which the river map takes a pixel for never seen. */
     private static final int NEVER = 3;
     /** Pixels between which the river map's smooth outline may still run on. */
     static final int LINK = 2;
@@ -120,7 +121,7 @@ final class FaintRivers {
         LongOpenHashSet shore = new LongOpenHashSet();
         for (long at : body) {
             int column = column(at), row = row(at);
-            seen |= site.seen(column, row) >= NEVER;
+            seen |= site.seen(column, row) > NEVER;
             for (int part = 0; part < PARTS; part++) {
                 int code = site.cover(column, row, part);
                 if (water(code)) return false;
@@ -129,7 +130,7 @@ final class FaintRivers {
             if (besideWater(column, row, in)) shore.add(at);
         }
         if (2 * built < PARTS * body.size()) return false;
-        return shore.isEmpty() || !seen && 2 * shore.size() <= body.size() && oneShore(shore);
+        return shore.isEmpty() || !seen && 3 * shore.size() <= body.size() && oneShore(shore);
     }
 
     /** Water, or the open sea, for which the land cover has no data. */

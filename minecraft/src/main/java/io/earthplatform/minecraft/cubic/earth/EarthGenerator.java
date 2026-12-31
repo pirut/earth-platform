@@ -1288,8 +1288,10 @@ public class EarthGenerator extends SurfaceGenerator {
      * ({@link #hillside}). The record takes the shadow of a mountain's face for water as the land cover does,
      * and such a column is land even where the sea's samples reach it: left to them, the sea climbed the foot
      * of the face in a strip that sloped up it and ended in a straight wall along the samples' edge.
+     * So is one nothing but the river map speaks for, among buildings ({@link FaintRivers}).
      */
     private boolean hillsideRiver(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel, double metres, double[] sample) {
+        if (faintRiver(x, z, voxel)) return true;
         // The hillside is read first: it is a few heights, and the other walks the ground all round the column.
         return hydrologyV2 && metres > TIDAL && physicalSlope(x, z, sample[0], sample[1]) > SHADOW_FLAT_GRAD
                 && hillside(dem, x, z, metres, sample[0], sample[1])
@@ -2584,10 +2586,7 @@ public class EarthGenerator extends SurfaceGenerator {
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
         if (memo.keys[slot] == key) return memo.codes[slot];
         int kind = cellCover(memo, ix, iz, voxel);
-        long lacked = lackMark();
         int code = kind >= 0 ? kind : coverAt(ix, iz, voxel);
-        // What was found for want of a file is told of each time, and never remembered.
-        if (lackMark() != lacked) return code;
         memo.keys[slot] = key;
         memo.codes[slot] = code;
         return code;
@@ -2804,7 +2803,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // the year, and the river map traced its sheet flood as a mesh of channels that joined the sea and drowned it.
         if (rivers != null && voxel <= RIVER_VOXEL && code != WorldCoverSource.NO_DATA && code != WorldCoverSource.SNOW_AND_ICE
                 && code != WorldCoverSource.WETLAND
-                && rivers.strength(lat, lon) >= RiverMap.EDGE && !faintRiver(lat, lon)) {
+                && rivers.strength(lat, lon) >= RiverMap.EDGE) {
             // Landsat optical water masks (JRC GSW) falsely classify pitch-black bare volcanic basalt and crater-wall
             // shadows as intermittent water even where 10 m ESA WorldCover sees bare rock and elevation drainage sees
             // no valley stream (e.g. Kilauea caldera). Keep real lakes/rivers mapped as WATER by WorldCover and
@@ -2817,35 +2816,6 @@ public class EarthGenerator extends SurfaceGenerator {
             if (narrowRiver(point) && !climbingTownRiver(x, z, point)) return RIVER;
         }
         return code;
-    }
-
-    /** What {@link FaintRivers} reads, each certain or thrown: a file that was refused where the rivers were traced reads dry, and would cut a body short. */
-    private final class RiverPixels implements FaintRivers.Site {
-        private static double latitude(double row) { return io.earthplatform.geography.globe.SurfaceWaterSource.NORTH - row / io.earthplatform.geography.globe.SurfaceWaterSource.PIXELS_PER_DEGREE; }
-        private static double longitude(double column) { return column / io.earthplatform.geography.globe.SurfaceWaterSource.PIXELS_PER_DEGREE - 180; }
-
-        @Override public double strength(int column, int row) {
-            if (!rivers.certain(latitude(row + 0.5), longitude(column + 0.5))) throw new RefusedDataException("A file the rivers here are traced from was refused");
-            return rivers.pixelStrength(column, row);
-        }
-
-        @Override public int seen(int column, int row) { return waterRecord.certainOccurrence(latitude(row + 0.5), longitude(column + 0.5)); }
-        @Override public boolean drained(int column, int row) { return rivers.drained(latitude(row + 0.5), longitude(column + 0.5)); }
-        @Override public int cover(int column, int row, int part) { return cover.certainCode(latitude(row + (part / 3 + 0.5) / 3), longitude(column + (part % 3 + 0.5) / 3), 0); }
-    }
-
-    /** Whether the river map's water at a point is ground ({@link FaintRivers}). Where a server refused the data to tell by it stays water, for now, as with {@link #shadedSlope}. */
-    private boolean faintRiver(double latitude, double longitude) {
-        if (faintRivers == null) return false;
-        int asOf = mapArrivals.getAsInt();
-        try {
-            return faintRivers.ground(latitude, longitude);
-        } catch (RefusedDataException refused) {
-            // An interrupted thread leaves its terrain for later, as with any wait.
-            if (Thread.currentThread().isInterrupted()) throw refused;
-            lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
-            return false;
-        }
     }
 
     /** Blocks between the samples {@link #climbingTownRiver} reads, and across the tiles it reads them in at once. */
@@ -3709,6 +3679,38 @@ public class EarthGenerator extends SurfaceGenerator {
         @Override public boolean stream(int x, int z) { return drainedAt(x, z, 1); }
         @Override public int arrivals() { return mapArrivals.getAsInt(); }
         @Override public boolean reservoir(int x, int z) { return lakeAnswer(x, z, 1).why() == LakeLevels.Why.DROWNED; }
+    }
+
+    /** What {@link FaintRivers} reads. Its answers are kept, so each is certain or throws; the rivers of a refused file are missing from the ground for the whole session, and so here. */
+    private final class RiverPixels implements FaintRivers.Site {
+        private static final double SIDE = 1.0 / io.earthplatform.geography.globe.SurfaceWaterSource.PIXELS_PER_DEGREE;
+
+        private static double latitude(double row) { return io.earthplatform.geography.globe.SurfaceWaterSource.NORTH - row * SIDE; }
+        private static double longitude(double column) { return column * SIDE - 180; }
+
+        @Override public double strength(int column, int row) { return rivers.pixelStrength(column, row); }
+        @Override public int seen(int column, int row) { return waterRecord.certainOccurrence(latitude(row + 0.5), longitude(column + 0.5)); }
+        @Override public boolean drained(int column, int row) { return rivers.drained(latitude(row + 0.5), longitude(column + 0.5)); }
+        @Override public int cover(int column, int row, int part) { return cover.certainCode(latitude(row + (part / 3 + 0.5) / 3), longitude(column + (part % 3 + 0.5) / 3), 0); }
+    }
+
+    /**
+     * Whether water of the river map's is ground among buildings ({@link FaintRivers}). Where a server refused the data to tell by
+     * it stays water, for now, as in {@link #shadedSlope}. Surveyed centre lines are none of it.
+     */
+    private boolean faintRiver(int x, int z, int voxel) {
+        if (faintRivers == null || surveyedRivers && EstonianRivers.contains(grid, x + 0.5, z + 0.5, voxel)) return false;
+        GeoPoint point = warpedCoverPoint(x, z, voxel);
+        if (point == null) return false;
+        int asOf = mapArrivals.getAsInt();
+        try {
+            return faintRivers.ground(point.latitude(), point.longitude());
+        } catch (RefusedDataException refused) {
+            // An interrupted thread leaves its terrain for later, as with any wait.
+            if (Thread.currentThread().isInterrupted()) throw refused;
+            lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
+            return false;
+        }
     }
 
     /** Whether a stream drained from the elevation runs at a column. */
