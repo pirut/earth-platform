@@ -19,54 +19,80 @@ class MemoryPressureTest {
     @AfterEach
     void freshGame() { MemoryPressure.reset(); }
 
-    private void look(double gb, int above, boolean wholeHeap, long seconds) {
-        look(gb, above, wholeHeap, false, seconds);
+    private void look(double gb, boolean stays, boolean wholeHeap, long seconds) {
+        look(gb, stays, wholeHeap, false, seconds);
     }
 
-    private void look(double gb, int above, boolean wholeHeap, boolean sustainedTight, long seconds) {
-        MemoryPressure.looked((long) (gb * GB), 4 * GB, above, wholeHeap, sustainedTight, seconds * SECOND, said::add);
+    private void look(double gb, boolean stays, boolean wholeHeap, boolean sustainedTight, long seconds) {
+        MemoryPressure.looked((long) (gb * GB), 4 * GB, stays, wholeHeap, sustainedTight, seconds * SECOND, said::add);
     }
 
     @Test
     void cachesKeepAQuarterWhileMemoryIsShort() {
         assertEquals(1024, MemoryPressure.scaled(1024));
-        look(3.6, MemoryPressure.LOOKS_HIGH, false, 1);
+        look(3.6, true, false, 1);
         assertEquals(256, MemoryPressure.scaled(1024));
         assertEquals(2, MemoryPressure.scaled(4));
     }
 
     @Test
-    void shortAfterTwoLooksAboveOrOneWholeHeapCollection() {
-        look(3.6, 1, false, 1);
-        assertFalse(MemoryPressure.high(), "one look above may be a collection running late");
-        look(3.6, 2, false, 2);
-        assertTrue(MemoryPressure.high());
-        MemoryPressure.reset();
-        look(2.0, 0, true, 1);
-        assertTrue(MemoryPressure.high(), "the collector had to compact the whole heap");
+    void aWholeHeapCollectionThatLeavesMuchRoomIsNotShort() {
+        look(1.4, false, true, 1);
+        assertFalse(MemoryPressure.high(), "a third in use after everything was collected, as when a tool asked for it");
+        look(2.5, false, true, 2);
+        assertFalse(MemoryPressure.high());
+        assertEquals(List.of(), said);
+        look(2.7, false, true, 3);
+        assertTrue(MemoryPressure.high(), "what is left after a whole collection is in use, and that is two thirds");
+        assertTrue(said.get(0).contains("after a whole-heap collection"));
+    }
+
+    @Test
+    void aboveTheMarkCountsOnlyOnceItsGarbageWasTakenAway() {
+        MemoryPressure.HighSpan span = new MemoryPressure.HighSpan();
+        // The search under way when the mark was passed may end with its cleanup: only a second pause is a whole one.
+        assertFalse(span.update(true, 7, 100));
+        assertFalse(span.update(true, 7, 300), "young collections take no garbage from the long-lived heap by themselves");
+        assertFalse(span.update(true, 8, 310));
+        assertFalse(span.update(true, 9, 320), "found, but not taken away yet");
+        assertFalse(span.update(true, 9, 320 + MemoryPressure.COLLECTIONS_TO_CLEAR - 1));
+        assertTrue(span.update(true, 9, 320 + MemoryPressure.COLLECTIONS_TO_CLEAR), "still above it: all that is in use");
+        assertTrue(span.update(true, 9, 400));
+        assertFalse(span.update(false, 11, 401));
+        assertFalse(span.update(true, 11, 500), "begins anew");
+        assertFalse(span.update(true, 11, 600));
+    }
+
+    @Test
+    void aCollectorThatDoesNotTellOfItsSearchesCountsAfterTwoLooks() {
+        MemoryPressure.HighSpan span = new MemoryPressure.HighSpan();
+        assertFalse(span.update(true, -1, 0), "one look above may be a collection running late");
+        assertTrue(span.update(true, -1, 0));
+        assertFalse(span.update(false, -1, 0));
+        assertFalse(span.update(true, -1, 0));
     }
 
     @Test
     void staysShortUntilWellBelowForHalfAMinute() {
-        look(3.6, 2, false, 0);
-        look(2.0, 0, false, 10);
+        look(3.6, true, false, 0);
+        look(2.0, false, false, 10);
         assertTrue(MemoryPressure.high(), "G1's saw-tooth dips do not end it at once");
-        look(3.0, 0, false, 20);
-        look(2.0, 0, false, 49);
+        look(3.0, false, false, 20);
+        look(2.0, false, false, 49);
         assertTrue(MemoryPressure.high(), "75% is between the marks, so the half minute counts from there");
-        look(2.0, 0, false, 51);
+        look(2.0, false, false, 51);
         assertFalse(MemoryPressure.high());
         assertEquals(4096, MemoryPressure.mostMib());
     }
 
     @Test
     void tellsThePlayerAndTheLogOnlyTheFirstTime() {
-        look(3.6, 2, false, 0);
+        look(3.6, true, false, 0);
         assertTrue(MemoryPressure.firstShortage());
         assertFalse(MemoryPressure.firstShortage());
-        look(2.0, 0, false, 40);
+        look(2.0, false, false, 40);
         assertFalse(MemoryPressure.high());
-        look(3.6, 2, false, 50);
+        look(3.6, true, false, 50);
         assertTrue(MemoryPressure.high());
         assertFalse(MemoryPressure.firstShortage(), "told once a game");
         assertEquals(1, said.size());
@@ -77,7 +103,7 @@ class MemoryPressureTest {
         LruMap<Integer, Integer> map = new LruMap<>(16);
         for (int i = 0; i < 64; i++) map.putAndTrim(i, i, 64);
         assertEquals(64, map.size());
-        look(3.6, 2, false, 0);
+        look(3.6, true, false, 0);
         MemoryPressure.awaitShrink();
         assertEquals(16, map.size(), "already full caches drop when memory runs short, not on the next put");
         map.putAndTrim(64, 64, 64);
@@ -89,7 +115,7 @@ class MemoryPressureTest {
     void aCollectionThatLeavesNoReserveCountsAsShort() {
         assertFalse(MemoryPressure.liveSetShort(2 * GB, 4 * GB));
         assertTrue(MemoryPressure.liveSetShort(4 * GB - (400L << 20), 4 * GB), "under the 512 MB reserve");
-        look(3.6, 0, false, true, 0);
+        look(3.6, false, false, true, 0);
         assertTrue(MemoryPressure.high());
         assertEquals(1, said.size());
         assertTrue(said.get(0).contains("little heap free"));
@@ -164,7 +190,7 @@ class MemoryPressureTest {
         });
         try {
             // Trigger via looked() (same entry point as GC notification listener).
-            look(3.6, 0, false, true, 0);
+            look(3.6, false, false, true, 0);
             assertTrue(entered.await(5, TimeUnit.SECONDS), "shrink hook runs asynchronously");
             assertNotNull(shrinkThread.get());
             assertNotSame(caller, shrinkThread.get(), "cache shrink must not run on caller/GC notification thread");

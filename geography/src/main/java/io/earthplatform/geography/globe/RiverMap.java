@@ -105,16 +105,15 @@ public final class RiverMap {
     private static final double SQRT2 = Math.sqrt(2);
     private final LruMap<Long, Traced> memory = new LruMap<>(64);
     private final Map<Long, CompletableFuture<Traced>> inFlight = new ConcurrentHashMap<>();
-    private final ThreadLocal<Last> recent = ThreadLocal.withInitial(Last::new);
-
-    private static final class Last {
-        private static final int SLOTS = 8;
-        final Traced[] tiles = new Traced[SLOTS];
-        int cursor;
-    }
+    /** The squares each thread read last, which skip the shared memory's lock. */
+    private final ThreadTiles<Traced> recent = new ThreadTiles<>(8);
 
     /** One traced square: strength per pixel (0 to 255), cell maxima, and optional drainage-backing bitset. */
-    private record Traced(long key, byte[] strength, byte[] cells, long[] drained) {
+    private record Traced(long key, byte[] strength, byte[] cells, long[] drained) implements ThreadTiles.Sized {
+        @Override public long bytes() {
+            return ThreadTiles.bytes(strength) + ThreadTiles.bytes(cells) + (drained == null ? 0 : 16 + 8L * drained.length);
+        }
+
         Traced(long key, byte[] strength, byte[] cells) {
             this(key, strength, cells, null);
         }
@@ -380,18 +379,9 @@ public final class RiverMap {
     private Traced traced(int column, int row, boolean prefetch) {
         column = Math.floorMod(column, SurfaceWaterSource.ACROSS);
         long key = (long) (row / TILE) << 32 | column / TILE;
-        Last cached = recent.get();
-        int c = cached.cursor;
-        Traced hit = cached.tiles[c];
-        if (hit != null && hit.key == key) return hit;
-        for (int i = 0; i < Last.SLOTS; i++) {
-            Traced t = cached.tiles[i];
-            if (t != null && t.key == key) {
-                cached.cursor = i;
-                return t;
-            }
-        }
-        Traced traced;
+        ThreadTiles.Slots<Traced> cached = recent.mine();
+        Traced traced = cached.get(key);
+        if (traced != null) return traced;
         synchronized (memory) { traced = memory.get(key); }
         if (traced == null) {
             CompletableFuture<Traced> mine = new CompletableFuture<>(), shared = inFlight.putIfAbsent(key, mine);
@@ -418,9 +408,7 @@ public final class RiverMap {
             }
             traced = DataWaits.join(shared);
         }
-        int next = (c + 1) & (Last.SLOTS - 1);
-        cached.tiles[next] = traced;
-        cached.cursor = next;
+        cached.put(key, traced);
         return traced;
     }
 

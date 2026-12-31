@@ -978,6 +978,7 @@ public final class GlobeTest {
         equal("Copernicus_DSM_COG_10_S45_00_E167_00_DEM", CopernicusSource.name(-45, 167), "southern and eastern file name");
         Map<String, byte[]> files = new HashMap<>();
         files.put(CopernicusSource.name(10, 20) + ".tif", syntheticCopernicus(10, 20, 512, 128));
+        files.put(CopernicusSource.name(12, 20) + ".tif", syntheticCopernicus(12, 20, 700, 512));
         AtomicInteger reads = new AtomicInteger();
         HttpServer server = copernicusServer(files, reads);
         HttpServer whole = wholeServer(files);
@@ -995,6 +996,11 @@ public final class GlobeTest {
                 // A pixel centre reads its own value exactly.
                 double centreLat = 11 - 100.5 / 512, centreLon = 20 + 300.5 / 512;
                 near(copernicusGround(centreLat, centreLon), dem.metres(centreLat, centreLon, 0), 1e-4, "pixel centre");
+                // A block with several arrays of rows, and one cut short at the image's edge: every row in its place.
+                for (int overview = 0; overview <= 1; overview++) for (int row = 0, rows = 700 >> overview; row < rows; row++) {
+                    double lat = 13 - (row + 0.5) / rows, lon = 20 + (rows - 40.5) / rows;
+                    near(copernicusGround(lat, lon), dem.metres(lat, lon, overview), 1e-3, "row " + row + " at overview " + overview);
+                }
                 equal(0.0, dem.metres(10.5, 20.5, 0), "sea is 0 m");
                 check(Double.isNaN(dem.metres(30.5, 20.5, 0)), "no file is NaN");
                 check(!dem.covers(30.5, 20.5) && dem.covers(10.5, 20.5), "files cover their squares only");

@@ -43,6 +43,16 @@ run over a new cache and folder can fetch a newer map than the baseline's, and
 city fingerprints then differ for that reason alone. Keep the warm cache and
 `DIR-runs/worlds` for comparisons.
 
+## Memory left behind by travel
+
+`TravelMemoryBench` makes the ground of five places far apart, one after another, with the
+game's number of threads, and prints what is still in use after a pause and a whole
+collection of the heap. Run it with a game's heap, first with `EARTH_TRAVEL_WARM=1`:
+
+```sh
+EARTH_TRAVEL=DIR EARTH_BENCH_HEAP=7168m gradle -I ../scripts/perf/bench-heap.gradle test --tests '*TravelMemoryBench' -i
+```
+
 ## Old-engine paired performance baseline
 
 This harness runs the existing `CubicBench` and `FirstVisitBench` methods in

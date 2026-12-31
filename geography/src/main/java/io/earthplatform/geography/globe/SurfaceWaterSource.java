@@ -53,14 +53,8 @@ public final class SurfaceWaterSource implements AutoCloseable {
     private final Map<Integer, CompletableFuture<Index>> indexes = new ConcurrentHashMap<>();
     private final LruMap<Long, byte[]> memory = new LruMap<>(64);
     private final Map<Long, CompletableFuture<byte[]>> inFlight = new ConcurrentHashMap<>();
-    private final ThreadLocal<Last> recent = ThreadLocal.withInitial(Last::new);
-
-    private static final class Last {
-        private static final int SLOTS = 8;
-        final long[] keys = {-1L, -1L, -1L, -1L, -1L, -1L, -1L, -1L};
-        final byte[][] blocks = new byte[SLOTS][];
-        int cursor;
-    }
+    /** The blocks each thread read last, which skip the shared memory's lock. */
+    private final ThreadTiles<byte[]> recent = new ThreadTiles<>(8);
 
     /** Where one file's blocks are; no blocks for a square without a file. */
     private record Index(int width, int height, int compression, long[] offsets, long[] counts) {
@@ -114,30 +108,16 @@ public final class SurfaceWaterSource implements AutoCloseable {
         int square = squareRow * 64 + squareColumn;
         int across = Math.ceilDiv(SQUARE * PIXELS_PER_DEGREE, TILE), index = (py / TILE) * across + px / TILE;
         long key = (long) square << 32 | index;
-        Last cached = recent.get();
-        byte[] block = null;
-        int c = cached.cursor;
-        if (cached.keys[c] == key) block = cached.blocks[c];
-        else {
-            for (int i = 0; i < Last.SLOTS; i++) {
-                if (cached.keys[i] == key) {
-                    cached.cursor = i;
-                    block = cached.blocks[i];
-                    break;
-                }
+        ThreadTiles.Slots<byte[]> cached = recent.mine();
+        byte[] block = cached.get(key);
+        if (block == null) {
+            block = block(square, index, certain);
+            if (block == REFUSED_BLOCK) {
+                // Not remembered: the file may be there when the server is asked again.
+                if (certain) throw HostBackoff.refused(base.resolve(name(squareRow, squareColumn)), 0, 8, "Surface water");
+                return 0;
             }
-            if (block == null) {
-                block = block(square, index, certain);
-                if (block == REFUSED_BLOCK) {
-                    // Not remembered: the file may be there when the server is asked again.
-                    if (certain) throw HostBackoff.refused(base.resolve(name(squareRow, squareColumn)), 0, 8, "Surface water");
-                    return 0;
-                }
-                int next = (c + 1) & (Last.SLOTS - 1);
-                cached.keys[next] = key;
-                cached.blocks[next] = block;
-                cached.cursor = next;
-            }
+            cached.put(key, block);
         }
         if (block.length == 0) return 0;
         int value = block[(py % TILE) * TILE + px % TILE] & 0xFF;
