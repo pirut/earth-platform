@@ -186,7 +186,7 @@ final class CityRoof {
         int over = Math.min(rise, (int) Math.floor(height + 1e-6));
         Direction up = Math.abs(spot.upX) >= Math.abs(spot.upZ) ? spot.upX > 0 ? Direction.EAST : Direction.WEST : spot.upZ > 0 ? Direction.SOUTH : Direction.NORTH;
         int shape = height - over < .5 + 1e-6 ? SLAB : FULL;
-        if (pitch > .75) {
+        if (pitch >= .75) {
             at(x + up.getStepX(), z + up.getStepZ(), spot);
             // Nobody climbs a stair that faces the open air beside a corner.
             if (Math.floor(spot.height + 1e-6) > over && inside(outline, x + up.getStepX(), z + up.getStepZ())) shape = STAIRS + up.get2DDataValue();

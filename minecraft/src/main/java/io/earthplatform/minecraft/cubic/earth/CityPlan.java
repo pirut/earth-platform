@@ -104,7 +104,7 @@ final class CityPlan {
         MissingTerrainException missing = null;
         for (Cell cell : cells) if (cell != null && cell.parts != null) for (CityBuilding.Slice part : cell.parts) {
             CityBuilding building = part.building();
-            if (building.bottom > y1 || building.top < y0 || !asked.add(building)) continue;
+            if (building.bottom > y1 || part.roof() < y0 || !asked.add(building)) continue;
             try { held.add(building.takeRooms()); }
             catch (MissingTerrainException pending) { missing = pending; }
         }

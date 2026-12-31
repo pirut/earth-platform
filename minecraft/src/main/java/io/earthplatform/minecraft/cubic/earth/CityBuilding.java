@@ -479,6 +479,12 @@ final class CityBuilding {
             if (guessed) {
                 storeys = storeys(hash, area, about, slopes == null ? 2 : slopes.rise + 1);
                 h = storeys * 3 + (slopes == null ? 2 : slopes.rise + 1);
+                if (slopes != null && h >= 36 && use != CityUse.WORSHIP) {
+                    // As high as an office tower, and those are flat.
+                    slopes = null;
+                    storeys = storeys(hash, area, about, 2);
+                    h = storeys * 3 + 2;
+                }
             }
         } else if (guessed) {
             int floors = area < 46 ? 1 : area < 240 ? 1 + (int)(hash & 1)
@@ -638,12 +644,13 @@ final class CityBuilding {
         // Too wide for its height, a steep one would be cut off. A low one still has its ridge.
         if (pitch > .75 && found.flat && !belfry) found = CityRoof.of(rings, .5, most, hip);
         if (small && mapped > 0 && mapped <= 14 && !worship && !belfry) {
-            // A block or two less of roof can leave the storey under it whole, which is worth a floor of rooms.
-            int less = found.rise - Math.floorMod(found.rise - mapped, 3);
-            if (less >= 2 && less < found.rise) {
+            // The storeys come first, and the roof has what they leave of the height; the highest one is under it if they leave nearly nothing.
+            int left = mapped - 3 * CityHome.storeys(mapped);
+            if (left < 2) left += 3;
+            if (found.rise > left) {
                 // Three in four is still steep, and has its ridge where the steepest one would be cut off.
-                found = CityRoof.of(rings, Math.min(pitch, .75), less, hip);
-                if (pitch > .5 && found.flat) found = CityRoof.of(rings, .5, less, hip);
+                found = CityRoof.of(rings, Math.min(pitch, .75), left, hip);
+                if (pitch > .5 && found.flat) found = CityRoof.of(rings, .5, left, hip);
             }
         }
         return found.rise == 0 ? null : found;
