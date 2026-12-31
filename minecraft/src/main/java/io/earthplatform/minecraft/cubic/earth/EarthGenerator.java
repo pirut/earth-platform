@@ -159,6 +159,12 @@ public class EarthGenerator extends SurfaceGenerator {
     private final GlobalElevation levels, towerGround;
     /** The ground under towns, roads and all, where cubes look at coarser tiles than they stand on. */
     private final GlobalElevation bank, strayGround;
+    /**
+     * The ground {@link #seaAround} looks for the sea on, roads and all: its rings reach 3 km past a column, and at any
+     * distance one road more or less does not make a coast. Asked for without roads they made most of a far coast's tiles.
+     * Null in a world that keeps its roads, which asks its own ground, cities and all.
+     */
+    @Nullable private final GlobalElevation coast;
     /** The tiles of the ground under towns, roads and all. */
     private final GlobalElevation.Tiles roaded;
     /** The coarse bathymetry the detail tiles' open sea is filled from. */
@@ -519,6 +525,7 @@ public class EarthGenerator extends SurfaceGenerator {
         giantCells.shed();
         groveColumns.shed();
         standColumns.shed();
+        bridgeCells.shed();
         if (shoreV2 != null) shoreV2.shed();
         LakeLevels lakes = lakeLevels;
         if (lakes != null) lakes.shed();
@@ -628,6 +635,7 @@ public class EarthGenerator extends SurfaceGenerator {
         towerGround = this.roads == null ? plain[TOWER_ZOOM] : new GlobalElevation(grid, tiles::tile, TOWER_ZOOM);
         bank = this.roads == null ? elevation[WATER_ZOOM] : new GlobalElevation(grid, bare, WATER_ZOOM);
         strayGround = this.roads == null ? elevation[TOWER_ZOOM] : new GlobalElevation(grid, bare, TOWER_ZOOM);
+        coast = this.roads == null ? null : new GlobalElevation(grid, bare, zoom(1));
         bathymetry = new GlobalElevation(grid, ground, GlobalElevation.BATHYMETRY_ZOOM);
         SimplexNoise[] n = noises.noise;
         relief = n[0]; crags = n[1]; wetBroad = n[2]; wetLocal = n[3]; warmth = n[4];
@@ -922,13 +930,16 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Level 0 stands for cubes: one-block voxels, read like far level 1. */
     @Override protected void farGround(int level, int x, int z, int[] out) {
+        farGround(elevation(zoom(Math.max(1, level)), 1 << level), level, x, z, out);
+    }
+
+    private void farGround(GlobalElevation dem, int level, int x, int z, int[] out) {
         if (mercator == null && grid.tryGeographic(x + 0.5, z + 0.5) == null) {
             out[0] = SEA - 4000;
             out[1] = SEA;
             return;
         }
         double[] sample = new double[3];
-        GlobalElevation dem = elevation(zoom(Math.max(1, level)), 1 << level);
         double metres = dem.sample(x + 0.5, z + 0.5, sample);
         place(dem, x, z, metres, sample, 1 << level, out);
     }
@@ -7441,7 +7452,9 @@ public class EarthGenerator extends SurfaceGenerator {
             int[] at = new int[2];
             for (int radius = 1500; radius <= 3000 && !near; radius += 1500)
                 for (int k = 0; k < 8 && !near; k++) {
-                    farGround(read, mx + (int) (RING_X[k] * radius), mz + (int) (RING_Z[k] * radius), at);
+                    int px = mx + (int) (RING_X[k] * radius), pz = mz + (int) (RING_Z[k] * radius);
+                    if (coast != null && read == 0) farGround(coast, 0, px, pz, at);
+                    else farGround(read, px, pz, at);
                     near = at[1] == SEA && ++sea >= 2;
                 }
             seaAround.put(key, near);

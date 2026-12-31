@@ -205,8 +205,7 @@ public final class RoadMap {
     public boolean lacking(double latitude, double longitude) {
         if (!lacksAny()) return false;
         double n = 1 << ZOOM, x = (longitude + 180) / 360 * n, y = row(latitude) * n;
-        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++)
-        {
+        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
             long key = key(Math.floorMod((int) Math.floor(x + i * EDGE), 1 << ZOOM), (int) Math.floor(y + j * EDGE));
             if (lacked.contains(key) || leaning.contains(key)) return true;
         }
