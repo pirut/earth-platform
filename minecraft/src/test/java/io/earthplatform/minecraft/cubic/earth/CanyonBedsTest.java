@@ -1,0 +1,374 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.sun.net.httpserver.HttpServer;
+import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.gen.FarColumn;
+import io.earthplatform.minecraft.cubic.gen.Strata;
+import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.function.DoubleBinaryOperator;
+import java.util.function.Predicate;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/** What relief v3 makes layered country's walls of, on synthetic ground laid at real places. */
+class CanyonBedsTest {
+    @BeforeAll static void boot() throws Exception { EarthShorelineTest.bootRegistries(); }
+
+    private static final double[] CANYON = {36.1, -112.1}, ULURU = {-25.345, 131.03}, MONUMENT_VALLEY = {36.98, -110.10};
+    private static final int SEA = EarthGenerator.SEA;
+
+    interface Use { void run(EarthGenerator v2, EarthGenerator v3, int x, int z) throws Exception; }
+
+    static void worlds(double[] at, DoubleBinaryOperator heights, int koppen, int rain, int cover, Use use) throws Exception { worlds(at, heights, koppen, 20, 25, rain, cover, use); }
+
+    static void worlds(double[] at, DoubleBinaryOperator heights, int koppen, double mean, double warmest, int rain, int cover, Use use) throws Exception {
+        HttpServer chelsa = EarthForestPlacementTest.chelsa((int) Math.round((273.15 + mean) * 10), (int) Math.round((273.15 + warmest) * 10), rain * 10, koppen);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, at[0], at[1], heights, (dx, dz) -> cover);
+             var climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10))) {
+            var made = new ArrayList<EarthGenerator>();
+            for (int k = 0; k < 2; k++) {
+                var earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(at[0], at[1]), world.tiles, world.cover, climate, null);
+                earth.data(null, true, false);
+                if (k == 0) earth.enableReliefV2(); else earth.enableReliefV3();
+                made.add(earth);
+            }
+            use.run(made.get(0), made.get(1), world.homeX, world.homeZ);
+        } finally { chelsa.stop(0); }
+    }
+
+    /** A plateau at 2,200 m cut by a valley down to 700 m, deep enough for the Grand Canyon's sequence. */
+    private static double canyon(double dx, double dz) { return Math.max(700, Math.min(2200, 700 + (Math.abs(dz) - 200) * 1.0)); }
+
+    private static void grandCanyon(Use use) throws Exception { worlds(CANYON, CanyonBedsTest::canyon, ClimateSource.BSH, 380, WorldCoverSource.SHRUBLAND, use); }
+
+    /** The block height of a column's datum, where its first formation starts. */
+    private static double datum(Strata.Layers layers) throws Exception {
+        var field = Strata.Layers.class.getDeclaredField("datum");
+        field.setAccessible(true);
+        return field.getDouble(layers) + SEA + 0.5;
+    }
+
+    private static BlockState at(EarthGenerator earth, int x, int z, int depth) throws Exception {
+        var layers = earth.layers(x, z);
+        return layers.at((int) Math.floor(datum(layers)) - depth);
+    }
+
+    /** The runs of one rock down a column, in blocks. */
+    private static List<Integer> runs(EarthGenerator earth, int x, int z, int from, int to) throws Exception {
+        var runs = new ArrayList<Integer>();
+        for (int d = from, n = 0; d < to; d++) {
+            n++;
+            if (d + 1 == to || at(earth, x, z, d) != at(earth, x, z, d + 1)) { runs.add(n); n = 0; }
+        }
+        return runs;
+    }
+
+    private static double spread(List<Integer> runs) {
+        double mean = runs.stream().mapToInt(n -> n).average().orElseThrow();
+        return Math.sqrt(runs.stream().mapToDouble(n -> (n - mean) * (n - mean)).average().orElseThrow()) / mean;
+    }
+
+    @Test void bedsDifferInThickness() throws Exception {
+        grandCanyon((v2, v3, x, z) -> {
+            var all = new ArrayList<Integer>();
+            for (int k = 0; k < 6; k++) all.addAll(runs(v3, x + k * 311, z + 700, 0, 1090));
+            assertTrue(spread(all) > 0.9, "spread " + spread(all));
+            // Thin partings and thick ledges, both.
+            assertTrue(all.stream().filter(n -> n <= 3).count() > all.size() * 0.15, all.toString());
+            assertTrue(all.stream().filter(n -> n >= 15).count() > all.size() * 0.12, all.toString());
+        });
+    }
+
+    @Test void bedsRunOnAlongTheWallAndPinchOut() throws Exception {
+        grandCanyon((v2, v3, x, z) -> {
+            int same = 0, all = 0, change = 0, depths = 0;
+            for (int d = 5; d < 1090; d += 3) {
+                var seen = new HashSet<Block>();
+                BlockState last = null;
+                for (int k = 0; k < 1600; k += 4) {
+                    BlockState here = at(v3, x + k, z + 700, d);
+                    seen.add(here.getBlock());
+                    if (last != null) { all++; if (last == here) same++; }
+                    last = here;
+                }
+                depths++;
+                if (seen.size() > 1) change++;
+            }
+            assertTrue(same > all * 0.985, "torn: " + (1 - same / (double) all));
+            assertTrue(change > depths * 0.15, "beds that end somewhere along the wall: " + change + " of " + depths);
+        });
+    }
+
+    /** Each formation is its own rock, at the depth the U.S. Geological Survey's thicknesses put it. */
+    @Test void theGrandCanyonHasItsColumn() throws Exception {
+        grandCanyon((v2, v3, x, z) -> {
+            assertMostly(v3, x, z, 0, 90, 0.6, Blocks.WHITE_TERRACOTTA, Blocks.SANDSTONE);
+            assertMostly(v3, x, z, 160, 260, 0.8, Blocks.SANDSTONE, Blocks.SMOOTH_SANDSTONE);
+            assertMostly(v3, x, z, 260, 360, 0.7, Blocks.RED_TERRACOTTA);
+            assertMostly(v3, x, z, 360, 660, 0.8, Blocks.RED_TERRACOTTA, Blocks.TERRACOTTA, Blocks.ORANGE_TERRACOTTA);
+            assertMostly(v3, x, z, 660, 810, 0.75, Blocks.TERRACOTTA);
+            assertMostly(v3, x, z, 810, 930, 0.45, Blocks.LIGHT_GRAY_TERRACOTTA);
+            assertMostly(v3, x, z, 930, 1030, 0.55, Blocks.TUFF);
+            assertMostly(v3, x, z, 930, 1030, 0.95, Blocks.TUFF, Blocks.DRIPSTONE_BLOCK, Blocks.LIGHT_GRAY_TERRACOTTA, Blocks.BROWN_TERRACOTTA);
+            assertMostly(v3, x, z, 1030, 1100, 0.5, Blocks.BROWN_TERRACOTTA);
+            assertMostly(v3, x, z, 1100, 1700, 0.7, Blocks.DEEPSLATE);
+            for (int k = 0; k < 40; k++) for (int d = 0; d < 1800; d++) {
+                BlockState rock = at(v3, x + k * 53, z + 700, d);
+                assertTrue(!rock.is(Blocks.GREEN_TERRACOTTA) && !rock.is(Blocks.CYAN_TERRACOTTA), "bright shale at " + d);
+            }
+            // Worlds that have the green keep it.
+            int green = 0;
+            for (int d = 930; d < 1030; d++) if (at(v2, x, z + 700, d).is(Blocks.GREEN_TERRACOTTA)) green++;
+            assertTrue(green > 5, "v2 " + green);
+        });
+    }
+
+    private static void assertMostly(EarthGenerator earth, int x, int z, int from, int to, double share, Block... rocks) throws Exception {
+        int of = 0, all = 0;
+        for (int k = 0; k < 24; k++) for (int d = from; d < to; d++) {
+            BlockState s = at(earth, x + k * 97, z + 700, d);
+            all++;
+            for (Block rock : rocks) if (s.is(rock)) { of++; break; }
+        }
+        assertTrue(of >= share * all, rocks[0] + " from " + from + " to " + to + ": " + of / (double) all);
+    }
+
+    /** The formations end where the engine's do, to which the cliffs and benches are cut. */
+    @Test void formationsKeepTheEnginesDepths() throws Exception {
+        var field = Strata.class.getDeclaredField("SEQUENCES");
+        field.setAccessible(true);
+        for (Object sequence : (List<?>) field.get(null)) {
+            var name = sequence.getClass().getDeclaredMethod("name"); name.setAccessible(true);
+            var formations = sequence.getClass().getDeclaredMethod("formations"); formations.setAccessible(true);
+            var feet = new HashSet<Integer>();
+            int foot = 0;
+            for (int thick : CanyonBeds.thicknesses((String) name.invoke(sequence))) feet.add(foot += thick);
+            int depth = 0;
+            for (Object formation : (List<?>) formations.invoke(sequence)) {
+                var thickness = formation.getClass().getDeclaredMethod("thickness"); thickness.setAccessible(true);
+                depth += (int) thickness.invoke(formation);
+                assertTrue(feet.contains(depth), name.invoke(sequence) + " at " + depth);
+            }
+            assertEquals(depth, foot, name.invoke(sequence) + "");
+        }
+    }
+
+    /** Walking up a far column band by band gives the rock of every voxel's middle, as looking each one up does. */
+    @Test void bandsAgreeWithEveryDepth() throws Exception {
+        var noise = new net.minecraft.world.level.levelgen.synth.SimplexNoise(new net.minecraft.world.level.levelgen.LegacyRandomSource(5));
+        var beds = new CanyonBeds(noise::getValue);
+        for (String sequence : List.of("Grand Canyon", "Zion", "Bryce Canyon", "Monument Valley", "Canyonlands")) for (int k = 0; k < 200; k++) {
+            var rock = k == 199 ? beds.ribbed(k, k) : beds.at(sequence, k * 37 - 3000, k * 91 + 77);
+            for (int d = 0; d < 1900; d++) {
+                int top = rock.top(d);
+                assertTrue(top <= d && top >= 0);
+                for (int u = top; u < d; u++) if (rock.at(u) != rock.at(d)) throw new AssertionError(sequence + " " + k + ": " + top + " to " + d + " differs at " + u);
+            }
+        }
+        assertNull(beds.at("Nowhere", 0, 0));
+    }
+
+    /** Cubes and far voxels are made of the same rock: what lies at a voxel's middle. */
+    @Test void nearAndFarShowTheSameBeds() throws Exception {
+        grandCanyon((v2, v3, x, z) -> {
+            int[] at = new int[2];
+            var cubes = new HashMap<Long, LevelChunkSection>();
+            int walls = 0, own = 0;
+            for (int d = 260; d < 1500; d += 9) for (int k = 0; k < 48; k += 5) {
+                int bx = x + k, bz = z + d;
+                v3.ground(bx, bz, at);
+                int y = at[0] - 1;
+                BlockState near = cubes.computeIfAbsent((long) (bx >> 4) << 42 | (long) (y >> 4 & 0xFFFFF) << 21 | bz >> 4 & 0x1FFFFF, c -> v3.generate(bx >> 4, y >> 4, bz >> 4)).getBlockState(bx & 15, y & 15, bz & 15);
+                if (near.is(Blocks.WATER) || near.getBlock().getDescriptionId().endsWith("_ore") || y > datum(v3.layers(bx, bz)) - 40) continue;
+                walls++;
+                if (v3.layers(bx, bz).at(y) == near) own++;
+            }
+            // The rest is gravel and the like, which lies in any rock.
+            assertTrue(walls > 800 && own > walls * 0.97, "walls " + walls + ", of its beds " + own);
+            for (int level = 1; level <= 3; level++) {
+                int v = 1 << level, width = 16 * v, of = 0, all = 0;
+                for (int d = 300; d < 1400; d += width) {
+                    int cx = Math.floorDiv(x, width), cz = Math.floorDiv(z + d, width);
+                    var column = new FarColumn();
+                    v3.farColumn(level, cx, cz, column);
+                    for (int i = 0; i < 256; i++) {
+                        int bx = cx * width + (i & 15) * v + v / 2, bz = cz * width + (i >> 4) * v + v / 2, top = column.sections.size() * 16 - 1;
+                        while (top >= 0 && voxel(column, i, top).isAir()) top--;
+                        // Under the top, whose block the ground's own rules may choose.
+                        if (top < 1) continue;
+                        int y = (column.bottom * 16 + top - 1) * v + v / 2;
+                        if (y > datum(v3.layers(bx, bz)) - 40) continue;
+                        all++;
+                        if (voxel(column, i, top - 1) == v3.layers(bx, bz).at(y)) of++;
+                    }
+                }
+                assertTrue(all > 1000 && of == all, "level " + level + ": " + of + " of " + all);
+            }
+        });
+    }
+
+    private static BlockState voxel(FarColumn column, int i, int y) {
+        var section = column.sections.get(y >> 4);
+        return section == null ? Blocks.AIR.defaultBlockState() : section.getBlockState(i & 15, y & 15, i >> 4);
+    }
+
+    @Test void theGroundKeepsItsShape() throws Exception {
+        grandCanyon((v2, v3, x, z) -> {
+            int[] before = new int[2], after = new int[2];
+            for (int d = -1800; d < 1800; d += 7) {
+                v2.ground(x + d / 3, z + d, before);
+                v3.ground(x + d / 3, z + d, after);
+                assertArrayEquals(before, after, "at " + d);
+            }
+        });
+    }
+
+    /** A lone rock like Uluru, 300 m high with steep sides, on a plain of sand at 500 m, with a few hills far off that make the country layered. */
+    private static double loneRock(double dx, double dz) {
+        double r = Math.hypot(dx, dz * 1.4), far = Math.hypot(dx - 5200, dz);
+        return 500 + 300 * Math.max(0, Math.min(1, (900 - r) / 220)) + 300 * Math.max(0, Math.min(1, (900 - far) / 220));
+    }
+
+    /** Uluru is one colour with upright ribs; Monument Valley, as red but mapped as sandstone and not as a plain of sand, has its beds. */
+    @Test void aLoneRockOnASandPlainHasNoLevelBeds() throws Exception {
+        worlds(ULURU, CanyonBedsTest::loneRock, ClimateSource.BWH, 300, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
+            var seen = new HashMap<Block, Integer>();
+            int checked = 0, layered = 0;
+            for (int k = 0; k < 900; k++) {
+                int bx = x - 900 + k % 30 * 60, bz = z - 700 + k / 30 * 47;
+                var rock = v3.layers(bx, bz);
+                if (rock == null) continue;
+                checked++;
+                BlockState first = rock.at(SEA + 520);
+                for (int y = SEA + 500; y < SEA + 800; y++) assertEquals(first, rock.at(y), "a bed at " + y);
+                seen.merge(first.getBlock(), 1, Integer::sum);
+                var was = new HashSet<BlockState>();
+                for (int y = SEA + 500; y < SEA + 800; y++) was.add(v2.layers(bx, bz).at(y));
+                if (was.size() > 1) layered++;
+            }
+            assertTrue(checked > 300 && layered > checked / 3, checked + " " + layered);
+            assertEquals(2, seen.size(), seen.toString());
+            assertTrue(seen.get(Blocks.ORANGE_TERRACOTTA) > 0.6 * checked, seen.toString());
+        });
+        worlds(MONUMENT_VALLEY, CanyonBedsTest::loneRock, ClimateSource.BWH, 300, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
+            var rocks = new HashSet<Block>();
+            for (int k = 0; k < 40; k++) if (v3.layers(x + k * 20, z) != null) for (int y = SEA + 500; y < SEA + 800; y++) rocks.add(v3.layers(x + k * 20, z).at(y).getBlock());
+            assertTrue(rocks.size() >= 3, rocks.toString());
+        });
+    }
+
+    /** The share of the ground's top blocks of one kind in the 256 blocks round a point: of the cubes, or of a far level's columns. */
+    private static double tops(EarthGenerator earth, int x, int z, int level, Predicate<BlockState> kind) {
+        int all = 0, of = 0, width = 16 << level;
+        int[] at = new int[2];
+        for (int cz = Math.floorDiv(z - 128, width); cz < Math.floorDiv(z + 128, width); cz++) for (int cx = Math.floorDiv(x - 128, width); cx < Math.floorDiv(x + 128, width); cx++) {
+            if (level == 0) {
+                if ((cx + cz) % 3 != 0) continue;
+                var cubes = new HashMap<Integer, LevelChunkSection>();
+                for (int k = 0; k < 256; k += 3) {
+                    earth.ground((cx << 4) + (k & 15), (cz << 4) + (k >> 4), at);
+                    int bx = cx, bz = cz;
+                    all++;
+                    if (kind.test(cubes.computeIfAbsent(at[0] >> 4, cy -> earth.generate(bx, cy, bz)).getBlockState(k & 15, at[0] & 15, k >> 4))) of++;
+                }
+                continue;
+            }
+            var column = new FarColumn();
+            earth.farColumn(level, cx, cz, column);
+            for (int i = 0; i < 256; i++) {
+                int top = column.sections.size() * 16 - 1;
+                while (top >= 0 && voxel(column, i, top).isAir()) top--;
+                if (top < 0) continue;
+                all++;
+                if (kind.test(voxel(column, i, top))) of++;
+            }
+        }
+        return of / (double) all;
+    }
+
+    private static boolean ribs(BlockState s) { return s.is(Blocks.ORANGE_TERRACOTTA) || s.is(Blocks.TERRACOTTA); }
+
+    /** A lone rock is bare on its flat top too, and the plain round it is sand. Before, its top was sand up close. */
+    @Test void aLoneRockIsBareAndItsPlainIsSand() throws Exception {
+        worlds(ULURU, CanyonBedsTest::loneRock, ClimateSource.BWH, 300, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
+            for (int level = 0; level <= 3; level++) {
+                double rock = tops(v3, x, z, level, CanyonBedsTest::ribs), sand = tops(v3, x - 2600, z, level, s -> s.is(Blocks.RED_SAND));
+                assertTrue(rock > 0.95, "level " + level + " rock " + rock);
+                assertTrue(sand > 0.8, "level " + level + " sand " + sand);
+            }
+            assertTrue(tops(v2, x, z, 0, CanyonBedsTest::ribs) < 0.1);
+        });
+    }
+
+    private static boolean rock(BlockState s) { return s.getBlock().getDescriptionId().endsWith("terracotta") || s.getBlock().getDescriptionId().endsWith("sandstone"); }
+
+    /** A gentle slope of sand, one block up in three, keeps its sand at the first far level as it does up close; a steep one shows its rock at both. */
+    @Test void gentleSlopesHaveNoRockLinesAtTheFirstFarLevel() throws Exception {
+        for (double rise : new double[] {0.24, 1.2}) worlds(MONUMENT_VALLEY, (dx, dz) -> 1500 + Math.max(-400, Math.min(400, (dx + dz) * rise)), ClimateSource.BWK, 200, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
+            double near = tops(v3, x, z, 0, CanyonBedsTest::rock), first = tops(v3, x, z, 1, CanyonBedsTest::rock), before = tops(v2, x, z, 1, CanyonBedsTest::rock);
+            if (rise < 1) assertTrue(near < 0.02 && first < 0.02 && before > 0.1, near + " " + first + " " + before);
+            else assertTrue(near > 0.7 && first > 0.7, near + " " + first);
+        });
+    }
+
+    /** Volcanic islands the rock map leaves out altogether have no beds; an island it knows as sediment keeps them. */
+    @Test void islandsWithoutAnyRockClassAreVolcanoes() throws Exception {
+        for (double[] at : new double[][] {{17.07, -25.17}, {16.6, -24.27}}) worlds(at, CanyonBedsTest::canyon, ClimateSource.BSH, 300, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+            assertNotNull(v2.layers(x, z + 700));
+            for (int d = -900; d <= 900; d += 50) assertNull(v3.layers(x + d, z + d));
+            int black = 0, all = 0;
+            for (int k = 0; k < 400; k++) {
+                BlockState top = v3.surface(x + k * 3, z + 700 + k % 7, SEA + 1200, Integer.MIN_VALUE, 5, 1, null).top();
+                assertTrue(!top.getBlock().getDescriptionId().endsWith("terracotta"), top.toString());
+                all++;
+                if (top.is(Blocks.SMOOTH_BASALT) || top.is(Blocks.BLACKSTONE) || top.is(Blocks.TUFF)) black++;
+            }
+            assertTrue(black > all / 2, black + " of " + all);
+        });
+        // Qeshm, in the Persian Gulf: salt and sandstone, and on the map.
+        worlds(new double[] {26.8, 55.9}, CanyonBedsTest::canyon, ClimateSource.BWH, 150, WorldCoverSource.BARE, (v2, v3, x, z) -> assertNotNull(v3.layers(x, z + 700)));
+    }
+
+    private static int count(EarthGenerator earth, int x, int z, Block... of) {
+        int n = 0;
+        for (int k = 0; k < 6000; k++) {
+            BlockState top = earth.surface(x + k % 80 * 7, z + k / 80 * 7, SEA + (int) EarthForestPlacementTest.HEIGHT, Integer.MIN_VALUE, 0, 1 << k % 4, null).top();
+            for (Block b : of) if (top.is(b)) { n++; break; }
+        }
+        return n;
+    }
+
+    private static final Block[] DRY = {Blocks.COARSE_DIRT, Blocks.DIRT, Blocks.GRAVEL, Blocks.TUFF, Blocks.ANDESITE, Blocks.PACKED_MUD, Blocks.DIORITE};
+
+    /** The climate map calls the wet high Andes Mediterranean. They are green; the lands with a dry summer, and the Andes' own dry valleys, are not. */
+    @Test void wetTropicalHighlandsAreGreenAndSummerDryCountryIsNot() throws Exception {
+        DoubleBinaryOperator level = (dx, dz) -> EarthForestPlacementTest.HEIGHT;
+        for (int cover : new int[] {WorldCoverSource.GRASSLAND, WorldCoverSource.SHRUBLAND, WorldCoverSource.CROPLAND})
+            for (double[] at : new double[][] {{4.98, -73.77}, {-13.2, -72.2}}) worlds(at, level, ClimateSource.CSB, 12, 13, 1200, cover, (v2, v3, x, z) -> {
+                assertEquals(0, count(v3, x, z, DRY), "cover " + cover);
+                assertTrue(count(v2, x, z, DRY) > (cover == WorldCoverSource.CROPLAND ? 0 : 900), "v2 cover " + cover + " " + count(v2, x, z, DRY));
+            });
+        // The same climate and rain where summers are dry, and the tropics where the year brings little rain.
+        for (double[] at : new double[][] {{38.4, -122.7, 1200}, {37.39, -5.99, 1200}, {37.35, 22.35, 1200}, {-34.1, -70.95, 1200}, {-33.75, 19.1, 1200}, {-31.95, 116.1, 1200}, {-13.2, -72.2, 500}})
+            worlds(at, level, ClimateSource.CSB, 12, 13, (int) at[2], WorldCoverSource.GRASSLAND, (v2, v3, x, z) ->
+                assertTrue(count(v3, x, z, DRY) > 1500, at[0] + ": " + count(v3, x, z, DRY)));
+        // Bare ground up there stays bare.
+        worlds(new double[] {4.98, -73.77}, level, ClimateSource.CSB, 12, 13, 1200, WorldCoverSource.BARE, (v2, v3, x, z) -> assertTrue(count(v3, x, z, Blocks.GRASS_BLOCK) < 3000));
+    }
+}
