@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.CityFixture;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.minecraft.cubic.CubicSettings;
 import io.earthplatform.minecraft.cubic.client.FarCoverShown;
@@ -189,6 +190,43 @@ class LandmarkBench {
                 best = Math.min(best, (System.nanoTime()-began)/1e6);
             }
             System.out.printf("%s: model made once in %.0f ms, %d kB; laid out in blocks once a world in %.0f ms; then %.3f ms for a chunk in its middle%n", mark.id(), made, (model.runs()*3 + model.nx*model.nz*4)/1024, laid, best);
+        }
+    }
+
+    /** What a far column costs that has a landmark in it, with and without that landmark, once it is laid out, and what laying it out costs. */
+    @Test void costNear() throws Exception {
+        if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
+        for (String id : List.of("stonehenge", "ahu-tongariki", "hollywood-sign-6", "mount-rushmore", "tokyo-tower", "pyramid-of-khafre", "great-sphinx")) {
+            Landmark mark = Landmark.ALL.stream().filter(one -> one.id().equals(id)).findFirst().orElse(null);
+            if (mark == null) continue;
+            var grid = new io.earthplatform.geography.globe.MercatorGrid(EarthSettings.at(mark.latitude(), mark.longitude()).metresPerBlock());
+            double[] at = grid.toBlock(mark.latitude(), mark.longitude());
+            Path map = Files.createTempDirectory(CACHE, "landmark-map");
+            int tx = (int) Math.floor((at[0]/grid.worldWidthBlocks() + .5)*16384), tz = (int) Math.floor((at[1]/grid.worldWidthBlocks() + .5)*16384);
+            for (int j = -9; j <= 9; j++) for (int i = -9; i <= 9; i++) CityFixture.write(map, tx+i, tz+j, new byte[0]);
+            try (var land = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, mark.latitude(), mark.longitude(), (dx, dz) -> 60 - dx*.05, (dx, dz) -> io.earthplatform.geography.globe.WorldCoverSource.GRASSLAND)) {
+                CityEarthGenerator[] cities = new CityEarthGenerator[2];
+                for (int i = 0; i < 2; i++) {
+                    cities[i] = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(mark.latitude(), mark.longitude()), land.tiles, land.cover, null, null, null, null,
+                            map, false, CityEarthGenerator.Style.HORIZON_V3, null, i == 1);
+                    cities[i].customTrees(true);
+                    cities[i].enableShoreV1();
+                }
+                StringBuilder line = new StringBuilder(id);
+                for (int level = 1; level <= 5; level++) {
+                    int cx = Math.floorDiv((int) Math.floor(at[0]), 16 << level), cz = Math.floorDiv((int) Math.floor(at[1]), 16 << level);
+                    double[] best = {1e9, 1e9}, first = new double[2];
+                    for (int pass = 0; pass < 60; pass++) for (int i = 0; i < 2; i++) {
+                        long began = System.nanoTime();
+                        cities[i].farColumnCompact(level, cx, cz, new FarColumn());
+                        double took = (System.nanoTime()-began)/1e6;
+                        if (pass == 0) first[i] = took;
+                        best[i] = Math.min(best[i], took);
+                    }
+                    line.append(String.format("; level %d: %.3f ms without, %.3f with it, the first %.1f more", level, best[0], best[1], first[1]-first[0]));
+                }
+                System.out.println(line);
+            }
         }
     }
 
