@@ -11,6 +11,7 @@ import io.earthplatform.geography.globe.CopernicusFill;
 import io.earthplatform.geography.globe.CopernicusSource;
 import io.earthplatform.geography.globe.GaLidarElevation;
 import io.earthplatform.geography.globe.GlobalElevation;
+import io.earthplatform.geography.globe.HostBackoff;
 import io.earthplatform.geography.globe.IslandsDemElevation;
 import io.earthplatform.geography.globe.MapterhornElevation;
 import io.earthplatform.geography.globe.Dgm5Elevation;
@@ -1383,7 +1384,9 @@ public class EarthGenerator extends SurfaceGenerator {
                 | Integer.numberOfTrailingZeros(voxel) & 15;
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
         if (memo.stripKeys[slot] == key && memo.stripTiles[slot] == dem) return memo.strips[slot];
+        long mark = lackMark();
         boolean strip = stripShadowReach(dem, memo, x, z, voxel, gx, gz);
+        if (lackMark() != mark) return strip;
         memo.stripKeys[slot] = key;
         memo.stripTiles[slot] = dem;
         memo.strips[slot] = strip;
@@ -1746,8 +1749,8 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     private record CliffTile(int x, int z, int voxel) {}
-    private final RotatingCache<CliffTile, float[]> cliffTiles = new RotatingCache<>(4096);
-    private final ConcurrentHashMap<CliffTile, CompletableFuture<float[]>> cliffTileInFlight = new ConcurrentHashMap<>();
+    private final RotatingCache<CliffTile, Shared<float[]>> cliffTiles = new RotatingCache<>(4096);
+    private final ConcurrentHashMap<CliffTile, CompletableFuture<Shared<float[]>>> cliffTileInFlight = new ConcurrentHashMap<>();
 
     /**
      * A column's cliff, blended from a tile of points a voxel or {@value #CLIFF_SPACING} blocks
@@ -1785,14 +1788,10 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private float[] cliffTile(GlobalElevation dem, int tx, int tz, int voxel) {
         CliffTile key = new CliffTile(tx, tz, voxel);
-        float[] known = cliffTiles.get(key);
-        if (known != null) return known;
-        return RotatingCache.singleFlight(cliffTileInFlight, key, () -> computeCliffTile(dem, key, tx, tz, voxel));
+        return shared(cliffTiles, cliffTileInFlight, key, () -> computeCliffTile(dem, tx, tz, voxel)).value;
     }
 
-    private float[] computeCliffTile(GlobalElevation dem, CliffTile key, int tx, int tz, int voxel) {
-        float[] again = cliffTiles.get(key);
-        if (again != null) return again;
+    private float[] computeCliffTile(GlobalElevation dem, int tx, int tz, int voxel) {
         int spacing = Math.max(CLIFF_SPACING, voxel);
         int margin = (CLIFF_LOOK + spacing - 1) / spacing, n = CLIFF_TILE + 1 + 2 * margin;
         int ox = tx * CLIFF_TILE - margin, oz = tz * CLIFF_TILE - margin;
@@ -1801,10 +1800,7 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean coast = false;
         for (int j = 0; j < n && !coast; j += 4) for (int i = 0; i < n && !coast; i += 4)
             coast = sea(dem, (ox + i + 0.5) * spacing, (oz + j + 0.5) * spacing, voxel, sample, true);
-        if (!coast) {
-            cliffTiles.putIfAbsent(key, NO_CLIFF);
-            return NO_CLIFF;
-        }
+        if (!coast) return NO_CLIFF;
         float far = 4f * CLIFF_LOOK;
         float[] sea = new float[n * n], foot = new float[n * n], wet = new float[n * n], plateau = new float[n * n], top = new float[n * n];
         float[] metres = new float[n * n];
@@ -1861,7 +1857,6 @@ public class EarthGenerator extends SurfaceGenerator {
             tile[CLIFF_SHARP * w * w + k] = (float) sharp;
             tile[CLIFF_TOP * w * w + k] = (float) t;
         }
-        cliffTiles.putIfAbsent(key, tile);
         return tile;
     }
 
@@ -3762,13 +3757,28 @@ public class EarthGenerator extends SurfaceGenerator {
     /**
      * Whether the river map's water at a point is ground among buildings ({@link FaintRivers}). The cover asks, so that the
      * banks, the far levels and all else that reads it hold it for ground alike. Where a server refused the data to tell by it
-     * stays water, for now, as in {@link #shadedSlope}.
+     * stays water, for now, as in {@link #shadedSlope}. So it does without a network, where the river was drawn from a
+     * traced square on disk whose record is not there any more.
      */
     private boolean faintRiver(double latitude, double longitude) {
         if (faintRivers == null) return false;
-        Boolean ground = unlessRefused(() -> faintRivers.ground(latitude, longitude));
-        return ground != null && ground;
+        try {
+            Boolean ground = unlessRefused(() -> faintRivers.ground(latitude, longitude));
+            return ground != null && ground;
+        } catch (MissingTerrainException missing) {
+            if (Thread.currentThread().isInterrupted()) throw missing;
+            var silent = missing.trouble();
+            long heard = HostBackoff.lastHeard();
+            if (waterRecord.offline()) lacks(mapLacked.computeIfAbsent(mapArrivals.getAsInt(), then -> until(mapArrivals, then)));
+            else if (silent != null && silent.why() == HostBackoff.Why.SILENT && heard < silent.since())
+                lacks(silenceLacked.computeIfAbsent(heard, then -> () -> HostBackoff.lastHeard() == then));
+            else throw missing;
+            return false;
+        }
     }
+
+    /** By {@link HostBackoff#lastHeard}, the test for what was made while no host at all had answered since. */
+    private final Map<Long, java.util.function.BooleanSupplier> silenceLacked = new ConcurrentHashMap<>();
 
     /** Whether a stream drained from the elevation runs at a column. */
     private boolean drainedAt(int x, int z, int voxel) {
@@ -5722,7 +5732,11 @@ public class EarthGenerator extends SurfaceGenerator {
         int tx = Math.floorDiv(x, SLOPE_TILE), tz = Math.floorDiv(z, SLOPE_TILE);
         long key = it.unimi.dsi.fastutil.HashCommon.mix(((long) tx << 32 | tz & 0xFFFFFFFFL) * 31 + voxel);
         Boolean known = slopeTiles.get(key);
-        if (known == null) slopeTiles.put(key, known = mountainsideLandAt(dem, memo, tx * SLOPE_TILE + SLOPE_TILE / 2, tz * SLOPE_TILE + SLOPE_TILE / 2, voxel));
+        if (known == null) {
+            long mark = lackMark();
+            known = mountainsideLandAt(dem, memo, tx * SLOPE_TILE + SLOPE_TILE / 2, tz * SLOPE_TILE + SLOPE_TILE / 2, voxel);
+            if (lackMark() == mark) slopeTiles.put(key, known);
+        }
         if (!known) return false;
         // A traced stream is narrower than the square: each column asks for its own.
         if (rivers != null && voxel <= RIVER_VOXEL) {
@@ -9565,6 +9579,34 @@ public class EarthGenerator extends SurfaceGenerator {
 
     private static final java.util.function.BooleanSupplier NEVER = () -> false;
 
+    /** What a computation gave that threads share, and, where it lacked data, the test of whether it may still be used. */
+    record Shared<V>(V value, @Nullable java.util.function.BooleanSupplier passing) {}
+
+    /** Whether something shared may be used: then what the caller makes of it lacks the same. */
+    static boolean usable(@Nullable Shared<?> known) { return known != null && (known.passing == null || known.passing.getAsBoolean()); }
+
+    /**
+     * What is kept under a key, made once for all who ask for it. Made while data was lacking it is kept only as long as its test
+     * says so, for a tile of a coast costs far too much to make for each column on it, and all who use it lack the same: the
+     * thread that makes it, those who wait for it, and those who find it later.
+     */
+    <K, V> Shared<V> shared(RotatingCache<K, Shared<V>> kept, ConcurrentHashMap<K, CompletableFuture<Shared<V>>> inFlight, K key, Supplier<V> make) {
+        Shared<V> known = kept.get(key);
+        if (usable(known)) return known;
+        known = RotatingCache.singleFlight(inFlight, key, () -> {
+            Shared<V> again = kept.get(key);
+            if (usable(again)) return again;
+            long mark = lackMark();
+            V made = make.get();
+            again = new Shared<>(made, lackedSince(mark));
+            kept.put(key, again);
+            return again;
+        });
+        // The data came while it was made: it does for now, but for nothing that is kept.
+        if (!usable(known)) lacks(NEVER);
+        return known;
+    }
+
     /** The tests of what this thread has lacked since {@code mark}; null where it lacked nothing. */
     @Nullable private List<java.util.function.BooleanSupplier> testsSince(long mark) {
         Lacks then = lacks.get();
@@ -10595,6 +10637,11 @@ public class EarthGenerator extends SurfaceGenerator {
                 add.accept("rivers", () -> {
                     try { rivers.prefetch(box.minLat(), box.minLon(), box.maxLat(), box.maxLon()); }
                     catch (RuntimeException failure) { missed.accept("rivers", failure); }
+                });
+                // What a river among buildings is judged by: a traced square kept on disk reads none of it.
+                if (faintRivers != null) add.accept("surface water", () -> {
+                    try { waterRecord.prefetch(box.minLat(), box.minLon(), box.maxLat(), box.maxLon()); }
+                    catch (RuntimeException failure) { missed.accept("surface water", failure); }
                 });
             }
         }

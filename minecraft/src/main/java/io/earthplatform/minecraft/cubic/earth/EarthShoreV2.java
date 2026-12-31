@@ -52,7 +52,7 @@ final class EarthShoreV2 {
         Wet wetTile;
         final double[] pixel = new double[2];
         int tileX, tileZ, tileVoxel;
-        short[] tile;
+        EarthGenerator.Shared<short[]> tile;
         int openX, openZ;
         double[] open;
         final double[] planes = new double[PLANES];
@@ -216,8 +216,8 @@ final class EarthShoreV2 {
 
     private record Tile(int x, int z, int voxel) {}
     /** At most 26 MB: 50 KB a tile by the sea, nothing elsewhere. */
-    private final RotatingCache<Tile, short[]> tiles = new RotatingCache<>(512);
-    private final ConcurrentHashMap<Tile, CompletableFuture<short[]>> tilesInFlight = new ConcurrentHashMap<>();
+    private final RotatingCache<Tile, EarthGenerator.Shared<short[]>> tiles = new RotatingCache<>(512);
+    private final ConcurrentHashMap<Tile, CompletableFuture<EarthGenerator.Shared<short[]>>> tilesInFlight = new ConcurrentHashMap<>();
 
     /** Blocks between a voxel's points: fine enough for a beach up close, and few enough to stay cheap far off. */
     private static int spacing(int voxel) { return voxel <= 2 ? 4 : voxel <= 8 ? 2 * voxel : voxel; }
@@ -230,11 +230,11 @@ final class EarthShoreV2 {
         int ix = Mth.floor(gx), iz = Mth.floor(gz), kx = Math.floorDiv(ix, TILE), kz = Math.floorDiv(iz, TILE);
         double tx = gx - ix, tz = gz - iz;
         Last last = this.last.get();
-        short[] tile = last.tile;
-        if (tile == null || last.tileX != kx || last.tileZ != kz || last.tileVoxel != v) {
-            tile = tile(new Tile(kx, kz, v));
-            last.tileX = kx; last.tileZ = kz; last.tileVoxel = v; last.tile = tile;
+        if (last.tileX != kx || last.tileZ != kz || last.tileVoxel != v || !EarthGenerator.usable(last.tile)) {
+            last.tile = earth.shared(tiles, tilesInFlight, new Tile(kx, kz, v), () -> compute(kx, kz, v));
+            last.tileX = kx; last.tileZ = kz; last.tileVoxel = v;
         }
+        short[] tile = last.tile.value();
         if (tile == NO_SHORE) return false;
         int w = TILE + 1, at = Math.floorMod(iz, TILE) * w + Math.floorMod(ix, TILE);
         for (int p = 0; p < PLANES; p++) {
@@ -242,16 +242,6 @@ final class EarthShoreV2 {
             out[p] = UNIT[p] * Mth.lerp(tz, Mth.lerp(tx, tile[k], tile[k + 1]), Mth.lerp(tx, tile[k + w], tile[k + w + 1]));
         }
         return true;
-    }
-
-    private short[] tile(Tile key) {
-        short[] known = tiles.get(key);
-        if (known != null) return known;
-        return RotatingCache.singleFlight(tilesInFlight, key, () -> {
-            short[] made = tiles.get(key);
-            if (made == null) tiles.putIfAbsent(key, made = compute(key.x, key.z, key.voxel));
-            return made;
-        });
     }
 
     /**

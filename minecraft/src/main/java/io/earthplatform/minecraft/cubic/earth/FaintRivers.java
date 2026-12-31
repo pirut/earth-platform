@@ -17,9 +17,13 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
  * percent of the time anywhere in it, no stream drained from the elevation runs in it, the land cover has no water in it, and
  * <ul>
  * <li>it meets no water of the land cover either; or
- * <li>it meets one shore with a third of it at most, and leads nowhere.
+ * <li>it meets one shore with a third of it at most, and leads nowhere: the water it touches hangs together, pixel by pixel. A
+ *     link between two waters touches each, however short it is and though one end of it may touch both.
  * </ul>
- * Everything else stays: a canal that meets another or a harbour, all that was seen, be it a tower's shadow, since a town's
+ * Beside a body, what the record saw {@value #SEEN} percent of the time is water too, whatever the land cover calls it: a flat that
+ * falls dry, at the end of a channel.
+ *
+ * <p>Everything else stays: a canal that meets another or a harbour, all that was seen, be it a tower's shadow, since a town's
  * canals in Bangkok are seen no oftener, and all that lies on fields, grass, sand, marsh or under trees.
  *
  * <p>A body is judged whole, on the record's own pixels, so its answer is the same whichever column or level of detail asks. One
@@ -94,7 +98,7 @@ final class FaintRivers {
         return judged;
     }
 
-    /** Follows a body to its end; false as soon as something in it speaks for it, or it is too large to be judged. */
+    /** Follows a body to its end; false as soon as something in it speaks for it, a part of it is known to stay, or it is too large to be judged. */
     private boolean follow(LongArrayList body, LongOpenHashSet in) {
         for (int head = 0; head < body.size(); head++) {
             int column = column(body.getLong(head)), row = row(body.getLong(head));
@@ -102,6 +106,8 @@ final class FaintRivers {
             for (int j = -LINK; j <= LINK; j++) for (int i = -LINK; i <= LINK; i++) {
                 long next = key(column + i, row + j);
                 if (in.contains(next) || !river(column + i, row + j)) continue;
+                // All of a body stays or none: one of more than MOST pixels is so walked once, not from each of them.
+                if (Boolean.FALSE.equals(known.get(next))) return false;
                 if (body.size() == MOST) return false;
                 in.add(next);
                 body.add(next);
@@ -112,7 +118,7 @@ final class FaintRivers {
 
     private boolean nothingSpeaksFor(LongArrayList body, LongOpenHashSet in) {
         int built = 0;
-        LongOpenHashSet shore = new LongOpenHashSet();
+        LongOpenHashSet shore = new LongOpenHashSet(), beside = new LongOpenHashSet();
         for (long at : body) {
             int column = column(at), row = row(at);
             for (int part = 0; part < PARTS; part++) {
@@ -120,27 +126,36 @@ final class FaintRivers {
                 if (water(code)) return false;
                 if (code == WorldCoverSource.BUILT_UP) built++;
             }
-            if (besideWater(column, row, in)) shore.add(at);
+            if (besideWater(column, row, in, beside)) shore.add(at);
         }
         if (2 * built < PARTS * body.size()) return false;
-        return shore.isEmpty() || 3 * shore.size() <= body.size() && oneShore(shore);
+        return shore.isEmpty() || 3 * shore.size() <= body.size() && hangTogether(shore) && hangTogether(beside);
     }
 
     /** Water, or the open sea, for which the land cover has no data. */
     private static boolean water(int code) { return code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA; }
 
-    private boolean besideWater(int column, int row, LongOpenHashSet in) {
+    /** Whether a pixel of a body touches water outside it, whose pixels go to {@code beside}. */
+    private boolean besideWater(int column, int row, LongOpenHashSet in, LongOpenHashSet beside) {
+        boolean any = false;
         for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-            if (in.contains(key(column + i, row + j))) continue;
-            for (int part = 0; part < PARTS; part++) if (water(site.cover(column + i, row + j, part))) return true;
+            long next = key(column + i, row + j);
+            if (in.contains(next) || !beside.contains(next) && !wet(column + i, row + j)) continue;
+            beside.add(next);
+            any = true;
         }
-        return false;
+        return any;
+    }
+
+    private boolean wet(int column, int row) {
+        for (int part = 0; part < PARTS; part++) if (water(site.cover(column, row, part))) return true;
+        return site.seen(column, row) >= SEEN;
     }
 
     /** Whether pixels hang together, as those along one shore do. */
-    private static boolean oneShore(LongOpenHashSet shore) {
+    private static boolean hangTogether(LongOpenHashSet pixels) {
         LongArrayList reached = new LongArrayList();
-        LongOpenHashSet left = new LongOpenHashSet(shore);
+        LongOpenHashSet left = new LongOpenHashSet(pixels);
         long first = left.iterator().nextLong();
         left.remove(first);
         reached.add(first);

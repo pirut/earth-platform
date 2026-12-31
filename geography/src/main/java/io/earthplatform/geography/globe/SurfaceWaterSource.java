@@ -11,6 +11,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.*;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -194,6 +196,26 @@ public final class SurfaceWaterSource implements AutoCloseable {
      */
     public int certainOccurrence(double latitude, double longitude) {
         return occurrence((int) Math.floor((longitude + 180) * PIXELS_PER_DEGREE), (int) Math.floor((NORTH - latitude) * PIXELS_PER_DEGREE), true);
+    }
+
+    /** Whether it reads only what is on disk already. */
+    public boolean offline() { return !allowNetwork; }
+
+    /** Loads the blocks an area lies in, several at a time, so later reads never wait. */
+    public void prefetch(double south, double west, double north, double east) {
+        int side = SQUARE * PIXELS_PER_DEGREE, across = Math.ceilDiv(side, TILE);
+        int top = Math.max(0, (int) Math.floor((NORTH - north) * PIXELS_PER_DEGREE)), bottom = Math.min(DOWN - 1, (int) Math.floor((NORTH - south) * PIXELS_PER_DEGREE));
+        int left = (int) Math.floor((west + 180) * PIXELS_PER_DEGREE), right = (int) Math.floor((east + 180) * PIXELS_PER_DEGREE);
+        List<Runnable> loads = new ArrayList<>();
+        // From one block's edge to the next: the blocks start anew with each square.
+        for (int row = top; row <= bottom; row += Math.min(TILE - row % side % TILE, side - row % side))
+            for (int column = left; column <= right; ) {
+                int px = Math.floorMod(column, ACROSS) % side, py = row % side;
+                int square = row / side * 64 + Math.floorMod(column, ACROSS) / side, index = py / TILE * across + px / TILE;
+                loads.add(() -> block(square, index, false));
+                column += Math.min(TILE - px % TILE, side - px);
+            }
+        RangeFiles.all(loads);
     }
 
     static String name(int squareRow, int squareColumn) {

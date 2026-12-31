@@ -176,4 +176,182 @@ class EarthFaintRiversTest {
             }
         }
     }
+
+    private static Object call(EarthGenerator generator, String name, Object... with) throws Exception {
+        for (var method : EarthGenerator.class.getDeclaredMethods()) if (method.getName().equals(name) && method.getParameterCount() == with.length) {
+            method.setAccessible(true);
+            return method.invoke(generator, with);
+        }
+        throw new NoSuchMethodException(name);
+    }
+
+    @Test
+    void withoutTheRecordItIsAsInTheWorldBefore() throws Exception {
+        try (SyntheticWorld world = town(WorldCoverSource.BUILT_UP); Line line = new Line(world, 2)) {
+            assertArrayEquals(columns(world, generator(world, line, 3, null), true), columns(world, generator(world, line, 4, null), true));
+        }
+    }
+
+    /** What a shadow on a mountain keeps of the level water beside it, for a column and for the square of columns it is judged with. */
+    @Test
+    void whatIsKeptOfAMountainsideDoesNotOutliveTheRefusal(@TempDir Path folder) throws Exception {
+        EarthSettings settings = new EarthSettings(36.2, -75.8, 1 / Math.cos(Math.toRadians(36.2)), MercatorGrid.PROJECTION_ID);
+        try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, settings, (x, z) -> 500 + Math.max(0, z - 3), (x, z) -> WorldCoverSource.BUILT_UP);
+             Line line = new Line(world, 2); SurfaceWaterServer server = new SurfaceWaterServer(); SurfaceWaterSource record = server.source(folder, true)) {
+            EarthGenerator generator = generator(world, line, 4, record);
+            Object ground = generator.shoreElevation(1);
+            Object memo = ((ThreadLocal<?>) field(generator, "coverMemo")).get();
+            int x = world.homeX, z = world.homeZ + 9;
+            for (int round = 0; round < 2; round++) {
+                for (int again = 0; again < 2; again++) {
+                    long mark = generator.lackMark();
+                    assertEquals(round == 1, call(generator, "shouldStripShadowReach", ground, memo, x, z, 1, 0.0, 1.0), "round " + round);
+                    assertEquals(round == 0, generator.lackMark() != mark, "a verdict found again lacks what it lacked");
+                    mark = generator.lackMark();
+                    assertEquals(round == 1, call(generator, "mountainsideLand", ground, memo, x, z, 1), "round " + round);
+                    assertEquals(round == 0, generator.lackMark() != mark);
+                }
+                if (round > 0) break;
+                server.status = 206;
+                SurfaceWaterServer.forget(record);
+                SurfaceWaterServer.fetch(record);
+            }
+        }
+    }
+
+    /** The shore's tiles and the cliffs' read the river too, and are shared by threads and kept. */
+    @Test
+    void aShoreMadeWhileTheRecordIsRefusedIsMadeAnew(@TempDir Path folder) throws Exception {
+        EarthSettings settings = new EarthSettings(36.2, -75.8, 1 / Math.cos(Math.toRadians(36.2)), MercatorGrid.PROJECTION_ID);
+        // The sea begins 40 blocks to the south, and nobody mapped it a mile out. A low bank lies where the river is drawn.
+        try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, settings, (x, z) -> z < 40 ? 1.2 + Math.max(0, 1 - Math.abs(z) / 20) : 0,
+                (x, z) -> z < 40 ? WorldCoverSource.BUILT_UP : z < 1500 ? WorldCoverSource.WATER : WorldCoverSource.NO_DATA);
+             Line line = new Line(world, 2); SurfaceWaterServer server = new SurfaceWaterServer(); SurfaceWaterSource record = server.source(folder, true)) {
+            EarthGenerator generator = generator(world, line, 4, record);
+            generator.enableShoreV2();
+            int[][] rounds = new int[2][];
+            double[][] shores = new double[2][];
+            for (int round = 0; round < 2; round++) {
+                shores[round] = shore(world, generator);
+                long mark = generator.lackMark();
+                assertArrayEquals(shores[round], shore(world, generator));
+                assertEquals(round == 0, generator.lackedSince(mark) != null, "what is found again lacks what it lacked, round " + round);
+                rounds[round] = columns(world, generator, true);
+                shore(world, generator);
+                if (round > 0) break;
+                server.status = 206;
+                SurfaceWaterServer.forget(record);
+                SurfaceWaterServer.fetch(record);
+            }
+            EarthGenerator fresh = generator(world, line, 4, record);
+            fresh.enableShoreV2();
+            assertArrayEquals(shore(world, fresh), shores[1]);
+            assertArrayEquals(columns(world, fresh, true), rounds[1]);
+            assertFalse(java.util.Arrays.equals(shores[0], shores[1]), "the river had a shore");
+        }
+    }
+
+    /** The shore's planes about home, which is asked for first and last of all, so that what this thread remembers is too. */
+    private static double[] shore(SyntheticWorld world, EarthGenerator generator) throws Exception {
+        EarthShoreV2 shore = (EarthShoreV2) field(generator, "shoreV2");
+        int points = 64 * 64;
+        double[] all = new double[(points + 2) * EarthShoreV2.PLANES], one = new double[EarthShoreV2.PLANES];
+        for (int k = 0; k < points + 2; k++) {
+            boolean home = k == 0 || k > points;
+            boolean any = home ? shore.at(world.homeX, world.homeZ, 1, one) : shore.at(world.homeX - 128 + (k - 1) % 64 * 4, world.homeZ - 128 + (k - 1) / 64 * 4, 1, one);
+            for (int p = 0; p < one.length; p++) all[k * one.length + p] = any ? one[p] : Double.NaN;
+        }
+        return all;
+    }
+
+    @Test
+    void whoWaitsForSomethingSharedLacksWhatItLacks(@TempDir Path folder) throws Exception {
+        try (SyntheticWorld world = town(WorldCoverSource.BUILT_UP); Line line = new Line(world, 2); SurfaceWaterServer server = new SurfaceWaterServer(); SurfaceWaterSource record = server.source(folder, true);
+             var threads = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            EarthGenerator generator = generator(world, line, 4, record);
+            var kept = new io.earthplatform.geography.globe.RotatingCache<String, EarthGenerator.Shared<Integer>>(16);
+            var inFlight = new java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<EarthGenerator.Shared<Integer>>>();
+            var made = new java.util.concurrent.atomic.AtomicInteger();
+            var begun = new java.util.concurrent.CountDownLatch(1);
+            var go = new java.util.concurrent.CountDownLatch(1);
+            java.util.function.Supplier<Integer> make = () -> {
+                begun.countDown();
+                try { go.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+                int[] out = new int[2];
+                generator.ground(world.homeX, world.homeZ, out);
+                return made.incrementAndGet();
+            };
+            java.util.concurrent.Callable<java.util.function.BooleanSupplier> ask = () -> {
+                long mark = generator.lackMark();
+                assertEquals(1, generator.shared(kept, inFlight, "tile", make).value());
+                return generator.lackedSince(mark);
+            };
+            var maker = threads.submit(ask);
+            begun.await();
+            Thread[] second = new Thread[1];
+            var waiter = threads.submit(() -> { second[0] = Thread.currentThread(); return ask.call(); });
+            while (second[0] == null || second[0].getState() != Thread.State.WAITING) Thread.sleep(1);
+            go.countDown();
+            var tests = java.util.List.of(maker.get(), waiter.get(), ask.call());
+            for (var test : tests) assertTrue(test.getAsBoolean(), "it does while the record is refused");
+            server.status = 206;
+            SurfaceWaterServer.forget(record);
+            SurfaceWaterServer.fetch(record);
+            for (var test : tests) assertFalse(test.getAsBoolean(), "but not once it has come");
+            long mark = generator.lackMark();
+            assertEquals(2, generator.shared(kept, inFlight, "tile", make).value(), "made anew");
+            assertEquals(null, generator.lackedSince(mark));
+        }
+    }
+
+    /** A river traced long ago is read from disk, and nothing of the record with it. */
+    @Test
+    void whatArrivalFetchesHoldsTheRecordOfItsRivers(@TempDir Path folder) throws Exception {
+        try (SyntheticWorld world = town(WorldCoverSource.BUILT_UP); Line line = new Line(world, 2); SurfaceWaterServer server = new SurfaceWaterServer(); SurfaceWaterSource record = server.source(folder, true)) {
+            EarthGenerator generator = generator(world, line, 4, record);
+            server.status = 206;
+            call(generator, "fetchArea", world.homeX, world.homeZ, 300.0, false, true);
+            server.status = 403;
+            long mark = generator.lackMark();
+            assertEquals(0, wet(columns(world, generator, false), 0));
+            assertEquals(null, generator.lackedSince(mark));
+        }
+    }
+
+    @Test
+    void withoutANetworkThereIsGroundAndTheWaterStaysForNow() throws Exception {
+        try (SyntheticWorld world = town(WorldCoverSource.BUILT_UP); Line line = new Line(world, 2);
+             SurfaceWaterSource gone = new SurfaceWaterSource(URI.create("http://127.0.0.1/"), null, false, 64, 1, Duration.ofSeconds(1))) {
+            int[] before = columns(world, generator(world, line, 3, null), false);
+            EarthGenerator generator = generator(world, line, 4, gone);
+            long mark = generator.lackMark();
+            assertArrayEquals(before, columns(world, generator, false));
+            assertTrue(generator.lackedSince(mark) != null, "but not for good");
+        }
+    }
+
+    /** The internet went away after the river was traced: no host has answered since the record's stopped. */
+    @Test
+    void whereNoHostAnswersThereIsGroundUntilOneDoes(@TempDir Path folder) throws Exception {
+        int port;
+        try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
+        try (SyntheticWorld world = town(WorldCoverSource.BUILT_UP); Line line = new Line(world, 2);
+             SurfaceWaterSource silent = new SurfaceWaterSource(URI.create("http://127.0.0.1:" + port + "/"), folder, true, 64, 1, Duration.ofSeconds(1), true)) {
+            int[] before = columns(world, generator(world, line, 3, null), false);
+            EarthGenerator generator = generator(world, line, 4, silent);
+            columnsOrMissing(world, generator);
+            long mark = generator.lackMark();
+            assertArrayEquals(before, columns(world, generator, false));
+            var test = generator.lackedSince(mark);
+            assertTrue(test.getAsBoolean());
+            try (SyntheticWorld other = town(WorldCoverSource.BUILT_UP)) { other.ground(0, 0, new int[2]); }
+            assertFalse(test.getAsBoolean(), "a host has answered");
+            // Then it is the record's own server that is down, and its ground waits as for any other.
+            assertThrows(io.earthplatform.geography.MissingTerrainException.class, () -> generator.ground(world.homeX, world.homeZ, new int[2]));
+        }
+    }
+
+    private static void columnsOrMissing(SyntheticWorld world, EarthGenerator generator) {
+        try { columns(world, generator, false); } catch (io.earthplatform.geography.MissingTerrainException first) { }
+    }
 }
