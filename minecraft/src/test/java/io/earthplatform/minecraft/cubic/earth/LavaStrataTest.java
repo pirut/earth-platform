@@ -40,9 +40,11 @@ class LavaStrataTest {
 
     private interface Use { void run(EarthGenerator v2, EarthGenerator v3, int x, int z) throws Exception; }
 
-    private static void worlds(double[] at, DoubleBinaryOperator heights, int koppen, int rain, Use use) throws Exception {
+    private static void worlds(double[] at, DoubleBinaryOperator heights, int koppen, int rain, Use use) throws Exception { worlds(at, heights, koppen, rain, WorldCoverSource.SHRUBLAND, use); }
+
+    private static void worlds(double[] at, DoubleBinaryOperator heights, int koppen, int rain, int cover, Use use) throws Exception {
         HttpServer chelsa = EarthForestPlacementTest.chelsa(2731 + 180, 2731 + 240, rain * 10, koppen);
-        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, at[0], at[1], heights, (dx, dz) -> WorldCoverSource.SHRUBLAND);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, at[0], at[1], heights, (dx, dz) -> cover);
              var climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10))) {
             var made = new ArrayList<EarthGenerator>();
             for (int k = 0; k < 2; k++) {
@@ -123,17 +125,40 @@ class LavaStrataTest {
         });
     }
 
-    /** The rock map's cells along a coast are sea: Gran Canaria's cliffs there are lava as the rest of it is. */
-    @Test void aCoastWithoutARockClassGoesByTheLandBesideIt() throws Exception {
+    /** A place on Gran Canaria's coast with no rock class of its own and lava a cell away, and none {@code near} metres off or closer. */
+    private static double[] coast(double near) {
         EarthMaps maps = EarthMaps.get();
-        double[] coast = null;
-        for (double lat = 27.725; lat < 28.2; lat += 0.05) for (double lon = -15.875; lon < -15.3; lon += 0.05)
-            if (coast == null && maps.rock(lat, lon) == EarthMaps.NO_ROCK && EarthMaps.volcanic(maps.rock(lat, lon + 0.05))
-                    && maps.rock(lat - 0.05, lon) == EarthMaps.NO_ROCK) coast = new double[] {lat, lon};
-        assertNotNull(coast);
-        steppe(coast, (v2, v3, x, z) -> {
+        for (double lat = 27.725; lat < 28.2; lat += 0.01) for (double lon = -15.875; lon < -15.3; lon += 0.01) {
+            double up = 1 / 111_195.0, over = up / Math.cos(Math.toRadians(lat));
+            if (maps.rock(lat, lon) != EarthMaps.NO_ROCK) continue;
+            boolean close = lava(maps, lat, lon, 2750 * up, 2750 * over), far = lava(maps, lat, lon, 5500 * up, 5500 * over);
+            if (near > 0 ? far && !close : close && !far) return new double[] {lat, lon};
+        }
+        throw new AssertionError("no such coast");
+    }
+
+    private static boolean lava(EarthMaps maps, double lat, double lon, double up, double over) {
+        return EarthMaps.volcanic(maps.rock(lat + up, lon)) || EarthMaps.volcanic(maps.rock(lat - up, lon))
+                || EarthMaps.volcanic(maps.rock(lat, lon + over)) || EarthMaps.volcanic(maps.rock(lat, lon - over));
+    }
+
+    /** The rock map's cells along a coast are sea: Gran Canaria's cliffs there are lava as the rest of it is, a cell away or in a strip narrower than one. */
+    @Test void aCoastWithoutARockClassGoesByTheLandBesideIt() throws Exception {
+        for (double[] coast : List.of(coast(2750), coast(0))) steppe(coast, (v2, v3, x, z) -> {
             assertNotNull(v2.layers(x, z + 700));
             for (int d = -900; d <= 900; d += 50) assertEquals(null, v3.layers(x + d / 2, z + d), "at " + d);
+        });
+    }
+
+    /** Its bare slopes are lava too, not the coloured bands of a dry cliff, and as black as those inland; worlds that have the bands keep them. */
+    @Test void aLavaCoastsBareSlopesAreLavaNearAndFar() throws Exception {
+        Predicate<BlockState> lava = s -> s.is(Blocks.BASALT) || s.is(Blocks.BLACKSTONE) || s.is(Blocks.TUFF) || s.is(Blocks.STONE) || s.is(Blocks.COARSE_DIRT);
+        for (double[] at : List.of(coast(2750), coast(0), TENERIFE)) worlds(at, LavaStrataTest::valley, ClimateSource.BSH, 380, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+            for (int level = 0; level <= 3; level++) {
+                assertEquals(0, share(v3, x, z, level, LavaStrataTest::bed), "level " + level);
+                assertTrue(share(v3, x, z, level, lava) > 0.95, "level " + level);
+                assertTrue(share(v2, x, z, level, LavaStrataTest::bed) > 0.6, "v2 level " + level);
+            }
         });
     }
 

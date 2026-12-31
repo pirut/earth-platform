@@ -461,15 +461,25 @@ public class EarthGenerator extends SurfaceGenerator {
         return layers != null && reliefV3 && onLava(x, z) ? null : layers;
     }
 
-    /** How far, in metres, a column without a rock class looks for one: about a cell of the rock map. */
+    /** How far, in metres, a column without a rock class looks for one: a little over a cell of the rock map, and half that, so that no strip a cell wide is passed over. */
     private static final double ROCK_CELL = 5500;
 
     /** {@link #lavaCountry}, and along a coast, where the rock map calls a cell sea and not rock, what the land beside it is. */
     private boolean onLava(int x, int z) {
-        if (maps == null || rock(x, z) != EarthMaps.NO_ROCK) return lavaCountry(x, z);
-        int out = Mth.floor(ROCK_CELL / grid.groundMetresPerBlock(x, z));
-        return lavaCountry(x + out, z) || lavaCountry(x - out, z) || lavaCountry(x, z + out) || lavaCountry(x, z - out);
+        if (maps == null) return lavaCountry(x, z);
+        int kind = rock(x, z);
+        if (kind != EarthMaps.NO_ROCK) return EarthMaps.volcanic(kind);
+        int cell = Mth.floor(ROCK_CELL / grid.groundMetresPerBlock(x, z));
+        return lavaBeside(x, z, cell / 2) || lavaBeside(x, z, cell);
     }
+
+    private boolean lavaBeside(int x, int z, int out) { return lavaCountry(x + out, z) || lavaCountry(x - out, z) || lavaCountry(x, z + out) || lavaCountry(x, z - out); }
+
+    /**
+     * Whether a column's bare rock is lava. Relief v3 asks {@link #onLava}, or a coast's bare slopes, whose layers it leaves out, would
+     * be banded as dry cliffs are.
+     */
+    private boolean bareLava(int x, int z) { return reliefV3 ? onLava(x, z) || cone(x, z) : volcanic(x, z); }
 
     /** Deduplicates concurrent computations for the same key and unwraps {@link MissingTerrainException} cleanly. */
     static <K, V> V singleFlight(ConcurrentHashMap<K, CompletableFuture<V>> flights, K key, Supplier<V> compute) {
@@ -7697,7 +7707,7 @@ public class EarthGenerator extends SurfaceGenerator {
             BlockState cinder = !weathered(x, z, t) && roll < 50 ? BLACKSTONE : roll < 75 ? COARSE_DIRT : BASALT;
             return new Surface(modded.volcanicPlains, patch > 0 ? MOSS : patch < -0.4 ? TUFF : cinder, BASALT, 0, 0, 0, 0, 0, false);
         }
-        if (code == WorldCoverSource.BARE && volcanic(x, z)) {
+        if (code == WorldCoverSource.BARE && bareLava(x, z)) {
             // Fresh flows, as on Hawaii, are black; Iceland's older lava and ash deserts are grey and brown.
             // Cinders, ash and flows each lie in clumps and streaks, never diced block by block.
             boolean old = weathered(x, z, t);
@@ -8437,7 +8447,7 @@ public class EarthGenerator extends SurfaceGenerator {
         int bare = bareRound(covers, x, z);
         if (bare == 2 || bare == 3) bare = bareRound(covers, broad(x), broad(z));
         // Lava comes before the climate, as in the ground itself: a dry volcano is no canyon.
-        boolean lava = beds == null && bare >= 3 && volcanic(x, z);
+        boolean lava = beds == null && bare >= 3 && bareLava(x, z);
         double limit;
         if (beds != null || lava) limit = MountainGround.LEDGE;
         // Dry country's slopes are sand and grit up to its cliffs.
@@ -8452,7 +8462,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (lava) return STONE;
         // Dry cliffs under scrub or grass are drawn as grey rock.
         if (arid && bare >= 3) return MountainGround.bedded(this::band, y);
-        if (volcanic(x, z)) return STONE;
+        if (bareLava(x, z)) return STONE;
         // Gentle limestone scree is mostly grey gravel and andesite; steeper it is pale diorite and calcite.
         if (coolLimestone(local, x, z, 1)) return fall(broad(x), broad(z), 1).slope() < 0.45 ? TUFF : ANDESITE;
         double kind = 0.75 * patches.getValue(x / 143.0 - 211.4, z / 143.0 + 17.6) + 0.25 * patches.getValue(x / 37.0 + 5.5, z / 37.0 - 119.1);
