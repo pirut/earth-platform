@@ -89,7 +89,7 @@ class EarthMissingTest {
                 var payload = EarthMissing.Payload.of(lacking(why, 500));
                 for (Component text : List.of(payload.line(), payload.hint())) same(english, text);
             }
-            for (String what : List.of("Climate", "Land cover", "Elevation tiles", "Surface water", "Copernicus elevation", "Mapterhorn elevation", "Canopy height", "Cities", "Field shapes"))
+            for (String what : List.of("Climate", "Land cover", "Elevation tiles", "Surface water", "Copernicus elevation", "Mapterhorn elevation", "Canopy height", "Cities", "Roads", "Field shapes"))
                 same(english, EarthMissing.data(what));
             for (var one : List.of(lacking(Why.REFUSED, 403), new Lacking("", "", Why.SILENT, 0, 0))) {
                 var payload = EarthMissing.Payload.of(one);

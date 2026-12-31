@@ -61,6 +61,9 @@ public final class GlobalElevation {
 
         /** Read for a derived cache. Ordinary sources always supply complete tiles. */
         default Reading reading(int zoom, int x, int y) { return new Reading(tile(zoom, x, y), true); }
+
+        /** Whether the tile this thread was just given may be used again without asking: not one that stands in for another. */
+        default boolean lasting() { return true; }
     }
 
     /** Keep completeness with the pixels through shared futures, overlays and memory hits. */
@@ -373,6 +376,7 @@ public final class GlobalElevation {
             }
         }
         float[] loaded = tiles.tile(zoom, tx, ty);
+        if (!tiles.lasting()) return loaded;
         int next = (c + 1) & (Last.SLOTS - 1);
         keys[next] = key;
         cached.tiles[next] = loaded;
