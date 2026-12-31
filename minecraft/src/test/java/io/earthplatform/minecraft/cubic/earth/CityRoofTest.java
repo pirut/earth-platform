@@ -180,6 +180,32 @@ class CityRoofTest {
         assertNull(new Land(CityRoofKit.DESERT).add(5, 14, CityUse.WORSHIP, box(0, 0, 30, 22)).roof);
     }
 
+    /** The same land on the shore of south Florida. */
+    private record Shore() implements CityPlan.Terrain {
+        @Override public int land(int x, int z) { return 64; }
+        @Override public int water(int x, int z) { return -100; }
+        @Override public double latitude(int x, int z) { return 25.8; }
+        @Override public int realm(int x, int z) { return Ecoregions.NEARCTIC; }
+        @Override public double scale(int x, int z) { return 1; }
+        @Override public boolean detailedCities() { return true; }
+        @Override public boolean streetCities() { return true; }
+        @Override public boolean warmCoast(int x, int z) { return true; }
+        @Override public CityRoofKit roofs(int x, int z) { return CityRoofKit.AMERICAN; }
+    }
+
+    @Test void warmCoastsKeepTheirTilesOnStraightSlopes() {
+        int pitched = 0, flat = 0;
+        for (int i = 0; i < 240; i++) {
+            var b = new CityBuilding(new Building(100 + i * 31L, List.of(turned(box(i * 60, 0, 10 + i % 4 * 5, 9 + i % 3 * 5), i * 13 % 90)), 6 + i % 9 * 6, 0, "", null, CityUse.UNKNOWN), 1234, new Shore());
+            if (b.roof == null) { flat++; continue; }
+            pitched++;
+            assertTrue(Set.of(CityRoofKit.CLAY, CityRoofKit.BRICK, CityRoofKit.METAL, CityRoofKit.PALE).contains(b.tile), b.tile.toString());
+            assertFalse(tops(b).stream().anyMatch(s -> GREEN.contains(s.getBlock()) || s.getBlock() instanceof StainedGlassBlock));
+            assertTrue(tops(b).stream().anyMatch(s -> s.is(b.tile.full()) || s.is(b.tile.stairs()) || s.is(b.tile.slab())));
+        }
+        assertTrue(pitched > 40 && flat > 40, pitched + " pitched, " + flat + " flat");
+    }
+
     @Test void theShareOfPitchedRoofsGoesByThePartOfTheWorld() {
         for (CityRoofKit kit : KITS) {
             int houses = 0, pitched = 0;
