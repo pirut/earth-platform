@@ -8,7 +8,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
@@ -30,6 +32,8 @@ import net.minecraft.tags.TagLoader;
 import net.minecraft.util.datafix.DataFixers;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import net.minecraft.world.level.storage.LevelStorageSource;
 
@@ -76,9 +80,18 @@ public final class VanillaData {
     }
 
     /** A generator's structures from this data, as a level's are. */
-    public VanillaStructures attach(SurfaceGenerator generator, long seed) {
+    VanillaStructures attach(SurfaceGenerator generator, long seed) {
         VanillaStructures structures = generator.attachStructures(registries, randomState(seed));
         structures.templates(templates);
         return structures;
     }
+
+    /** What a level asks of its generator's structures, for tests in other packages. */
+    public record Placed(VanillaStructures of) {
+        public List<StructureStart> startsAt(int chunkX, int chunkZ, Predicate<Structure> wanted) { return of.startsAt(chunkX, chunkZ, wanted); }
+        public StructureStart startOf(Structure structure, int chunkX, int chunkZ) { return of.startOf(structure, chunkX, chunkZ); }
+        public BlockPos locate(Predicate<Structure> wanted, int x, int z, int radius) { return of.locate(wanted, x, z, radius); }
+        public boolean clears(int x, int z) { return of.clears(x, z); }
+    }
+    public Placed place(SurfaceGenerator generator, long seed) { return new Placed(attach(generator, seed)); }
 }

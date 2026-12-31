@@ -67,6 +67,22 @@ The [same folder](images/landmarks) has them close up and at far levels 1 to 6.
 
 Measures: [English Heritage](https://www.english-heritage.org.uk/visit/places/stonehenge/) for Stonehenge, the [U.S. National Park Service](https://www.nps.gov/moru/learn/kidsyouth/how-big-are-the-heads.htm) for Mount Rushmore, Wikipedia for the pyramids, Ahu Tongariki, Tokyo Tower and the Hollywood Sign, [cromwell-intl.com](https://cromwell-intl.com/) for the moai's heights, and outlines © OpenStreetMap contributors.
 
+## Villages and temples among real places
+
+Minecraft still builds its own villages, outposts and temples, as survival players need them. In a new world with Cities & Roads on they keep clear of the real ones. Nothing of one, with the ground it levels round it, may be
+
+- within 500 m of what a [landmark](#landmarks) covers,
+- within 50 m of any mapped building, or within 150 m of five of them,
+- on a mapped street, track or footpath, or on its verge.
+
+Five buildings are a hamlet, and fewer are most often one farm. Distances are in metres, so they are the same at every world scale. A landmark that a coarse world leaves out keeps nothing away.
+
+The rule asks what a structure is, not its name: anything whose pieces show on the ground follows it, from other mods too. That is villages, pillager outposts, desert pyramids, jungle temples, igloos, swamp huts, woodland mansions, trail ruins with a top over the ground, and ruined portals that are not buried. Mineshafts, strongholds, ancient cities, trial chambers, everything in the sea, the Nether and the End stay as they were. So does what another mod makes in an underground step, wherever its top is.
+
+A place that is refused has nothing at all: no levelled ground, no cleared trees, no mobs, and `/locate` goes on to the next one. A player's `/locate structure` works beside the game there and answers in the chat when it is done, as it may have to fetch the map on the way. A command block's answers at once from what is known.
+
+The choice is saved as `earth.structures=clear-v1`. Worlds made before it keep every structure where it was, and `-Dearthplatform.earth.structures=false` makes a new one without. `StructureSitesBench` in the tests counts them for any place.
+
 ## Camera stops
 
 | Area | Travel command | Shot |

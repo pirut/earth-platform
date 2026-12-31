@@ -19,10 +19,16 @@ final class StructureSites implements Predicate<List<BoundingBox>> {
     /** Kept with a world. A change to where anything may stand needs a new one. */
     static final String ID = "clear-v1";
 
-    /** How far from what a landmark covers, in metres. */
+    /** How far from what a landmark covers, in metres: a village is up to 150 m wide, and here still well apart from it. */
     static final double LANDMARK = 500;
-    /** How far from a mapped building, in metres. */
-    static final double BUILDING = 150;
+    /** How far from any mapped building, in metres. */
+    static final double BESIDE = 50;
+    /**
+     * How far from {@link #HAMLET} mapped buildings, in metres: a place of its own, where one farm is not. Keeping this far
+     * from any one building would leave the farmland of the Netherlands 4 villages of 100, where this leaves 11.
+     */
+    static final double BUILT_UP = 150;
+    static final int HAMLET = 5;
 
     private final CitySource map;
     @Nullable private final Landmarks landmarks;
@@ -54,14 +60,18 @@ final class StructureSites implements Predicate<List<BoundingBox>> {
                 Rectangle2D piece = floor(box);
                 if (landmarks.near(piece.getMinX() - clear, piece.getMinY() - clear, piece.getMaxX() + clear, piece.getMaxY() + clear)) return false;
             }
-        double apart = BUILDING / block;
+        double beside = BESIDE / block, apart = BUILT_UP / block;
         CitySource.Features near = map.on(all.getMinX() - apart, all.getMinY() - apart, all.getMaxX() + apart, all.getMaxY() + apart, !onTick.getAsBoolean());
         for (CitySource.Road road : near.roads()) {
             double half = halfWidth(road, block);
             for (BoundingBox box : ground) if (distance(floor(box), road.x(), road.z(), road.endX(), road.endZ()) <= half) return false;
         }
-        for (CitySource.Building building : near.buildings())
-            for (BoundingBox box : ground) if (distance(floor(box), building.rings().getFirst()) <= apart) return false;
+        int houses = 0;
+        for (CitySource.Building building : near.buildings()) {
+            double way = Double.POSITIVE_INFINITY;
+            for (BoundingBox box : ground) way = Math.min(way, distance(floor(box), building.rings().getFirst()));
+            if (way <= beside || way <= apart && ++houses >= HAMLET) return false;
+        }
         return true;
     }
 
