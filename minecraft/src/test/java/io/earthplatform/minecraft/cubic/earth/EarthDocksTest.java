@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.globe.WorldCoverSource;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
@@ -359,9 +360,9 @@ class EarthDocksTest {
         EarthDocks docks = new EarthDocks(new EarthDocks.World() {
             /** Whether what this thread makes began with the file away. */
             final ThreadLocal<Boolean> old = ThreadLocal.withInitial(() -> false);
-            @Override public int cover(int x, int z) { return map.cover(x, z); }
+            @Override public int cover(int x, int z) { return old.get() && x < 0 ? TOWN : map.cover(x, z); }
             @Override public boolean sea(int sx, int sz) { return map.sea(sx, sz); }
-            @Override public int level(int x, int z) { return old.get() && x < 0 ? 20 : map.level(x, z); }
+            @Override public int level(int x, int z) { return map.level(x, z); }
             @Override public int ground(int x, int z) { return map.ground(x, z); }
             @Override public boolean beside(int x, int z) { return map.beside(x, z); }
             @Override public void known(int x0, int z0, int x1, int z1) {
@@ -372,18 +373,20 @@ class EarthDocksTest {
             }
             @Override public BooleanSupplier lackedSince(long mark) { return old.get() ? lacking::get : null; }
         });
-        var first = CompletableFuture.supplyAsync(() -> docks.slack(-300, 20, false));
+        var first = CompletableFuture.supplyAsync(() -> docks.slack(-1100, 20, false));
         making.await();
         int[] answer = {-1};
-        Thread second = new Thread(() -> answer[0] = docks.slack(-300, 20, false));
+        Thread second = new Thread(() -> answer[0] = docks.slack(-1100, 20, false));
         second.start();
-        // It waits for the first, who is half way.
-        while (second.getState() != Thread.State.WAITING) Thread.onSpinWait();
+        // It waits for what the first, who is half way, is making, and not for a class to load.
+        while (second.getState() != Thread.State.WAITING || Arrays.stream(second.getStackTrace()).noneMatch(at -> at.getMethodName().equals("singleFlight"))) Thread.sleep(1);
         lacking.set(false);
         go.countDown();
         second.join();
-        assertEquals(0, answer[0]);
-        assertEquals(0, first.get());
+        int slack = canal(TOWN).slack(-1100, 20, false);
+        assertTrue(slack < FREE);
+        assertEquals(slack, answer[0]);
+        assertEquals(slack, first.get());
     }
 
     /** Where the server refused the map, it is not known what is sea, and nothing is kept. */
