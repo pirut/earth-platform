@@ -118,6 +118,54 @@ class EarthRoadlessTest {
         }
     }
 
+    /** Such a causeway over a bay twelve metres deep, in a world pinned to the sea's floor: that floor knows no shore where the causeway was, and keeps none along its edge. */
+    @Test void aCausewayLeavesNoShallowsOnTheSeasFloor() throws Exception {
+        try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> Math.abs(x) > 1200 ? 6 : Math.abs(z) < 35 && Math.abs(x) > 60 ? 3 : -12,
+                (x, z) -> Math.abs(z) > 900 ? WorldCoverSource.NO_DATA : Math.abs(x) > 1200 ? WorldCoverSource.GRASSLAND : Math.abs(z) < 20 ? WorldCoverSource.BUILT_UP
+                        : Math.abs(z) < 35 && Math.abs(x) > 60 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            RoadMap map = RoadFixture.atSea(folder, piece(world, "", "motorway", -1600, -60, 0), piece(world, "bridge", "motorway", -60, 60, 0), piece(world, "", "motorway", 60, 1600, 0));
+            EarthGenerator roadless = earth(world, map);
+            roadless.enableHydrologyV2();
+            roadless.enableShoreV1();
+            roadless.enableSeaFloor();
+            int[] at = new int[2];
+            for (int level = 0; level <= 3; level++) {
+                // Row by row along it: the depth from its edge out, and in the open bay.
+                StringBuilder rows = new StringBuilder();
+                double open = 0, least = 99;
+                for (int z = 480; z >= 0; z -= 8) {
+                    double sum = 0;
+                    int columns = 0;
+                    for (int x = -600; x <= 600; x += 40) for (int side = -1; side <= 1; side += 2) {
+                        roadless.farGround(level, world.homeX + x, world.homeZ + side * z, at);
+                        assertEquals(EarthGenerator.SEA, at[1], "water at level " + level + ", " + x + ", " + side * z);
+                        sum += at[1] - at[0];
+                        columns++;
+                    }
+                    if (z == 480) open = sum / columns;
+                    least = Math.min(least, sum / columns);
+                    rows.append(String.format(" %d:%.1f", z, sum / columns));
+                }
+                assertEquals(open, least, 1, "shallowest row against the open bay, level " + level + rows);
+            }
+        }
+    }
+
+    /** One view of the two widest levels reaches over more than a thousand tiles of that map, and none of them is asked for. */
+    @Test void theHorizonAsksForNoRoads() throws Exception {
+        for (int level : new int[] {8, 7, 6, 3}) try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> x < 0 ? 6 : -12, (x, z) -> x < 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            // A map none of whose tiles can be had says so as soon as one is asked for.
+            RoadMap map = RoadFixture.none(folder.resolve("" + level));
+            EarthGenerator roadless = earth(world, map);
+            roadless.enableHydrologyV4();
+            roadless.enableShoreV1();
+            roadless.enableSeaFloor();
+            int[] at = new int[2];
+            for (int x = -4000; x <= 8000; x += 500) for (int z = -2000; z <= 2000; z += 500) roadless.farGround(level, world.homeX + x, world.homeZ + z, at);
+            assertEquals(level < 7, map.lacksAny(), "level " + level + " asked for a tile of the roads");
+        }
+    }
+
     /**
      * The Broadway Bridge's like, in Portland: once the deck is gone nothing of it shows, near or far. The water has the level of the
      * water beside it, and the bed its depth. The bed was two blocks deeper than the river's, and along the deck's edge single stones

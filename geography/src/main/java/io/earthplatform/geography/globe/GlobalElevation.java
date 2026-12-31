@@ -24,6 +24,8 @@ public final class GlobalElevation {
     private final int zoom;
     private final int tilesAcross;
     private final GlobalElevation bathymetry;
+    /** Whether a tile that says it is not {@link Reading#clean} is asked for each time rather than remembered by the thread. */
+    private final boolean certain;
     private final ThreadTiles<float[]> recent = new ThreadTiles<>(8);
     private final ThreadLocal<Last> last = ThreadLocal.withInitial(() -> new Last(recent.slots()));
 
@@ -34,6 +36,8 @@ public final class GlobalElevation {
         // Allocated only for grid sampling. Each instance is local to a thread, zoom and data source.
         Rows rows;
         Depths depths;
+        /** Whether a tile read since this was last cleared is not to be kept. */
+        boolean passing;
         Last(ThreadTiles.Slots<float[]> tiles) { this.tiles = tiles; }
     }
 
@@ -85,17 +89,26 @@ public final class GlobalElevation {
 
     /** Elevation read from {@code tiles}, such as {@link BareEarth}'s ground in place of the tiles' own. */
     public GlobalElevation(GlobeProjection projection, Tiles tiles, int zoom) {
-        this(projection, tiles, zoom, zoom > BATHYMETRY_ZOOM);
+        this(projection, tiles, zoom, zoom > BATHYMETRY_ZOOM, false);
     }
 
-    private GlobalElevation(GlobeProjection projection, Tiles tiles, int zoom, boolean fillBathymetry) {
+    /**
+     * Elevation from {@code tiles} that remembers nothing made from a tile that is not {@link Reading#clean}. The source is asked for
+     * such a tile at every use, and so can tell each time that what is made of it lacks something.
+     */
+    public static GlobalElevation certain(GlobeProjection projection, Tiles tiles, int zoom) {
+        return new GlobalElevation(projection, tiles, zoom, zoom > BATHYMETRY_ZOOM, true);
+    }
+
+    private GlobalElevation(GlobeProjection projection, Tiles tiles, int zoom, boolean fillBathymetry, boolean certain) {
         if (zoom < 0 || zoom > TerrariumTileSource.MAX_ZOOM) throw new IllegalArgumentException("Unsupported zoom " + zoom);
         this.projection = projection;
         this.mercator = projection instanceof MercatorGrid m ? m : null;
         this.tiles = tiles;
         this.zoom = zoom;
         this.tilesAcross = 1 << zoom;
-        this.bathymetry = fillBathymetry ? new GlobalElevation(projection, tiles, BATHYMETRY_ZOOM, false) : null;
+        this.certain = certain;
+        this.bathymetry = fillBathymetry ? new GlobalElevation(projection, tiles, BATHYMETRY_ZOOM, false, certain) : null;
     }
 
     public GlobeProjection projection() { return projection; }
@@ -255,6 +268,7 @@ public final class GlobalElevation {
         double[] terms = rows.terms;
         if ((rows.valid & flag) == 0 || rows.x[slot] != px || rows.y[slot] != iy) {
             long ix = (long) Math.floor(px);
+            cache.passing = false;
             float[] raw = kernel(ix, iy);
             if (bathymetry != null && allZero(raw)) {
                 double value = bathymetry.sample(blockX, blockZ, out);
@@ -289,7 +303,7 @@ public final class GlobalElevation {
             }
             rows.x[slot] = px;
             rows.y[slot] = iy;
-            rows.valid |= flag;
+            if (!cache.passing) rows.valid |= flag;
         }
         double fy = py - iy;
         double value = 0, dx = 0, dy = 0, sea = 0;
@@ -335,7 +349,13 @@ public final class GlobalElevation {
         long flag = 1L << slot, tag = (x << 32) | y;
         if ((depths.valid & flag) != 0 && depths.tags[slot] == tag) return depths.values[slot];
         double scale = (double) (1L << BATHYMETRY_ZOOM) / tilesAcross;
+        Last below = bathymetry.last.get();
+        below.passing = false;
         double depth = Math.min(0, bathymetry.atPixel((x + 0.5) * scale - 0.5, (y + 0.5) * scale - 0.5));
+        if (below.passing) {
+            cache.passing = true;
+            return depth;
+        }
         depths.tags[slot] = tag;
         depths.values[slot] = depth;
         depths.valid |= flag;
@@ -366,7 +386,13 @@ public final class GlobalElevation {
     private float[] tile(Last cached, int tx, int ty) {
         long key = ((long) tx << 32) | (ty & 0xFFFFFFFFL);
         float[] tile = cached.tiles.get(key);
-        if (tile == null) {
+        if (tile != null) return tile;
+        if (certain) {
+            Reading read = tiles.reading(zoom, tx, ty);
+            tile = read.values;
+            if (read.clean) cached.tiles.put(key, tile);
+            else cached.passing = true;
+        } else {
             tile = tiles.tile(zoom, tx, ty);
             if (tiles.lasting()) cached.tiles.put(key, tile);
         }
