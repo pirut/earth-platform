@@ -46,6 +46,9 @@ import org.junit.jupiter.api.io.TempDir;
 class LandmarksTest {
     private static final int SEA = EarthGenerator.SEA;
     private static final Landmark LIBERTY = Landmark.ALL.get(0), CHRIST = Landmark.ALL.get(1), OPERA = Landmark.ALL.get(2);
+    /** The three with a middle that is solid from the ground up and tall enough for every level, and the rest. */
+    private static final List<Landmark> FIRST = Landmark.ALL.subList(0, 3), REST = Landmark.ALL.subList(3, Landmark.ALL.size());
+    private static Landmark named(String id) { return Landmark.ALL.stream().filter(mark -> mark.id().equals(id)).findFirst().orElseThrow(); }
     @TempDir Path save;
 
     @BeforeAll static void bootstrap() throws Exception {
@@ -64,7 +67,8 @@ class LandmarksTest {
     private static List<Spot> spots(GlobeProjection grid, Landmark mark) {
         double[] at = grid.toBlock(mark.latitude(), mark.longitude());
         int reach = (int) (mark.reach()/grid.groundMetresPerBlock(at[0], at[1])) + 200, x = (int) Math.floor(at[0]), z = (int) Math.floor(at[1]);
-        Landmarks marks = new Landmarks(grid, SEA);
+        // Without its neighbours: letters and pyramids stand close.
+        Landmarks marks = new Landmarks(grid, SEA, List.of(mark));
         List<Spot> out = new ArrayList<>();
         for (int cz = (z-reach)>>4; cz <= (z+reach)>>4; cz++) for (int cx = (x-reach)>>4; cx <= (x+reach)>>4; cx++) {
             Landmarks.Stamp stamp = marks.stamp(cx*16, cz*16, 1, FLAT);
@@ -85,7 +89,7 @@ class LandmarksTest {
     private static double off(double a, double b) { return Math.abs((a-b+540)%360 - 180); }
 
     @Test void standsInRealSizeAndTurnedByTheCompassInEveryProjectionAndScale() {
-        for (Landmark mark : Landmark.ALL) {
+        for (Landmark mark : FIRST) {
             List<GlobeProjection> grids = List.of(new MercatorGrid(EarthSettings.at(mark.latitude(), mark.longitude()).metresPerBlock()),
                     new MercatorGrid(1), new MercatorGrid(1.9), GlobeProjection.of(BteDymaxionProjection.PROJECTION_ID, 1));
             for (GlobeProjection grid : grids) {
@@ -126,6 +130,292 @@ class LandmarksTest {
         }
     }
 
+    /** The blocks of a landmark in its own directions: to its right, and ahead. */
+    private record Turned(double right, double ahead, int y, BlockState state) {}
+    private static List<Turned> turned(GlobeProjection grid, Landmark mark) {
+        double sin = Math.sin(Math.toRadians(mark.bearing())), cos = Math.cos(Math.toRadians(mark.bearing()));
+        return spots(grid, mark).stream().map(s -> new Turned(s.east*cos - s.north*sin, s.east*sin + s.north*cos, s.y, s.state)).toList();
+    }
+    private static double wide(List<Turned> blocks, java.util.function.ToDoubleFunction<Turned> way) {
+        return blocks.stream().mapToDouble(way).max().orElseThrow() - blocks.stream().mapToDouble(way).min().orElseThrow();
+    }
+    private static double mean(List<Turned> blocks, java.util.function.ToDoubleFunction<Turned> way) { return blocks.stream().mapToDouble(way).average().orElseThrow(); }
+
+    @Test void theOthersHaveTheirPublishedSizesAndDirectionsToo() {
+        for (Landmark mark : REST) for (GlobeProjection grid : List.of(new MercatorGrid(EarthSettings.at(mark.latitude(), mark.longitude()).metresPerBlock()),
+                GlobeProjection.of(BteDymaxionProjection.PROJECTION_ID, 1))) {
+            double[] at = grid.toBlock(mark.latitude(), mark.longitude());
+            double block = grid.groundMetresPerBlock(at[0], at[1]), near = 1.5 + block;
+            String where = mark.id() + " in " + grid.id();
+            List<Turned> all = turned(grid, mark);
+            // Blocks over the ground, whose own highest one is at SEA + 4.
+            int top = all.stream().mapToInt(Turned::y).max().orElseThrow() - SEA - 4;
+            switch (mark.id()) {
+                case "stonehenge" -> {
+                    assertTrue(top == 6 || top == 7, where + ": " + top);
+                    List<Turned> ring = all.stream().filter(b -> b.y == SEA + 4 + 5 && Math.hypot(b.right, b.ahead) > 12 && Math.hypot(b.right, b.ahead) < 40).toList();
+                    assertTrue(ring.size() > 12, where + ": " + ring.size());
+                    for (Turned b : ring) assertEquals(15.2, Math.hypot(b.right, b.ahead), near, where);
+                    // The Heel Stone, 77 m out at 51 degrees.
+                    List<Turned> heel = all.stream().filter(b -> Math.hypot(b.right, b.ahead) > 60).toList();
+                    assertEquals(60.2, mean(heel, Turned::right), near, where);
+                    assertEquals(48.7, mean(heel, Turned::ahead), near, where);
+                }
+                case "ahu-tongariki" -> {
+                    assertEquals(13, top, 1, where);
+                    // The topknot is on the second from the right as one looks at them, so from their own left.
+                    assertEquals(-6*5.6, mean(all.stream().filter(b -> b.state.is(Blocks.RED_TERRACOTTA)).toList(), Turned::right), near, where);
+                    // Fifteen that stand apart: chest high, along the row, every 5.6 m has one.
+                    for (int i = -7; i <= 7; i++) {
+                        int which = i;
+                        assertTrue(all.stream().anyMatch(b -> b.y == SEA + 4 + 7 && Math.abs(b.right - which*5.6) < 1 + block), where + ": " + i);
+                    }
+                }
+                case "mount-rushmore" -> {
+                    // Its height 0 is level with the ground at its place, and the heads are lower.
+                    assertEquals(-6, top, 1, where);
+                    List<Turned> faces = all.stream().filter(b -> b.state.is(Blocks.SMOOTH_STONE) && b.y > SEA + 4 - 26).toList();
+                    assertEquals(43.5 + 12, wide(faces, Turned::right), 4, where);
+                }
+                case "tokyo-tower" -> {
+                    assertEquals(333, top, 1, where);
+                    List<Turned> feet = all.stream().filter(b -> b.y == SEA + 4 + 4 && b.state.is(Blocks.ORANGE_CONCRETE)).toList();
+                    for (Turned b : feet) assertTrue(Math.abs(Math.abs(b.right)-42.3) < 2 + near && Math.abs(Math.abs(b.ahead)-42.3) < 2 + near, where + ": " + b);
+                    // 88 m from the middle of one pier to that of the next.
+                    List<Turned> piers = all.stream().filter(b -> b.y == SEA + 4 + 1 && Math.min(Math.abs(b.right), Math.abs(b.ahead)) > 35).toList();
+                    assertEquals(88, 2*mean(piers, b -> Math.abs(b.right)), 1 + block, where);
+                    assertEquals(88, 2*mean(piers, b -> Math.abs(b.ahead)), 1 + block, where);
+                    // Orange to the top of the main deck, whose walls are white, and seven equal bands from there.
+                    for (Turned b : all) {
+                        int high = b.y - SEA - 4;
+                        double band = (high - .5 - 131)/((333 - 131)/7.0);
+                        if (high <= 118) assertFalse(b.state.is(Blocks.WHITE_CONCRETE), where + ": " + b);
+                        else if (high > 131 && (high < 218 || high > 230) && Math.abs(band - Math.rint(band)) > .05 && (b.state.is(Blocks.WHITE_CONCRETE) || b.state.is(Blocks.ORANGE_CONCRETE)))
+                            assertEquals((int) band % 2 == 1, b.state.is(Blocks.WHITE_CONCRETE), where + ": " + b);
+                    }
+                    for (int i = 0; i < 4; i++) {
+                        int x = i%2*2-1, z = i/2*2-1;
+                        assertTrue(feet.stream().anyMatch(b -> b.right*x > 0 && b.ahead*z > 0), where + " has four legs");
+                    }
+                }
+                case "pyramid-of-khufu" -> pyramid(all, 230.3, 230.3, 138.5, top, near, where);
+                case "pyramid-of-khafre" -> {
+                    pyramid(all.stream().filter(b -> !b.state.is(Blocks.SAND) && b.ahead > -109.5).toList(), 215.3, 215.3, 136.4, top, near, where);
+                    List<Turned> casing = all.stream().filter(b -> b.state.is(Blocks.SMOOTH_QUARTZ)).toList();
+                    assertTrue(casing.stream().allMatch(b -> b.y > SEA + 4 + 94), where);
+                    assertTrue(all.stream().filter(b -> b.y > SEA + 4 + 105).allMatch(b -> b.state.is(Blocks.SMOOTH_QUARTZ)), where);
+                }
+                case "pyramid-of-menkaure" -> pyramid(all, 102.2, 104.6, 61, top, near, where);
+                default -> {
+                    assertTrue(mark.id().startsWith("hollywood-sign-"), where);
+                    assertEquals(16.7, top, 1, where);
+                    List<Turned> letter = all.stream().filter(b -> b.state.is(Blocks.WHITE_CONCRETE)).toList();
+                    assertEquals(13.7, letter.stream().mapToInt(Turned::y).max().orElseThrow() - letter.stream().mapToInt(Turned::y).min().orElseThrow() + 1, 1, where);
+                    assertEquals(9, wide(letter, Turned::right) + block, 2.5 + block, where);
+                    assertTrue(wide(letter, Turned::ahead) < 2 + 2*block, where);
+                }
+            }
+        }
+    }
+    private static void pyramid(List<Turned> all, double wide, double deep, double high, int top, double near, String where) {
+        assertEquals(high, top, 1, where);
+        assertEquals(wide, wide(all, Turned::right), 2*near, where);
+        assertEquals(deep, wide(all, Turned::ahead), 2*near, where);
+        // Half as high it is half as wide, within a step.
+        double half = wide(all.stream().filter(b -> b.y == SEA + 4 + (int) (high/2)).toList(), Turned::right);
+        assertEquals(wide*.52, half, 4 + 2*near, where);
+    }
+
+    /** One block's column is asked for by itself, and a chunk at once. What lies outside the reach in the table is in neither, or only in one. */
+    @Test void aBlockAndItsChunkAgreeOnWhereALandmarkIs() {
+        for (Landmark mark : Landmark.ALL) {
+            LandmarkModel model = mark.model().get();
+            double furthest = 0;
+            for (int c = 0; c < model.nx*model.nz; c++) if (!model.empty(c)) {
+                double x = model.minX + (c%model.nx + .5)/LandmarkModel.FINE, z = model.minZ + (c/model.nx + .5)/LandmarkModel.FINE;
+                furthest = Math.max(furthest, Math.hypot(Math.abs(x) + .25, Math.abs(z) + .25));
+            }
+            for (LandmarkModel.Line line : model.lines) furthest = Math.max(furthest, Math.max(Math.hypot(line.x0(), line.z0()), Math.hypot(line.x1(), line.z1())));
+            assertTrue(furthest <= mark.reach(), mark.id() + " goes " + furthest + " m out, and is asked for to " + mark.reach());
+            for (GlobeProjection grid : List.of(new MercatorGrid(EarthSettings.at(mark.latitude(), mark.longitude()).metresPerBlock()),
+                    new MercatorGrid(1), GlobeProjection.of(BteDymaxionProjection.PROJECTION_ID, 1))) {
+                double[] at = grid.toBlock(mark.latitude(), mark.longitude());
+                if (grid.groundMetresPerBlock(at[0], at[1]) > Landmark.COARSEST_GROUND) continue;
+                Landmarks marks = new Landmarks(grid, SEA, List.of(mark));
+                int reach = (int) (mark.reach()*1.5/grid.groundMetresPerBlock(at[0], at[1])) + 16, x = (int) Math.floor(at[0]), z = (int) Math.floor(at[1]), found = 0;
+                for (int cz = (z-reach)>>4; cz <= (z+reach)>>4; cz++) for (int cx = (x-reach)>>4; cx <= (x+reach)>>4; cx++) {
+                    Landmarks.Stamp stamp = marks.stamp(cx*16, cz*16, 1, FLAT);
+                    for (int i = 0; i < 256; i++) {
+                        boolean there = stamp != null && stamp.cells[i] != null;
+                        if (there) found++;
+                        if (there != marks.fills(cx*16 + (i & 15), cz*16 + (i >> 4), FLAT)) fail(mark.id() + " in " + grid.id() + " at " + (cx*16 + (i & 15) - x) + ", " + (cz*16 + (i >> 4) - z) + ": the chunk has it is " + there);
+                    }
+                }
+                assertTrue(found > 0, mark.id() + " in " + grid.id());
+            }
+        }
+    }
+
+    /** Directions on the real compass, which do not come from the table. */
+    @Test void theOthersFaceWhereTheyDoOnEarth() {
+        for (GlobeProjection grid : List.of(new MercatorGrid(1), GlobeProjection.of(BteDymaxionProjection.PROJECTION_ID, 1))) {
+            // From the middle of the row the topknot is to the southwest, and the ramp is on the side of the land, in the northwest.
+            List<Spot> row = spots(grid, named("ahu-tongariki"));
+            assertTrue(off(towards(row.stream().filter(s -> s.state.is(Blocks.RED_TERRACOTTA)).toList()), 214) < 4, grid.id());
+            assertTrue(off(towards(row.stream().filter(s -> s.state.is(Blocks.ANDESITE)).toList()), 304) < 8, grid.id());
+            // One leg nearly east, the next nearly south, as mapped.
+            for (Spot foot : spots(grid, named("tokyo-tower"))) if (foot.y == SEA + 8 && foot.state.is(Blocks.ORANGE_CONCRETE))
+                assertTrue(off(foot.bearing()*4 % 360, 78.5*4 % 360)/4 < 5, grid.id() + ": " + foot);
+            // Khufu's old way in is east of the middle of the north side, the one people use lower down in the middle, and both are in the steps.
+            List<Spot> khufu = spots(grid, named("pyramid-of-khufu")), ways = khufu.stream().filter(s -> s.state.is(Blocks.BROWN_TERRACOTTA)).toList();
+            assertEquals(7.3, ways.stream().filter(s -> s.y > SEA + 4 + 12).mapToDouble(Spot::east).average().orElseThrow(), 1, grid.id());
+            assertEquals(0, ways.stream().filter(s -> s.y < SEA + 4 + 12).mapToDouble(Spot::east).average().orElseThrow(), 1, grid.id());
+            for (Spot way : ways) {
+                assertTrue(way.north > 95, grid.id() + ": " + way);
+                double face = khufu.stream().filter(s -> s.y == way.y && !s.state.is(Blocks.BROWN_TERRACOTTA) && Math.abs(s.east) < 20).mapToDouble(Spot::north).max().orElseThrow();
+                assertTrue(way.north < face + 1, grid.id() + ": " + way + " is outside " + face);
+            }
+            // The heads look southeast, from in front of their ridge.
+            assertTrue(off(towards(spots(grid, named("mount-rushmore")).stream().filter(s -> s.state.is(Blocks.SMOOTH_STONE) && s.y > SEA + 4 - 24).toList()), 87) < 15, grid.id());
+            for (Landmark letter : Landmark.ALL) if (letter.id().startsWith("hollywood-sign-")) {
+                List<Spot> white = spots(grid, letter).stream().filter(s -> s.state.is(Blocks.WHITE_CONCRETE)).toList();
+                double wide = white.stream().mapToDouble(Spot::east).max().orElseThrow() - white.stream().mapToDouble(Spot::east).min().orElseThrow();
+                double deep = white.stream().mapToDouble(Spot::north).max().orElseThrow() - white.stream().mapToDouble(Spot::north).min().orElseThrow();
+                assertTrue(wide > 5.5 && deep < 4.5 && wide > 1.5*deep, letter.id() + " in " + grid.id() + ": " + wide + " by " + deep);
+            }
+        }
+    }
+    private static double towards(List<Spot> spots) {
+        return new Spot(spots.stream().mapToDouble(Spot::east).average().orElseThrow(), spots.stream().mapToDouble(Spot::north).average().orElseThrow(), 0, null).bearing();
+    }
+
+    /** The nine letters spell it, from the west to the east, each on its own piece of ground. */
+    @Test void theSignFollowsItsSlope() throws Exception {
+        List<Landmark> sign = Landmark.ALL.stream().filter(mark -> mark.id().startsWith("hollywood-sign-")).toList();
+        assertEquals(9, sign.size());
+        try (Scene scene = new Scene(sign.get(4), (dx, dz) -> 300 + dx*.2 - dz*.5)) {
+            CityEarthGenerator city = scene.city(true);
+            double before = -1e9;
+            Set<Integer> feet = new HashSet<>();
+            for (Landmark letter : sign) {
+                assertTrue(letter.longitude() > before);
+                before = letter.longitude();
+                double[] at = scene.grid.toBlock(letter.latitude(), letter.longitude());
+                int x = (int) Math.floor(at[0]), z = (int) Math.floor(at[1]), ground = city.surfaceY(x, z), top = Integer.MIN_VALUE;
+                feet.add(ground);
+                Landmarks alone = new Landmarks(scene.grid, SEA, List.of(letter));
+                for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+                    Landmarks.Stamp stamp = alone.stamp((x & ~15) + i*16, (z & ~15) + j*16, 1, (bx, bz) -> city.surfaceY(bx, bz));
+                    if (stamp == null) continue;
+                    top = Math.max(top, top(stamp));
+                    // Posts reach the ground, wherever it is.
+                    for (int c = 0; c < 256; c++) if (stamp.cells[c] != null && stamp.cells[c].grounded)
+                        for (int y = city.surfaceY(stamp.x(c), stamp.z(c)); y <= stamp.cells[c].low; y++) assertFalse(cube(city, stamp.x(c), y, stamp.z(c)).isAir(), letter.id());
+                }
+                assertEquals(ground + 17, top, 1, letter.id());
+            }
+            assertTrue(feet.size() > 4, "not one level for all: " + feet);
+        }
+    }
+
+    /** How coarse the voxels get in which one is still to be seen, on ground as flat as theirs. */
+    @Test void theOthersAreAsHighAtEveryLevelThatShowsThem() throws Exception {
+        for (var entry : Map.of("stonehenge", 3, "ahu-tongariki", 3, "hollywood-sign-6", 4, "tokyo-tower", 6, "pyramid-of-khufu", 6, "pyramid-of-khafre", 6, "pyramid-of-menkaure", 5).entrySet()) {
+            Landmark mark = named(entry.getKey());
+            try (Scene scene = new Scene(mark, (dx, dz) -> 5)) {
+                CityEarthGenerator city = scene.city(true);
+                int ground = city.surfaceY(scene.x, scene.z), high = Integer.MIN_VALUE, reach = 48;
+                for (int z = scene.z-reach; z <= scene.z+reach; z++) for (int x = scene.x-reach; x <= scene.x+reach; x++) high = Math.max(high, city.skyTopY(x, z));
+                assertEquals(ground + mark.model().get().top, high, 1, mark.id());
+                for (int level = 0; level <= entry.getValue(); level++) for (boolean preview : new boolean[] {false, true}) {
+                    double top = Double.NEGATIVE_INFINITY;
+                    int voxel = 1 << level;
+                    for (int z = scene.z-reach; z <= scene.z+reach+voxel*16; z += voxel*16) for (int x = scene.x-reach; x <= scene.x+reach+voxel*16; x += voxel*16) {
+                        Drawn drawn = Drawn.of(city, level, x, z, preview);
+                        for (int cell = 0; cell < 256; cell++) top = Math.max(top, drawn.top(cell));
+                    }
+                    // The last of a narrow tip can be too little of a voxel, and more so that of a pyramid.
+                    assertEquals(high+1, top, level == 0 ? .01 : mark.id().startsWith("pyramid-") ? Math.max(2.01, .45*voxel) : 2.01, mark.id() + " at level " + level + (preview ? ", quick" : ""));
+                }
+            }
+        }
+    }
+
+    /** Where one voxel is as wide as the whole tower, it still has the colours of its paint, not those of its decks and lifts. */
+    @Test void tokyoTowerIsOrangeAndWhiteFromFarAway() {
+        Landmark mark = named("tokyo-tower");
+        MercatorGrid grid = new MercatorGrid(EarthSettings.at(mark.latitude(), mark.longitude()).metresPerBlock());
+        double[] at = grid.toBlock(mark.latitude(), mark.longitude());
+        Landmarks marks = new Landmarks(grid, SEA, List.of(mark));
+        for (int step : new int[] {32, 64}) {
+            int width = 16*step, x = Math.floorDiv((int) Math.floor(at[0]), width)*width, z = Math.floorDiv((int) Math.floor(at[1]), width)*width;
+            Landmarks.Column tall = null;
+            for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+                Landmarks.Stamp stamp = marks.distant(x + i*width, z + j*width, step, FLAT, FLAT);
+                if (stamp != null) for (Landmarks.Column column : stamp.cells) if (column != null && (tall == null || column.top > tall.top)) tall = column;
+            }
+            int orange = 0, white = 0;
+            for (int y = SEA + 4 + step; y <= tall.top; y++) {
+                BlockState state = tall.state(y, CitySampling.FAR);
+                if (state.is(Blocks.ORANGE_CONCRETE)) orange++;
+                else if (state.is(Blocks.WHITE_CONCRETE)) white++;
+                else if (y > SEA + 4 + 2*step) fail(step + " m voxels show " + state + " at " + (y-SEA-4));
+            }
+            assertTrue(orange > white, step + " m voxels: " + orange + " m of orange and " + white + " m of white");
+            if (step == 32) assertTrue(white > 0, step + " m voxels show no white at all");
+        }
+    }
+
+    /** The heads stand out of a cliff that goes on behind them, over them and beside them. */
+    @Test void aCliffKeepsWhatIsHigherThanItsHeads() throws Exception {
+        Landmark mark = named("mount-rushmore");
+        double sin = Math.sin(Math.toRadians(mark.bearing())), cos = Math.cos(Math.toRadians(mark.bearing()));
+        // Up behind, and down in front, nearly as steep as the real one.
+        try (Scene scene = new Scene(mark, (dx, dz) -> 300 - Math.max(-20, dx*sin - dz*cos)*1.5)) {
+            CityEarthGenerator with = scene.city(true), without = scene.city(false);
+            int heads = 0;
+            for (int z = scene.z-60; z <= scene.z+60; z += 3) for (int x = scene.x-60; x <= scene.x+60; x += 3) {
+                int ground = without.surfaceY(x, z);
+                assertFalse(cube(with, x, ground, z).isAir(), "nothing is dug away");
+                assertFalse(cube(with, x, ground-3, z).isAir(), "nor hollowed out");
+                if (with.skyTopY(x, z) > ground+3) heads++;
+            }
+            assertTrue(heads > 40, heads + " columns stand out");
+        }
+    }
+
+    /** The elevation data has a part of Khafre's pyramid beside where it is: that goes, and the others leave their ground alone. */
+    @Test void onlyKhafresPyramidLevelsItsGround() throws Exception {
+        for (String id : List.of("pyramid-of-khafre", "pyramid-of-khufu")) {
+            Landmark mark = named(id);
+            int south = id.endsWith("khafre") ? 125 : 130;
+            try (Scene scene = new Scene(mark, (dx, dz) -> 60 + Math.max(0, 25 - Math.hypot(dx+40, dz-south)*.8))) {
+                CityEarthGenerator city = scene.city(true);
+                int x = scene.x-40, z = scene.z+south, bump = city.surfaceY(x, z);
+                assertTrue(bump > SEA + 78, "the bump is there: " + bump);
+                assertEquals(id.endsWith("khafre"), cube(city, x, bump, z).isAir(), id);
+                assertEquals(id.endsWith("khafre"), cube(city, x, SEA + 70, z).isAir(), id);
+                assertFalse(cube(city, x, SEA + 58, z).isAir(), id);
+            }
+        }
+    }
+
+    @Test void theMapsOwnShapesOfTheOthersMakeWayAndTheirNeighboursStay() throws Exception {
+        // A tower the map stops at 130 m, and a house beside it; a box for a pyramid, and a queen's beside it. To the west, where the map tile goes on.
+        for (var one : Map.of("tokyo-tower", -90, "pyramid-of-menkaure", -90, "pyramid-of-khufu", -150).entrySet()) {
+            Landmark mark = named(one.getKey());
+            int half = mark.id().startsWith("tokyo") ? 13 : mark.id().endsWith("khufu") ? 112 : 50, high = mark.id().startsWith("tokyo") ? 130 : mark.id().endsWith("khufu") ? 139 : 66;
+            byte[] beside = square(mark, one.getValue(), 15, 20, 0);
+            try (Scene bare = new Scene(mark, (dx, dz) -> 5, beside); Scene mapped = new Scene(mark, (dx, dz) -> 5, beside, square(mark, half, high, 0))) {
+                int x = bare.x + one.getValue(), z = bare.z;
+                assertTrue(bare.city(true).skyTopY(x, z) > bare.city(true).surfaceY(x, z) + 15, mark.id() + ": its neighbour stays");
+                CityEarthGenerator a = bare.city(true), b = mapped.city(true);
+                assertTrue(mapped.city(false).skyTopY(bare.x+half/2, z) > a.surfaceY(x, z) + high*.7, "the fixture has a block there: " + mark.id() + " " + mapped.city(false).skyTopY(bare.x+half/2, z));
+                for (int j = -120; j <= 120; j += 4) for (int i = -120; i <= 120; i += 4) assertEquals(a.skyTopY(bare.x+i, z+j), b.skyTopY(bare.x+i, z+j), mark.id());
+            }
+        }
+    }
+
     @Test void aMercatorWorldHasThemAgainAsOftenAsMinecraftHasRoom() {
         for (double home : new double[] {0, 60, 70}) for (Landmark mark : Landmark.ALL) {
             MercatorGrid grid = new MercatorGrid(EarthSettings.at(home, 0).metresPerBlock());
@@ -156,7 +446,11 @@ class LandmarksTest {
             int x = (int) Math.floor(at[0]), z = (int) Math.floor(at[1]);
             assertEquals(fine, marks.near(x, z, 16), mark.id());
             assertEquals(fine, marks.distant(Math.floorDiv(x, 256)*256, Math.floorDiv(z, 256)*256, 16, FLAT, FLAT) != null, mark.id());
-            assertEquals(fine, marks.fills(x, z, FLAT), mark.id());
+            if (FIRST.contains(mark)) assertEquals(fine, marks.fills(x, z, FLAT), mark.id());
+            boolean any = false;
+            int reach = (int) mark.reach();
+            for (int j = -reach; j <= reach; j++) for (int i = -reach; i <= reach; i++) any |= marks.fills(x+i, z+j, FLAT);
+            assertEquals(fine, any, mark.id());
         }
     }
 
@@ -243,7 +537,7 @@ class LandmarksTest {
     }
 
     @Test void theSameLandmarkStandsNearAndAtEveryFarLevel() throws Exception {
-        for (Landmark mark : Landmark.ALL) try (Scene scene = mark == LIBERTY ? liberty() : new Scene(mark, (dx, dz) -> 5)) {
+        for (Landmark mark : FIRST) try (Scene scene = mark == LIBERTY ? liberty() : new Scene(mark, (dx, dz) -> 5)) {
             CityEarthGenerator city = scene.city(true);
             int reach = mark == OPERA ? 130 : 60, high = Integer.MIN_VALUE, atX = 0, atZ = 0;
             for (int z = scene.z-reach; z <= scene.z+reach; z++) for (int x = scene.x-reach; x <= scene.x+reach; x++)
@@ -442,7 +736,8 @@ class LandmarksTest {
                 assertEquals(quay ? next : stamp.fills(i, j), stamp.clears(i, j), mark.id() + " at " + step + ": " + i + ", " + j);
                 if (next && !stamp.fills(i, j)) beside++;
             }
-            assertTrue(beside > 0, "something is beside it");
+            // The low ones are not drawn in voxels this large.
+            assertTrue(beside > 0 || REST.contains(mark) && mark.model().get().top < step, "something is beside it");
         }
     }
 
@@ -669,7 +964,7 @@ class LandmarksTest {
             for (int step = 1; step <= 64; step *= 2) {
                 MercatorGrid grid = new MercatorGrid(metresPerBlock);
                 double[] at = grid.toBlock(mark.latitude(), mark.longitude());
-                Landmarks marks = new Landmarks(grid, SEA);
+                Landmarks marks = new Landmarks(grid, SEA, List.of(mark));
                 int width = 16*step, reach = (int) (mark.reach()*2) + 200;
                 Map<Long, Landmarks.Column> cells = new HashMap<>();
                 for (int cz = Math.floorDiv((int) at[1]-reach, width); cz <= Math.floorDiv((int) at[1]+reach, width); cz++)
@@ -700,13 +995,15 @@ class LandmarksTest {
                         }
                     }
                 }
-                assertFalse(cells.isEmpty());
+                assertTrue(!cells.isEmpty() || REST.contains(mark) && step > 8, mark.id() + " in voxels of " + step);
                 int left = open.values().stream().mapToInt(Set::size).sum();
                 assertEquals(0, left, mark.id() + " in voxels of " + step + " at " + metresPerBlock);
             }
     }
     /** From the finest to the coarsest ground that has landmarks, with homes at some latitudes among them. */
     private static double[] scales(Landmark mark) {
+        // Solid ones have no thin parts to come apart, and take long.
+        if (mark.id().startsWith("pyramid-")) return new double[] {EarthSettings.at(mark.latitude(), 0).metresPerBlock(), 1.9, 2.49/Math.cos(Math.toRadians(mark.latitude()))};
         double metre = 1/Math.cos(Math.toRadians(mark.latitude()));
         return DoubleStream.concat(DoubleStream.of(1, 1.9, EarthSettings.at(mark.latitude(), 0).metresPerBlock(), EarthSettings.at(60, 0).metresPerBlock(), EarthSettings.at(64, 0).metresPerBlock()),
                 DoubleStream.of(.8, 1.2, 1.4, 1.6, 1.8, 2, 2.1, 2.2, 2.3, 2.4, 2.49).map(m -> m*metre)).filter(m -> m/metre <= Landmark.COARSEST_GROUND).toArray();
