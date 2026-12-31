@@ -251,21 +251,46 @@ public final class MemoryPressure {
     }
 
     /**
-     * One look by the watcher thread: {@code used} of {@code most} bytes in the long-lived heap,
-     * whether it {@code stays} above {@link #HIGH} (see {@link HighSpan}), whether the whole heap was collected
-     * since the last look, which is short only if it is still above {@link #LOW}: what is left then is all in use, and
-     * a heap mostly free after it, as after one a player's tool or a mod asked for, is not short. And whether a collection left the live set short (or the heap has been
-     * {@link #tight()} with no collection for a while). Sets {@link #high} and trims caches when it
-     * becomes short. Says when it changes, at most once a {@link #HOLD_NANOS}.
+     * One look by the watcher thread: {@code used} of {@code most} bytes in the long-lived heap, whether it {@code stays}
+     * above {@link #HIGH} (see {@link HighSpan}), whether the whole heap was collected since the last look, and whether a
+     * collection left the live set short (or the heap has been {@link #tight()} with no collection for a while). A
+     * collection of the whole heap is short only if it left the heap above {@link #LOW}: all that is left is in use, and
+     * one a tool or a mod asked for may leave most of it free. Sets {@link #high} and trims caches when it becomes short.
+     * Says when it changes, at most once a {@link #HOLD_NANOS}.
      */
     static void looked(long used, long most, boolean stays, boolean wholeHeap, boolean sustainedTight, long now, Consumer<String> log) {
+        looked(used, most, stays, wholeHeap, false, sustainedTight, now, log);
+    }
+
+    /**
+     * The whole heap was collected because an allocation failed ({@link #allocationFailed}): short at once, however much that
+     * freed, as the game stood still for it and would again.
+     */
+    static void ranOut(long used, long most, long now, Consumer<String> log) {
+        looked(used, most, false, true, true, false, now, log);
+    }
+
+    /**
+     * Whether G1 collected the whole heap because it could not make room for an allocation, by the collection's cause. One a
+     * tool, a mod or a heap dump asked for has a cause of its own, as has one for class metadata, and neither says that memory
+     * is short. The other collectors collect the whole heap as a matter of course, so for them only what is left counts.
+     */
+    static boolean allocationFailed(String collector, String cause) {
+        return "G1 Old Generation".equals(collector) && cause != null && switch (cause) {
+            case "G1 Compaction Pause", "G1 Evacuation Pause", "G1 Humongous Allocation", "Allocation Failure" -> true;
+            default -> false;
+        };
+    }
+
+    private static void looked(long used, long most, boolean stays, boolean wholeHeap, boolean ranOut, boolean sustainedTight,
+                               long now, Consumer<String> log) {
         boolean shed = false;
         String notice = null;
         synchronized (MemoryPressure.class) {
             usedMib = used >> 20;
             mostMib = most >> 20;
             double share = most <= 0 ? 0 : (double) used / most;
-            boolean leftFull = wholeHeap && share >= LOW;
+            boolean leftFull = ranOut || wholeHeap && share >= LOW;
             boolean shortNow = leftFull || stays || sustainedTight;
             if (shortNow || (high && share >= LOW)) lastShort = now;
             if (!high && shortNow) {
@@ -494,6 +519,7 @@ public final class MemoryPressure {
                 var from = type.getMethod("from", CompositeData.class);
                 var getGcName = type.getMethod("getGcName");
                 var getGcAction = type.getMethod("getGcAction");
+                var getGcCause = type.getMethod("getGcCause");
                 var getGcInfo = type.getMethod("getGcInfo");
                 var getAfter = Class.forName("com.sun.management.GcInfo").getMethod("getMemoryUsageAfterGc");
                 String note = (String) type.getField("GARBAGE_COLLECTION_NOTIFICATION").get(null);
@@ -515,7 +541,8 @@ public final class MemoryPressure {
                                 MemoryUsage usage = after.get(pool.getName());
                                 if (usage != null) used += usage.getUsed();
                             }
-                            if (liveSetShort(used, most)) looked(used, most, false, false, true, System.nanoTime(), log);
+                            if (allocationFailed(gcName, (String) getGcCause.invoke(info))) ranOut(used, most, System.nanoTime(), log);
+                            else if (liveSetShort(used, most)) looked(used, most, false, false, true, System.nanoTime(), log);
                         } catch (Throwable ignored) { /* one odd notification; the poll still looks */ }
                     }, null, null);
                 }

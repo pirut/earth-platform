@@ -28,6 +28,27 @@ class MemoryPressureTest {
     }
 
     @Test
+    void aCollectionAfterAFailedAllocationCountsAtOnceHoweverMuchItFreed() {
+        MemoryPressure.ranOut((long) (1.2 * GB), 4 * GB, SECOND, said::add);
+        assertTrue(MemoryPressure.high());
+        assertTrue(MemoryPressure.firstShortage(), "the player is told");
+        assertEquals(1, said.size());
+        assertTrue(said.get(0).contains("after a whole-heap collection"), said.get(0));
+        look(1.2, false, false, 32);
+        assertFalse(MemoryPressure.high(), "over once it has not come back for a while");
+    }
+
+    @Test
+    void theCauseTellsAFailedAllocationFromACollectionThatWasAskedFor() {
+        for (String cause : new String[] {"G1 Compaction Pause", "G1 Evacuation Pause", "G1 Humongous Allocation", "Allocation Failure"})
+            assertTrue(MemoryPressure.allocationFailed("G1 Old Generation", cause), cause);
+        for (String cause : new String[] {"System.gc()", "Heap Dump Initiated GC", "Heap Inspection Initiated GC", "Metadata GC Threshold", "Diagnostic Command", null})
+            assertFalse(MemoryPressure.allocationFailed("G1 Old Generation", cause), cause);
+        assertFalse(MemoryPressure.allocationFailed("G1 Young Generation", "G1 Evacuation Pause"), "every young collection has this cause");
+        assertFalse(MemoryPressure.allocationFailed("PS MarkSweep", "Allocation Failure"), "routine there");
+    }
+
+    @Test
     void cachesKeepAQuarterWhileMemoryIsShort() {
         assertEquals(1024, MemoryPressure.scaled(1024));
         look(3.6, true, false, 1);
@@ -42,6 +63,7 @@ class MemoryPressureTest {
         look(2.5, false, true, 2);
         assertFalse(MemoryPressure.high());
         assertEquals(List.of(), said);
+        assertFalse(MemoryPressure.firstShortage(), "the player is not told that the game may crash");
         look(2.7, false, true, 3);
         assertTrue(MemoryPressure.high(), "what is left after a whole collection is in use, and that is two thirds");
         assertTrue(said.get(0).contains("after a whole-heap collection"));
