@@ -6,6 +6,7 @@ import io.earthplatform.minecraft.cubic.CubeCodec;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import java.lang.ref.Reference;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -27,6 +28,8 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
+import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.EntityBlock;
@@ -623,8 +626,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     @Override public LevelChunkSection generateZoom(int cx, int cy, int cz) {
         LevelChunkSection section = super.generateZoom(cx, cy, cz);
-        stamp(section, plan(cx, cz), cy, CitySampling.ZOOM, null);
-        return section;
+        LevelChunkSection stamped = stamp(section, plan(cx, cz), cy, CitySampling.ZOOM, null);
+        return stamped == null ? section : stamped;
     }
 
     @Override public LevelChunkSection generate(int cx, int cy, int cz, List<CompoundTag> blockEntities,
@@ -638,7 +641,9 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         // Held until the cube is done, so none is dropped halfway.
         if (early == null && streetCities()) rooms = layout.rooms(cy << 4, (cy << 4) + 15);
         IntArrayList furniture = new IntArrayList(0);
-        if (stamp(section, layout, cy, CitySampling.NEAR, furniture)) {
+        LevelChunkSection stamped = stamp(section, layout, cy, CitySampling.NEAR, furniture);
+        if (stamped != null) {
+            section = stamped;
             if (!blockEntities.isEmpty()) blockEntities.removeIf(tag -> overwritten(layout, cx, cz,
                     tag.getInt("x"), tag.getInt("y"), tag.getInt("z")));
             if (!entities.isEmpty()) entities.removeIf(tag -> {
@@ -702,24 +707,63 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return c != null && c.state(y, 1, CitySampling.NEAR) != null;
     }
 
-    /** Notes the places of blocks with a block entity, column by column, if there is a list for them. */
-    private static boolean stamp(LevelChunkSection section, CityPlan plan, int cy, CitySampling purpose, @Nullable IntArrayList entities) {
+    /**
+     * The section with the city in it, or null if nothing of the city is in there. Notes the places of blocks with a block entity, column by
+     * column, if there is a list for them. A furnished cube has dozens of kinds of blocks, and a section that gets them one by one makes room for
+     * more kinds again and again, so they are counted first and the section is made at once.
+     */
+    @Nullable private static LevelChunkSection stamp(LevelChunkSection section, CityPlan plan, int cy, CitySampling purpose, @Nullable IntArrayList entities) {
         int y0 = cy << 4;
-        if (plan == CityPlan.EMPTY || y0 > plan.highest + plan.clearance || y0 + 15 < plan.lowest) return false;
-        boolean changed = false;
+        if (plan == CityPlan.EMPTY || y0 > plan.highest + plan.clearance || y0 + 15 < plan.lowest) return null;
+        BlockState[] city = null;
         for (int i = 0; i < 256; i++) {
             CityPlan.Cell cell = plan.cells[i];
             if (cell == null) continue;
             for (int y = 0; y < 16; y++) {
                 BlockState target = cell.state(y0+y, 1, purpose);
                 if (target == null) continue;
-                section.setBlockState(i & 15, y, i >> 4, target, false);
+                if (city == null) city = new BlockState[4096];
+                city[y << 8 | i] = target;
                 if (entities != null && target.hasBlockEntity()) entities.add(i << 4 | y);
-                changed = true;
             }
         }
-        if (changed) section.recalcBlockCounts();
-        return changed;
+        return city == null ? null : filled(section, city);
+    }
+
+    /** A section with other blocks in place of its own, wherever there are any. Leaves the array full. */
+    static LevelChunkSection filled(LevelChunkSection section, BlockState[] blocks) {
+        List<BlockState> kinds = new ArrayList<>();
+        Reference2IntOpenHashMap<BlockState> numbers = new Reference2IntOpenHashMap<>(64);
+        numbers.defaultReturnValue(-1);
+        int[] ids = new int[4096];
+        BlockState last = null;
+        int id = 0;
+        for (int i = 0; i < 4096; i++) {
+            BlockState state = blocks[i];
+            if (state == null) state = blocks[i] = section.getBlockState(i & 15, i >> 8, i >> 4 & 15);
+            if (state != last) {
+                last = state;
+                id = numbers.getInt(state);
+                if (id < 0) {
+                    numbers.put(state, id = kinds.size());
+                    kinds.add(state);
+                }
+            }
+            ids[i] = id;
+        }
+        var layout = PalettedContainer.Strategy.SECTION_STATES;
+        PalettedContainer<BlockState> states;
+        if (kinds.size() == 1) states = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, last, layout);
+        else if (kinds.size() <= 256) {
+            int bits = Math.max(4, Mth.ceillog2(kinds.size()));
+            states = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, layout, layout.getConfiguration(Block.BLOCK_STATE_REGISTRY, bits),
+                    new SimpleBitStorage(bits, 4096, ids), kinds);
+        } else {
+            // More kinds than a list of its own can have.
+            states = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, last, layout);
+            for (int i = 0; i < 4096; i++) states.getAndSetUnchecked(i & 15, i >> 8, i >> 4 & 15, blocks[i]);
+        }
+        return new LevelChunkSection(states, section.getBiomes());
     }
 
     @Override public void farColumn(int level, int cx, int cz, FarColumn out) {

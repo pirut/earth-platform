@@ -16,6 +16,8 @@ public final class Storeys {
     final Premises premises;
     private final int[] base, plan;
     private final AtomicReferenceArray<Storey> made;
+    /** The first stairwell each column is a part of, from 1, or 0. */
+    private final byte[] well;
     private final int bytes;
 
     public Storeys(Premises premises) {
@@ -35,7 +37,12 @@ public final class Storeys {
             size += area * (2 * Math.min(premises.heights()[f], StoreyMaker.LAYERS) + 2) + (premises.uses()[f] == Premises.Use.FLATS ? area * 10 : 0);
         }
         made = new AtomicReferenceArray<>(count);
-        bytes = 400 + area * (premises.tiers().length + 1) + size;
+        well = new byte[area];
+        for (int k = premises.shafts().size() - 1; k >= 0; k--) for (int c = 0; c < Shaft.CELLS; c++) {
+            int i = premises.index(premises.shafts().get(k).cellX(c), premises.shafts().get(k).cellZ(c));
+            if (i >= 0) well[i] = (byte)(k + 1);
+        }
+        bytes = 400 + area * (premises.tiers().length + 2) + size;
     }
 
     private boolean alike(int f, int g) {
@@ -65,13 +72,11 @@ public final class Storeys {
     public int at(int x, int above, int z) {
         int i = premises.index(x, z);
         if (i < 0 || above < 0) return NOT_INSIDE;
-        for (int k = 0; k < premises.shafts().size(); k++) {
-            int place = premises.shafts().get(k).place(x, z);
-            if (place < 0) continue;
-            int last = premises.last(k), floor = Math.min(floor(above), last), top = premises.tops()[k];
-            if (above >= (top == 0 ? base[last + 1] : top)) break;
-            return premises.shafts().get(k).cell(place, above - base[floor], floor < last ? premises.heights()[floor] : top == 0 ? 0 : top - base[last],
-                    floor > 0 ? premises.heights()[floor - 1] : premises.below());
+        if (well[i] != 0) {
+            int k = well[i] - 1, last = premises.last(k), floor = Math.min(floor(above), last), top = premises.tops()[k];
+            Shaft shaft = premises.shafts().get(k);
+            if (above < (top == 0 ? base[last + 1] : top)) return shaft.cell(shaft.place(x, z), above - base[floor],
+                    floor < last ? premises.heights()[floor] : top == 0 ? 0 : top - base[last], floor > 0 ? premises.heights()[floor - 1] : premises.below());
         }
         int floor = floor(above);
         if (floor == plan.length || premises.cells(floor)[i] != HomeShape.INSIDE) return above < 4 && premises.opened(x, above, z) ? HomeCell.PASSAGE : NOT_INSIDE;

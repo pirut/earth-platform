@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 final class Storey {
     private final Premises premises;
     private final int floor, layers, plane;
+    /** Column by column, as cubes are filled that way. */
     private final short[] cells;
     /** What each column is, see {@link StoreyMaker}. */
     private final short[] label;
@@ -16,10 +17,11 @@ final class Storey {
         this.premises = premises;
         this.floor = floor;
         this.layers = layers;
-        this.cells = cells;
         this.label = label;
         this.seed = seed;
         plane = label.length;
+        this.cells = new short[plane * layers];
+        for (int h = 0, from = 0; h < layers; h++) for (int i = 0; i < plane; i++) this.cells[i * layers + h] = cells[from++];
         this.flats = flats == 0 ? null : new AtomicReferenceArray<>(flats);
     }
 
@@ -29,9 +31,9 @@ final class Storey {
             int cell = plan(flat).at(premises.minX() + i % premises.width(), 0, height, premises.minZ() + i / premises.width());
             if (cell != HomeCell.EMPTY || height == 0) return cell;
         }
-        if (height < layers) return cells[height * plane + i];
+        if (height < layers) return cells[i * layers + height];
         // Over the highest layer walls go on, and lamps hang from chains.
-        int below = cells[(layers - 1) * plane + i];
+        int below = cells[(i + 1) * layers - 1];
         return below == HomeCell.WALL ? below : HomeCell.element(below) == Element.LIGHT ? HomeCell.piece(Furniture.CHAIN, Side.NORTH, 0) : HomeCell.AIR;
     }
 
@@ -65,7 +67,7 @@ final class Storey {
                 .floors(premises.heights()[floor]);
         for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) {
             int i = z * width + x, wx = premises.minX() + x, wz = premises.minZ() + z;
-            boolean wall = cells[plane + i] == HomeCell.WALL;
+            boolean wall = cells[i * layers + 1] == HomeCell.WALL;
             // What is not its own wall no door may go through, see below.
             if (label[i] == own && !wall) shape.inside(wx, wz);
             else if (label[i] == own) {
@@ -85,7 +87,7 @@ final class Storey {
         for (int k = 1; k < 6; k++) {
             int i = (z - k * out.dz) * premises.width() + x - k * out.dx;
             if (label[i] != own) return false;
-            if (cells[plane + i] != HomeCell.WALL) return true;
+            if (cells[i * layers + 1] != HomeCell.WALL) return true;
         }
         return false;
     }
