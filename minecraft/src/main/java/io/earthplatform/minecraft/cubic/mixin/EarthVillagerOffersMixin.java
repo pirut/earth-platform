@@ -39,7 +39,8 @@ abstract class EarthVillagerOffersMixin {
 
     @Inject(method = "addOffersFromItemListings", at = @At("RETURN"))
     private void earthplatform$picked(MerchantOffers offers, ItemListing[] listings, int most, CallbackInfo done, @Local ArrayList<ItemListing> left) {
-        if ((Object) this instanceof Villager villager)
-            ((OwedMaps.Owner) villager).earthplatform$owedMaps().drawn(() -> OwedMaps.trades(villager, villager.getVillagerData().getLevel()), left);
+        if (!((Object) this instanceof Villager villager)) return;
+        int level = villager.getVillagerData().getLevel();
+        ((OwedMaps.Owner) villager).earthplatform$owedMaps().drawn(level, listings, () -> OwedMaps.trades(villager, level), left);
     }
 }

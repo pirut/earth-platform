@@ -1465,9 +1465,11 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      *
      * @param complete false if some nearer place could not be judged, as data for it is missing. With nothing found, there
      *                 may then be one after all
+     * @param waiting  whether one of those is a place that the world has a say in, on the server thread: it is worked out
+     *                 aside, and asking again costs nothing
      */
-    public record Located(@Nullable net.minecraft.core.BlockPos at, @Nullable net.minecraft.world.level.levelgen.structure.Structure structure, boolean complete) {
-        static final Located NONE = new Located(null, null, true);
+    public record Located(@Nullable net.minecraft.core.BlockPos at, @Nullable net.minecraft.world.level.levelgen.structure.Structure structure, boolean complete, boolean waiting) {
+        static final Located NONE = new Located(null, null, true, false);
     }
 
     /** {@link #locate} that also says what it found and whether it could look everywhere. */

@@ -222,7 +222,7 @@ class VanillaStructureSitesTest {
         structures.serverThread(() -> Thread.currentThread() == server);
         for (int i = 0; i < 3; i++) {
             long began = System.nanoTime();
-            assertEquals(new SurfaceGenerator.Located(null, null, false), structures.search(s -> s == hut, x, z, 200));
+            assertEquals(new SurfaceGenerator.Located(null, null, false, true), structures.search(s -> s == hut, x, z, 200));
             assertTrue(System.nanoTime() - began < 5_000_000_000L);
             assertTrue(reading.await(30, TimeUnit.SECONDS), "laid out aside, and the next search does not wait for that");
         }
@@ -280,8 +280,8 @@ class VanillaStructureSitesTest {
         int x = at.getMiddleBlockX(), z = at.getMiddleBlockZ();
         TestStructure hut = surface();
         Predicate<List<BoundingBox>> missing = ground -> { throw new MissingTerrainException("no map"); };
-        assertEquals(new SurfaceGenerator.Located(null, null, true), structures("minecraft:test", hut, ground -> false).search(s -> s == hut, x, z, 100));
-        assertEquals(new SurfaceGenerator.Located(null, null, false), structures("minecraft:test", hut, missing).search(s -> s == hut, x, z, 100));
+        assertEquals(new SurfaceGenerator.Located(null, null, true, false), structures("minecraft:test", hut, ground -> false).search(s -> s == hut, x, z, 100));
+        assertEquals(new SurfaceGenerator.Located(null, null, false, false), structures("minecraft:test", hut, missing).search(s -> s == hut, x, z, 100));
         // The nearest is unknown: a farther one is given, but not as the nearest.
         var farther = structures("minecraft:test", hut, ground -> holds(ground, at) ? missing.test(ground) : true).search(s -> s == hut, x, z, 100);
         assertNotNull(farther.at());
@@ -293,11 +293,11 @@ class VanillaStructureSitesTest {
         assertTrue(nearest.complete());
         // Ground that is missing, before the world was even asked.
         VanillaStructures bare = structures("minecraft:test", hut, ground -> true, () -> { throw new MissingTerrainException("no ground"); });
-        assertEquals(new SurfaceGenerator.Located(null, null, false), bare.search(s -> s == hut, x, z, 100));
+        assertEquals(new SurfaceGenerator.Located(null, null, false, false), bare.search(s -> s == hut, x, z, 100));
         // A world that closes ends a search, and what it had not looked at stays unknown.
         VanillaStructures closing = structures("minecraft:test", hut, ground -> true);
         closing.close();
-        assertEquals(new SurfaceGenerator.Located(null, null, false), closing.search(s -> s == hut, x, z, 100));
+        assertEquals(new SurfaceGenerator.Located(null, null, false, false), closing.search(s -> s == hut, x, z, 100));
     }
 
     /** A wreck on the beach lies among whoever lives there. One in the sea does not, and neither moves in a world without a say. */
@@ -429,6 +429,61 @@ class VanillaStructureSitesTest {
             return;
         }
         fail("no two places with a chunk in their middle");
+    }
+
+    /** A monument is looked for on the server thread as ever, so one whose ground is missing is not to be asked for over and over. */
+    @Test void onlyAPlaceTheWorldHasASayInIsWorthAskingForAgain() {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        int x = at.getMiddleBlockX(), z = at.getMiddleBlockZ();
+        Runnable missing = () -> { throw new MissingTerrainException("no ground"); };
+        TestStructure hut = surface(), deep = new TestStructure(GenerationStep.Decoration.UNDERGROUND_STRUCTURES, TerrainAdjustment.NONE, 12, 0, 8);
+        for (var world : List.of(Map.entry(deep, structures("minecraft:trial_chambers", deep, ground -> true, missing)), Map.entry(hut, structures("minecraft:test", hut, ground -> true, missing)))) {
+            world.getValue().serverThread(() -> true);
+            var found = world.getValue().search(s -> s == world.getKey(), x, z, 100);
+            assertNull(found.at());
+            assertFalse(found.complete());
+            assertEquals(world.getKey() == hut, found.waiting());
+            world.getValue().close();
+            assertEquals(world.getKey() == hut, world.getValue().search(s -> s == world.getKey(), x, z, 100).waiting(), "a world that closes saves its villagers");
+        }
+    }
+
+    /** The worker's answer comes between the server thread's two looks at it. */
+    @Test void aPlaceFoundFreeMeanwhileIsNotTakenForNone() throws Exception {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        int x = at.getMiddleBlockX(), z = at.getMiddleBlockZ();
+        Thread server = Thread.currentThread();
+        for (boolean free : new boolean[]{true, false}) {
+            TestStructure hut = surface();
+            var worker = Executors.newSingleThreadExecutor();
+            VanillaStructures[] world = {null};
+            AtomicBoolean arrived = new AtomicBoolean();
+            try {
+                world[0] = structures("minecraft:test", hut, ground -> {
+                    if (!holds(ground, at)) return false;
+                    if (Thread.currentThread() != server) {
+                        if (!arrived.get()) throw new MissingTerrainException("no map");
+                        return free;
+                    }
+                    // The server thread has no tile, and before it can say so the worker has it and is done.
+                    arrived.set(true);
+                    try { assertEquals(free, worker.submit(() -> world[0].startOf(hut, at.x, at.z)).get(30, TimeUnit.SECONDS) != null); }
+                    catch (InterruptedException | java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException broken) { throw new AssertionError(broken); }
+                    throw new MissingTerrainException("not in memory");
+                });
+                world[0].serverThread(() -> Thread.currentThread() == server);
+                // Laid out before, all of them judged but this one.
+                assertFalse(worker.submit(() -> world[0].search(s -> s == hut, x, z, 100)).get(30, TimeUnit.SECONDS).complete());
+                var first = world[0].search(s -> s == hut, x, z, 100);
+                assertNull(first.at());
+                assertEquals(free, first.waiting(), "free, so there is one, whatever the server thread was told");
+                assertEquals(!free, first.complete());
+                var next = world[0].search(s -> s == hut, x, z, 100);
+                assertEquals(free, next.at() != null);
+                assertTrue(next.complete());
+                assertFalse(next.waiting(), "nothing is unknown for ever");
+            } finally { worker.shutdownNow(); }
+        }
     }
 
     /** Steep ground turns a house away and never turned away a wreck, so in saved worlds none may go. */

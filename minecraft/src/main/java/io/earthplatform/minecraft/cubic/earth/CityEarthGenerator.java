@@ -158,15 +158,18 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     }
     public boolean keepsStructuresClear() { return structureSites != null; }
 
-    /** How often a search found nothing because it could not look everywhere. */
+    /** How often a search found nothing while a place that the rule asks about was not known. */
     private final java.util.concurrent.atomic.AtomicInteger unsureSearches = new java.util.concurrent.atomic.AtomicInteger();
 
-    /** Changes with every search that found nothing for want of data, so that who was told of none can know. */
+    /**
+     * Changes with every such search, so that who was told of none can know, and ask again for nothing. Not with a search for
+     * what the rule never asks about: that reads the ground on the server thread, as it always did, and once is enough.
+     */
     int unsureSearches() { return unsureSearches.get(); }
 
     @Override public net.minecraft.core.BlockPos locate(java.util.function.Predicate<net.minecraft.world.level.levelgen.structure.Structure> structure, int x, int z, int radius) {
         Located found = search(structure, x, z, radius);
-        if (keepsStructuresClear() && found.at() == null && !found.complete()) unsureSearches.incrementAndGet();
+        if (found.at() == null && found.waiting()) unsureSearches.incrementAndGet();
         return found.at();
     }
     @Override protected java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> structureSites() { return structureSites; }

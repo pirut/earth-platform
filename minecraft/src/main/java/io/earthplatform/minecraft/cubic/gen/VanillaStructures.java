@@ -455,6 +455,7 @@ final class VanillaStructures {
         if (!generate) return SurfaceGenerator.Located.NONE;
         boolean server = host.sites() != null && onServerThread.getAsBoolean();
         long unknown = Long.MAX_VALUE; // how far the nearest place is that could not be judged
+        boolean waiting = false;
         int aside = 0;
         int cx = x >> 4, cz = z >> 4;
         // Nearest candidate first, so only the few closest starts are laid out (eyes of ender ask on the server thread)
@@ -468,8 +469,10 @@ final class VanillaStructures {
                     long d = (long) (qx - cx) * (qx - cx) + (long) (qz - cz) * (qz - cz);
                     if (d > (long) r * r) continue;
                     Boolean placed = placedIn(kind, qx, qz);
-                    if (placed == null) unknown = Math.min(unknown, d);
-                    else if (placed) candidates.add(new long[]{d, kind.index, qx, qz});
+                    if (placed == null) {
+                        unknown = Math.min(unknown, d);
+                        waiting |= server && asksForGround(kind);
+                    } else if (placed) candidates.add(new long[]{d, kind.index, qx, qz});
                 }
                 continue;
             }
@@ -483,10 +486,10 @@ final class VanillaStructures {
         }
         candidates.sort(java.util.Comparator.comparingLong(c -> c[0]));
         for (long[] c : candidates) {
-            if (closed && host.sites() != null) return new SurfaceGenerator.Located(null, null, false);
             Kind kind = kinds.get((int) c[1]);
             int chunkX = (int) c[2], chunkZ = (int) c[3];
             boolean only = server && asksForGround(kind); // what is known
+            if (closed && host.sites() != null) return new SurfaceGenerator.Located(null, null, false, waiting || only);
             Start start;
             if (only) {
                 Boolean placed = placedIn(kind, chunkX, chunkZ);
@@ -494,6 +497,7 @@ final class VanillaStructures {
                 Optional<Start> cached = placed == null ? null : starts.get(startKey(kind.index, chunkX, chunkZ));
                 if (cached == null) {
                     unknown = Math.min(unknown, c[0]);
+                    waiting = true;
                     // Only whether it stands. Its blocks can be a village a kilometre away, ahead of where somebody is.
                     if (placed != null && aside++ < MOST_LOCATED)
                         ask(askedStarts, startKey(kind.index, chunkX, chunkZ), () -> start(kind, chunkX, chunkZ), false);
@@ -502,7 +506,11 @@ final class VanillaStructures {
                 start = cached.orElse(null);
                 if (start == null || !wanted.test(start.start.getStructure())) continue;
                 if (!standsForLookup(start)) {
-                    if (start.site != null && start.site.free == null) unknown = Math.min(unknown, c[0]);
+                    // A worker can have found it free since. Only one that is known to be refused is none.
+                    if (start.site != null && !Boolean.FALSE.equals(start.site.free)) {
+                        unknown = Math.min(unknown, c[0]);
+                        waiting = true;
+                    }
                     continue;
                 }
             } else {
@@ -518,20 +526,20 @@ final class VanillaStructures {
             boolean sure = unknown > c[0]; // one as near as this may be in its place
             if (start.frame.shift == 0) {
                 StructureStart settled = realStarts.get(startKey(start.kind, start.chunkX, start.chunkZ));
-                if (settled != null) return new SurfaceGenerator.Located(settled.getBoundingBox().getCenter(), structure, sure);
+                if (settled != null) return new SurfaceGenerator.Located(settled.getBoundingBox().getCenter(), structure, sure, waiting);
             }
             BlockPos centre = start.start.getBoundingBox().getCenter().above(start.frame.shift);
             // At the height it was laid out at: nobody goes there by the height, and the ground may have to be read.
-            if (only) return new SurfaceGenerator.Located(centre, structure, sure);
+            if (only) return new SurfaceGenerator.Located(centre, structure, sure, waiting);
             // Pieces that settle onto the ground as they are placed (temples, shipwrecks) still sit at vanilla's start height here
             int ground;
             try { ground = host.ground(centre.getX(), centre.getZ()); }
             catch (MissingTerrainException failed) { unknown = Math.min(unknown, c[0]); continue; }
             catch (RuntimeException e) { if (isMissingTerrain(e)) { unknown = Math.min(unknown, c[0]); continue; } throw e; }
             return new SurfaceGenerator.Located(start.frame.shift == 0 && Math.abs(centre.getY() - ground) > 64 && start.start.getPieces().size() == 1
-                    && !(structure instanceof OceanMonumentStructure) ? centre.atY(ground) : centre, structure, sure);
+                    && !(structure instanceof OceanMonumentStructure) ? centre.atY(ground) : centre, structure, sure, waiting);
         }
-        return unknown == Long.MAX_VALUE ? SurfaceGenerator.Located.NONE : new SurfaceGenerator.Located(null, null, false);
+        return unknown == Long.MAX_VALUE ? SurfaceGenerator.Located.NONE : new SurfaceGenerator.Located(null, null, false, waiting);
     }
 
     /**

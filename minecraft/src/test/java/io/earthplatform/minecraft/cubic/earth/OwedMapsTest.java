@@ -63,7 +63,7 @@ class OwedMapsTest {
         ItemListing[] third = {compass, mansion, trial};
         OwedMaps owed = new OwedMaps();
         assertTrue(owed.owe("cartographer", 3, third, mansion, 4));
-        owed.drawn(() -> third, List.of(compass));
+        owed.drawn(3, third, () -> third, List.of(compass));
         MerchantOffers offers = offers("a", "b", "c", "d", "trial", "of a later level");
         for (int i = 0; i < 5; i++) settle(owed, level -> level == 3 ? third : null, offers);
         assertEquals(6, offers.size(), "nothing takes its place meanwhile");
@@ -91,7 +91,7 @@ class OwedMapsTest {
             OwedMaps owed = new OwedMaps();
             owed.owe("cartographer", 2, all, one, 1);
             owed.owe("cartographer", 2, all, two, 1);
-            owed.drawn(() -> all, new ArrayList<>(List.of(a, b, three)));
+            owed.drawn(2, all, () -> all, new ArrayList<>(List.of(a, b, three)));
             MerchantOffers offers = offers("first");
             one.known = two.known = three.known = Known.NONE;
             settle(owed, level -> all, offers);
@@ -103,7 +103,7 @@ class OwedMapsTest {
         ItemListing[] all = {one, two};
         OwedMaps owed = new OwedMaps();
         owed.owe("cartographer", 2, all, one, 0);
-        owed.drawn(() -> all, List.of(two));
+        owed.drawn(2, all, () -> all, List.of(two));
         MerchantOffers offers = new MerchantOffers();
         settle(owed, level -> all, offers);
         assertFalse(owed.isEmpty());
@@ -111,6 +111,62 @@ class OwedMapsTest {
         settle(owed, level -> all, offers);
         assertEquals(List.of("two"), names(offers));
         assertTrue(owed.isEmpty());
+    }
+
+    /** A villager whose trades of a level are picked anew has those and no more. */
+    @Test void aNewPickingOfALevelVoidsWhatWasOpenFromTheOldOne() {
+        Trade map = new Trade("map", Known.NOT_YET), other = new Trade("other", Known.FOUND);
+        ItemListing[] all = {map, other};
+        OwedMaps owed = new OwedMaps();
+        for (int level : new int[]{2, 3}) {
+            owed.owe("cartographer", level, all, map, 0);
+            owed.drawn(level, all, () -> all, List.of());
+        }
+        // Another mod gives it something of its own at that level, which is no new picking.
+        owed.drawn(2, new ItemListing[]{other}, () -> all, List.of());
+        CompoundTag before = new CompoundTag(), after = new CompoundTag();
+        owed.save(before);
+        assertEquals(2, before.getList(OwedMaps.TAG, 10).size());
+        owed.drawn(2, all, () -> all, List.of());
+        owed.save(after);
+        assertEquals(1, after.getList(OwedMaps.TAG, 10).size());
+        assertEquals(3, after.getList(OwedMaps.TAG, 10).getCompound(0).getInt("level"));
+        map.known = Known.FOUND;
+        MerchantOffers offers = offers("other");
+        settle(owed, level -> level == 2 ? all : null, offers);
+        assertEquals(List.of("other"), names(offers), "no extra trade");
+    }
+
+    /** A map that says where it leads, as vanilla's do. */
+    private final class Map implements ItemListing, io.earthplatform.minecraft.cubic.mixin.EarthTreasureMapMixin {
+        final Trade as;
+        final net.minecraft.tags.TagKey<net.minecraft.world.level.levelgen.structure.Structure> to;
+        Map(Trade as, net.minecraft.tags.TagKey<net.minecraft.world.level.levelgen.structure.Structure> to) { this.as = as; this.to = to; }
+        @Override public MerchantOffer getOffer(net.minecraft.world.entity.Entity trader, RandomSource random) { return as.getOffer(trader, random); }
+        @Override public net.minecraft.tags.TagKey<net.minecraft.world.level.levelgen.structure.Structure> earthplatform$destination() { return to; }
+    }
+
+    /** Mods add trades and put them in another order from one start of the game to the next. */
+    @Test void aMapIsFoundAgainByWhereItLeads() {
+        Trade known = new Trade("mansion", Known.NOT_YET);
+        Map mansion = new Map(known, net.minecraft.tags.StructureTags.ON_WOODLAND_EXPLORER_MAPS);
+        Map trial = new Map(new Trade("trial", Known.FOUND), net.minecraft.tags.StructureTags.ON_TRIAL_CHAMBERS_MAPS);
+        Trade glass = new Trade("glass", Known.FOUND);
+        ItemListing[] then = {glass, mansion, trial};
+        OwedMaps owed = new OwedMaps();
+        owed.owe("cartographer", 3, then, mansion, 1);
+        owed.drawn(3, then, () -> then, List.of());
+        known.known = Known.FOUND;
+        for (ItemListing[] now : List.of(then, new ItemListing[]{mansion, glass, trial}, new ItemListing[]{glass, trial, glass, glass, mansion}, new ItemListing[]{glass, trial}, new ItemListing[]{})) {
+            CompoundTag saved = new CompoundTag();
+            owed.save(saved);
+            OwedMaps loaded = new OwedMaps();
+            loaded.load(saved);
+            MerchantOffers offers = offers("a", "b");
+            settle(loaded, level -> now, offers);
+            assertEquals(List.of(now).contains(mansion) ? List.of("a", "mansion", "b") : List.of("a", "b"), names(offers));
+            assertTrue(loaded.isEmpty());
+        }
     }
 
     @Test void whatChangedMeanwhileOwesNothing() {
@@ -121,7 +177,7 @@ class OwedMapsTest {
         for (String profession : List.of("cartographer", "farmer")) {
             OwedMaps owed = new OwedMaps();
             owed.owe("cartographer", 2, all, map, 0);
-            owed.drawn(() -> all, List.of());
+            owed.drawn(2, all, () -> all, List.of());
             MerchantOffers offers = new MerchantOffers();
             // Another job, or a mod taken out whose trades they were.
             settle(owed, profession, level -> profession.equals("farmer") ? all : null, offers);

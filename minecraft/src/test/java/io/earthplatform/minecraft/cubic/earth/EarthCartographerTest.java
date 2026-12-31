@@ -140,6 +140,37 @@ class EarthCartographerTest {
         } finally { trades.put(3, vanilla); }
     }
 
+    /** A map to a monument: never asked about, so it is looked for once, at the level-up, as in vanilla. With its ground missing it is given up. */
+    @Test void aMapTheRuleHasNoSayInIsAskedForOnceAndLeavesNothingOpen() throws Exception {
+        GeoPoint home = new GeoPoint(51.05, -1.30);
+        var trades = VillagerTrades.TRADES.get(VillagerProfession.CARTOGRAPHER);
+        ItemListing[] vanilla = trades.get(3);
+        Thread server = Thread.currentThread();
+        for (var tag : List.of(StructureTags.ON_TRIAL_CHAMBERS_MAPS, StructureTags.VILLAGE)) {
+            int[] searches = {0};
+            trades.put(3, new ItemListing[]{(trader, random) -> {
+                searches[0]++;
+                BlockPos found = ((ServerLevel) trader.level()).findNearestMapStructure(tag, trader.blockPosition(), 100, true);
+                return found == null ? null : OwedMapsTest.offer("map");
+            }});
+            // Its map never comes, so neither does the ground of a city world.
+            try (var country = new StructureSitesTest.Country(home, WorldCoverSource.GRASSLAND, true, CityEarthGenerator.Style.HORIZON_V3, save.resolve("once" + searches.hashCode()))) {
+                country.structures.serverThread(() -> Thread.currentThread() == server);
+                double[] at = country.city.grid().toBlock(home);
+                Cartographer villager = Cartographer.in(FakeGame.level(data.registries, country.city), new BlockPos((int) at[0], 70, (int) at[1]), 1);
+                villager.learn();
+                assertEquals(1, searches[0]);
+                assertEquals(List.of(), villager.names());
+                assertEquals(tag != StructureTags.VILLAGE, villager.owed().isEmpty(), tag.toString());
+                for (int i = 0; i < 200; i++) {
+                    villager.tickCount++;
+                    villager.hook("drawOwedMaps", (Object) null);
+                }
+                assertEquals(tag == StructureTags.VILLAGE ? 1 + 200/40 : 1, searches[0], tag.toString());
+            } finally { trades.put(3, vanilla); }
+        }
+    }
+
     /** Vanilla's maps are known for what they are, or nothing would be looked for ahead of them. */
     @Test void vanillasMapsAreLookedForAhead() {
         long maps = 0;

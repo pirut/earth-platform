@@ -48,8 +48,24 @@ public final class OwedMaps {
         final List<Open> open = new ArrayList<>();
         Draw(String profession, int level) { this.profession = profession; this.level = level; }
     }
-    /** @param at where in the villager's offers it goes */
-    private record Open(int listing, int at) {}
+    /**
+     * @param at  where in the villager's offers it goes
+     * @param map what the map leads to, by which it is found again in a list that a mod has put in another order. Empty for
+     *            a trade that does not say
+     */
+    private record Open(int listing, int at, String map) {
+        /** Its place in a level's list now, or -1. */
+        int in(@Nullable ItemListing[] all) {
+            if (all == null) return -1;
+            if (map.isEmpty() || listing < all.length && map.equals(destination(all[listing]))) return listing < all.length ? listing : -1;
+            for (int i = 0; i < all.length; i++) if (map.equals(destination(all[i]))) return i;
+            return -1;
+        }
+    }
+
+    private static String destination(ItemListing listing) {
+        return listing instanceof EarthTreasureMapMixin map ? map.earthplatform$destination().location().toString() : "";
+    }
 
     private final List<Draw> draws = new ArrayList<>();
     @Nullable private Draw drawing;
@@ -67,21 +83,27 @@ public final class OwedMaps {
         int index = indexOf(all, listing);
         if (index < 0) return false;
         if (drawing == null) drawing = new Draw(profession, level);
-        drawing.open.add(new Open(index, offers + drawing.open.size()));
+        drawing.open.add(new Open(index, offers + drawing.open.size(), destination(listing)));
         return true;
     }
 
-    /** Ends the picking of a level's trades. */
-    public void drawn(java.util.function.Supplier<ItemListing[]> trades, List<ItemListing> left) {
+    /**
+     * Ends a picking of trades.
+     *
+     * @param from what was picked from
+     * @param trades the trades of the villager's level. Picked from those, the places open from an earlier picking are void
+     */
+    public void drawn(int level, ItemListing[] from, java.util.function.Supplier<ItemListing[]> trades, List<ItemListing> left) {
         Draw draw = drawing;
         drawing = null;
-        if (draw == null) return;
+        if (draw == null && draws.isEmpty()) return;
         ItemListing[] all = trades.get();
+        if (from == all) draws.removeIf(old -> old.level == level);
+        if (draw == null) return;
         for (ItemListing listing : left) {
             int index = indexOf(all, listing);
             if (index >= 0) draw.left.add(index);
         }
-        draws.removeIf(old -> old.level == draw.level);
         draws.add(draw);
     }
 
@@ -95,7 +117,7 @@ public final class OwedMaps {
      *
      * @param levels the trades of each level for the profession
      * @param ask makes a trade, or null
-     * @param unsure changes whenever one is null for want of data ({@link CityEarthGenerator#unsureSearches})
+     * @param unsure changes whenever one is null and may not be the next time ({@link CityEarthGenerator#unsureSearches})
      */
     void settle(String profession, IntFunction<ItemListing[]> levels, Function<ItemListing, MerchantOffer> ask, IntSupplier unsure,
                 RandomSource random, MerchantOffers offers) {
@@ -104,9 +126,10 @@ public final class OwedMaps {
             ItemListing[] all = levels.apply(draw.level);
             for (Open open : List.copyOf(draw.open)) {
                 draw.open.remove(open);
-                Integer next = open.listing;
+                int found = open.in(all);
+                Integer next = found < 0 ? null : found; // a trade that is there no more leaves its place to nobody
                 while (next != null) {
-                    if (all != null && next < all.length) {
+                    if (next < all.length) {
                         int before = unsure.getAsInt();
                         MerchantOffer offer = ask.apply(all[next]);
                         if (offer != null) {
@@ -114,7 +137,7 @@ public final class OwedMaps {
                             break;
                         }
                         if (unsure.getAsInt() != before) {
-                            draw.open.add(new Open(next, open.at));
+                            draw.open.add(new Open(next, open.at, destination(all[next])));
                             break;
                         }
                     }
@@ -133,7 +156,15 @@ public final class OwedMaps {
             tag.putString("profession", draw.profession);
             tag.putInt("level", draw.level);
             tag.putIntArray("left", draw.left);
-            tag.putIntArray("open", draw.open.stream().flatMap(open -> java.util.stream.Stream.of(open.listing, open.at)).toList());
+            ListTag places = new ListTag();
+            for (Open open : draw.open) {
+                CompoundTag place = new CompoundTag();
+                place.putInt("listing", open.listing);
+                place.putInt("at", open.at);
+                place.putString("map", open.map);
+                places.add(place);
+            }
+            tag.put("open", places);
             list.add(tag);
         }
         villager.put(TAG, list);
@@ -145,8 +176,10 @@ public final class OwedMaps {
             CompoundTag tag = (CompoundTag) saved;
             Draw draw = new Draw(tag.getString("profession"), tag.getInt("level"));
             for (int index : tag.getIntArray("left")) if (index >= 0) draw.left.add(index);
-            int[] open = tag.getIntArray("open");
-            for (int i = 0; i + 1 < open.length; i += 2) if (open[i] >= 0 && open[i + 1] >= 0) draw.open.add(new Open(open[i], open[i + 1]));
+            for (Tag place : tag.getList("open", Tag.TAG_COMPOUND)) {
+                CompoundTag open = (CompoundTag) place;
+                if (open.getInt("listing") >= 0 && open.getInt("at") >= 0) draw.open.add(new Open(open.getInt("listing"), open.getInt("at"), open.getString("map")));
+            }
             if (!draw.open.isEmpty()) draws.add(draw);
         }
     }
@@ -156,7 +189,7 @@ public final class OwedMaps {
                 && city.keepsStructuresClear() ? city : null;
     }
 
-    /** How often a search in a level found nothing for want of data, or 0 for ever where none does. */
+    /** How often a search in a level found nothing that it may find the next time, or 0 for ever where none does. */
     public static int unsure(Level level) {
         CityEarthGenerator city = city(level);
         return city == null ? 0 : city.unsureSearches();

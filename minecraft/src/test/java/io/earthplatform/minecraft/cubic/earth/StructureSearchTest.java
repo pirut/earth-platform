@@ -107,7 +107,7 @@ class StructureSearchTest {
     }
 
     private static final BlockPos AT = new BlockPos(1, 2, 3);
-    private static SurfaceGenerator.Located located(BlockPos at, boolean complete) { return new SurfaceGenerator.Located(at, null, complete); }
+    private static SurfaceGenerator.Located located(BlockPos at, boolean complete) { return new SurfaceGenerator.Located(at, null, complete, false); }
 
     @Test void thereAreThreeAnswersAndTheFirstWordComesAtOnce() {
         assertEquals(List.of("say Looking for #village...", "found 1, 2, 3"), hear(() -> located(AT, true)));
