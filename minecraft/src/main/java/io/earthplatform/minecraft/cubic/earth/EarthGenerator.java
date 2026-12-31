@@ -44,6 +44,7 @@ import io.earthplatform.minecraft.cubic.gen.Towers;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.gen.Undergrowth;
 import io.earthplatform.minecraft.cubic.play.EarthConfig;
+import it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap;
 import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -444,6 +445,8 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean frayValid;
         double frayLat, frayLon;
         int ecoX = Integer.MIN_VALUE, ecoZ = Integer.MIN_VALUE, ecoVal;
+        /** Whether each square of 64 blocks a far voxel asked about is rainforest, and the same as stand-ins read it. */
+        final Long2BooleanOpenHashMap rainforestSquares = new Long2BooleanOpenHashMap(), previewSquares = new Long2BooleanOpenHashMap();
         int shadeX = Integer.MIN_VALUE, shadeZ = Integer.MIN_VALUE, shadeZoom;
         boolean shaded;
         /** Whether forest v2 took the trees off the surface made last, and the near column last asked, with its own answer. */
@@ -10281,7 +10284,8 @@ public class EarthGenerator extends SurfaceGenerator {
                 var site = new EarthRegionalWoods.Site(local == null ? EarthRegionalWoods.Country.NONE : country(x, z, local), eco, ecoBiome, realm, local,
                         coastal, sandy, lowland, steep, openNeighbors, surface.biome(),
                         kind == Tree.SPRUCE && local != null && EarthRegionalWoods.country(eco, local.rain()).beech() && plantation(eco, x, z, local));
-                return EarthRegionalWoods.species(site, kind, chance, distant ? asked[1] : modulatedCanopy(x, z, 1));
+                int reading = distant ? asked[1] : modulatedCanopy(x, z, 1);
+                return cone(EarthRegionalWoods.species(site, kind, chance, reading), kind, reading);
             }
             return EarthForestRules.chooseRegionalTreeV1(
                     local == null ? null : local.zone(),
@@ -10296,6 +10300,67 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     @Override protected boolean regionalLeavesByKind() { return forestV2; }
+
+    /** Canopy readings, in blocks, under which forest v2's spruces and firs are cones of its own in place of vanilla's. */
+    private static final int CONE_UNDER = 20;
+
+    /**
+     * Forest v2's low and middling conifers, where no country's own kind stands: vanilla's shortest spruces are a tuft on
+     * a bare stem or a stack of plates, which is what a low canopy reading picks among them.
+     */
+    @Nullable private RegionalTrees.Species cone(@Nullable RegionalTrees.Species species, Tree kind, int canopy) {
+        if (species != null || kind != Tree.SPRUCE || canopy < 0 || canopy >= CONE_UNDER) return species;
+        return canopy < 9 ? RegionalTrees.Species.CONIFER_LOW : RegionalTrees.Species.CONIFER;
+    }
+
+    /**
+     * A conifer's thin head fills few of a 4-block voxel: with forest v2 four blocks of it show over a voxel that shows,
+     * so the points stay, and twelve at a crown's foot, so it spreads over no more columns than it must.
+     */
+    @Override protected int farTreeFill(BlockState leaves, int v, int quarter) {
+        return forestV2 && v == 4 && leaves.is(Blocks.SPRUCE_LEAVES) ? quarter / 4 : quarter;
+    }
+
+    @Override protected int farTreeBaseFill(BlockState leaves, int v, int quarter) {
+        return forestV2 && v == 4 && leaves.is(Blocks.SPRUCE_LEAVES) ? quarter * 3 / 4 : quarter;
+    }
+
+    /**
+     * Forest v2's far voxels join what looks the same from there, so that the far mesh can merge its faces: jungle and
+     * spruce leaves lose the distance to their trunk, and from voxels of 4 blocks on a rainforest's dark oak and mangrove
+     * crowns, the same green as jungle's, are drawn as jungle leaves. Level 1 lies against the near trees and keeps them.
+     */
+    @Override protected BlockState farTreeBlock(BlockState tree, int x, int z, int v) {
+        if (!forestV2) return tree;
+        if (tree.is(Blocks.JUNGLE_LEAVES) || tree.is(Blocks.SPRUCE_LEAVES)) return tree.getBlock().defaultBlockState();
+        if (v >= 4 && (tree.is(Blocks.DARK_OAK_LEAVES) || tree.is(Blocks.MANGROVE_LEAVES)) && farRainforest(x, z)
+                // Mangrove swamps keep their own, wherever they are mapped.
+                && cover(x, z, v) != WorldCoverSource.MANGROVES)
+            return Blocks.JUNGLE_LEAVES.defaultBlockState();
+        return tree;
+    }
+
+    /**
+     * Whether a far voxel lies in rainforest, asked once for a square of 64 blocks: far voxels come in no order, so
+     * the column memos would miss. Moist tropical forest by its ecoregion, in a rainforest climate, with no woods of a
+     * country's own.
+     */
+    private boolean farRainforest(int x, int z) {
+        ColumnMemo memo = columnMemo.get();
+        // A quick stand-in reads a coarser climate: what one is told never answers for a real column, nor the other way.
+        Long2BooleanOpenHashMap squares = quick() ? memo.previewSquares : memo.rainforestSquares;
+        long square = (long) (x >> 6) << 32 | z >> 6 & 0xFFFFFFFFL;
+        if (squares.containsKey(square)) return squares.get(square);
+        int cx = (x & ~63) + 32, cz = (z & ~63) + 32, eco = ecoregion(cx, cz);
+        boolean rainforest = false;
+        if (eco != 0 && Ecoregions.get().biome(eco) == Ecoregions.TROPICAL_MOIST) {
+            Local local = local(cx, cz, SEA);
+            rainforest = local.zone() == ClimateZone.RAINFOREST && country(cx, cz, local) == EarthRegionalWoods.Country.NONE;
+        }
+        if (squares.size() >= 4096) squares.clear();
+        squares.put(square, rainforest);
+        return rainforest;
+    }
 
     @Override protected boolean onlyNamedTrees(int x, int z) {
         // No mod's tree, a mainland's by its biome, grows on an island with plants of its own.
