@@ -395,11 +395,16 @@ final class CityBuilding {
         if (streets && use == CityUse.RUINS && feature.base() == 0) {
             // The map has no heights for these, only its usual ones for a house.
             boolean desert = realm == Ecoregions.PALEARCTIC && latitude > 14 && latitude < 34 && terrain.dry(x, z);
-            double covered = 2*CityHome.area(outline), half = Math.min(depth, reach)*scale;
-            for (double[] ring : rings) covered -= CityHome.area(ring);
+            double covered = 0, half = Math.min(depth, reach)*scale;
+            boolean courts = false;
+            for (double[] ring : rings) {
+                boolean court = court(ring);
+                courts |= court;
+                covered += court ? -CityHome.area(ring) : CityHome.area(ring);
+            }
             ruin = covered*scale*scale > LARGE_RUIN ? MOUND : desert && rings.size() == 1 && covered > .8*(hi - lo)*(to - from) ? MASTABA : WALLS;
             ground = bottom = Math.max(terrain.land(x, z), terrain.water(x, z));
-            height = ruin == MOUND ? rings.size() > 1 ? 4 : half > 30 ? 8 : half > 18 ? 6 : 4 : 3 + (int) Math.floorMod(hash >>> 5, 2) + (half > 6 ? 1 : 0);
+            height = ruin == MOUND ? courts ? 4 : half > 30 ? 8 : half > 18 ? 6 : 4 : 3 + (int) Math.floorMod(hash >>> 5, 2) + (half > 6 ? 1 : 0);
             top = ground + height;
             // Sandstone, the mossy stone of south Asia's temples, the lava of Mexico's, and gray stone for the rest.
             palette = desert ? DESERT_RUIN : realm == Ecoregions.INDOMALAYAN ? JUNGLE_RUIN
@@ -685,6 +690,15 @@ final class CityBuilding {
         }
     }
 
+    /** Whether one of the {@link #rings} is a courtyard, not a second outline: it lies in an odd number of the others. */
+    private boolean court(double[] ring) {
+        double x = (ring[0] + ring[2])/2, z = (ring[1] + ring[3])/2;
+        boolean in = false;
+        for (double[] r : rings) if (r != ring) for (int i = 0, j = r.length - 2; i < r.length; j = i, i += 2)
+            if (r[j+1] > z != r[i+1] > z && x < r[j] + (z - r[j+1]) * (r[i] - r[j]) / (r[i+1] - r[j+1])) in = !in;
+        return in;
+    }
+
     /** Whether a ring runs clockwise on the map: with it, the outside of the ring is to the left. */
     static boolean clockwise(double[] ring) {
         double area = 0;
@@ -799,7 +813,7 @@ final class CityBuilding {
     private Slice ruined(double x, double z, int voxel, double distance, double along, double end, int face, Direction out) {
         double u = ax*x + az*z - mid, v = ax*z - az*x - across;
         int roof, base = bottom, bx = (int) Math.floor(x), bz = (int) Math.floor(z);
-        if (ruin != MASTABA) base = Math.max(terrain.land(bx, bz), terrain.water(bx, bz));
+        if (ruin != MASTABA) base = Math.max(voxel > 1 ? terrain.drawnLand(bx, bz, voxel) : terrain.land(bx, bz), terrain.water(bx, bz));
         if (ruin == MOUND) {
             // Steps two blocks high, up to a flat top over the middle half.
             double tread = rings.size() > 1 ? 2 : Math.max(2, Math.min(depth, reach)/height);

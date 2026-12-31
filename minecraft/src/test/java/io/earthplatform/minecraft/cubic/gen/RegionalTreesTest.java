@@ -221,6 +221,22 @@ class RegionalTreesTest {
         assertEquals(0, vanillaBlocks, "customTrees=false should skip regional palms on sand");
     }
 
+    /** A rainforest crown grows in whichever leaves its place in the canopy has, within reach of its limbs. */
+    @Test void tropicalCrownsTakeTheirPlacesLeaves() {
+        for (RegionalTrees.Species species : RegionalTrees.Species.values()) {
+            if (!species.name().startsWith("TROPICAL_")) continue;
+            for (var kind : List.of(SurfaceGenerator.Tree.JUNGLE, SurfaceGenerator.Tree.SPRUCE, SurfaceGenerator.Tree.AZALEA,
+                    SurfaceGenerator.Tree.DARK_OAK, SurfaceGenerator.Tree.MANGROVE, SurfaceGenerator.Tree.BIRCH)) {
+                TreeShape[] grown = RegionalTrees.shapes(species, kind);
+                assertEquals(RegionalTrees.VARIANTS, grown.length, species + " " + kind);
+                for (TreeShape shape : grown) {
+                    assertTrue(shape.hasOnlyLeaves(Vegetation.leaves(kind).getBlock()), species + " " + kind);
+                    assertTrue(shape.height() + 1 < Trees.TALLEST, species + " " + shape.height());
+                }
+            }
+        }
+    }
+
     private static int countPlacedTreeBlocks(net.minecraft.core.Registry<net.minecraft.world.level.biome.Biome> biomes,
                                              SurfaceGenerator.Surface surface, boolean enabled,
                                              RegionalTrees.Species species) {
