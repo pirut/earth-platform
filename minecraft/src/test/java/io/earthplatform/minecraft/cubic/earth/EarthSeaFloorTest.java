@@ -12,6 +12,7 @@ import io.earthplatform.geography.globe.SurfaceWaterSource;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
+import io.earthplatform.minecraft.cubic.far.Far;
 import java.io.DataInputStream;
 import java.lang.reflect.Field;
 import java.net.URI;
@@ -81,7 +82,7 @@ class EarthSeaFloorTest {
             if (dx > -700) step = Math.max(step, Math.abs(bed - before));
             before = bed;
             if (Math.floorMod(world.homeX + dx, 64) != 32) continue;
-            for (int level = 1; level <= 6; level++) off = Math.max(off, Math.abs(bed(generator, level, world.homeX + dx, world.homeZ) - bed));
+            for (int level = 1; level <= Far.MAX_LEVEL; level++) off = Math.max(off, Math.abs(bed(generator, level, world.homeX + dx, world.homeZ) - bed));
         }
         return new int[] {step, off};
     }

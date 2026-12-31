@@ -2290,7 +2290,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * deeper than {@value #LAGOON_DEPTH} blocks or the bathymetry.
      */
     private int lagoonBed(int x, int z, double metres, int voxel) {
-        if (seaFloor != null) return SEA - floorDepth(x, z, voxel);
+        if (seaFloor != null) return SEA - floorDepth(x, z, metres, voxel);
         // seabed is already at or below SEA - min(LAGOON_DEPTH, lakeDepth) with cover.
         // Keep the old fallback for missing cover, real depths and NaN elevations.
         if (cover != null && metres >= -LAGOON_DEPTH)
@@ -2300,14 +2300,21 @@ public class EarthGenerator extends SurfaceGenerator {
         return metres < -LAGOON_DEPTH ? bed : Math.max(bed, SEA - lakeDepth(x, z, voxel, MAX_LAKE_DEPTH, shoreV1, Math.min(LAGOON_DEPTH, lowland(x, z))));
     }
 
+    /** Width of a far column from which wide deep sea is as deep as the level reads it. */
+    private static final int DEEP_VOXEL = 8;
     private final ThreadLocal<SeaFloor.Spot> floorAt = ThreadLocal.withInitial(SeaFloor.Spot::new);
 
     /** Depth of the sea in worlds pinned to its floor, at least one block: {@link SeaFloor}'s, on a shelf down from the shore. */
-    private int floorDepth(int x, int z, int voxel) {
+    private int floorDepth(int x, int z, double metres, int voxel) {
         SeaFloor.Spot at = floorAt.get();
-        seaFloor.at(x + 0.5, z + 0.5, at);
-        double floor = at.depth;
-        if (at.shore < SeaFloor.SHORE) floor = Math.min(floor, shelf(x, z, voxel, floor));
+        double floor = -metres;
+        if (voxel < DEEP_VOXEL || !(floor > SeaFloor.DEEP) || !seaFloor.deep(x, z, at)) {
+            if (voxel > SeaFloor.STEP) seaFloor.at(x + 0.5, z + 0.5, Math.min(4, voxel / SeaFloor.STEP), at);
+            else seaFloor.at(x + 0.5, z + 0.5, at);
+            floor = at.depth;
+            // The shelf is hardly wider than such columns: the way to the shore by the points does for them.
+            if (at.shore < SeaFloor.SHORE) floor = Math.min(floor, voxel >= SeaFloor.STEP ? SeaFloor.shelf(at.shore, 0) : shelf(x, z, voxel, floor));
+        }
         double uneven = SeaFloor.uneven(floor);
         return uneven == 0 ? Mth.floor(floor + 0.5) : SeaFloor.depth(floor, uneven, patches.getValue(x / 47.0, z / 47.0), voxel > 16 ? 0 : patches.getValue(x / 11.0 + 71.3, z / 11.0 - 18.9));
     }
@@ -2354,10 +2361,18 @@ public class EarthGenerator extends SurfaceGenerator {
         Double known = wideCaps.get(key);
         if (known != null) return known;
         long mark = lackMark();
-        double cap = wideDepthCap(cx, cz, cellProbe);
+        double cap = wideDepthCap(cx, cz, surveyProbe);
         if (lackMark() == mark) wideCaps.put(key, cap);
         return cap;
     }
+
+    /** What {@link #wideDepthCap} asks of a cell, from its survey alone: the levels of its water cost many times more, and play no part. */
+    private final CellProbe surveyProbe = (cx, cz) -> {
+        Survey survey = survey(cx, cz);
+        int water = 0;
+        for (byte kind : survey.kind) if (kind == WET || kind == FLAT) water++;
+        return new WaterCell(0, water, survey.relief, NO_SEA, NO_SEA);
+    };
 
     static double wideDepthCap(int cx, int cz, CellProbe cells) {
         WaterCell cell = cells.cell(cx, cz);
@@ -2382,14 +2397,12 @@ public class EarthGenerator extends SurfaceGenerator {
         return Math.min(MAX_LAKE_DEPTH, reliefCap(sum / weights) + WIDE_DEEPER * (nearest - 1));
     }
 
-    /** {@link #wideDepthCap} between cells, without a crease at their borders. */
+    /** {@link #wideDepthCap} between the middles of cells, without a crease at any. */
     private double wideDepthCap(double x, double z) {
-        double fx = x / WATER_CELL, fz = z / WATER_CELL;
+        double fx = x / WATER_CELL - 0.5, fz = z / WATER_CELL - 0.5;
         int ix = Mth.floor(fx), iz = Mth.floor(fz);
-        double sum = 0;
-        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
-            sum += SeaFloor.part(fx - ix, dx) * SeaFloor.part(fz - iz, dz) * wideDepthCap(ix + dx, iz + dz);
-        return sum;
+        double tx = SeaFloor.ramp(fx, ix, ix + 1), tz = SeaFloor.ramp(fz, iz, iz + 1);
+        return Mth.lerp(tz, Mth.lerp(tx, wideDepthCap(ix, iz), wideDepthCap(ix + 1, iz)), Mth.lerp(tx, wideDepthCap(ix, iz + 1), wideDepthCap(ix + 1, iz + 1)));
     }
 
     /** Surface, in blocks above the sea's, under which coastal-plain water also stays within {@link #lowland}. */

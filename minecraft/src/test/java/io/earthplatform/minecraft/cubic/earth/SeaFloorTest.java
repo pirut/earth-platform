@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator.CellProbe;
@@ -70,6 +71,43 @@ class SeaFloorTest {
         // Turned round, the same slope: it does not matter which of the two lies first.
         SeaFloor turned = sea((x, z) -> 18, (x, z) -> -x < 700 ? 30 : 18, NONE, 8);
         for (int x = 200; x < 1200; x += 13) assertEquals(depth(sea, x, 130), depth(turned, -x, 130), 1e-4);
+    }
+
+    @Test
+    void theWidestFarColumnsReadTheSameFloor() {
+        // A shore and a slope out to sea, as the two widest kinds of column ask for it.
+        Land land = (x, z) -> x < 0;
+        DoubleBinaryOperator bathymetry = (x, z) -> x < 0 ? -5 : 5 + x / 200;
+        SeaFloor sea = sea(bathymetry, bathymetry, land, 8);
+        for (int apart : new int[] {2, 4}) {
+            int voxel = apart * SeaFloor.STEP;
+            for (int z = -3000; z < 3000; z += voxel) for (int x = 0; x < 4000; x += voxel) {
+                SeaFloor.Spot spot = new SeaFloor.Spot();
+                sea.at(x + voxel / 2 + 0.5, z + voxel / 2 + 0.5, apart, spot);
+                double near = depth(sea, x + voxel / 2 + 0.5, z + voxel / 2 + 0.5);
+                assertEquals(near, spot.depth, 1, voxel + " wide at " + x + ", " + z);
+            }
+        }
+    }
+
+    @Test
+    void onlyWideDeepSeaWithoutADoubtSkipsTheLattice() {
+        SeaFloor.Spot spot = new SeaFloor.Spot();
+        assertTrue(sea((x, z) -> 80, (x, z) -> 80, NONE, 8).deep(100, 100, spot));
+        spot = new SeaFloor.Spot();
+        SeaFloor island = sea((x, z) -> x > 9000 && x < 10000 ? -4 : 80, (x, z) -> x > 9000 && x < 10000 ? -4 : 80, NONE, 8);
+        assertTrue(island.deep(100, 100, spot));
+        assertFalse(island.deep(8200, 100, spot), "an island in the square");
+        assertTrue(island.deep(100, 100, spot), "the thread's last square is not the answer for another");
+        assertFalse(sea((x, z) -> 80, (x, z) -> x < 3000 ? 0.2 : 80, NONE, 8).deep(100, 100, new SeaFloor.Spot()), "the sea's surface in the finer tiles");
+        assertFalse(sea((x, z) -> 12, (x, z) -> 12, NONE, 8).deep(100, 100, new SeaFloor.Spot()), "shallow");
+    }
+
+    @Test
+    void aReadingClearOfLandHasThreeVotes() {
+        // The middle third of 1 1 1, 2 2 2, 50, 60, 70 is three twos.
+        assertEquals(1 + 1.7 * 2, SeaFloor.believable(new float[] {60, 1, 50, 2, 70}, new int[] {1, 3, 1, 3, 1}, 5), 1e-6);
+        assertEquals(SeaFloor.SHALLOW, SeaFloor.believable(new float[25], new int[25], 0));
     }
 
     @Test

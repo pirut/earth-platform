@@ -45,17 +45,25 @@ final class SeaFloor {
         long lackMark();
     }
 
-    /** Depths in metres, down, at a cell's points, and which of them are water. */
-    private record Readings(float[] coarse, float[] fine, long[] water) {}
+    /** Depths in metres, down, at a cell's points. */
+    private record Readings(float[] coarse, float[] fine) {}
 
     private final World world;
     private final EarthGenerator.HydroCache<Readings> readings = new EarthGenerator.HydroCache<>(1 << 11);
     /** Depths, then the way to the nearest shore in blocks if any is near, for a cell's points and those just outside it. */
     private final EarthGenerator.HydroCache<float[]> floors = new EarthGenerator.HydroCache<>(1 << 11);
 
+    /** The same for only some of a cell's points: {@link #at(double, double, int, Spot)}. */
+    private final EarthGenerator.HydroCache<float[]> sparse = new EarthGenerator.HydroCache<>(1 << 11);
+    /** Whether all sources have nothing but the same deep sea in a square of {@value #SQUARE} blocks. */
+    private final EarthGenerator.HydroCache<Boolean> deeps = new EarthGenerator.HydroCache<>(1 << 11);
+    private static final int SQUARE = 8192;
+
     SeaFloor(World world) { this.world = world; }
 
     void shed() {
+        deeps.shed();
+        sparse.shed();
         readings.shed();
         floors.shed();
     }
@@ -64,8 +72,34 @@ final class SeaFloor {
     static final class Spot {
         /** The floor's depth in metres, and about how far the shore is, in blocks. */
         double depth, shore;
-        private int cx, cz;
-        @Nullable private float[] floor;
+        private int cx, cz, px, pz, apart, sx, sz;
+        @Nullable private float[] floor, points;
+        @Nullable private Boolean deep;
+    }
+
+    /**
+     * Whether a point lies in wide deep sea, where far terrain may show the depth it has read for itself: no shore, no pit and
+     * no border is near, and all sources agree. A lattice cell holds only a few columns of a far level, and
+     * out there it would cost many times what they do.
+     */
+    boolean deep(int x, int z, Spot last) {
+        int sx = Math.floorDiv(x, SQUARE), sz = Math.floorDiv(z, SQUARE);
+        if (last.deep != null && last.sx == sx && last.sz == sz) return last.deep;
+        long key = key(sx, sz);
+        Boolean deep = deeps.get(key);
+        if (deep == null) {
+            long mark = world.lackMark();
+            deep = true;
+            for (int j = 0; j <= 16 && deep; j++) for (int i = 0; i <= 16 && deep; i++) {
+                double px = sx * (double) SQUARE + i * (SQUARE / 16), pz = sz * (double) SQUARE + j * (SQUARE / 16), coarse = -world.coarse(px, pz);
+                deep = coarse > DEEP && real(-world.fine(px, pz), coarse) == 1;
+            }
+            if (world.lackMark() != mark) return deep;
+            deeps.put(key, deep);
+        }
+        last.sx = sx;
+        last.sz = sz;
+        return last.deep = deep;
     }
 
     /** Puts the floor at a point into {@code out}. */
@@ -80,6 +114,18 @@ final class SeaFloor {
         int at = (iz - cz * SIDE) * SPAN + ix - cx * SIDE;
         out.depth = spline(floor, at, ax, bx, cxw, az, bz, czw);
         out.shore = floor.length == SPAN * SPAN ? REACH * STEP : spline(floor, at + SPAN * SPAN, ax, bx, cxw, az, bz, czw);
+    }
+
+    /**
+     * The same for a far column {@code apart} points wide or more: the point in its middle, as it is. A cell holds 64 such
+     * columns or fewer, and working out all its points for them cost more than the columns themselves.
+     */
+    void at(double x, double z, int apart, Spot out) {
+        int ix = Mth.floor(x / STEP), iz = Mth.floor(z / STEP), cx = Math.floorDiv(ix, SIDE), cz = Math.floorDiv(iz, SIDE), side = SIDE / apart;
+        float[] points = points(cx, cz, apart, out);
+        int at = (iz - cz * SIDE) / apart * side + (ix - cx * SIDE) / apart;
+        out.depth = points[at];
+        out.shore = points[at + side * side];
     }
 
     private static double spline(float[] v, int at, double ax, double bx, double cx, double az, double bz, double cz) {
@@ -106,6 +152,22 @@ final class SeaFloor {
         return made;
     }
 
+    private float[] points(int cx, int cz, int apart, Spot last) {
+        if (last.points != null && last.px == cx && last.pz == cz && last.apart == apart) return last.points;
+        long key = it.unimi.dsi.fastutil.HashCommon.mix(key(cx, cz) + apart);
+        float[] points = sparse.get(key);
+        if (points == null) {
+            long mark = world.lackMark();
+            points = new Maker(cx, cz).sparse(apart);
+            if (world.lackMark() != mark) return points;
+            sparse.put(key, points);
+        }
+        last.px = cx;
+        last.pz = cz;
+        last.apart = apart;
+        return last.points = points;
+    }
+
     private Readings readings(int cx, int cz) {
         long key = key(cx, cz);
         Readings known = readings.get(key);
@@ -117,7 +179,7 @@ final class SeaFloor {
             coarse[j * SIDE + i] = (float) -world.coarse(x, z);
             fine[j * SIDE + i] = (float) -world.fine(x, z);
         }
-        Readings made = new Readings(coarse, fine, world.water(cx, cz));
+        Readings made = new Readings(coarse, fine);
         if (world.lackMark() == mark) readings.put(key, made);
         return made;
     }
@@ -137,16 +199,28 @@ final class SeaFloor {
     }
 
     /**
-     * The deepest a point may lie for the {@code wet} readings round it that the land cover maps as water: broken pixels stand
+     * The deepest a point may lie for the {@code count} readings round it, each with its votes, that the land cover maps as water: broken pixels stand
      * as pits of tens and hundreds of metres along some shores. Well over the middle ones' depth: on any coast most water round
      * a point is no pit.
      */
-    static double believable(float[] around, int wet) {
+    static double believable(float[] around, int[] votes, int count) {
+        int wet = 0;
+        for (int k = 0; k < count; k++) {
+            float depth = around[k];
+            int vote = votes[k], at = k;
+            wet += vote;
+            for (; at > 0 && around[at - 1] > depth; at--) {
+                around[at] = around[at - 1];
+                votes[at] = votes[at - 1];
+            }
+            around[at] = depth;
+            votes[at] = vote;
+        }
         if (wet == 0) return SHALLOW;
-        Arrays.sort(around, 0, wet);
-        int from = wet / 3, to = wet - from;
+        int from = wet / 3, to = wet - from, before = 0;
         double sum = 0;
-        for (int k = from; k < to; k++) sum += around[k];
+        for (int k = 0; k < count && before < to; before += votes[k++])
+            sum += (double) around[k] * Math.max(0, Math.min(to, before + votes[k]) - Math.max(from, before));
         return 1 + 1.7 * Math.max(0.6, sum / (to - from));
     }
 
@@ -170,7 +244,17 @@ final class SeaFloor {
         /** Points past the cell whose depth is settled: the border's, and those the easing between sources reads round them. */
         private static final int EDGE = 2, WIDE = SIDE + 2 * EDGE;
         private final int cx, cz;
-        private final Readings[] cells = new Readings[(2 * AROUND + 1) * (2 * AROUND + 1)];
+        /** Points past the cell whose depths are read at most: {@link #ashore} looks eight on from the border's. */
+        private static final int NEAR = 9, READ = SIDE + 2 * NEAR;
+        /** A bit for each point from {@value #ROWS} before the cell on, a row each: whether it is water, and {@link #clear}. */
+        private static final int ROWS = 24;
+        private final long[] water = new long[64], clear = new long[64];
+        /** The bathymetry's depths, NaN before they are read. */
+        private final float[] coarse = new float[READ * READ];
+        private final float[] around = new float[25];
+        private final int[] votes = new int[25];
+        /** What {@link #settle} makes of a point. */
+        private double most, known, settled, finer, real;
         private final double[] caps = new double[25];
         private boolean open = true;
 
@@ -180,45 +264,78 @@ final class SeaFloor {
             Arrays.fill(caps, Double.NaN);
         }
 
-        private Readings cell(int i, int j) {
-            int at = (Math.floorDiv(j, SIDE) + AROUND) * (2 * AROUND + 1) + Math.floorDiv(i, SIDE) + AROUND;
-            Readings cell = cells[at];
-            if (cell == null) cells[at] = cell = readings(cx + Math.floorDiv(i, SIDE), cz + Math.floorDiv(j, SIDE));
-            return cell;
+        private static int in(int i, int j) { return Math.floorMod(j, SIDE) * SIDE + Math.floorMod(i, SIDE); }
+        private Readings cell(int i, int j) { return readings(cx + Math.floorDiv(i, SIDE), cz + Math.floorDiv(j, SIDE)); }
+        private float fine(int i, int j) { return cell(i, j).fine[in(i, j)]; }
+        private float coarse(int i, int j) {
+            int at = (j + NEAR) * READ + i + NEAR;
+            float depth = coarse[at];
+            return depth == depth ? depth : read(i, j, at);
         }
 
-        private static int in(int i, int j) { return Math.floorMod(j, SIDE) * SIDE + Math.floorMod(i, SIDE); }
-        private float coarse(int i, int j) { return cell(i, j).coarse[in(i, j)]; }
-        private float fine(int i, int j) { return cell(i, j).fine[in(i, j)]; }
-        private boolean water(int i, int j) {
-            int k = in(i, j);
-            return (cell(i, j).water[k >> 6] >>> (k & 63) & 1) != 0;
+        /** Reads the depths of all points in the same cell. */
+        private float read(int i, int j, int wanted) {
+            Readings cell = cell(i, j);
+            int ox = Math.floorDiv(i, SIDE) * SIDE, oz = Math.floorDiv(j, SIDE) * SIDE;
+            for (int pz = Math.max(oz, -NEAR); pz < Math.min(oz + SIDE, SIDE + NEAR); pz++) for (int px = Math.max(ox, -NEAR); px < Math.min(ox + SIDE, SIDE + NEAR); px++)
+                coarse[(pz + NEAR) * READ + px + NEAR] = cell.coarse[(pz - oz) * SIDE + px - ox];
+            return coarse[wanted];
+        }
+
+        private boolean water(int i, int j) { return (water[j + ROWS] >>> (i + ROWS) & 1) != 0; }
+        /** Whether a point's bathymetry has no land in it: water, and so are those two points on and the ones across. */
+        private boolean clear(int i, int j) { return (clear[j + ROWS] >>> (i + ROWS) & 1) != 0; }
+
+        private void look() {
+            for (int j = -AROUND; j <= AROUND; j++) for (int i = -AROUND; i <= AROUND; i++) {
+                long[] mask = world.water(cx + i, cz + j);
+                for (long word : mask) open &= word == -1L;
+                int from = i * SIDE + ROWS;
+                if (from <= -SIDE || from >= 64) continue;
+                for (int k = 0; k < SIDE; k++) {
+                    int row = j * SIDE + k + ROWS;
+                    if (row < 0 || row >= 64) continue;
+                    long bits = mask[k >> 2] >>> (k & 3) * 16 & 0xFFFF;
+                    water[row] |= from < 0 ? bits >>> -from : bits << from;
+                }
+            }
+            for (int j = 2; j < 62; j++) {
+                long beside = water[j - 1] & water[j + 1];
+                clear[j] = water[j] & water[j] >>> 2 & water[j] << 2 & water[j - 2] & water[j + 2] & beside >>> 1 & beside << 1;
+            }
+            Arrays.fill(coarse, Float.NaN);
+        }
+
+        /** Works out a point's depth in the bathymetry and in the finer tiles, and how far the latter is a real one. */
+        private void settle(int px, int pz) {
+            int count = 0, sure = 0;
+            for (int k = 0; k < 25; k++) {
+                int nx = px + 2 * (k % 5 - 2), nz = pz + 2 * (k / 5 - 2);
+                if (!open && !water(nx, nz)) continue;
+                float depth = coarse(nx, nz);
+                // The pits stand along the land, so a reading clear of it has three votes.
+                boolean clear = open || clear(nx, nz);
+                around[count] = depth;
+                votes[count++] = clear ? 3 : 1;
+                if (clear && depth > 0.5) sure++;
+            }
+            most = believable(around, votes, count);
+            known = ramp(sure, 2, 9);
+            settled = Math.min(offshore(px, pz, most), most);
+            finer = Math.min(fine(px, pz), Math.max(most, 4 + 2 * settled));
+            real = real(finer, settled);
         }
 
         float[] make() {
-            for (int j = -AROUND; j <= AROUND && open; j++) for (int i = -AROUND; i <= AROUND && open; i++)
-                for (long word : cell(i * SIDE, j * SIDE).water) open &= word == -1L;
+            look();
             double[] coarse = new double[WIDE * WIDE], fine = new double[WIDE * WIDE], real = new double[WIDE * WIDE], known = new double[WIDE * WIDE];
-            float[] around = new float[75];
             for (int j = 0; j < WIDE; j++) for (int i = 0; i < WIDE; i++) {
-                int px = i - EDGE, pz = j - EDGE, at = j * WIDE + i;
-                int wet = 0, sure = 0;
-                for (int k = 0; k < 25; k++) {
-                    int nx = px + 2 * (k % 5 - 2), nz = pz + 2 * (k / 5 - 2);
-                    if (!open && !water(nx, nz)) continue;
-                    float depth = coarse(nx, nz);
-                    around[wet++] = depth;
-                    // The pits stand along the land, so a reading clear of it has three votes.
-                    if (!open && !clear(nx, nz)) continue;
-                    around[wet++] = depth;
-                    around[wet++] = depth;
-                    if (depth > 0.5) sure++;
-                }
-                double most = believable(around, wet);
-                known[at] = ramp(sure, 2, 9);
-                coarse[at] = Math.min(offshore(px, pz, most), most);
-                fine[at] = Math.min(fine(px, pz), Math.max(most, 4 + 2 * coarse[at]));
-                real[at] = real(fine[at], coarse[at]);
+                int at = j * WIDE + i;
+                settle(i - EDGE, j - EDGE);
+                coarse[at] = settled;
+                fine[at] = finer;
+                real[at] = this.real;
+                known[at] = this.known;
             }
             float[] out = new float[(open ? 1 : 2) * SPAN * SPAN];
             for (int j = -1; j <= SIDE; j++) for (int i = -1; i <= SIDE; i++) {
@@ -236,6 +353,21 @@ final class SeaFloor {
                     depth += (fine[at] - depth) * real[at] * (count == 0 ? 1 : Mth.clamp(2 * sum / count - 1, 0, 1));
                 }
                 out[to] = (float) (open ? deeper(depth, SHALLOW) : ashore(i, j, depth, known[at], out, to + SPAN * SPAN));
+            }
+            return out;
+        }
+
+        /** The same for only every {@code apart}th point, whose way over to the finer tiles hangs on the point alone. */
+        float[] sparse(int apart) {
+            look();
+            int side = SIDE / apart;
+            float[] out = new float[2 * side * side];
+            for (int j = 0; j < side; j++) for (int i = 0; i < side; i++) {
+                int px = i * apart + apart / 2, pz = j * apart + apart / 2, to = j * side + i;
+                settle(px, pz);
+                double depth = settled + (finer - settled) * real * Mth.clamp(2 * real - 1, 0, 1);
+                out[to + side * side] = REACH * STEP;
+                out[to] = (float) (open ? deeper(depth, SHALLOW) : ashore(px, pz, depth, known, out, to + side * side));
             }
             return out;
         }
@@ -260,12 +392,6 @@ final class SeaFloor {
             if (weights == 0) return own;
             // Fewer such points count for less, so that none is a step.
             return Math.max(0, own) + (sum / weights - Math.max(0, own)) * share * ramp(weights, 0, 0.5);
-        }
-
-        /** Whether a point's bathymetry has no land in it. */
-        private boolean clear(int i, int j) {
-            return water(i, j) && water(i + 2, j) && water(i - 2, j) && water(i, j + 2) && water(i, j - 2)
-                    && water(i + 1, j + 1) && water(i - 1, j + 1) && water(i + 1, j - 1) && water(i - 1, j - 1);
         }
 
         private static final int[] DX = {1, 1, 0, -1, -1, -1, 0, 1}, DZ = {0, 1, 1, 1, 0, -1, -1, -1};
@@ -348,6 +474,8 @@ final class SeaFloor {
     static double uneven(double floor) { return Math.min(1, 0.15 + 0.12 * Math.max(0, floor - 1)) * Mth.clamp((UNSEEN - floor) / 10, 0, 1); }
     /** Depth from which nobody sees a block more or less. */
     private static final double UNSEEN = 40;
+    /** Depth, in metres, all of a square has to have to be deep sea. */
+    static final double DEEP = 20;
 
     /** The floor's block depth, with a little natural unevenness, so that no line of equal depth runs smooth and crisp. */
     static int depth(double floor, double uneven, double broad, double fine) {
