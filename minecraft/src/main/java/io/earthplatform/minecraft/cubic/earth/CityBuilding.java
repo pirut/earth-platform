@@ -146,18 +146,18 @@ final class CityBuilding {
     final Block wall;
     final boolean tower, house;
     private final boolean hipped, parapet, mansard, coastal, terraced, solidRail;
-    private final Block roofMaterial;
+    final Block roofMaterial;
     // Warm coast only: the opaque stand-in for glass in distant voxels, and the flat deck inside a tiled rim.
     private final Block proxy, deck;
     /** What roofs are like here, in streets-v4 only. Without it a building keeps the roof of the older styles. */
     @Nullable private final CityRoofKit kit;
     /** The slopes of this building, if it has any and its place has a {@link #kit}, and what covers them. */
-    @Nullable private final CityRoof roof;
-    @Nullable private final CityRoofKit.Tile tile;
+    @Nullable final CityRoof roof;
+    @Nullable final CityRoofKit.Tile tile;
     /** A slim old tower where pitched roofs are usual: stone with small windows and a pointed roof, not an office block. */
-    private final boolean belfry;
+    final boolean belfry;
     /** A church, temple or mosque under a pitched roof: one hall with tall windows, never an office block however high it is. */
-    private final boolean nave;
+    final boolean nave;
     private final long look;
     /** 0 unless this is a ruin. */
     private final int ruin;
@@ -522,10 +522,12 @@ final class CityBuilding {
             boolean attic = !house && !tower && area < (stone ? 2200 : 1000) && height > 10 && feature.base() == 0 && style < (stone ? 7 : 4);
             roof = slopes;
             long district = kit == null ? 0 : mix(((long) Math.floorDiv(x, 96) << 32 ^ Math.floorDiv(z, 96) & 0xffffffffL) ^ seed);
-            tile = roof == null ? null : CityRoofKit.pick(house ? kit.tiles() : kit.blockTiles(), district, hash >>> 20);
+            // The parts of a large building lie close together, and mostly come out alike.
+            long own = house || kit == null ? hash >>> 20 : mix(((long) Math.floorDiv(x, 48) << 32 ^ Math.floorDiv(z, 48) & 0xffffffffL) ^ ~seed) >>> 20;
+            tile = roof == null ? null : CityRoofKit.pick(house ? kit.tiles() : kit.blockTiles(), district, own);
             rise = roof != null ? roof.rise : kit == null && (pitched || attic) ? Math.clamp((int) Math.round(depth * (warm ? .45 : .68)), 2, Math.min(height-3, attic ? 3 : 6)) : 0;
             mansard = kit == null && stone && attic;
-            roofMaterial = tile != null ? tile.full() : kit != null ? CityRoofKit.pick(kit.flats(), district, hash >>> 20) : stone && !tower && !house ? STONE_BRICKS : palette.roof;
+            roofMaterial = tile != null ? tile.full() : kit != null ? CityRoofKit.pick(kit.flats(), district, own) : stone && !tower && !house ? STONE_BRICKS : palette.roof;
             hipped = attic || (style & 1) == 0;
             parapet = rise == 0 && height > 4 && (kit != null || (style & 2) == 0);
             terraced = tower && height > 50 && bottom == ground && depth > 6 && style % 3 != 0;
@@ -621,7 +623,7 @@ final class CityBuilding {
         if (worship || belfry) {
             // Where houses are flat a mosque or temple is not under a ridge either.
             if (kit.houses() < 50) return null;
-        } else if (use == CityUse.INDUSTRIAL || use == CityUse.RETAIL && !small || area > 2600
+        } else if (use == CityUse.INDUSTRIAL || use == CityUse.RETAIL && !small || area > (rings.size() > 1 && kit.blocks() >= 40 ? 9000 : 2600)
                 || roll >= (small ? kit.houses() : kit.blocks()) || small && about > kit.tallest() + 3) return null;
         // The map gives 3.66 m for a storey. The highest one is the one under the roof.
         int most = mapped == 0 ? small ? 7 : 5

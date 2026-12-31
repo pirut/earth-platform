@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 import net.minecraft.world.level.block.Block;
 
@@ -40,22 +41,24 @@ record CityRoofKit(double pitch, int houses, int blocks, int tallest, int hips, 
     private static final Block[] TAR = {GRAY_CONCRETE, GRAY_CONCRETE, DEEPSLATE_BRICKS, SMOOTH_STONE};
     private static final Block[] GRAVEL = {SMOOTH_STONE, POLISHED_ANDESITE, GRAY_CONCRETE, ANDESITE};
     private static final Block[] LIGHT = {SMOOTH_STONE, LIGHT_GRAY_CONCRETE, SMOOTH_SANDSTONE, CALCITE};
+    private static final Block[] CONCRETE = {SMOOTH_STONE, LIGHT_GRAY_CONCRETE, POLISHED_DIORITE, ANDESITE};
     private static final Block[] SAND = {SMOOTH_SANDSTONE, PACKED_MUD, SANDSTONE, LIGHT_GRAY_TERRACOTTA};
 
-    static final CityRoofKit RED_TILE = new CityRoofKit(1, 95, 65, 14, 10, true, tiles(CLAY, BRICK, CLAY, BRICK, WORN, SLATE), tiles(BRICK, CLAY, BRICK, SLATE), GRAVEL);
+    static final CityRoofKit RED_TILE = new CityRoofKit(1, 95, 80, 14, 10, true, tiles(CLAY, BRICK, CLAY, BRICK, WORN, SLATE), tiles(BRICK, CLAY, BRICK, SLATE), GRAVEL);
     static final CityRoofKit SLATES = new CityRoofKit(1, 95, 60, 14, 15, true, tiles(SLATE, SHINGLE, SLATE, BRICK, BROWN), tiles(SLATE, SLATE, SHINGLE, BRICK), GRAVEL);
     static final CityRoofKit NORTHERN = new CityRoofKit(1, 90, 40, 12, 10, true, tiles(BRICK, SLATE, SHINGLE, RED, CLAY), tiles(BRICK, SLATE, SHINGLE), GRAVEL);
     static final CityRoofKit SOUTHERN = new CityRoofKit(.5, 90, 65, 14, 25, true, tiles(CLAY, CLAY, BRICK, WORN), tiles(CLAY, BRICK, WORN), LIGHT);
     static final CityRoofKit AMERICAN = new CityRoofKit(.5, 95, 0, 7, 30, true, tiles(SHINGLE, SLATE, SHINGLE, WOOD, BROWN), tiles(SHINGLE), TAR);
     static final CityRoofKit LATIN = new CityRoofKit(.5, 60, 10, 7, 20, false, tiles(CLAY, BRICK, CLAY, WORN), tiles(CLAY, BRICK), LIGHT);
     static final CityRoofKit HIGHLAND = new CityRoofKit(.5, 25, 0, 7, 10, false, tiles(CLAY, BRICK, METAL), tiles(BRICK), LIGHT);
+    static final CityRoofKit ANDEAN = new CityRoofKit(.5, 75, 50, 10, 10, false, tiles(CLAY, BRICK, WORN, BRICK), tiles(BRICK, CLAY, WORN), LIGHT);
     static final CityRoofKit AFRICAN = new CityRoofKit(.5, 85, 5, 7, 30, false, tiles(METAL, RED, METAL, BRICK), tiles(METAL, BRICK), LIGHT);
     static final CityRoofKit DESERT = new CityRoofKit(.5, 4, 0, 7, 10, false, tiles(WORN), tiles(WORN), SAND);
     static final CityRoofKit INDIAN = new CityRoofKit(.5, 12, 0, 7, 10, false, tiles(BRICK, METAL), tiles(BRICK), LIGHT);
     static final CityRoofKit TROPICAL = new CityRoofKit(.5, 90, 10, 10, 40, false, tiles(BRICK, CLAY, RED, METAL), tiles(BRICK, CLAY), LIGHT);
-    static final CityRoofKit CHINESE = new CityRoofKit(.5, 55, 5, 7, 5, false, tiles(SHINGLE, SLATE, SHINGLE, BRICK), tiles(SHINGLE), GRAVEL);
-    static final CityRoofKit JAPANESE = new CityRoofKit(.5, 85, 0, 10, 45, false, tiles(SLATE, SHINGLE, SLATE, WOOD), tiles(SLATE), LIGHT);
-    static final CityRoofKit AUSTRALIAN = new CityRoofKit(.5, 95, 5, 7, 60, false, tiles(BRICK, SHINGLE, METAL, CLAY, WORN), tiles(METAL), LIGHT);
+    static final CityRoofKit CHINESE = new CityRoofKit(.5, 55, 5, 7, 5, false, tiles(SHINGLE, SLATE, SHINGLE, BRICK), tiles(SHINGLE), CONCRETE);
+    static final CityRoofKit JAPANESE = new CityRoofKit(.5, 85, 0, 10, 45, false, tiles(SLATE, SHINGLE, SLATE, WOOD), tiles(SLATE), CONCRETE);
+    static final CityRoofKit AUSTRALIAN = new CityRoofKit(.5, 95, 15, 10, 60, false, tiles(BRICK, SHINGLE, METAL, CLAY, WORN), tiles(METAL), LIGHT);
 
     private static final Map<String, CityRoofKit> COUNTRIES = new HashMap<>();
     static {
@@ -92,10 +95,13 @@ record CityRoofKit(double pitch, int houses, int blocks, int tallest, int hips, 
     /**
      * @param country as {@link CityRegions#at} names it, or empty
      * @param realm   one of {@link Ecoregions}
+     * @param dry     whether hardly any rain falls there, asked only where it matters
      */
-    static CityRoofKit of(@Nullable String country, double latitude, int realm) {
+    static CityRoofKit of(@Nullable String country, double latitude, int realm, BooleanSupplier dry) {
         // Slate and flat brown tiles north of the Loire, round clay ones south of it.
         if ("France".equals(country)) return latitude > 46.3 ? SLATES : SOUTHERN;
+        // Flat on the desert coast, clay tiles in the towns of the Andes.
+        if (("Peru".equals(country) || "Bolivia".equals(country) || "Ecuador".equals(country)) && !dry.getAsBoolean()) return ANDEAN;
         CityRoofKit known = COUNTRIES.get(country);
         if (known != null) return known;
         double off = Math.abs(latitude);

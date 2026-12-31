@@ -194,7 +194,7 @@ class CityStyleFixtureTest {
         return out;
     }
 
-    private static List<int[]> cubes() {
+    static List<int[]> cubes() {
         List<int[]> out = new ArrayList<>();
         for (int cx = -5; cx <= 6; cx++) for (int cz = -1; cz <= 6; cz++) for (int cy = 3; cy <= 11; cy++)
             if ((cx + cz & 1) == 0) out.add(new int[]{cx, cy, cz});
@@ -295,13 +295,16 @@ class CityStyleFixtureTest {
                 else writeTown(town);
                 var v3 = digests(city(map, town, CityEarthGenerator.Style.HORIZON_V3));
                 CityEarthGenerator streets = city(map, town, CityEarthGenerator.Style.STREETS_V4);
+                // CityRoofTest has those.
+                streets.regionalRoofs = false;
                 var v4 = digests(streets);
-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,skyline="), v4.remove("stamp"));
+                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,roofs=v1,skyline="), v4.remove("stamp"));
                 assertEquals(2 + 3 * 9, v3.size());
                 assertEquals(1, buildings(streets).stream().filter(b -> b.home).count(), "the low lot");
                 for (String part : WITH_DOORS) assertNotEquals(v3.get(part), v4.get(part), part);
                 // With its home made an ordinary building nothing at all is different.
                 CityEarthGenerator plain = city(map, town, CityEarthGenerator.Style.STREETS_V4);
+                plain.regionalRoofs = false;
                 digests(plain);
                 for (CityBuilding b : buildings(plain)) HOME.set(b, false);
                 for (CityBuilding b : buildings(plain)) for (Field rooms : List.of(ROOMS, OWN)) rooms.set(b, null);

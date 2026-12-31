@@ -45,7 +45,7 @@ class RoofBench {
     static final List<Place> PLACES = List.of(new Place("edam", 52.5128, 5.0500), new Place("rothenburg", 49.3775, 10.1790),
             new Place("copenhagen", 55.6795, 12.5725), new Place("caen-village", 49.2560, -0.3720), new Place("park-slope", 40.6705, -73.9780),
             new Place("tokyo", 35.6540, 139.7530), new Place("kyoto", 35.0030, 135.7780), new Place("marrakech", 31.6290, -7.9870),
-            new Place("melbourne", -37.8700, 145.0000), new Place("cusco", -13.5170, -71.9760));
+            new Place("sydney", -33.8975, 151.1790), new Place("cusco", -13.5170, -71.9760));
 
     @Test void draw() throws Exception {
         if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
@@ -150,7 +150,6 @@ class RoofBench {
             if (columns == 0) continue;
             for (int[] seen : faces.values()) if (seen[0] >= 8) { fronts++; if (seen[1] == 0) blank++; }
             if (!kinds.isEmpty()) colours.merge(kinds.entrySet().stream().max(Map.Entry.<String, Integer>comparingByValue().thenComparing(Map.Entry.comparingByKey())).orElseThrow().getKey(), 1, Integer::sum);
-            if (b.height >= 30) System.out.println("HIGH " + place.id + " " + b.use + " " + b.height + " m, " + (int) CityHome.area(b.rings.getFirst()) + " m2, tower " + b.tower + ", wall " + b.wall);
             if (b.tower) { towers++; if (family(b.wall.defaultBlockState()).equals("dark")) darkTowers++; }
             walls.merge(family(b.wall.defaultBlockState()), 1, Integer::sum);
             if (b.rise < 1) continue;

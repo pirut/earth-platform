@@ -379,9 +379,12 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return regions.realm(regions.ecoregion(p.latitude(), p.longitude()));
     }
 
+    /** Off only in tests that compare streets-v4 with horizon-v3 but for one thing. */
+    boolean regionalRoofs = true;
+
     @Override public CityRoofKit roofs(int x, int z) {
-        var p = streetCities() ? grid().tryBlockCentre(x, z) : null;
-        return p == null ? null : CityRoofKit.of(CityRegions.at(p.latitude(), p.longitude()), p.latitude(), realm(x, z));
+        var p = regionalRoofs && streetCities() ? grid().tryBlockCentre(x, z) : null;
+        return p == null ? null : CityRoofKit.of(CityRegions.at(p.latitude(), p.longitude()), p.latitude(), realm(x, z), () -> dry(x, z));
     }
 
     /** A fixed neighbourhood around the lot, independent of the camera, zoom and request order. */
@@ -759,7 +762,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             // Helpers can probe terrain during setup too; those are not the output lattice.
             job.depth++;
             if (preview || level > LAST_CITY_LEVEL) job.horizon = new CityHorizon(this, level, cx, cz, heights);
-            if (job.horizon != null && streetCities()) job.horizon.roofs(roofs(job.x0 + (Far.SIZE << level >> 1), job.z0 + (Far.SIZE << level >> 1)));
+            if (job.horizon != null && streetCities()) job.horizon.roofs(this);
             if (!preview && job.horizon != null) job.horizon.real();
             if (job.horizon != null && landmarks != null) {
                 // Around the column itself, so the rules that read less for a stand-in have to be told here too.
