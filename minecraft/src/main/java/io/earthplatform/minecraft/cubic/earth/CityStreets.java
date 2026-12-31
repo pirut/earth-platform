@@ -439,7 +439,7 @@ final class CityStreets {
         return raced == null ? made : raced;
     }
 
-    private static void fill(long[] rows, List<double[]> rings, int x0, int z0) {
+    static void fill(long[] rows, List<double[]> rings, int x0, int z0) {
         double north = Double.MAX_VALUE, south = -Double.MAX_VALUE;
         double[] outline = rings.getFirst();
         for (int i = 1; i < outline.length; i += 2) {
