@@ -20,6 +20,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
+import javax.annotation.Nullable;
 
 /**
  * One level for each piece of standing water, whoever asks for it, in worlds with {@code earth.hydrology=v4}.
@@ -81,6 +82,9 @@ final class LakeLevels {
 
         /** Whether a block that is {@link Water#NONE} here is a river's from another map. */
         default boolean river(int x, int z) { return false; }
+
+        /** Metres on the ground a block is across. */
+        default double metresPerBlock(int x, int z) { return 1; }
     }
 
     /** The surveyed height at a block in metres, or NaN where there is none. */
@@ -121,9 +125,11 @@ final class LakeLevels {
      * @param metres the water's surface, NaN without a level
      * @param bank   the height all but a twentieth of the shore stands at or above, NaN without a level
      * @param lowest ground under this is a pit in the survey, not a lake bed
+     * @param inlet  the lake this water may be a bay of, whatever else this says, or null
      */
-    record Answer(Why why, double metres, double bank, double lowest) {
+    record Answer(Why why, double metres, double bank, double lowest, @Nullable Inlet inlet) {
         private Answer(Why why) { this(why, Double.NaN, Double.NaN, Double.NaN); }
+        private Answer(Why why, double metres, double bank, double lowest) { this(why, metres, bank, lowest, null); }
 
         /** Whether the water lies level here; if not, keep today's rule. */
         boolean level() { return why == Why.LEVEL; }
@@ -142,6 +148,43 @@ final class LakeLevels {
         double bed(double ground, double depth) {
             double shallow = surface() - depth;
             return ground < shallow && ground >= lowest ? ground : shallow;
+        }
+    }
+
+    /**
+     * Broad water that goes back from one lake no farther than its mouth is wide and leads on to no other water, and whose ground
+     * climbs steeply from its mouth: the hillside behind a bay, which the survey blurs over it. No river so broad falls
+     * like that. Shape and ground cannot tell it from a slope mapped as water, but whoever knows how often water was seen there
+     * can: a bay is water most of the time.
+     */
+    static final class Inlet {
+        /** The answer of the lake. */
+        final Answer lake;
+        /** The columns at the middles of its cells, {@value #SPREAD} at most, spread evenly over it. */
+        final long[] columns;
+        private volatile Boolean bay;
+        private static final int SPREAD = 200;
+
+        /** One cell in so many of a piece this large is asked about. */
+        private static int step(int cells) { return (cells + SPREAD - 1) / SPREAD; }
+
+        private Inlet(Answer lake, long[] columns) {
+            this.lake = lake;
+            this.columns = columns;
+        }
+
+        @FunctionalInterface interface Seen { boolean test(int x, int z); }
+
+        @Override public boolean equals(Object other) { return other instanceof Inlet inlet && lake.equals(inlet.lake) && Arrays.equals(columns, inlet.columns); }
+        @Override public int hashCode() { return 31 * lake.hashCode() + Arrays.hashCode(columns); }
+
+        /** Whether water was seen at half of its columns at least. Asked once; where {@code seen} throws, again. */
+        boolean bay(Seen seen) {
+            Boolean known = bay;
+            if (known != null) return known;
+            int wet = 0;
+            for (long at : columns) if (seen.test((int) (at >> 32), (int) at)) wet++;
+            return bay = wet * 2 >= columns.length;
         }
     }
 
@@ -177,6 +220,12 @@ final class LakeLevels {
     private static final double DROP = 8;
     /** How far the ground of a strip along a lake may read off the lake's level, in metres. */
     private static final int STRIP_OFF = 30;
+    /** Metres of dry land, a pixel of the surface water record, across which water may still lead on, under a bridge or trees; and how far off a river of the other map gets that does. One that never does is a rim of such pixels on the bank. */
+    private static final double NEARBY = 30, LEADS = 100;
+    /** Metres a bay's mouth is wide at least, and metres its ground climbs in each as it goes back. */
+    private static final double MOUTH = 60, STEEP = 0.1;
+    /** Most cells of rivers followed from a stretch to learn whether they lead on. */
+    private static final int MOST_LED = 1024;
     /** The most cells of a speck at a lake's edge, which may lie low where the land goes on falling. */
     private static final int SPECK = 4;
     /** How far off a pool the ground under narrower water may read and the water still be the pool's, in metres. */
@@ -412,6 +461,17 @@ final class LakeLevels {
             if (by.touches ? !(low || by.lowest > highest(level, by.ground)) : fits(by.middle, level)) return beside;
         }
         return found.at(Math.floorMod(cz, SIDE) * SIDE + Math.floorMod(cx, SIDE));
+    }
+
+    /** How many cells off water may lie with {@value #NEARBY} metres of dry land between, at a cell. */
+    private int nearby(double span) { return span > 0 ? (int) Math.min(Math.ceil(NEARBY / span) + 1, 16) : 16; }
+
+    private double span(int cx, int cz) { return CELL * map.metresPerBlock(middle(cx), middle(cz)); }
+
+    /** Whether a cell has a river's water from another map, where the lakes' has none. */
+    private boolean river(int cx, int cz) {
+        for (int j = CELL / 4; j < CELL; j += CELL / 2) for (int i = CELL / 4; i < CELL; i += CELL / 2) if (map.river(cx * CELL + i, cz * CELL + j)) return true;
+        return false;
     }
 
     // Tiles --------------------------------------------------------------------------------------
@@ -815,8 +875,7 @@ final class LakeLevels {
             if (touched != NOWHERE && cells.size() <= SPECK) for (long cell : cells) beyond(body, tileX(cell), tileZ(cell), beyond);
             return new Found(null, null, new Beside(bestX, bestZ, middle, lowest, (float) ground.metres(middle(bestX), middle(bestZ)), touched != NOWHERE, fallsOn(beyond, middle)));
         }
-        for (long cell : round) for (int j = CELL / 4; j < CELL; j += CELL / 2) for (int i = CELL / 4; i < CELL; i += CELL / 2)
-            if (map.river(tileX(cell) * CELL + i, tileZ(cell) * CELL + j)) return SCRAP;
+        for (long cell : round) if (river(tileX(cell), tileZ(cell))) return SCRAP;
         return null;
     }
 
@@ -885,6 +944,8 @@ final class LakeLevels {
         private static final double LONG = 4, CUT_LONG = 2, STEADY = 0.6;
         /** The deepest a strip along a lake may be on average, in cells, and how far one may read over the lake it is given to through another, in metres. */
         private static final int STRIP_DEEP = 10, CHAIN = 60;
+        /** Most cells of an inlet. */
+        private static final int INLET = 1 << 12;
         /** An island is large if a pool is less than this many times its size. */
         private static final int BRAID = 8;
         /** The least share of a pool's greatest width that its water keeps, and that asked where so wide a pool turns out to hold two waters. */
@@ -1028,8 +1089,10 @@ final class LakeLevels {
                 if ((work -= cells.length) < 0) for (int k : cells) settled[k] = new Pool(SLOPES, Float.NaN, turn, 0);
                 else settle(cells, turn++, waiting);
             }
-            strips();
+            // Again, for a speck between a lake and a strip of it, which are one then. Each time that anything changes there are fewer pieces.
+            while (strips()) { }
             seaLevels();
+            inlets();
             Long2ObjectOpenHashMap<Found> found = new Long2ObjectOpenHashMap<>();
             int k = 0;
             for (long part : parts) {
@@ -1058,8 +1121,10 @@ final class LakeLevels {
          * a tailrace or a reach of a river does; unless the survey measured it flat at another height, or it lies lower
          * and its own shore does too, as under a dam. Which lies along which is told before any changes. Where the
          * larger one is itself given to another, the piece is judged again, against the level it would really get.
+         *
+         * @return whether any was given
          */
-        private void strips() {
+        private boolean strips() {
             int[] of = new int[n], order = new int[n];
             Arrays.fill(of, -1);
             IntArrayList starts = new IntArrayList();
@@ -1078,7 +1143,7 @@ final class LakeLevels {
                 }
             }
             int count = starts.size();
-            if (count == 1) return;
+            if (count == 1) return false;
             starts.add(n);
             int[] onto = new int[count];
             for (int p = 0; p < count; p++) onto[p] = lake(p, of, order, starts);
@@ -1087,15 +1152,127 @@ final class LakeLevels {
             for (int p = 0; p < count; p++) bySize[p] = (long) (starts.getInt(p) - starts.getInt(p + 1)) << 32 | p;
             Arrays.sort(bySize);
             Pool[] pools = new Pool[count];
+            boolean given = false;
             for (long next : bySize) {
                 int p = (int) next;
                 pools[p] = settled[order[starts.getInt(p)]];
                 if (onto[p] < 0) continue;
                 Pool to = pools[onto[p]];
-                if (to == settled[order[starts.getInt(onto[p])]] || belongs(p, to.answer.metres, CHAIN, order, starts)) pools[p] = to;
+                if (to == settled[order[starts.getInt(onto[p])]] || belongs(p, to.answer.metres, CHAIN, order, starts)) {
+                    given |= pools[p] != to;
+                    pools[p] = to;
+                }
             }
             for (int k = 0; k < n; k++) settled[k] = pools[of[k]];
+            return given;
         }
+
+        /** Tells of each stretch of water without a level which lake it may be an {@link Inlet} of. */
+        private void inlets() {
+            boolean[] seen = new boolean[n];
+            IntArrayList cells = new IntArrayList(), front = new IntArrayList();
+            for (int start = 0; start < n; start++) {
+                if (seen[start] || !unlevel(start)) continue;
+                cells.clear();
+                front.clear();
+                cells.add(start);
+                seen[start] = true;
+                Pool lake = null;
+                boolean one = true;
+                for (int head = 0; head < cells.size(); head++) {
+                    int k = cells.getInt(head);
+                    boolean mouth = false;
+                    for (int d = 0; d < 4; d++) {
+                        int other = next[4 * k + d];
+                        if (other < 0 || other >= n) continue;
+                        if (!unlevel(other)) {
+                            one &= lake == null || lake == settled[other];
+                            lake = settled[other];
+                            mouth = true;
+                        } else if (!seen[other]) {
+                            seen[other] = true;
+                            cells.add(other);
+                        }
+                    }
+                    if (mouth) front.add(k);
+                }
+                int size = cells.size();
+                if (!one || lake == null || !lake.answer.level() || size > INLET) continue;
+                double span = span(xs[start], zs[start]);
+                float middle = middleUnder(cells.toIntArray());
+                if (!(front.size() * span >= MOUTH && middle >= lake.answer.metres && middle <= lake.answer.metres + STRIP_OFF)) continue;
+                int back = back(front, size);
+                if (back == 0 || !(middle - middleUnder(front.toIntArray()) >= STEEP * span * back / 2) || leadsOn(cells, lake, span)) continue;
+                int step = Inlet.step(size);
+                long[] columns = new long[(size + step - 1) / step];
+                for (int c = 0; c < columns.length; c++) columns[c] = place(middle(xs[cells.getInt(c * step)]), middle(zs[cells.getInt(c * step)]));
+                Inlet inlet = new Inlet(lake.answer, columns);
+                // One answer for all of a kind, so that parts of one still have one.
+                java.util.Map<Why, Pool> own = new java.util.EnumMap<>(Why.class);
+                for (int k : cells) settled[k] = own.computeIfAbsent(settled[k].answer.why, why -> new Pool(new Answer(why, Double.NaN, Double.NaN, Double.NaN, inlet), Float.NaN, 0, 0));
+            }
+        }
+
+        /** How many cells water goes back from its mouth, or 0 where that is more than the mouth is wide, as in a river. */
+        private int back(IntArrayList front, int size) {
+            it.unimi.dsi.fastutil.ints.IntOpenHashSet reached = new it.unimi.dsi.fastutil.ints.IntOpenHashSet(front);
+            IntArrayList cells = new IntArrayList(front);
+            int from = 0, back = 1;
+            for (; back < front.size() && cells.size() < size; back++) for (int to = cells.size(); from < to; from++) for (int d = 0; d < 4; d++) {
+                int other = next[4 * cells.getInt(from) + d];
+                if (other >= 0 && other < n && unlevel(other) && reached.add(other)) cells.add(other);
+            }
+            return cells.size() == size ? back : 0;
+        }
+
+        /**
+         * Whether water goes on from a stretch, over {@value #NEARBY} metres of dry land at most: any of the lakes' map that is neither
+         * its own nor its lake's nor only a scrap, or a river of the other map that gets {@value #LEADS} metres clear of both, or to such other water, before it comes to the lake.
+         * One followed over {@value #MOST_LED} cells is taken to lead on.
+         */
+        private boolean leadsOn(IntArrayList cells, Pool lake, double span) {
+            int reach = nearby(span), far = (int) Math.min(LEADS / span, 64);
+            it.unimi.dsi.fastutil.ints.IntOpenHashSet own = new it.unimi.dsi.fastutil.ints.IntOpenHashSet(cells);
+            LongOpenHashSet asked = new LongOpenHashSet();
+            LongArrayList rivers = new LongArrayList();
+            for (int k : cells) for (int j = -reach; j <= reach; j++) for (int i = -reach; i <= reach; i++) {
+                int cx = xs[k] + i, cz = zs[k] + j, other = index(cx, cz);
+                if (other >= 0) {
+                    if (settled[other] != lake && !own.contains(other)) return true;
+                } else if (asked.add(place(cx, cz))) {
+                    if (greater(body, cx, cz)) return true;
+                    if (river(cx, cz)) rivers.add(place(cx, cz));
+                }
+            }
+            int met = rivers.size();
+            for (int head = 0; head < rivers.size(); head++) {
+                int rx = (int) (rivers.getLong(head) >> 32), rz = (int) rivers.getLong(head);
+                if (head >= MOST_LED) return true;
+                boolean clear = true, back = false;
+                for (int j = -far; j <= far && !back; j++) for (int i = -far; i <= far && !back; i++) {
+                    int other = index(rx + i, rz + j);
+                    if (other < 0) continue;
+                    clear &= settled[other] != lake && !own.contains(other);
+                    back = settled[other] == lake && Math.abs(i) <= reach && Math.abs(j) <= reach;
+                }
+                if (clear) return true;
+                // One that comes to the lake is followed no farther, for along the shore any other river begins; but where it meets this water too it may go its own way.
+                if (back && head >= met) continue;
+                for (int j = -reach; j <= reach; j++) for (int i = -reach; i <= reach; i++) {
+                    int cx = rx + i, cz = rz + j, other = index(cx, cz);
+                    if (other >= 0) {
+                        if (settled[other] != lake && !own.contains(other)) return true;
+                    } else if (asked.add(place(cx, cz))) {
+                        if (greater(body, cx, cz)) return true;
+                        // A scrap on a river may hide it from the other map, and it runs on past it.
+                        if (body.cell(cx, cz) != 0 || river(cx, cz)) rivers.add(place(cx, cz));
+                    }
+                }
+            }
+            return false;
+        }
+
+        private boolean unlevel(int k) { return settled[k].answer.why == Why.SLOPES || settled[k].answer.why == Why.ROUGH; }
 
         /** The larger piece a piece is a strip of, or -1. A piece's cells stand together in {@code order}, from its place in {@code starts}. */
         private int lake(int p, int[] of, int[] order, IntArrayList starts) {
