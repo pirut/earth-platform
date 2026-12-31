@@ -155,7 +155,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,skyline=" + heights.stamp();
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,skyline=" + heights.stamp();
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -425,21 +425,22 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return other == null ? made : other;
     }
 
+    @Override public List<CitySource.Building> parts(CitySource.Building mapped) {
+        if (!detailed || mapped.base() != 0 || mapped.height() < CityMassing.MIN_HEIGHT) return List.of();
+        List<CitySource.Building> parts = massings.get(mapped.id());
+        if (parts != null) return parts;
+        parts = CityHeights.parts(mapped, grid());
+        List<CitySource.Building> raced = massings.putIfAbsent(mapped.id(), parts);
+        return raced == null ? parts : raced;
+    }
+
     private CitySource.Features refine(CitySource.Features features) {
         if (!detailed || features.buildings().isEmpty()) return features;
         List<CitySource.Building> raw = features.buildings();
         List<CitySource.Building> expanded = null;
         for (int i = 0; i < raw.size(); i++) {
             CitySource.Building f = raw.get(i);
-            List<CitySource.Building> parts = List.of();
-            if (f.base() == 0 && f.height() >= CityMassing.MIN_HEIGHT) {
-                parts = massings.get(f.id());
-                if (parts == null) {
-                    parts = CityHeights.parts(f, grid());
-                    List<CitySource.Building> raced = massings.putIfAbsent(f.id(), parts);
-                    if (raced != null) parts = raced;
-                }
-            }
+            List<CitySource.Building> parts = parts(f);
             if (!parts.isEmpty()) {
                 if (expanded == null) {
                     expanded = new ArrayList<>(raw.size() + parts.size());

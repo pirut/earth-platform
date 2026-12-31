@@ -61,7 +61,19 @@ public enum Furniture {
     /** On the wall over a worktop, a stove and a desk, above people's heads. */
     CUPBOARD(1, 1, 1),
     HOOD(1, 1, 1),
-    WALL_SHELF(1, 1, 1);
+    WALL_SHELF(1, 1, 1),
+    /** The rest is for buildings that are no homes. A flat screen on a desk. */
+    SCREEN(1, 1, 1),
+    /** Goods on a shelf in a shop. */
+    GOODS(1, 1, 2),
+    /** Boxes on a rack in a warehouse. */
+    RACK(1, 1, 3),
+    /** The shut doors of a lift, which goes nowhere. */
+    LIFT(2, 1, 2),
+    /** What a lamp hangs from in a high hall. */
+    CHAIN(1, 1, 1),
+    /** Three candles on a table. */
+    CANDLES(1, 1, 1);
 
     private static final Furniture[] ALL = values();
     public final int width, depth, height;

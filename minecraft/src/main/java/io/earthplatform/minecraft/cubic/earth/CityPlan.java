@@ -74,6 +74,8 @@ final class CityPlan {
         default boolean carriageway(int x, int z) { return false; }
         /** The top of the water in a column once the shore is laid, in a mapped pool too. Far below the ground if it is dry. */
         default int standingWater(int x, int z) { return water(x, z); }
+        /** The parts a surveyed tower is split into, or none. */
+        default List<CitySource.Building> parts(CitySource.Building mapped) { return List.of(); }
         /** The building of a mapped footprint, as it stands in the world. */
         default CityBuilding building(CitySource.Building feature, long seed) { return new CityBuilding(feature, seed, this); }
         /** Whether a building up to this roof is left out in a column, or cut through: in open water, or where a bridge takes its place. */
@@ -324,7 +326,8 @@ final class CityPlan {
             // Thin parts of taller buildings should not vanish just because the coarser grid
             // happens to miss their centre. This also preserves sub-metre spires at full scale.
             // A gap beside the front door of a home can be closed one block outside its walls.
-            int out = b.home && step == 1 ? 1 : 0;
+            boolean in = step == 1 && (b.home || b.entered && b.base == b.ground);
+            int out = in ? 1 : 0;
             int x1 = Math.max(minX, (int)Math.ceil((b.minX-x0-half)/step) - out);
             int x2 = Math.min(maxX, (int)Math.floor((b.maxX-x0-half)/step) + out);
             int z1 = Math.max(minZ, (int)Math.ceil((b.minZ-z0-half)/step) - out);
@@ -334,7 +337,7 @@ final class CityPlan {
                 if (sample != null) plan.cell(x, z).add(sample);
             }
             // For a single column most homes are too far away to have a step in it, and need no front door yet.
-            if (b.home && step == 1 && b.maxX + CityHome.REACH >= x0 + minX && b.minX - CityHome.REACH <= x0 + maxX + 1
+            if (in && b.maxX + CityHome.REACH >= x0 + minX && b.minX - CityHome.REACH <= x0 + maxX + 1
                     && b.maxZ + CityHome.REACH >= z0 + minZ && b.minZ - CityHome.REACH <= z0 + maxZ + 1) {
                 CityHome.Porch porch = b.porch();
                 for (int k = 0; k < porch.length(); k++) {
@@ -421,8 +424,11 @@ final class CityPlan {
         Set<Long> known = new HashSet<>();
         for (CitySource.Building b : ground.features.buildings()) known.add(b.id());
         List<CitySource.Building> homes = new ArrayList<>();
-        for (CitySource.Building b : around)
-            if (b.base() == 0 && b.height() < CityMassing.MIN_HEIGHT && !known.contains(b.id())) homes.add(b);
+        for (CitySource.Building b : around) {
+            if (b.base() != 0) continue;
+            List<CitySource.Building> parts = b.height() < CityMassing.MIN_HEIGHT ? List.of() : terrain.parts(b);
+            for (CitySource.Building part : parts.isEmpty() ? List.of(b) : parts) if (part.base() == 0 && !known.contains(part.id())) homes.add(part);
+        }
         return homes;
     }
 

@@ -70,7 +70,7 @@ final class CityHome {
     }
 
     /** The heights of the finished ground about a home, each looked up once. */
-    private static final class Footing {
+    static final class Footing {
         private final CityBuilding home;
         /** Held here for as long as the home is being planned, as the building itself has only a weak hold on them. */
         private Columns columns;
@@ -143,6 +143,12 @@ final class CityHome {
             return false;
         }
 
+        /** The same as a number for the planner, see {@link HomeShape.Ways}. */
+        int steps(int x, int z, Side out) {
+            Porch porch = porch(x, z, out);
+            return porch == null ? HomeShape.Ways.NONE : porch.built() ? porch.length() + (porch.inTheLane() ? IN_THE_LANE : 0) : 0;
+        }
+
         /**
          * The way in from the first block outside a wall, or null if there is none. A door may be level with the ground or
          * one block over it. Otherwise steps go down to it, or up out of a cut. Past them people need a second block to stand on.
@@ -191,7 +197,9 @@ final class CityHome {
     }
 
     /** The front door with what goes with it, on the ground floor of the plan, and what leads to it; both empty if there is no place for a door. */
-    record Front(HomePlan door, Porch porch) {
+    record Front(HomePlan door, Porch porch, boolean inner) {
+        Front(HomePlan door, Porch porch) { this(door, porch, false); }
+
         static final Front NONE = new Front(HomePlan.NOTHING, Porch.NONE);
     }
 
@@ -345,10 +353,7 @@ final class CityHome {
                 for (int f = hidden(home, lots, columns, i, x0, z0, wide, heights) - 1; f >= 0; f--) shape.lined(x, f, z);
             }
         }
-        return shape.floors(heights).ways((x, z, out) -> {
-            Porch porch = ground.porch(x, z, out);
-            return porch == null ? HomeShape.Ways.NONE : porch.built() ? porch.length() + (porch.inTheLane() ? IN_THE_LANE : 0) : 0;
-        }).use(terraced ? HomeUse.TERRACED : HomeUse.DETACHED).build();
+        return shape.floors(heights).ways(ground::steps).use(terraced ? HomeUse.TERRACED : HomeUse.DETACHED).build();
     }
 
     /**

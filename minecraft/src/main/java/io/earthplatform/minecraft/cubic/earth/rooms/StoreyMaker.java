@@ -1,0 +1,814 @@
+package io.earthplatform.minecraft.cubic.earth.rooms;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Plans one storey of a building that is no home. Walls and stairwells come first, then a corridor with flats or an open floor, then furniture, and
+ * lamps last. Furniture only goes where the free blocks round it stay joined to each other, so every free block can still be walked to.
+ */
+final class StoreyMaker {
+    /** Blocks of a storey that are written down, the floor included. Higher up walls go on and the rest is air. */
+    static final int LAYERS = 5;
+    /** What a column is. Flats are numbered from one over {@link #FLATS}. */
+    static final short OUTSIDE = 0, OPEN = 1, WALLS = 2, SHAFT = 3, SOLID = 4, FLATS = 8;
+    /** The smallest flat with its walls, the largest one that small pieces are added to, and how long and deep they are mostly. */
+    private static final int LEAST = 34, MOST = 230;
+    private static final double LONG = 10.5, DEEP = 27;
+    /** How many blocks away a lamp still leaves a floor well lit. */
+    private static final int SHINES = 8;
+
+    private final Premises p;
+    private final int floor, plan, width, size, height, layers;
+    private final int[] step;
+    private final byte[] in;
+    private final short[] cells, label;
+    /** Where people can walk, and where nothing may be put all the same. */
+    private final boolean[] free, keep;
+    private final Dice dice;
+    private final int[] queue;
+    /** The stairwells of this storey, and the blocks inside its doors. */
+    private final List<Shaft> shafts = new ArrayList<>();
+    private int[] ways = {};
+    private int access = -1, flats;
+
+    StoreyMaker(Premises premises, int floor, int plan) {
+        p = premises;
+        this.floor = floor;
+        this.plan = plan;
+        width = p.width();
+        size = width * p.depth();
+        height = p.heights()[floor];
+        layers = Math.min(height, LAYERS);
+        step = new int[]{-width, 1, width, -1};
+        in = p.cells(floor);
+        cells = new short[size * layers];
+        label = new short[size];
+        free = new boolean[size];
+        keep = new boolean[size];
+        queue = new int[size];
+        dice = new Dice(p.seed() + plan * 0x5851f42d4c957f2dL ^ 0x53746f72657973L);
+    }
+
+    Storey make() {
+        for (int i = 0; i < size; i++) if (in[i] == HomeShape.INSIDE) label[i] = OPEN;
+        for (int k = 0; k < p.shafts().size(); k++) if (p.last(k) >= floor) shafts.add(p.shafts().get(k));
+        for (Shaft shaft : shafts) stairwell(shaft);
+        if (floor == 0) ways = p.ways().stream().mapToInt(way -> p.index(way.x(), way.z())).toArray();
+        if (ways.length > 0) access = ways[0];
+        else if (!shafts.isEmpty()) access = front(shafts.getFirst(), 0);
+        if (p.lifts() && !shafts.isEmpty()) lift(shafts.getFirst());
+        dropCutOff();
+        if (p.uses()[floor] == Premises.Use.FLATS) divide();
+        for (int i = 0; i < size; i++) {
+            if (label[i] == OUTSIDE || label[i] == SHAFT) continue;
+            boolean wall = label[i] == WALLS || label[i] == SOLID || label[i] >= FLATS && walled(i);
+            for (int h = 1; h < layers; h++) if (cells[h * size + i] == 0) cells[h * size + i] = wall ? HomeCell.WALL : HomeCell.AIR;
+            free[i] = label[i] == OPEN;
+        }
+        for (int k = 0; k < ways.length; k++) {
+            Premises.Way way = p.ways().get(k);
+            if (way.up() && label[ways[k]] == OPEN) cells[size + ways[k]] = HomeCell.stair(way.out().opposite());
+        }
+        clearing();
+        switch (p.uses()[floor]) {
+            case FLATS -> corridorPieces();
+            case OFFICES -> offices();
+            case LOBBY -> lobby();
+            case SHOP -> shop();
+            case CAFE -> cafe();
+            case STORE -> store();
+            case CHURCH -> church();
+            case COMMON -> common();
+        }
+        lamps();
+        return new Storey(p, floor, layers, cells, label, flats, p.seed() ^ CitySeed.mix(plan + 1));
+    }
+
+    /** Spreads a small number over all bits. */
+    private static final class CitySeed {
+        static long mix(long v) { v *= 0x9e3779b97f4a7c15L; return v ^ v >>> 32; }
+    }
+
+    // Walls and ways ------------------------------------------------------------------------------------------------------------------------
+
+    private int front(Shaft shaft, int k) { return p.index(shaft.frontX(k), shaft.frontZ(k)); }
+
+    private void stairwell(Shaft shaft) {
+        for (int k = 0; k < Shaft.CELLS; k++) label[p.index(shaft.cellX(k), shaft.cellZ(k))] = SHAFT;
+        for (int k = 0; k < Shaft.CELLS; k++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+            int i = p.index(shaft.cellX(k) + dx, shaft.cellZ(k) + dz);
+            if (label[i] == OPEN && i != front(shaft, 0) && i != front(shaft, 1)) label[i] = WALLS;
+        }
+        // The corners beside the way in stay free: only what is next to a flight has to be closed.
+        for (int side = -1; side <= 2; side += 3) {
+            int i = p.index(shaft.frontX(side), shaft.frontZ(side));
+            if (label[i] == WALLS) label[i] = OPEN;
+        }
+    }
+
+    /** Lift doors beside the stairs, with nothing behind them. */
+    private void lift(Shaft shaft) {
+        for (int first = 3; first >= -3; first -= 6) {
+            int outer = first > 0 ? first + 2 : first - 1;
+            boolean fits = true;
+            for (int across = Math.min(first, outer); across <= Math.max(first + 1, outer) && fits; across++) for (int along = -1; along <= 2 && fits; along++)
+                fits = label[at(shaft, along, across)] == OPEN;
+            if (!fits || !whole(shaft, Math.min(first, outer), Math.max(first + 1, outer))) continue;
+            for (int across = Math.min(first, outer); across <= Math.max(first + 1, outer); across++) for (int along = 0; along <= 2; along++) label[at(shaft, along, across)] = WALLS;
+            Side out = shaft.into().opposite();
+            // Pieces are counted to the right as they look out.
+            boolean right = shaft.side() == out.right();
+            for (int part = 0; part < 4; part++) {
+                int across = right == (part % 2 == 0) ? first : first + 1;
+                cells[(1 + part / 2) * size + at(shaft, 0, across)] = HomeCell.piece(Furniture.LIFT, out, part);
+            }
+            return;
+        }
+    }
+
+    /** Whether the free blocks round the lifts and the stairs they stand beside are one piece. */
+    private boolean whole(Shaft shaft, int low, int high) {
+        low = Math.min(low, -1);
+        high = Math.max(high, 2);
+        int runs = 0, wide = high - low + 3, round = 2 * wide + 10;
+        boolean first = false, last = false;
+        for (int k = 0; k < round; k++) {
+            // Along the front, down one side, along the back and up the other.
+            int along = k < wide ? -1 : k < wide + 5 ? k - wide : k < 2 * wide + 5 ? 5 : 4 - (k - 2 * wide - 5);
+            int across = k < wide ? low - 1 + k : k < wide + 5 ? high + 1 : k < 2 * wide + 5 ? high + 1 - (k - wide - 5) : low - 1;
+            boolean free = label[at(shaft, along, across)] == OPEN;
+            if (k == 0) first = free;
+            else if (free && !last) runs++;
+            last = free;
+        }
+        return runs + (first && !last ? 1 : 0) <= 1;
+    }
+
+    private int at(Shaft shaft, int along, int across) {
+        int x = shaft.x() + along * shaft.into().dx + across * shaft.side().dx, z = shaft.z() + along * shaft.into().dz + across * shaft.side().dz;
+        int i = p.index(x, z);
+        return i < 0 ? 0 : i;
+    }
+
+    /** Fills what nobody can get to. */
+    private void dropCutOff() {
+        boolean[] seen = new boolean[size];
+        if (access >= 0 && label[access] == OPEN) flood(access, OPEN, seen);
+        for (int i = 0; i < size; i++) if (label[i] == OPEN && !seen[i]) label[i] = SOLID;
+    }
+
+    private int flood(int from, short of, boolean[] seen) {
+        int count = 0;
+        queue[count++] = from;
+        seen[from] = true;
+        for (int head = 0; head < count; head++) for (int s : step) {
+            int next = queue[head] + s;
+            if (label[next] != of || seen[next]) continue;
+            seen[next] = true;
+            queue[count++] = next;
+        }
+        return count;
+    }
+
+    /** A corridor along the building and flats on both sides of it, as long as the windows of the front allow. */
+    private void divide() {
+        Premises.Frame f = p.frame();
+        boolean stairs = !shafts.isEmpty();
+        int a = stairs ? front(shafts.getFirst(), 0) : access, b = stairs ? front(shafts.getFirst(), 1) : access;
+        double at = (u(a) + u(b)) / 2, line = stairs ? (v(a) + v(b)) / 2 : Premises.line(f);
+        int strips = Math.max(1, (int) Math.round((2 * f.depth() - 2) / DEEP)), columns = Math.max(1, (int) Math.round((2 * f.reach() - 2) / LONG));
+        double deep = 2 * f.depth() / strips, wide = 2 * f.reach() / columns;
+        int home = Math.clamp((int) Math.floor((line + f.depth()) / deep), 0, strips - 1);
+        double from = columns == 1 ? at - 1.6 : Math.min(at - 1.6, -f.reach() + wide - 2), to = columns == 1 ? at + 1.6 : Math.max(at + 1.6, f.reach() - wide + 2);
+        for (int i = 0; i < size; i++) {
+            if (label[i] != OPEN) continue;
+            double u = u(i), v = v(i);
+            int strip = Math.clamp((int) Math.floor((v + f.depth()) / deep), 0, strips - 1);
+            double middle = strip == home ? line : -f.depth() + (strip + .5) * deep, low = -f.depth() + strip * deep;
+            boolean corridor = Math.abs(v - middle) < 1.05 && u > from && u < to || strips > 1 && Math.abs(u - at) < 1.05 && v > -f.depth() + deep / 2 - 1 && v < f.depth() - deep / 2 + 1;
+            if (corridor) continue;
+            int side = v < middle ? 0 : 1;
+            if (middle - low < 5) side = 1;
+            else if (low + deep - middle < 5) side = 0;
+            label[i] = (short) (1000 + (strip * 2 + side) * columns + Math.clamp((int) Math.floor((u + f.reach()) / wide), 0, columns - 1));
+        }
+        for (Shaft shaft : shafts) for (int k = 0; k < 2; k++) label[front(shaft, k)] = OPEN;
+        label[access] = OPEN;
+        if (stairs) join(access, front(shafts.getFirst(), 0));
+        for (int k = 1; k < shafts.size(); k++) join(front(shafts.get(k), 0), access);
+        for (int k = 1; k < ways.length; k++) if (label[ways[k]] != SOLID) join(ways[k], access);
+        // Pieces of the corridor that a courtyard cuts off go to the flats beside them.
+        boolean[] seen = new boolean[size];
+        flood(access, OPEN, seen);
+        for (int i = 0; i < size; i++) if (label[i] == OPEN && !seen[i]) label[i] = 999;
+        merge();
+    }
+
+    private double u(int i) { return p.frame().u(p.minX() + i % width, p.minZ() + i / width); }
+    private double v(int i) { return p.frame().v(p.minX() + i % width, p.minZ() + i / width); }
+
+    /** Makes a way of two blocks between two places, along what is a corridor already where there is one. */
+    private void join(int from, int to) {
+        boolean[] target = new boolean[size];
+        target[to] = true;
+        dig(new int[]{from}, 1, target);
+    }
+
+    /** The shortest way from some blocks to a target. Steps through a corridor cost next to nothing, and along an outer wall more, as windows belong to rooms. */
+    private boolean dig(int[] from, int count, boolean[] target) {
+        int[] cost = new int[size], back = new int[size];
+        Arrays.fill(cost, Integer.MAX_VALUE);
+        // Costs are small, so a ring of buckets does for a queue.
+        IntList[] ring = new IntList[8];
+        for (int k = 0; k < ring.length; k++) ring[k] = new IntList();
+        for (int k = 0; k < count; k++) {
+            cost[from[k]] = 0;
+            back[from[k]] = -1;
+            ring[0].add(from[k]);
+        }
+        int end = -1;
+        for (int now = 0, empty = 0; end < 0 && empty < ring.length; now++) {
+            IntList list = ring[now % ring.length];
+            empty = list.count == 0 ? empty + 1 : 0;
+            for (int k = 0; k < list.count && end < 0; k++) {
+                int at = list.of[k];
+                if (cost[at] != now) continue;
+                if (target[at]) { end = at; break; }
+                for (int s : step) {
+                    int next = at + s;
+                    if (label[next] != OPEN && label[next] < FLATS) continue;
+                    int more = now + (label[next] == OPEN ? 1 : beside(next) ? 6 : 3);
+                    if (more >= cost[next]) continue;
+                    cost[next] = more;
+                    back[next] = at;
+                    ring[more % ring.length].add(next);
+                }
+            }
+            list.count = 0;
+        }
+        if (end < 0) return false;
+        for (int at = end; at >= 0; at = back[at]) {
+            boolean dug = label[at] != OPEN;
+            label[at] = OPEN;
+            if (!dug) continue;
+            for (int s : new int[]{1, width, width + 1}) if (label[at + s] >= FLATS) label[at + s] = OPEN;
+        }
+        return true;
+    }
+
+    private boolean beside(int i) {
+        for (int s : step) if (in[i + s] == HomeShape.OUTER_WALL) return true;
+        return false;
+    }
+
+    private static final class IntList {
+        int[] of = new int[64];
+        int count;
+        void add(int v) {
+            if (count == of.length) of = Arrays.copyOf(of, count * 2);
+            of[count++] = v;
+        }
+    }
+
+    /** Joins what is too small for a flat, has no window or no way in to the flat beside it, digs ways to the rest, and numbers the flats. */
+    private void merge() {
+        int glass = 1 << p.tier()[floor];
+        int[] piece = new int[size];
+        for (int round = 0; ; round++) {
+            Arrays.fill(piece, 0);
+            int count = 0, bad = -1, badArea = 0;
+            boolean badWay = false, badGlass = false, digs = false;
+            IntList areas = new IntList();
+            areas.add(0);
+            for (int i = 0; i < size; i++) {
+                if (label[i] < FLATS || piece[i] != 0) continue;
+                count++;
+                int area = 0, light = 0;
+                boolean way = false;
+                queue[area++] = i;
+                piece[i] = count;
+                for (int head = 0; head < area; head++) for (int s : step) {
+                    int next = queue[head] + s;
+                    if (label[next] == OPEN && !way) way = doorway(queue[head], s);
+                    if (in[next] == HomeShape.OUTER_WALL && (p.glass()[next] & glass) != 0) light++;
+                    if (label[next] != label[i] || piece[next] != 0) continue;
+                    piece[next] = count;
+                    queue[area++] = next;
+                }
+                areas.add(area);
+                boolean poor = area < LEAST || light == 0 || !way;
+                // The smallest first, so that two halves of a flat find each other.
+                if (poor && (bad < 0 || area < badArea)) {
+                    bad = i;
+                    badArea = area;
+                    badWay = way;
+                    badGlass = light > 0;
+                    digs = area >= LEAST && light > 0;
+                }
+            }
+            if (bad < 0 || round > 400) break;
+            // The piece beside it with the longest border.
+            int[] border = new int[count + 1];
+            int own = piece[bad], best = 0;
+            int[] mine = new int[badArea];
+            int listed = 0;
+            for (int i = 0; i < size; i++) if (piece[i] == own) {
+                mine[listed++] = i;
+                for (int s : step) if (piece[i + s] != 0 && piece[i + s] != own) border[piece[i + s]]++;
+            }
+            for (int k = 1; k <= count; k++) if (border[k] > 2 && areas.of[k] + badArea <= MOST && (best == 0 || border[k] > border[best])) best = k;
+            if (best > 0 && !(digs && badArea > 60)) {
+                short into = 0;
+                for (int i = 0; i < size && into == 0; i++) if (piece[i] == best) into = label[i];
+                for (int i : mine) label[i] = into;
+                continue;
+            }
+            if (digs) {
+                boolean[] target = new boolean[size];
+                for (int i = 0; i < size; i++) target[i] = label[i] == OPEN;
+                if (dig(mine, badArea, target)) continue;
+            }
+            for (int i : mine) label[i] = badWay && (badGlass || badArea > 3) ? OPEN : SOLID;
+        }
+        // Numbered in reading order.
+        Arrays.fill(piece, 0);
+        for (int i = 0; i < size; i++) if (label[i] >= FLATS && piece[i] == 0) {
+            int count = 0;
+            queue[count++] = i;
+            piece[i] = ++flats;
+            for (int head = 0; head < count; head++) for (int s : step) if (piece[queue[head] + s] == 0 && label[queue[head] + s] == label[i]) {
+                piece[queue[head] + s] = flats;
+                queue[count++] = queue[head] + s;
+            }
+        }
+        for (int i = 0; i < size; i++) if (piece[i] > 0) label[i] = (short) (FLATS + piece[i]);
+    }
+
+    /** Whether a door can lead from a flat to a corridor beside one of its blocks, with a room behind its wall. */
+    private boolean doorway(int i, int out) {
+        for (int k = 1, at = i - out; k < 5 && label[at] == label[i]; k++, at -= out) if (!walled(at)) return true;
+        return false;
+    }
+
+    /** Whether a block of a flat is its wall: beside a corridor on every side, beside another flat on two, so walls are one block thick. */
+    private boolean walled(int i) {
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) if (label[i + dz * width + dx] == OPEN) return true;
+        return other(i, i + 1) || other(i, i + width) || other(i, i + width + 1);
+    }
+
+    private boolean other(int i, int next) { return label[next] >= FLATS && label[next] != label[i]; }
+
+    // Furniture -----------------------------------------------------------------------------------------------------------------------------
+
+    /** Keeps the ways in clear. */
+    private void clearing() {
+        for (int k = 0; k < ways.length; k++) clear(ways[k], k == 0 ? 2 : 1);
+        for (Shaft shaft : shafts) for (int k = 0; k < 2; k++) clear(front(shaft, k), 1);
+    }
+
+    private void clear(int i, int around) {
+        for (int dz = -around; dz <= around; dz++) for (int dx = -around; dx <= around; dx++) {
+            int next = i + dz * width + dx;
+            if (next >= 0 && next < size) keep[next] = true;
+        }
+    }
+
+    private int area() {
+        int count = 0;
+        for (boolean f : free) if (f) count++;
+        return count;
+    }
+
+    /**
+     * Whether something can stand in a box of blocks: all of them free, and the free ones round it in one piece, so that nobody is
+     * shut in or kept out.
+     */
+    private boolean fits(int x, int z, int w, int d) {
+        if (x < 1 || z < 1 || x + w >= width || z + d >= p.depth()) return false;
+        for (int dz = 0; dz < d; dz++) for (int dx = 0; dx < w; dx++) {
+            int i = (z + dz) * width + x + dx;
+            if (!free[i] || keep[i]) return false;
+        }
+        int runs = 0, first = -1;
+        boolean last = false;
+        for (int k = 0, round = 2 * (w + d) + 4; k < round; k++) {
+            int dx, dz;
+            if (k < w + 1) { dx = k - 1; dz = -1; }
+            else if (k < w + d + 2) { dx = w; dz = k - w - 2; }
+            else if (k < 2 * w + d + 3) { dx = 2 * w + d + 2 - k; dz = d; }
+            else { dx = -1; dz = 2 * w + 2 * d + 3 - k; }
+            boolean open = free[(z + dz) * width + x + dx];
+            if (first < 0) first = open ? 1 : 0;
+            else if (open && !last) runs++;
+            last = open;
+        }
+        // It ends where it began.
+        return first == 1 ? runs == 0 || runs == 1 && last : runs == 1;
+    }
+
+    /** Puts a piece down with part 0 in a block. */
+    private void piece(Furniture kind, int x, int z, int lift, Side facing) {
+        for (int part = 0; part < kind.parts(); part++) {
+            int i = (z + kind.partZ(facing, part)) * width + x + kind.partX(facing, part), h = 1 + lift + kind.partY(part);
+            if (h < layers) cells[h * size + i] = HomeCell.piece(kind, facing, part);
+            if (!kind.walkable() && !kind.thin()) free[i] = false;
+        }
+    }
+
+    /** A group of furniture in a box of its own, drawn as seen from the side it faces: x from the left, z from the back. */
+    private interface Group { void put(Spot spot); }
+    private final class Spot {
+        final int x, z;
+        final Side facing;
+        final int wide, deep;
+        Spot(int x, int z, Side facing, int wide, int deep) { this.x = x; this.z = z; this.facing = facing; this.wide = wide; this.deep = deep; }
+        void put(Furniture kind, int across, int out, int lift, Side turned) {
+            // Turned is told as if the group faced south, where east lies to the left of somebody who looks out of it.
+            int px, pz;
+            switch (facing) {
+                case SOUTH -> { px = x + across; pz = z + out; }
+                case NORTH -> { px = x + wide - 1 - across; pz = z + deep - 1 - out; }
+                case EAST -> { px = x + out; pz = z + wide - 1 - across; }
+                default -> { px = x + deep - 1 - out; pz = z + across; }
+            }
+            piece(kind, px, pz, lift, Side.of(turned.ordinal() + facing.ordinal() + 2));
+        }
+    }
+
+    private boolean place(int x, int z, Side facing, int wide, int deep, Group group) {
+        boolean turned = facing == Side.EAST || facing == Side.WEST;
+        if (!fits(x, z, turned ? deep : wide, turned ? wide : deep)) return false;
+        group.put(new Spot(x, z, facing, wide, deep));
+        return true;
+    }
+
+    /** Fills the floor with rows of a group, as close as they fit with a way between them. */
+    private int rows(Side facing, int wide, int deep, int between, int gap, Group group) {
+        boolean turned = facing == Side.EAST || facing == Side.WEST;
+        int lines = turned ? width : p.depth(), along = turned ? p.depth() : width, count = 0;
+        for (int line = 2; line < lines; line += deep + between) for (int k = 1; k < along; k++)
+            if (turned ? place(line, k, facing, wide, deep, group) : place(k, line, facing, wide, deep, group)) {
+                count++;
+                k += wide + gap - 1;
+            }
+        return count;
+    }
+
+    /** Puts a group as near to a block as it fits, but no closer than told, or nowhere. With a back it has to stand at a wall. */
+    private boolean near(int to, int least, int most, int wide, int deep, boolean back, Group group) {
+        int tx = to % width, tz = to / width;
+        for (int far = least; far <= most; far++) for (int dz = -far; dz <= far; dz++) for (int dx = -far; dx <= far; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dz)) != far) continue;
+            for (Side facing : Side.values()) {
+                boolean turned = facing == Side.EAST || facing == Side.WEST;
+                int w = turned ? deep : wide, d = turned ? wide : deep, x = tx + dx - w / 2, z = tz + dz - d / 2;
+                if (x < 1 || z < 1 || x + w >= width || z + d >= p.depth() || back && !walls(x, z, w, d, facing)) continue;
+                if (place(x, z, facing, wide, deep, group)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a box has a wall without windows at its back. */
+    private boolean walls(int x, int z, int w, int d, Side facing) {
+        int bx = facing == Side.EAST ? x - 1 : facing == Side.WEST ? x + w : x, bz = facing == Side.SOUTH ? z - 1 : facing == Side.NORTH ? z + d : z;
+        boolean along = facing == Side.NORTH || facing == Side.SOUTH;
+        for (int k = 0; k < (along ? w : d); k++) {
+            int i = along ? bz * width + bx + k : (bz + k) * width + bx;
+            if (free[i] || cells[size + i] != HomeCell.WALL && in[i] != HomeShape.OUTER_WALL || (p.glass()[i] & (1 << p.tier()[floor])) != 0) return false;
+        }
+        return true;
+    }
+
+    private static final Side BACK = Side.NORTH, OUT = Side.SOUTH, RIGHT = Side.EAST, LEFT = Side.WEST;
+
+    private static void desks(Spot s) {
+        s.put(Furniture.CHAIR, 0, 0, 0, OUT);
+        s.put(Furniture.CHAIR, 2, 0, 0, OUT);
+        s.put(Furniture.DESK, 0, 1, 0, BACK);
+        s.put(Furniture.DESK, 2, 1, 0, BACK);
+        s.put(Furniture.SCREEN, 0, 1, 1, BACK);
+        s.put(Furniture.SCREEN, 2, 1, 1, BACK);
+        s.put(Furniture.DESK, 1, 2, 0, OUT);
+        s.put(Furniture.DESK, 3, 2, 0, OUT);
+        s.put(Furniture.SCREEN, 1, 2, 1, OUT);
+        s.put(Furniture.SCREEN, 3, 2, 1, OUT);
+        s.put(Furniture.CHAIR, 1, 3, 0, BACK);
+        s.put(Furniture.CHAIR, 3, 3, 0, BACK);
+    }
+
+    private static void pair(Spot s) {
+        s.put(Furniture.CHAIR, 0, 0, 0, OUT);
+        s.put(Furniture.DESK, 0, 1, 0, BACK);
+        s.put(Furniture.SCREEN, 0, 1, 1, BACK);
+        s.put(Furniture.DESK, 1, 2, 0, OUT);
+        s.put(Furniture.SCREEN, 1, 2, 1, OUT);
+        s.put(Furniture.CHAIR, 1, 3, 0, BACK);
+    }
+
+    private static void desk(Spot s) {
+        s.put(Furniture.DESK, 1, 0, 0, OUT);
+        s.put(Furniture.SCREEN, 1, 0, 1, OUT);
+        s.put(Furniture.PLANT, 0, 0, 1, OUT);
+        s.put(Furniture.CHAIR, 1, 1, 0, BACK);
+    }
+
+    private static void table(Spot s) {
+        s.put(Furniture.CHAIR, 0, 0, 0, RIGHT);
+        s.put(Furniture.SMALL_TABLE, 1, 0, 0, OUT);
+        s.put(Furniture.CHAIR, 2, 0, 0, LEFT);
+    }
+
+    private static void bigTable(Spot s) {
+        for (int k = 0; k < 2; k++) {
+            s.put(Furniture.CHAIR, 0, k, 0, RIGHT);
+            s.put(Furniture.CHAIR, 3, k, 0, LEFT);
+        }
+        // Part 0 of a wide piece is the one to the left of somebody who sits in front of it.
+        s.put(Furniture.BIG_TABLE, 2, 0, 0, OUT);
+        s.put(Furniture.VASE, 1, 0, 1, OUT);
+    }
+
+    private static void seats(Spot s) {
+        s.put(Furniture.WIDE_SOFA, 2, 0, 0, OUT);
+        s.put(Furniture.COFFEE_TABLE, 1, 2, 0, OUT);
+    }
+
+    private static void reception(Spot s) {
+        s.put(Furniture.CHAIR, 1, 0, 0, OUT);
+        for (int k = 0; k < 4; k++) s.put(Furniture.COUNTER, k, 1, 0, OUT);
+        s.put(Furniture.SCREEN, 1, 1, 1, BACK);
+        s.put(Furniture.VASE, 3, 1, 1, OUT);
+    }
+
+    private static void kitchenette(Spot s) {
+        s.put(Furniture.COUNTER, 0, 0, 0, OUT);
+        s.put(Furniture.SINK, 1, 0, 0, OUT);
+        s.put(Furniture.COUNTER, 2, 0, 0, OUT);
+        s.put(Furniture.FRIDGE, 3, 0, 0, OUT);
+        s.put(Furniture.CUPBOARD, 0, 0, 1, OUT);
+        s.put(Furniture.TAP, 1, 0, 1, OUT);
+        s.put(Furniture.PLANT, 2, 0, 1, OUT);
+    }
+
+    private static void plant(Spot s) { s.put(Furniture.BIG_PLANT, 0, 0, 0, OUT); }
+
+    private void plants(int each) {
+        int count = Math.clamp(area() / each, 1, 24);
+        for (int k = 0, tries = count * 12; k < count && tries > 0; tries--) {
+            int i = dice.below(size);
+            if (free[i] && !keep[i] && corner(i) && place(i % width, i / width, Side.SOUTH, 1, 1, StoreyMaker::plant)) k++;
+        }
+    }
+
+    /** Whether two sides of a block are taken, one beside the other. */
+    private boolean corner(int i) {
+        for (int s = 0; s < 4; s++) if (!free[i + step[s]] && !free[i + step[s + 1 & 3]]) return true;
+        return false;
+    }
+
+    private Side turn() { return Side.of(1 + dice.below(2)); }
+
+    private void corridorPieces() {
+        for (int i = 0; i < size; i++) if (free[i] && !keep[i] && dice.chance(.08f) && corner(i) && !doors(i)) place(i % width, i / width, Side.SOUTH, 1, 1, StoreyMaker::plant);
+    }
+
+    /** Whether a flat may have its door at a block of the corridor. */
+    private boolean doors(int i) {
+        for (int s : step) if (label[i + s] >= FLATS && doorway(i + s, -s)) return true;
+        return false;
+    }
+
+    private void offices() {
+        int area = area();
+        if (area > 60) near(access, 3, 14, 4, 1, true, StoreyMaker::kitchenette);
+        int meeting = Math.clamp(area / 140, area > 90 ? 1 : 0, 8) * (1 + plan % 2) / (plan % 3 == 2 ? 2 : 1);
+        meetingRooms(meeting);
+        if (plan % 3 == 1) for (int k = 0; k < area / 250; k++) near(anywhere(), 0, 6, 3, 3, false, StoreyMaker::seats);
+        Side way = turn();
+        rows(way, 4, 4, 1 + plan % 2, 1, StoreyMaker::desks);
+        // Where no block of four fits there may be room for two, or for one at the wall.
+        rows(way, 2, 4, 1, 1, StoreyMaker::pair);
+        rows(way.right(), 2, 4, 1, 1, StoreyMaker::pair);
+        if (plan % 3 != 0 || area < 60) rows(way.opposite(), 2, 2, 2, 2, StoreyMaker::desk);
+        plants(70);
+    }
+
+    private int anywhere() {
+        for (int k = 0; k < 40; k++) {
+            int i = dice.below(size);
+            if (free[i]) return i;
+        }
+        return Math.max(access, 0);
+    }
+
+    /** Rooms with glass walls at the windows, with a table for four. */
+    private void meetingRooms(int count) {
+        int glass = 1 << p.tier()[floor];
+        for (int k = 0, tries = 60; k < count && tries > 0; tries--) {
+            // From some block to the nearest wall, one way or another.
+            int i = anywhere(), s = dice.below(4), far = 0;
+            while (free[i + step[s]] && far++ < 200) i += step[s];
+            if (in[i + step[s]] != HomeShape.OUTER_WALL) continue;
+            boolean across = s % 2 == 0;
+            int w = across ? 7 : 6, d = across ? 6 : 7, x = i % width - (s == 1 ? w - 1 : s == 3 ? 0 : w / 2), z = i / width - (s == 2 ? d - 1 : s == 0 ? 0 : d / 2);
+            if (!fits(x, z, w, d)) continue;
+            int light = 0;
+            for (int dz = -1; dz <= d; dz++) for (int dx = -1; dx <= w; dx++) if ((p.glass()[(z + dz) * width + x + dx] & glass) != 0) light++;
+            if (light < 2) continue;
+            meetingRoom(x, z, w, d, Side.of(s));
+            k++;
+        }
+    }
+
+    /** @param window the side with the outer wall. The door is opposite */
+    private void meetingRoom(int x, int z, int w, int d, Side window) {
+        for (int dz = 0; dz < d; dz++) for (int dx = 0; dx < w; dx++) {
+            boolean west = dx == 0, east = dx == w - 1, north = dz == 0, south = dz == d - 1;
+            int i = (z + dz) * width + x + dx;
+            keep[i] = true;
+            boolean open = window == Side.NORTH && north && !west && !east || window == Side.SOUTH && south && !west && !east
+                    || window == Side.WEST && west && !north && !south || window == Side.EAST && east && !north && !south;
+            if (open || !(west || east || north || south)) continue;
+            free[i] = false;
+            // Glass between posts at the corners.
+            boolean post = (west || east) && (north || south);
+            for (int h = 1; h < layers; h++) cells[h * size + i] = post || h > 2 ? HomeCell.WALL : HomeCell.GLASS;
+        }
+        Side in = window;
+        int i = (window == Side.NORTH ? z + d - 1 : window == Side.SOUTH ? z : z + d / 2) * width + (window == Side.WEST ? x + w - 1 : window == Side.EAST ? x : x + w / 2);
+        for (int h = 1; h <= 2; h++) cells[h * size + i] = HomeCell.door(in, h == 2, false, false);
+        free[i] = true;
+        // Nothing may stand before the door.
+        int out = i + step[in.opposite().ordinal()];
+        clear(out, 1);
+        int tx = x + (w - 4) / 2, tz = z + (d - 2) / 2;
+        Spot spot = window == Side.NORTH || window == Side.SOUTH ? new Spot(tx, z + 2, Side.SOUTH, 4, 2) : new Spot(x + 2, z + (d - 4) / 2, Side.EAST, 4, 2);
+        if (tz >= 0) bigTable(spot);
+    }
+
+    private void lobby() {
+        near(access, 4, 14, 4, 2, false, StoreyMaker::reception);
+        for (int k = 0; k < Math.clamp(area() / 90, 1, 6); k++) near(k == 0 ? access : anywhere(), 3, 14, 3, 3, false, StoreyMaker::seats);
+        if (area() > 300) rows(turn(), 4, 2, 4, 3, StoreyMaker::bigTable);
+        plants(45);
+    }
+
+    private void shop() {
+        near(access, 3, 12, 4, 2, false, StoreyMaker::reception);
+        int area = area();
+        Side way = turn();
+        int longest = area > 400 ? 7 : area > 120 ? 5 : 3;
+        for (int wide = longest; wide >= 2; wide -= 2) {
+            int each = wide;
+            rows(way, each, 2, 2, 2, s -> {
+                for (int k = 0; k < each; k++) {
+                    s.put(Furniture.GOODS, k, 0, 0, BACK);
+                    s.put(Furniture.GOODS, k, 1, 0, OUT);
+                }
+            });
+        }
+        if (area < 60) for (int k = 0; k < 4; k++) near(anywhere(), 0, 5, 2, 1, true, s -> { s.put(Furniture.GOODS, 0, 0, 0, OUT); s.put(Furniture.GOODS, 1, 0, 0, OUT); });
+        plants(200);
+    }
+
+    private void cafe() {
+        near(access, 4, 14, 4, 2, false, StoreyMaker::reception);
+        near(anywhere(), 0, 12, 4, 1, true, StoreyMaker::kitchenette);
+        Side way = turn();
+        rows(way, 4, 2, 2, 2, StoreyMaker::bigTable);
+        rows(way, 3, 1, 1, 1, StoreyMaker::table);
+        plants(60);
+    }
+
+    private void common() {
+        int area = area();
+        if (area < 30) {
+            near(anywhere(), 0, 6, 1, 1, true, s -> s.put(Furniture.CABINET, 0, 0, 0, OUT));
+            near(anywhere(), 0, 6, 2, 1, true, s -> s.put(Furniture.DRESSER, 1, 0, 0, OUT));
+            return;
+        }
+        if (area > 60) near(access, 3, 12, 4, 2, false, StoreyMaker::reception);
+        for (int k = 0; k < area / 200; k++) near(anywhere(), 0, 6, 3, 3, false, StoreyMaker::seats);
+        Side way = turn();
+        rows(way, 4, 2, 2, 2, StoreyMaker::bigTable);
+        rows(way, 3, 1, 2, 2, StoreyMaker::table);
+        plants(80);
+    }
+
+    private void store() {
+        near(access, 3, 10, 4, 2, false, StoreyMaker::reception);
+        Side way = turn();
+        for (int wide = 8; wide >= 2; wide -= 3) {
+            int each = wide;
+            rows(way, each, 2, 3, 3, s -> {
+                for (int k = 0; k < each; k++) {
+                    s.put(Furniture.RACK, k, 0, 0, BACK);
+                    s.put(Furniture.RACK, k, 1, 0, OUT);
+                }
+            });
+        }
+    }
+
+    /** Benches on both sides of a way down the middle, and an altar at the far end from the door. */
+    private void church() {
+        int x0 = width, x1 = 0, z0 = p.depth(), z1 = 0;
+        for (int i = 0; i < size; i++) if (free[i]) {
+            x0 = Math.min(x0, i % width);
+            x1 = Math.max(x1, i % width);
+            z0 = Math.min(z0, i / width);
+            z1 = Math.max(z1, i / width);
+        }
+        boolean along = Math.abs(p.frame().ax()) > .7;
+        int door = Math.max(access, 0);
+        // Everybody looks at the altar.
+        Side front = along ? door % width * 2 > x0 + x1 ? Side.WEST : Side.EAST : door / width * 2 > z0 + z1 ? Side.NORTH : Side.SOUTH;
+        int end = front == Side.WEST ? x0 : front == Side.EAST ? x1 : front == Side.NORTH ? z0 : z1;
+        int middle = along ? (z0 + z1) / 2 : (x0 + x1) / 2, seen = Math.clamp(along ? x1 - x0 : z1 - z0, 1, 200);
+        int inward = front == Side.WEST || front == Side.NORTH ? 1 : -1;
+        for (int k = 2; k < 14; k++) {
+            int at = end + inward * k;
+            if (along ? place(at, middle - 1, front.opposite(), 3, 1, StoreyMaker::altar) : place(middle - 1, at, front.opposite(), 3, 1, StoreyMaker::altar)) { end = at; break; }
+        }
+        for (int k = 4; k < seen - 2; k += 2) for (int side = -1; side <= 1; side += 2) for (int wide = 6; wide >= 2; wide -= 2) {
+            int at = end + inward * k, from = side < 0 ? middle - 1 - wide : middle + 2, each = wide;
+            Group bench = s -> { for (int c = 0; c < each; c++) s.put(Furniture.CHAIR, c, 0, 0, OUT); };
+            if (along ? place(at, from, front, wide, 1, bench) : place(from, at, front, wide, 1, bench)) break;
+        }
+        plants(150);
+    }
+
+    private static void altar(Spot s) {
+        s.put(Furniture.SMALL_TABLE, 0, 0, 0, OUT);
+        s.put(Furniture.SMALL_TABLE, 1, 0, 0, OUT);
+        s.put(Furniture.SMALL_TABLE, 2, 0, 0, OUT);
+        s.put(Furniture.CANDLES, 0, 0, 1, OUT);
+        s.put(Furniture.VASE, 1, 0, 1, OUT);
+        s.put(Furniture.CANDLES, 2, 0, 1, OUT);
+    }
+
+    // Lamps ---------------------------------------------------------------------------------------------------------------------------------
+
+    /** A lamp every seven blocks, and one more for each spot that leaves dark. */
+    private void lamps() {
+        byte[] far = new byte[size];
+        boolean[] lit = new boolean[size];
+        for (int i = 0; i < size; i++) {
+            int x = i % width, z = i / width;
+            if (label[i] == OPEN && z % 6 == 3 && (x + (z / 6 % 2) * 4) % 8 == 3) lamp(i, lit, far);
+        }
+        for (int i = 0; i < size; i++) if (!lit[i] && label[i] == OPEN && cells[size + i] != HomeCell.WALL && cells[size + i] != HomeCell.GLASS) {
+            // A few blocks on, so that it reaches further.
+            int at = i;
+            for (int s : new int[]{width, 1, width, 1, width}) if (label[at + s] == OPEN && !lit[at + s] && hangs(at + s)) at += s;
+            if (!lamp(at, lit, far) && !lamp(i, lit, far)) for (int s : step) if (label[i + s] == OPEN && lamp(i + s, lit, far)) break;
+        }
+    }
+
+    private boolean hangs(int i) {
+        return height > 3 ? cells[(layers - 1) * size + i] == HomeCell.AIR : cells[size + i] == HomeCell.AIR && cells[2 * size + i] == HomeCell.AIR && torch(i) >= 0;
+    }
+
+    private boolean lamp(int i, boolean[] lit, byte[] far) {
+        if (height > 3) {
+            if (!hangs(i)) return false;
+            cells[(layers - 1) * size + i] = HomeCell.light(Mount.CEILING, Side.NORTH);
+        } else {
+            int wall = torch(i);
+            if (cells[2 * size + i] != HomeCell.AIR) return false;
+            if (wall >= 0) cells[2 * size + i] = HomeCell.light(Mount.WALL, Side.of(wall).opposite());
+            // Under a low ceiling with no wall about it stands on something, or on the floor.
+            else if (cells[size + i] == HomeCell.AIR) {
+                if (!fits(i % width, i / width, 1, 1)) return false;
+                cells[size + i] = HomeCell.light(Mount.TABLE, Side.NORTH);
+                free[i] = false;
+            } else if (HomeCell.element(cells[size + i]) == Element.FURNITURE && HomeCell.furniture(cells[size + i]).flat()) cells[2 * size + i] = HomeCell.light(Mount.TABLE, Side.NORTH);
+            else return false;
+        }
+        int count = 0;
+        queue[count++] = i;
+        far[i] = 1;
+        for (int head = 0; head < count; head++) {
+            lit[queue[head]] = true;
+            if (far[queue[head]] > SHINES) continue;
+            for (int s : step) {
+                int next = queue[head] + s;
+                if (label[next] != OPEN || far[next] != 0 || cells[size + next] == HomeCell.WALL) continue;
+                far[next] = (byte) (far[queue[head]] + 1);
+                queue[count++] = next;
+            }
+        }
+        for (int k = 0; k < count; k++) far[queue[k]] = 0;
+        return true;
+    }
+
+    private int torch(int i) {
+        for (int s = 0; s < 4; s++) {
+            int wall = i + step[s];
+            if (in[wall] == HomeShape.OUTER_WALL ? (p.glass()[wall] & (1 << p.tier()[floor])) == 0 && !(floor == 0 && i == access) : cells[2 * size + wall] == HomeCell.WALL) return s;
+        }
+        return -1;
+    }
+}

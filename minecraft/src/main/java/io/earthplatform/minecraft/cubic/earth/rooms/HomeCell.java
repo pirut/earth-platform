@@ -15,6 +15,7 @@ public final class HomeCell {
     static final short GLASS = (short) Element.GLASS.ordinal();
     static final short PASSAGE = (short) Element.PASSAGE.ordinal();
     static final short OPENING = (short) Element.OPENING.ordinal();
+    static final short FLOOR = (short) Element.FLOOR.ordinal();
 
     private HomeCell() {}
 
@@ -56,7 +57,7 @@ public final class HomeCell {
             case EMPTY, AIR, DOOR, PASSAGE, OPENING -> true;
             case LIGHT -> mount(cell) != Mount.TABLE;
             case FURNITURE -> furniture(cell).walkable() || furniture(cell).thin();
-            case WALL, GLASS, STAIR -> false;
+            case WALL, GLASS, STAIR, FLOOR -> false;
         };
     }
 }
