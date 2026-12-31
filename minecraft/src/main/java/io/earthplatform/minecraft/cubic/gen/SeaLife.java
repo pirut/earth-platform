@@ -40,9 +40,9 @@ public final class SeaLife {
         static Layer of(double size, double own) { return new Layer(Math.cos(own) / size, Math.sin(own) / size, own); }
         double at(Noise noise, double x, double z) { return noise.at(x * cos - z * sin + own, x * sin + z * cos - own); }
     }
-    private static final Layer REEFS = Layer.of(151, 13.7), BASINS = Layer.of(53, 27.1), HEADS = Layer.of(19, 81.3), KNOBS = Layer.of(7, 33.1), WINDING = Layer.of(47, 59.9),
+    private static final Layer COUNTRY = Layer.of(1130, 71.9), REEFS = Layer.of(151, 13.7), BASINS = Layer.of(53, 27.1), HEADS = Layer.of(19, 81.3), KNOBS = Layer.of(7, 33.1), WINDING = Layer.of(47, 59.9),
             SPURS = Layer.of(11, 3.1), ROUGH = Layer.of(4.3, 9.7), KIND_A = Layer.of(15, 45.1), KIND_B = Layer.of(16, 91.9),
-            MEADOWS = Layer.of(127, 61.7), CLEARINGS = Layer.of(41, 38.3), TUFTS = Layer.of(13, 5.3), STANDS = Layer.of(83, 55.7), FRONDS = Layer.of(23, 47.3);
+            GROUNDS = Layer.of(870, 20.3), MEADOWS = Layer.of(127, 61.7), CLEARINGS = Layer.of(41, 38.3), TUFTS = Layer.of(13, 5.3), STANDS = Layer.of(83, 55.7), FRONDS = Layer.of(23, 47.3);
 
     /** Depths, in blocks, between which corals grow. */
     public static final int REEF_TOP = 3, REEF_FOOT = 24;
@@ -63,10 +63,10 @@ public final class SeaLife {
      */
     public static double reef(Noise noise, int x, int z, int depth, double share, double downX, double downZ) {
         if (share <= 0 || depth < REEF_TOP || depth > REEF_FOOT) return Double.NEGATIVE_INFINITY;
-        // Whole reefs, a few hundred blocks wide, with sandy basins between.
-        double broad = 0.7 * REEFS.at(noise, x, z) + 0.4 * BASINS.at(noise, x, z);
+        // Whole reefs, a few hundred blocks wide, with sandy basins between, and stretches with more of them and with fewer.
+        double broad = 0.45 * COUNTRY.at(noise, x, z) + 0.6 * REEFS.at(noise, x, z) + 0.35 * BASINS.at(noise, x, z);
         // The best water is two fifths reef; poorer water has fewer and smaller ones, down to none.
-        double field = 0.62 * broad - 0.02 - 1.1 * (1 - share) - 0.04 * Math.max(0, depth - 14);
+        double field = 0.62 * broad - 0.04 - 1.1 * (1 - share) - 0.04 * Math.max(0, depth - 14);
         // The finer shapes add at most 0.75.
         if (field < -0.75) return field;
         double slope = Math.sqrt(downX * downX + downZ * downZ), spurs = ramp(slope, SPURS_FROM, SPURS_FULL);
@@ -106,8 +106,9 @@ public final class SeaLife {
      */
     public static double meadow(Noise noise, int x, int z, int depth, double reef) {
         if (depth < 2 || depth > 20 || reef > -GRAZED) return 0;
-        double field = 0.6 * MEADOWS.at(noise, x, z) + 0.32 * CLEARINGS.at(noise, x, z) + 0.16 * TUFTS.at(noise, x, z);
-        return ramp(field - 0.06 * Math.max(0, depth - 5), -0.02, 0.12);
+        // Some stretches are nearly all seagrass and others nearly all sand: one mixture everywhere looked, from far up, like a leopard's skin.
+        double field = 0.75 * GROUNDS.at(noise, x, z) + 0.42 * MEADOWS.at(noise, x, z) + 0.25 * CLEARINGS.at(noise, x, z) + 0.14 * TUFTS.at(noise, x, z);
+        return ramp(field - 0.06 * Math.max(0, depth - 5), 0, 0.14);
     }
 
     /** How thick kelp stands, 0 to 1. */

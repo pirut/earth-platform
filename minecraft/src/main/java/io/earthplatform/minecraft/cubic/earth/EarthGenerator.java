@@ -3621,8 +3621,11 @@ public class EarthGenerator extends SurfaceGenerator {
      * its pixels, that water begins, and how much farther out it still is; and the least height, in
      * metres, of such ground over the sea.
      */
-    private static final int SPIT_WATER = 40, SPIT_NEAR = 5, SPIT_WIDE = 6;
+    private static final int SPIT_WATER = 40, SPIT_NEAR = 8, SPIT_WIDE = 6;
     private static final double SPIT_HEIGHT = 1;
+    /** The same where the record saw it wet now and then, up to so many percent: a beach's upper edge, which storms wash over. */
+    private static final double BEACH_HEIGHT = 1.5;
+    private static final int BEACH_WET = 5;
 
     /**
      * Whether a river the river map draws over land runs down the middle of a spit, a bar or a causeway. The map closes gaps
@@ -3636,14 +3639,14 @@ public class EarthGenerator extends SurfaceGenerator {
         int px = Mth.floor((lon + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE), pz = Mth.floor((SurfaceWaterSource.NORTH - lat) * SurfaceWaterSource.PIXELS_PER_DEGREE);
         int asOf = mapArrivals.getAsInt();
         try {
-            if (!neverWet(px, pz) || !betweenWater(px, pz) || rivers.drained(lat, lon)) return false;
+            double height = neverWet(px, pz, 0) ? SPIT_HEIGHT : neverWet(px, pz, BEACH_WET) ? BEACH_HEIGHT : Double.NaN;
+            return plain[zoom(Math.max(1, Integer.numberOfTrailingZeros(voxel)))].metres(x + 0.5, z + 0.5) >= height && betweenWater(px, pz) && !rivers.drained(lat, lon);
         } catch (RefusedDataException refused) {
             // As shadedSlope: the older rule stands for now, and the ground is made anew once the file has come.
             if (coverSlopes == null || Thread.currentThread().isInterrupted()) throw refused;
             lacksMap(asOf);
             return false;
         }
-        return plain[zoom(Math.max(1, Integer.numberOfTrailingZeros(voxel)))].metres(x + 0.5, z + 0.5) >= SPIT_HEIGHT;
     }
 
     /** Whether wide water lies close by on two opposite sides of a pixel of the surface water record. */
@@ -3664,13 +3667,13 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * Whether a pixel of the surface water record is one of some two by two that never were under water. A cut or a creek of a
-     * pixel's width, seen wet but a few times, stays, however dry the ground beside it.
+     * Whether a pixel of the surface water record is one of some two by two that never were under water, or no more than {@code most}
+     * percent of the time. A cut or a creek of a pixel's width, seen wet but a few times, stays, however dry the ground beside it.
      */
-    private boolean neverWet(int px, int pz) {
+    private boolean neverWet(int px, int pz, int most) {
         for (int j = -1; j <= 0; j++) for (int i = -1; i <= 0; i++)
-            if (waterRecord.certainOccurrence(px + i, pz + j) == 0 && waterRecord.certainOccurrence(px + i + 1, pz + j) == 0
-                    && waterRecord.certainOccurrence(px + i, pz + j + 1) == 0 && waterRecord.certainOccurrence(px + i + 1, pz + j + 1) == 0) return true;
+            if (waterRecord.certainOccurrence(px + i, pz + j) <= most && waterRecord.certainOccurrence(px + i + 1, pz + j) <= most
+                    && waterRecord.certainOccurrence(px + i, pz + j + 1) <= most && waterRecord.certainOccurrence(px + i + 1, pz + j + 1) <= most) return true;
         return false;
     }
 
@@ -8079,8 +8082,12 @@ public class EarthGenerator extends SurfaceGenerator {
         if (salt && seaFloor != null && (bed == ShoreRules.Bed.REEF || bed == ShoreRules.Bed.SAND)) {
             double reef = reef(x, z, depth, reefs, voxel);
             if (reef > 0) return new Surface(surface.biome(), SeaLife.coralBlock(coralKind(x, z)), SAND, 0, 0, 0, 0, 0, false);
-            // Dense seagrass holds mud and shades it: from above, where its blades are not drawn, a meadow is dark all the same.
-            bed = SeaLife.meadow(patches::getValue, x, z, depth, reef) > 0.6 ? ShoreRules.Bed.MUD : ShoreRules.Bed.SAND;
+            bed = ShoreRules.Bed.SAND;
+            if (SeaLife.meadow(patches::getValue, x, z, depth, reef) > 0.6) {
+                // Dense seagrass holds mud. Far columns draw no blades: moss has their colour there, so that a meadow is green from afar too.
+                BlockState floor = voxel == 1 ? MUD : Blocks.MOSS_BLOCK.defaultBlockState();
+                return new Surface(surface.biome(), floor, floor, 0, 0, 0, 0, 0, false);
+            }
         }
         BlockState floor = switch (bed) {
             case ROCK -> STONE;
