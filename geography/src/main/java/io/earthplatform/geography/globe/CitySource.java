@@ -23,7 +23,7 @@ public final class CitySource {
     private static final int ROAD_MARGIN = 18;
     private static final int WEST = 1, EAST = 2, NORTH = 4, SOUTH = 8;
     private static final int WORLD = SIDE * EXTENT;
-    private static final URI PLANET = URI.create("https://tiles.openfreemap.org/planet/");
+    static final URI PLANET = URI.create("https://tiles.openfreemap.org/planet/");
     private final CityTiles tiles;
     private final GlobeProjection projection;
     private final boolean rich, uses;
