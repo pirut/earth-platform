@@ -451,6 +451,26 @@ public class EarthGenerator extends SurfaceGenerator {
         return layers;
     }
 
+    /**
+     * The rock layers a column shows, or null where it shows none. Layered country is found by its climate and its shape, and dry
+     * islands of basalt cut deep by their valleys, as Tenerife and Gran Canaria, pass for it: relief v3 leaves lava its own rock.
+     * Only what the ground is made of: its shape keeps {@link #cachedStrata}'s ledges, so no step runs along the edge of the lava.
+     */
+    @Nullable private Strata.Layers beds(int x, int z) {
+        Strata.Layers layers = cachedStrata(x, z);
+        return layers != null && reliefV3 && onLava(x, z) ? null : layers;
+    }
+
+    /** How far, in metres, a column without a rock class looks for one: about a cell of the rock map. */
+    private static final double ROCK_CELL = 5500;
+
+    /** {@link #lavaCountry}, and along a coast, where the rock map calls a cell sea and not rock, what the land beside it is. */
+    private boolean onLava(int x, int z) {
+        if (maps == null || rock(x, z) != EarthMaps.NO_ROCK) return lavaCountry(x, z);
+        int out = Mth.floor(ROCK_CELL / grid.groundMetresPerBlock(x, z));
+        return lavaCountry(x + out, z) || lavaCountry(x - out, z) || lavaCountry(x, z + out) || lavaCountry(x, z - out);
+    }
+
     /** Deduplicates concurrent computations for the same key and unwraps {@link MissingTerrainException} cleanly. */
     static <K, V> V singleFlight(ConcurrentHashMap<K, CompletableFuture<V>> flights, K key, Supplier<V> compute) {
         CompletableFuture<V> mine = new CompletableFuture<>(), shared = flights.putIfAbsent(key, mine);
@@ -665,7 +685,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * top to foot. Older worlds have diorite and basalt under some tops too, and keep the stone below them.
      */
     @Override protected boolean cliffRock(BlockState under) { return reliefV3 && (under == DIORITE || under == BASALT || under == CALCITE) || super.cliffRock(under); }
-    @Override protected Strata.Layers layers(int x, int z) { return cachedStrata(x, z); }
+    @Override protected Strata.Layers layers(int x, int z) { return beds(x, z); }
 
     @Override public String id() { return ID; }
     @Override public int seaLevel() { return SEA; }
@@ -6675,7 +6695,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (plot == null) plot = fieldPlot(rules, x, z).plot();
             if (!fieldsOpen(x, z)) return FieldRules.Plot.NONE;
             // A plant at the foot of the cube cannot see its ground: none where a building or bare rock may lie there.
-            if (y < y0 && (builtOver(x, y, z) || cachedStrata(x, z) != null)) return FieldRules.Plot.NONE;
+            if (y < y0 && (builtOver(x, y, z) || beds(x, z) != null)) return FieldRules.Plot.NONE;
             return plot;
         });
     }
@@ -7073,7 +7093,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 }
             }
             // Layered country already shows its own beds, so relief rock stays off it.
-            Strata.Layers rock = quick() ? null : cachedStrata(x, z);
+            Strata.Layers rock = quick() ? null : beds(x, z);
             if ((reliefV1 || reliefV2) && rock == null && !built) covered = relieved(covered, mapped, local, x, z, y, voxel);
             // Asked before the imagery, which turns dry-looking grass to soil but leaves the pines near by standing on it.
             boolean mat = forestV2 && covered != null && (voxel >= EarthRegionalWoods.FLAT_MATS || quick()) && matAt(covered, x, z);
@@ -8405,7 +8425,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // Nothing below lays rock on gentler ground.
         if (slope < 0.8 * MountainGround.LEDGE) return null;
         int y = SEA + Mth.floor(survey(WATER_ZOOM).metres(x + 0.5, z + 0.5));
-        Strata.Layers beds = cachedStrata(x, z);
+        Strata.Layers beds = beds(x, z);
         Surface scree = new Surface(stonyPeaks, GRAVEL, STONE, 0, 0, 0, 0, 0, false);
         // Plateau tops keep their own ground.
         if (beds != null && beds.dress(scree, y, 1, 1) == scree) beds = null;
@@ -8746,13 +8766,14 @@ public class EarthGenerator extends SurfaceGenerator {
     /**
      * Garrigue and dry maquis: pale limestone, scree and dust with low scrub between, more of it bare the drier the place, and
      * a few low oaks and azaleas. The bare share comes in patches tens of metres across, broken up grain by grain at their edges.
+     * Relief v3 lays dark tuff for the palest rock where the country is lava, which has no limestone.
      */
     private Surface garrigue(int x, int z, Local local, double patch, @Nullable BlockState rocky, int trees, ModdedBiomes modded) {
         double bare = Mth.clamp((1100 - local.rain()) / 600, 0.35, 0.8);
         // Each kind of rock and dust lies in clumps a few blocks across, so the ground is mottled rather than salt and pepper.
         double kind = patches.getValue(x / 6.0 + 13.1, z / 6.0 - 7.7) + ((mix(x, 0x524F434BL, z) & 1023) / 511.5 - 1) * 0.25;
         BlockState top = rocky != null ? rocky : patch < (0.5 - bare) * 0.9 ? GRASS
-                : kind < -0.45 ? DIORITE : kind < -0.15 ? GRAVEL : kind < 0.2 ? TUFF : kind < 0.45 ? COARSE_DIRT : ANDESITE;
+                : kind < -0.45 ? reliefV3 && onLava(x, z) ? TUFF : DIORITE : kind < -0.15 ? GRAVEL : kind < 0.2 ? TUFF : kind < 0.45 ? COARSE_DIRT : ANDESITE;
         return new Surface(modded.rockyShrubland, top, top == GRASS || top == COARSE_DIRT ? DIRT : STONE, top == GRASS ? 5 * trees : 0, 0, 0, 260, 270, false,
                 patch < 0 ? Tree.AZALEA : Tree.OAK);
     }
@@ -8935,9 +8956,11 @@ public class EarthGenerator extends SurfaceGenerator {
      * map names them, wherever it shows basalt, andesite or their ash (Hawaii, Iceland, the Canaries, the Galápagos,
      * Arabia's harrats, the Snake River Plain). Volcanic cones anywhere are found by their shape besides.
      */
-    boolean volcanic(int x, int z) {
-        if (maps == null ? oldRegion(x, z, OldRegions::lava) : EarthMaps.volcanic(rock(x, z))) return true;
-        return cone(x, z);
+    boolean volcanic(int x, int z) { return lavaCountry(x, z) || cone(x, z); }
+
+    /** Whether the rock map has lava or ash under a column, whatever its shape: the same for every level and for quick stand-ins. */
+    private boolean lavaCountry(int x, int z) {
+        return maps == null ? oldRegion(x, z, OldRegions::lava) : EarthMaps.volcanic(rock(x, z));
     }
 
     /**
