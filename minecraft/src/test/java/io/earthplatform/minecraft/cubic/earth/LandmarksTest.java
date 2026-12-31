@@ -397,6 +397,37 @@ class LandmarksTest {
         }
     }
 
+    /** Two outlines of one building count together, and only a ring inside another is a court. Far away all of it stands on the ground drawn there. */
+    @Test void aRuinOfTwoPartsIsMeasuredWhole() throws Exception {
+        try (Scene scene = new Scene(CHRIST, (dx, dz) -> 100 + dx*.3)) {
+            CityEarthGenerator city = scene.city(true, STREETS);
+            double x = scene.x + 100, z = scene.z;
+            // The second lies in the angle of the first.
+            double[] one = {x, z, x+60, z, x+60, z+20, x+20, z+20, x+20, z+60, x, z+60}, two = {x+24, z+24, x+60, z+24, x+60, z+60, x+24, z+60};
+            CityBuilding both = ruin(city, one, two), hollow = ruin(city, new double[] {x, z, x+60, z, x+60, z+60, x, z+60}, two);
+            for (double[] at : new double[][] {{10.5, 30.5}, {42.5, 42.5}}) {
+                CityBuilding.Slice middle = both.column(x + at[0], z + at[1], 1);
+                assertNotNull(middle, "a platform is solid");
+                assertTrue(middle.roof() - middle.bottom() >= 6, "and not as low as one round a court");
+            }
+            assertNull(both.column(x + 22.5, z + 40.5, 1));
+            assertNull(hollow.column(x + 42.5, z + 42.5, 1));
+            assertEquals(4, hollow.height);
+            int seen = 0;
+            for (int voxel : new int[] {2, 4, 8}) for (double at = x + voxel*1.5 + .5; at < x + 58; at += voxel) {
+                double px = Math.floor(at/voxel)*voxel + voxel/2 + .5, pz = Math.floor((z+8)/voxel)*voxel + voxel/2 + .5;
+                CityBuilding.Slice far = both.sample(px, pz, voxel);
+                assertNotNull(far);
+                assertEquals(Math.max(city.drawnLand((int) Math.floor(px), (int) Math.floor(pz), voxel), city.water((int) Math.floor(px), (int) Math.floor(pz))), far.bottom());
+                if (far.bottom() != city.land((int) Math.floor(px), (int) Math.floor(pz))) seen++;
+            }
+            assertTrue(seen > 0, "the ground drawn far away is not quite that close up");
+        }
+    }
+    private static CityBuilding ruin(CityEarthGenerator city, double[]... rings) {
+        return new CityBuilding(new io.earthplatform.geography.globe.CitySource.Building(7, List.of(rings), 5, 0, "", null, io.earthplatform.geography.globe.CityUse.RUINS), 1234L, city);
+    }
+
     /** The belt of deserts holds Shanghai, Chengdu and Kyushu too, where it rains. */
     @Test void onlyDryPlacesAreDesert() throws Exception {
         try (Scene scene = new Scene(named("pyramid-g3a"), (dx, dz) -> 30)) {

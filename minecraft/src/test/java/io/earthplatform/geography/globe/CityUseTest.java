@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -525,6 +526,17 @@ class CityUseTest {
         for (int[] roof : List.of(box(98, 98, 132, 132), box(110, 110, 120, 120)))
             for (var b : ruins(world(new byte[0], CityFixture.join(low, CityFixture.building(12, 8, new int[][]{roof}), point))).query(62, 62, 8).buildings())
                 assertNotEquals(CityUse.RUINS, b.use());
+        // Whether a part lies over it goes by the ground they share, not by the middles of their boxes, nor by an edge they share.
+        byte[] in = tagged("castle", "ruins", 110, 110);
+        int[] outer = box(100, 100, 160, 160), court = {120, 120, 120, 140, 140, 140, 140, 120};
+        byte[] round = CityFixture.building(9, outer, court);
+        for (var c : List.of(Map.entry(new int[][]{outer, court}, true), Map.entry(new int[][]{box(125, 125, 135, 135)}, false), Map.entry(new int[][]{box(120, 120, 140, 140)}, false),
+                Map.entry(new int[][]{box(90, 110, 106, 150)}, true), Map.entry(new int[][]{box(80, 100, 100, 160)}, false), Map.entry(new int[][]{box(102, 130, 104, 132)}, true)))
+            for (byte[] tile : List.of(CityFixture.join(round, CityFixture.building(12, 9, c.getKey()), in), CityFixture.join(CityFixture.building(12, 9, c.getKey()), round, in)))
+                assertEquals(c.getValue() ? CityUse.UNKNOWN : CityUse.RUINS, ruins(world(new byte[0], tile)).query(62, 62, 40).buildings().stream()
+                        .filter(b -> b.base() == 0).findFirst().orElseThrow().use(), Arrays.deepToString(c.getKey()));
+        assertEquals(CityUse.UNKNOWN, ruins(world(new byte[0], CityFixture.join(CityFixture.building(9, box(-318, -53, 181, 42)), CityFixture.building(12, 9, new int[][]{box(-144, 28, -106, 69)}), tagged("castle", "ruins", 110, 10))))
+                .query(62, 2, 8).buildings().stream().filter(b -> b.base() == 0).findFirst().orElseThrow().use());
         Object[][] standing = {{"castle", "castle", CityUse.CULTURE}, {"shop", "shoes", CityUse.RETAIL}, {"cafe", "cafe", CityUse.FOOD}, {"museum", "museum", CityUse.CULTURE},
                 {"place_of_worship", "christian", CityUse.WORSHIP}, {"railway", "station", CityUse.HOME}, {"bus", "bus_station", CityUse.HOME}, {"monument", "monument", CityUse.HOME},
                 {"castle", "fort", CityUse.CULTURE}, {"palace", "palace", CityUse.HOME}};
