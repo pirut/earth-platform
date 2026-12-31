@@ -58,4 +58,30 @@ class FarDownsampleTest {
         }
         assertEquals(grass, FarServer.downsample(shore, 0, 0, 0, 4), "shoreline box picks dry island top, not submerged sand");
     }
+
+    /** A meadow in a saved cube stood as a grid of cubes, one for each flower, seen from above. */
+    @Test void smallPlantsStandAsNoBlockFromAfar() {
+        var grass = Blocks.GRASS_BLOCK.defaultBlockState();
+        for (var plant : new net.minecraft.world.level.block.Block[] {Blocks.AZURE_BLUET, Blocks.OXEYE_DAISY, Blocks.POPPY, Blocks.ALLIUM,
+                Blocks.SHORT_GRASS, Blocks.TALL_GRASS, Blocks.FERN, Blocks.DEAD_BUSH, Blocks.OAK_SAPLING, Blocks.WHEAT, Blocks.BROWN_MUSHROOM, Blocks.SUGAR_CANE}) {
+            assertEquals(Blocks.AIR.defaultBlockState(), FarServer.blockVoxel(plant.defaultBlockState()), plant.toString());
+            for (int size : new int[] {2, 4, 8}) {
+                // Ground up to the middle of the box, and the plant on every column of it: the ground still shows.
+                LevelChunkSection cube = new LevelChunkSection(io.earthplatform.minecraft.cubic.gen.SurfacePacketFixtures.biomes());
+                for (int z = 0; z < size; z++) for (int x = 0; x < size; x++) {
+                    for (int y = 0; y < size / 2; y++) cube.setBlockState(x, y, z, grass, false);
+                    cube.setBlockState(x, size / 2, z, plant.defaultBlockState(), false);
+                }
+                assertEquals(grass, FarServer.downsample(cube, 0, 0, 0, size), plant + " at " + size);
+                // A box of nothing but plants is empty.
+                LevelChunkSection above = new LevelChunkSection(io.earthplatform.minecraft.cubic.gen.SurfacePacketFixtures.biomes());
+                for (int z = 0; z < size; z++) for (int x = 0; x < size; x++) above.setBlockState(x, 0, z, plant.defaultBlockState(), false);
+                assertEquals(Blocks.AIR.defaultBlockState(), FarServer.downsample(above, 0, 0, 0, size), plant + " alone at " + size);
+            }
+        }
+        // What has a body stays.
+        for (var block : new net.minecraft.world.level.block.Block[] {Blocks.AZALEA, Blocks.OAK_LEAVES, Blocks.OAK_FENCE, Blocks.SNOW}) {
+            assertEquals(block.defaultBlockState(), FarServer.blockVoxel(block.defaultBlockState()), block.toString());
+        }
+    }
 }

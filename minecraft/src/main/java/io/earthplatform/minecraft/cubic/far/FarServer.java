@@ -49,8 +49,11 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.AzaleaBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.BushBlock;
+import net.minecraft.world.level.block.SugarCaneBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
@@ -1666,7 +1669,19 @@ public final class FarServer {
      * falling water (level 8) as half full and left gaps down every waterfall. Waterlogged blocks stay as they are.
      */
     static BlockState blockVoxel(BlockState saved) {
+        if (smallPlant(saved)) return AIR;
         return saved.getBlock() == net.minecraft.world.level.block.Blocks.WATER ? net.minecraft.world.level.block.Blocks.WATER.defaultBlockState() : saved;
+    }
+
+    /**
+     * A flower, grass tuft, sapling, crop, sugar cane or other plant one can walk through and that holds no water. A far
+     * voxel is drawn as a whole cube, so each would stand as a block of its own colour: meadows seen from above were
+     * grids of cubes wherever saved cubes had been folded in. Shrubs with a body, such as azaleas, are not among them.
+     */
+    static boolean smallPlant(BlockState state) {
+        Block block = state.getBlock();
+        return (block instanceof BushBlock && !(block instanceof AzaleaBlock) || block instanceof SugarCaneBlock)
+                && !state.blocksMotion() && state.getFluidState().isEmpty();
     }
 
     /**
@@ -1819,7 +1834,7 @@ public final class FarServer {
      * above once a quarter of the box is unsubmerged solid ground/builds, else water up to the
      * highest water in it, else air. Solid seabed blocks sitting beneath water in the same box
      * never count toward the dry solid threshold, so shallow water (1..11 blocks deep) downsamples
-     * to water instead of turning into dry sand/stone land.
+     * to water instead of turning into dry sand/stone land. Small plants are left out (see {@link #smallPlant}).
      */
     static BlockState downsample(LevelChunkSection cube, int x0, int y0, int z0, int size) {
         int drySolid = 0, water = -1;
@@ -1828,7 +1843,7 @@ public final class FarServer {
             boolean topDry = true, submerged = false;
             for (int y = y0 + size - 1; y >= y0; y--) {
                 BlockState state = cube.getBlockState(x, y, z);
-                if (state.isAir()) continue;
+                if (state.isAir() || smallPlant(state)) continue;
                 // Plants and waterlogged blocks under water read as water from afar.
                 var fluid = state.getFluidState();
                 boolean isWater = !fluid.isEmpty() && (fluid.is(net.minecraft.world.level.material.Fluids.WATER)
