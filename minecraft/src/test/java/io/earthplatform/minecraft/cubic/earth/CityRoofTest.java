@@ -37,8 +37,10 @@ class CityRoofTest {
             CityRoofKit.CHINESE, CityRoofKit.JAPANESE, CityRoofKit.AUSTRALIAN);
 
     /** Flat land in one part of the world. */
-    private record Land(CityRoofKit kit, List<Building> buildings) implements CityPlan.Terrain {
-        Land(CityRoofKit kit) { this(kit, new ArrayList<>()); }
+    private static class Land implements CityPlan.Terrain {
+        final CityRoofKit kit;
+        final List<Building> buildings = new ArrayList<>();
+        Land(CityRoofKit kit) { this.kit = kit; }
         @Override public int land(int x, int z) { return 64; }
         @Override public int water(int x, int z) { return -100; }
         @Override public double latitude(int x, int z) { return 52; }
@@ -376,13 +378,62 @@ class CityRoofTest {
         assertTrue(stacks > 100, "chimneys " + stacks);
     }
 
-    @Test void aSteepRoofLeavesMappedHousesTheirStoreys() {
-        for (int height : new int[]{9, 12}) for (int depth = 8; depth <= 11; depth++) for (int id = 0; id < 20; id++) {
-            var b = new Land(CityRoofKit.RED_TILE).add(id, height, CityUse.HOME, box(0, 0, 15, depth));
-            if (b.roof == null) continue;
-            assertTrue(b.rise >= 2, "still a roof");
-            assertEquals(height / 3 - 1, (b.top - b.rise - b.bottom) / b.storey, height + " m high, " + depth + " deep, roof " + b.rise);
+    @Test void aRoofLeavesMappedHousesTheirStoreys() {
+        for (CityRoofKit kit : KITS) for (int height = 5; height <= 14; height++) {
+            int storeys = CityHome.storeys(height), whole = height - 3 * storeys >= 2 ? storeys : storeys - 1, slopes = 0;
+            for (int depth = 5; depth <= 15; depth++) for (int id = 0; id < 20; id++) {
+                var b = new Land(kit).add(id, height, CityUse.HOME, box(0, 0, 15, depth));
+                if (b.roof == null) continue;
+                slopes++;
+                String what = height + " m high, " + depth + " deep, roof " + b.rise;
+                assertTrue(b.rise >= 1, "still a roof");
+                assertTrue((b.top - b.rise - b.bottom) / b.storey >= whole, what);
+                if (b.home && b.rooms().plan != null) assertTrue(b.rooms().plan.floors() >= whole, what);
+            }
+            assertTrue(slopes > 0 || kit.houses() < 20 || height > kit.tallest() + 3, "pitched roofs " + slopes);
         }
+    }
+
+    @Test void aRoofOfThreeInFourHasStairsToo() {
+        for (int depth = 6; depth <= 14; depth++) {
+            CityRoof roof = CityRoof.of(List.of(box(0, 0, 18, depth)), .75, 7, false);
+            for (int z = 0; z < depth - 1; z++) {
+                int here = roof.top(9.5, z + .5), next = roof.top(9.5, z + 1.5);
+                if (next >> 8 > here >> 8) assertEquals(CityRoof.STAIRS + Direction.SOUTH.get2DDataValue(), here & 255, "a bare step at " + z + " of " + depth);
+                if (next >> 8 < here >> 8) assertEquals(CityRoof.STAIRS + Direction.NORTH.get2DDataValue(), next & 255, "a bare step at " + z + " of " + depth);
+            }
+        }
+    }
+
+    @Test void theCubeOverARidgeHoldsTheRoomsItsChimneyNeeds() {
+        int found = 0;
+        for (int id = 0; id < 400 && found < 5; id++) for (int land = 60; land < 76; land++) {
+            int ground = land;
+            var made = new Building(id, List.of(box(0, 0, 12, 9)), 8, 0, "", null, CityUse.HOME);
+            var terrain = new Land(CityRoofKit.RED_TILE) {
+                @Override public int land(int x, int z) { return ground; }
+            };
+            terrain.buildings.add(made);
+            var b = new CityBuilding(made, 1234, terrain);
+            if (b.top % 16 != 15 || !b.home) continue;
+            int x0 = 0, z0 = 0;
+            CityPlan plan = CityPlan.build(x0, z0, 1, terrain, new CitySource.Features(List.of(made), List.of()), f -> b);
+            int highest = java.util.Arrays.stream(plan.cells).filter(java.util.Objects::nonNull).mapToInt(CityPlan.Cell::top).max().orElse(0);
+            assertEquals(highest > b.top ? 1 : 0, plan.rooms(b.top + 1, b.top + 16).size());
+            if (highest > b.top) found++;
+        }
+        assertTrue(found > 0, "no chimney in a cube of its own");
+    }
+
+    @Test void aGuessNeverMakesATowerWithSlopes() {
+        int high = 0;
+        for (CityRoofKit kit : KITS) for (int id = 0; id < 200; id++) for (int neighbours : new int[]{30, 36, 40, 60}) {
+            var plain = new Building(id, List.of(box(0, 0, 40, 20)), 5, 0, "", null, CityUse.HOME);
+            var b = new CityBuilding(plain, 1234, new Grown(kit, neighbours));
+            assertFalse(b.tower && b.roof != null, b.height + " high with a roof of " + b.rise);
+            if (b.height > 30) high++;
+        }
+        assertTrue(high > 1000, "high ones " + high);
     }
 
     @Test void columnsLookUpTheirRoofsWithTheFirstOneAndEmptyLandNever() throws Exception {
