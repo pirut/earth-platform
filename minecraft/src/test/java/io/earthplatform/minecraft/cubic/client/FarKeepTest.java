@@ -239,7 +239,7 @@ class FarKeepTest {
         return (FarPlaces<FarRenderer.Column>) trip.get("places");
     }
 
-    private int choose(int x, double y) throws Exception {
+    private int choose(double x, double y) throws Exception {
         trip.renderer.chooseFinest(x, y, 8, 0, false);
         return (int) trip.get("finest");
     }
@@ -289,6 +289,128 @@ class FarKeepTest {
             places().remove(fine);
             assertEquals(2, choose(8, y));
         }
+    }
+
+    /** The player of {@link #chooseFinest}: where it stands, and the block column it flies from and back to. */
+    private double atX = 8, atY;
+
+    /** Moves there in ticks of at most {@code step} blocks, choosing the level in each. */
+    private void move(double x, double y, double step) throws Exception {
+        while (atX != x || atY != y) {
+            atX += Math.clamp(x - atX, -step, step);
+            atY += Math.clamp(y - atY, -step, step);
+            choose(atX, atY);
+        }
+    }
+
+    /** Stays for {@code ticks}, and returns the level then. */
+    private int stay(int ticks) throws Exception {
+        for (int i = 0; i < ticks; i++) choose(atX, atY);
+        return (int) trip.get("finest");
+    }
+
+    /** The columns of the view planned and drawn here once it stands whole at the level chosen. */
+    private LongOpenHashSet view() throws Exception {
+        FarTrip.finestLevel = (int) trip.get("finest");
+        trip.settle(3000);
+        return new LongOpenHashSet((LongOpenHashSet) trip.get("wantedKeys"));
+    }
+
+    /** Arrives over the block column (8, 8), {@code over} blocks above its ground, and returns the ground's height. */
+    private double arrive(double over) throws Exception {
+        trip.go(0, 0);
+        trip.settle(3000);
+        double ground = -trip.renderer.chooseFinest(8, 0, 8, 0, false);
+        atX = 8;
+        atY = ground + over;
+        choose(atX, atY);
+        return ground;
+    }
+
+    /** The same place and height give the same view, however one got there. */
+    @Test void theSamePlaceAndHeightGiveTheSameViewHoweverOneGotThere() throws Exception {
+        int before = FarTrip.finestLevel;
+        try {
+            double coarser = (double) Far.hole() * Far.width(Far.MIN_LEVEL), over = coarser * 0.9;
+            double ground = arrive(over);
+            var first = view();
+            assertEquals(Far.MIN_LEVEL, FarTrip.finestLevel);
+
+            // Straight up and down again: the margin holds on the way, and lets go once at rest.
+            move(8, ground + coarser * 8, 20);
+            var high = view();
+            assertNotEquals(first, high);
+            move(8, ground + over, 20);
+            assertEquals(Far.MIN_LEVEL + 1, (int) trip.get("finest"), "just come down");
+            assertEquals(Far.MIN_LEVEL + 1, stay(FarRenderer.REST_TICKS - 2));
+            assertEquals(Far.MIN_LEVEL, stay(3));
+            assertEquals(first, view(), "up and down");
+
+            // Away at height and back.
+            move(8, ground + coarser * 8, 20);
+            move(6000, ground + coarser * 8, 200);
+            move(8, ground + coarser * 8, 200);
+            move(8, ground + over, 20);
+            assertEquals(Far.MIN_LEVEL, stay(FarRenderer.REST_TICKS + 1));
+            assertEquals(first, view(), "away and back");
+
+            // There by teleport.
+            choose(20000, ground + coarser * 8);
+            choose(8, ground + over);
+            assertEquals(Far.MIN_LEVEL, (int) trip.get("finest"));
+            assertEquals(first, view(), "teleport");
+        } finally {
+            FarTrip.finestLevel = before;
+        }
+    }
+
+    /** Barely moving counts as rest, flying does not. */
+    @Test void onlyASlowPlayerLosesTheMargin() throws Exception {
+        double coarser = (double) Far.hole() * Far.width(Far.MIN_LEVEL);
+        arrive(coarser * 1.1);
+        assertEquals(Far.MIN_LEVEL + 1, (int) trip.get("finest"));
+        double y = atY - coarser * 0.2, x = atX;
+        move(x, y, 1);
+        for (int i = 0; i < FarRenderer.REST_TICKS * 3; i++) assertEquals(Far.MIN_LEVEL + 1, choose(x + (i % 2) * 0.5, y), "flying");
+        int level = 0;
+        for (int i = 0; i <= FarRenderer.REST_TICKS; i++) level = choose(x + (i % 2) * 0.2, y);
+        assertEquals(Far.MIN_LEVEL, level, "barely moving");
+    }
+
+    /** A height that swings a few blocks over a threshold, or crosses it slowly, changes the level once at most. */
+    @Test void aHeightRoundAThresholdDoesNotFlap() throws Exception {
+        double coarser = (double) Far.hole() * Far.width(Far.MIN_LEVEL);
+        double threshold = arrive(coarser - 3) + coarser;
+        assertEquals(Far.MIN_LEVEL, (int) trip.get("finest"));
+        int changes = 0, level = Far.MIN_LEVEL;
+        // Up and down, three blocks each way, every two to eight seconds.
+        for (int period = 40; period <= 160; period += 40) {
+            for (int i = 0; i < period * 10; i++) {
+                int now = choose(atX, threshold + 3 * Math.sin(2 * Math.PI * i / period));
+                if (now != level) changes++;
+                level = now;
+            }
+        }
+        assertEquals(1, changes, "swinging");
+        // A block in a second, up through it and down again.
+        atY = threshold - 3;
+        assertEquals(Far.MIN_LEVEL, stay(FarRenderer.REST_TICKS + 1));
+        changes = 0;
+        level = Far.MIN_LEVEL;
+        for (int i = -120; i <= 120; i++) {
+            int now = choose(atX, threshold + 3 - Math.abs(i) * 0.05);
+            if (now != level) changes++;
+            level = now;
+        }
+        assertEquals(1, changes, "up through the threshold");
+        assertEquals(Far.MIN_LEVEL + 1, level, "not yet down for long enough");
+        for (int i = 0; i < 600; i++) {
+            int now = choose(atX, threshold - 3 - i * 0.05);
+            if (now != level) changes++;
+            level = now;
+        }
+        assertEquals(2, changes, "and back down");
+        assertEquals(Far.MIN_LEVEL, level);
     }
 
     /** In steps, the first shorter than {@link FarRenderer#leaveBehind} takes for a jump. */
