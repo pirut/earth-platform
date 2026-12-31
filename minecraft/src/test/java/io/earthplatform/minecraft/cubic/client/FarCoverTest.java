@@ -6,14 +6,11 @@ import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.SurfacePacketFixtures;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.junit.jupiter.api.AfterAll;
@@ -29,27 +26,7 @@ class FarCoverTest {
 
     @BeforeAll static void tags() {
         SurfacePacketFixtures.biomes();
-        var blocks = BuiltInRegistries.BLOCK;
-        previous = io.earthplatform.minecraft.cubic.TestTags.held(blocks);
-        var tags = new java.util.HashMap<>(previous);
-        tags.put(BlockTags.LEAVES, blocks.stream().filter(b -> b instanceof LeavesBlock).map(blocks::wrapAsHolder).toList());
-        tags.put(BlockTags.LOGS, List.of(blocks.wrapAsHolder(Blocks.OAK_LOG)));
-        // The ground tags as vanilla 1.21.1 lists them (data/minecraft/tags/block), which the test world does not load.
-        tags.put(BlockTags.DIRT, holders(Blocks.DIRT, Blocks.GRASS_BLOCK, Blocks.PODZOL, Blocks.COARSE_DIRT, Blocks.MYCELIUM,
-                Blocks.ROOTED_DIRT, Blocks.MOSS_BLOCK, Blocks.MUD, Blocks.MUDDY_MANGROVE_ROOTS));
-        tags.put(BlockTags.SAND, holders(Blocks.SAND, Blocks.RED_SAND, Blocks.SUSPICIOUS_SAND));
-        tags.put(BlockTags.SNOW, holders(Blocks.SNOW, Blocks.SNOW_BLOCK, Blocks.POWDER_SNOW));
-        tags.put(BlockTags.ICE, holders(Blocks.ICE, Blocks.PACKED_ICE, Blocks.BLUE_ICE, Blocks.FROSTED_ICE));
-        tags.put(BlockTags.BASE_STONE_OVERWORLD, holders(Blocks.STONE, Blocks.GRANITE, Blocks.DIORITE, Blocks.ANDESITE, Blocks.TUFF, Blocks.DEEPSLATE));
-        tags.put(BlockTags.TERRACOTTA, holders(Blocks.TERRACOTTA, Blocks.WHITE_TERRACOTTA, Blocks.ORANGE_TERRACOTTA, Blocks.MAGENTA_TERRACOTTA,
-                Blocks.LIGHT_BLUE_TERRACOTTA, Blocks.YELLOW_TERRACOTTA, Blocks.LIME_TERRACOTTA, Blocks.PINK_TERRACOTTA, Blocks.GRAY_TERRACOTTA,
-                Blocks.LIGHT_GRAY_TERRACOTTA, Blocks.CYAN_TERRACOTTA, Blocks.PURPLE_TERRACOTTA, Blocks.BLUE_TERRACOTTA, Blocks.BROWN_TERRACOTTA,
-                Blocks.GREEN_TERRACOTTA, Blocks.RED_TERRACOTTA, Blocks.BLACK_TERRACOTTA));
-        blocks.bindTags(tags);
-    }
-
-    private static List<Holder<Block>> holders(Block... blocks) {
-        return java.util.Arrays.stream(blocks).map(BuiltInRegistries.BLOCK::wrapAsHolder).toList();
+        previous = FarCoverShown.bindGround();
     }
 
     @AfterAll static void restore() { io.earthplatform.minecraft.cubic.TestTags.restore(BuiltInRegistries.BLOCK, previous); }

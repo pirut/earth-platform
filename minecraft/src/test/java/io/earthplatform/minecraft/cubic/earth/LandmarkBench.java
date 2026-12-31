@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.CityFixture;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.minecraft.cubic.CubicSettings;
 import io.earthplatform.minecraft.cubic.client.FarCoverShown;
@@ -31,16 +32,25 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 /**
  * Draws the landmarks from the blocks and voxels the generator makes on the real ground, without the game. Set
  * {@code EARTH_LANDMARK_DRAWINGS} to a folder for the pictures and {@code EARTH_LANDMARK_CACHE} to one for map data.
- * {@code EARTH_LANDMARK_ONLY} picks one by name.
+ * {@code EARTH_LANDMARK_ONLY} picks one by name. {@code EARTH_LANDMARK_HOME} is a latitude to draw them in the world of a home there, where a
+ * block can be more than a metre.
  */
 @EnabledIfEnvironmentVariable(named = "EARTH_LANDMARK_DRAWINGS", matches = ".+")
 class LandmarkBench {
     private static final Path OUT = Path.of(System.getenv().getOrDefault("EARTH_LANDMARK_DRAWINGS", "."));
     private static final Path CACHE = Path.of(System.getenv().getOrDefault("EARTH_LANDMARK_CACHE", "."));
+    private static final String HOME = System.getenv().getOrDefault("EARTH_LANDMARK_HOME", "");
     private static final int SKY = 0xBFD9F2;
 
+    /** With vanilla's tags: without them nothing passes for ground, so the far view evens nothing out, and no tree finds a footing. */
+    private static void boot() throws Exception {
+        if (!booted) EarthShorelineTest.biomes = io.earthplatform.minecraft.cubic.TestTags.vanilla();
+        booted = true;
+    }
+    private static boolean booted;
+
     @Test void draw() throws Exception {
-        if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
+        boot();
         var biomes = EarthShorelineTest.biomes;
         var folder = CubicSettings.class.getDeclaredField("cacheFolderOverride");
         folder.setAccessible(true);
@@ -51,8 +61,8 @@ class LandmarkBench {
             Landmark mark = named(group.anchor);
             Path world = Files.createTempDirectory(CACHE, "landmark-world");
             // Only this style knows the tombs round the pyramids from houses.
-            if (group.id.endsWith("giza")) System.setProperty("earthplatform.earth.cityStyle", "streets-v4");
-            try { CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true); }
+            if (group.id.endsWith("giza") || group.id.endsWith("sphinx")) System.setProperty("earthplatform.earth.cityStyle", "streets-v4");
+            try { CubicSettings.pinEarth(world, EarthSettings.at(HOME.isEmpty() ? mark.latitude() : Double.parseDouble(HOME), mark.longitude()), "", true); }
             finally { System.clearProperty("earthplatform.earth.cityStyle"); }
             sheets(group, real((CityEarthGenerator) CubicSettings.open(world, 1234L, biomes)));
         }
@@ -63,6 +73,66 @@ class LandmarkBench {
         }
     }
 
+    /**
+     * What one sees of them from 500 m, 1, 2 and 6 km, in the voxels the far view has there by its own settings, each the same size on the
+     * sheet. The first is from blocks. Meant for two trees side by side, so it goes by what the table of each has.
+     */
+    @Test void views() throws Exception {
+        boot();
+        var folder = CubicSettings.class.getDeclaredField("cacheFolderOverride");
+        folder.setAccessible(true);
+        folder.set(null, CACHE);
+        Files.createDirectories(OUT);
+        String only = System.getenv().getOrDefault("EARTH_LANDMARK_ONLY", "");
+        for (Group group : GROUPS) if (group.id.contains(only) && !group.id.startsWith("tombs") && Landmark.ALL.stream().anyMatch(mark -> mark.id().equals(group.far.of))) {
+            Landmark mark = named(group.far.of);
+            Path world = Files.createTempDirectory(CACHE, "landmark-world");
+            if (group.id.endsWith("sphinx")) System.setProperty("earthplatform.earth.cityStyle", "streets-v4");
+            try { CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true); }
+            finally { System.clearProperty("earthplatform.earth.cityStyle"); }
+            Source from = real((CityEarthGenerator) CubicSettings.open(world, 1234L, EarthShorelineTest.biomes));
+            double[] at = from.grid().toBlock(mark.latitude(), mark.longitude());
+            int x = (int) Math.floor(at[0]), z = (int) Math.floor(at[1]), foot = foot(from, mark, x, z);
+            LandmarkModel model = mark.model().get();
+            BufferedImage sheet = new BufferedImage(5*420, 420, BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = sheet.createGraphics();
+            int[] levels = {0, 1, 2, 3, 5};
+            String[] titles = {"Blocks", "From 500 m, voxels of 2 m", "From 1 km, voxels of 4 m", "From 2 km, voxels of 8 m", "From 6 km, voxels of 32 m"};
+            for (int i = 0; i < 5; i++) {
+                int level = levels[i], wide = Math.max(group.farReach*2, 40 << level), low = foot + (int) model.floor - 40, high = foot + (int) model.top + Math.max(40, 3 << level);
+                Volume v = level == 0 ? from.near(x-wide/2, z-wide/2, wide, low, high) : from.far(level, x-wide/2, z-wide/2, wide, low, high);
+                g.drawImage(shot(v, group.far, mark, x, foot, z, .87, 420, titles[i]), i*420, 0, null);
+            }
+            g.dispose();
+            ImageIO.write(sheet, "png", OUT.resolve(group.id + "-views.png").toFile());
+            System.out.println("Drew the views of " + group.id);
+        }
+    }
+
+    /** The temple beside the Sphinx on made-up ground that rises or falls by a quarter across it, near and from afar. */
+    @Test void slopes() throws Exception {
+        boot();
+        Files.createDirectories(OUT);
+        Landmark mark = named("great-sphinx");
+        List<BufferedImage> shots = new ArrayList<>();
+        for (double[] slope : new double[][] {{.25, .1}, {-.25, .1}, {.1, -.12}}) {
+            Path map = Files.createTempDirectory(CACHE, "landmark-map");
+            try (var land = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, mark.latitude(), mark.longitude(), (dx, dz) -> 60 + dx*slope[0] + dz*slope[1], (dx, dz) -> io.earthplatform.geography.globe.WorldCoverSource.GRASSLAND)) {
+                CityEarthGenerator city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(mark.latitude(), mark.longitude()), land.tiles, land.cover, null, null, null, null,
+                        map, false, CityEarthGenerator.Style.HORIZON_V3, null, true);
+                Source from = real(city);
+                double[] at = from.grid().toBlock(mark.latitude(), mark.longitude());
+                for (int j = -9; j <= 9; j++) for (int i = -9; i <= 9; i++)
+                    CityFixture.write(map, (int) Math.floor((at[0]/from.grid().worldWidthBlocks() + .5)*16384) + i, (int) Math.floor((at[1]/from.grid().worldWidthBlocks() + .5)*16384) + j, new byte[0]);
+                int x = (int) Math.floor(at[0]), z = (int) Math.floor(at[1]), y = city.surfaceY(x + 9, z - 35);
+                String ground = String.format("Ground %s %.0f %% to the east and %s %.0f %% to the south", slope[0] > 0 ? "up" : "down", Math.abs(slope[0])*100, slope[1] > 0 ? "up" : "down", Math.abs(slope[1])*100);
+                shots.add(shot(from.near(x-60, z-90, 140, y-50, y+50), x + 9, y + 2, z - 35, 215, 32, 9, 480, ground));
+                shots.add(shot(from.far(1, x-60, z-90, 140, y-50, y+50), x + 9, y + 2, z - 35, 215, 32, 9, 480, "The same in voxels of 2 m"));
+            }
+        }
+        sheet(mark, "slopes", shots, 2);
+    }
+
     /** Ruins of the map's own, in the style that draws them: where, how far round, and how close to look. */
     record Ruin(String id, double latitude, double longitude, int reach, double zoom, double above) {}
     static final List<Ruin> RUINS = List.of(new Ruin("pyramid-of-the-moon", 19.69958, -98.84397, 170, 2, 18),
@@ -70,7 +140,7 @@ class LandmarkBench {
 
     /** {@code EARTH_LANDMARK_RUIN} adds one as {@code id,latitude,longitude,reach,zoom,above}. */
     @Test void ruins() throws Exception {
-        if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
+        boot();
         var folder = CubicSettings.class.getDeclaredField("cacheFolderOverride");
         folder.setAccessible(true);
         folder.set(null, CACHE);
@@ -139,6 +209,13 @@ class LandmarkBench {
         }
         System.out.printf("test of a column against %d landmarks: %.1f ns (%d found)%n", Landmark.ALL.size(), each, found);
         Landmarks.Ground flat = (x, z) -> 66;
+        double open = 1e9;
+        for (int pass = 0; pass < 5; pass++) {
+            long began = System.nanoTime();
+            for (int i = 0; i < n; i++) if (marks.open(i, i*7, flat)) found++;
+            open = Math.min(open, (System.nanoTime()-began)/(double) n);
+        }
+        System.out.printf("whether one place with trees lies in a clearing: %.1f ns (%d found)%n", open, found);
         for (Landmark mark : Landmark.ALL) {
             long began = System.nanoTime();
             LandmarkModel model = mark.model().get();
@@ -155,6 +232,48 @@ class LandmarkBench {
                 best = Math.min(best, (System.nanoTime()-began)/1e6);
             }
             System.out.printf("%s: model made once in %.0f ms, %d kB; laid out in blocks once a world in %.0f ms; then %.3f ms for a chunk in its middle%n", mark.id(), made, (model.runs()*3 + model.nx*model.nz*4)/1024, laid, best);
+        }
+    }
+
+    /** What a far column costs that has a landmark in it, with and without that landmark, once it is laid out, and what laying it out costs. */
+    @Test void costNear() throws Exception {
+        boot();
+        for (String id : List.of("stonehenge", "ahu-tongariki", "hollywood-sign-6", "mount-rushmore", "tokyo-tower", "pyramid-of-khafre", "great-sphinx")) {
+            Landmark mark = Landmark.ALL.stream().filter(one -> one.id().equals(id)).findFirst().orElse(null);
+            if (mark == null) continue;
+            var grid = new io.earthplatform.geography.globe.MercatorGrid(EarthSettings.at(mark.latitude(), mark.longitude()).metresPerBlock());
+            double[] at = grid.toBlock(mark.latitude(), mark.longitude());
+            Path map = Files.createTempDirectory(CACHE, "landmark-map");
+            int tx = (int) Math.floor((at[0]/grid.worldWidthBlocks() + .5)*16384), tz = (int) Math.floor((at[1]/grid.worldWidthBlocks() + .5)*16384);
+            for (int j = -9; j <= 9; j++) for (int i = -9; i <= 9; i++) CityFixture.write(map, tx+i, tz+j, new byte[0]);
+            try (var land = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, mark.latitude(), mark.longitude(), (dx, dz) -> 60 - dx*.05, (dx, dz) -> io.earthplatform.geography.globe.WorldCoverSource.GRASSLAND)) {
+                CityEarthGenerator[] cities = new CityEarthGenerator[2];
+                for (int i = 0; i < 2; i++) {
+                    cities[i] = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(mark.latitude(), mark.longitude()), land.tiles, land.cover, null, null, null, null,
+                            map, false, CityEarthGenerator.Style.HORIZON_V3, null, i == 1);
+                    cities[i].customTrees(true);
+                    cities[i].enableShoreV1();
+                }
+                StringBuilder line = new StringBuilder(id);
+                for (int level = 1; level <= 5; level++) {
+                    int cx = Math.floorDiv((int) Math.floor(at[0]), 16 << level), cz = Math.floorDiv((int) Math.floor(at[1]), 16 << level);
+                    double[] best = {1e9, 1e9};
+                    double laid = 1e9;
+                    for (int pass = 0; pass < 200; pass++) for (int i = 0; i < 2; i++) {
+                        long began = System.nanoTime();
+                        cities[i].farColumnCompact(level, cx, cz, new FarColumn());
+                        best[i] = Math.min(best[i], (System.nanoTime()-began)/1e6);
+                    }
+                    // Its middle is in this column, so all of it is laid out.
+                    for (int pass = 0; pass < 12; pass++) {
+                        long began = System.nanoTime();
+                        new Landmarks(grid, EarthGenerator.SEA, List.of(mark)).stamp(cx*(16 << level), cz*(16 << level), 1 << level, (x, z) -> 66);
+                        laid = Math.min(laid, (System.nanoTime()-began)/1e6);
+                    }
+                    line.append(String.format("; level %d: %.2f ms without, %.2f with it, %.1f once to lay it out", level, best[0], best[1], laid));
+                }
+                System.out.println(line);
+            }
         }
     }
 
@@ -186,8 +305,8 @@ class LandmarkBench {
             new Group("mount-rushmore", "mount-rushmore", 90, List.of(
                     new Shot("Front", "mount-rushmore", 118, 0, 9, -11, -20, 15), new Shot("From the terrace below", "mount-rushmore", 128, -14, 9, -11, -20, 15),
                     new Shot("From above", "mount-rushmore", 118, 89.9, 8, -11, -15, 15), new Shot("At an angle, wider", "mount-rushmore", 85, 14, 5, -11, -25, 15)), List.of(
-                    new Shot("Washington", "mount-rushmore", 124, 0, 30, 10.5, -16, 25), new Shot("Jefferson", "mount-rushmore", 130, 0, 30, -3.5, -17, 20),
-                    new Shot("Roosevelt", "mount-rushmore", 118, 0, 30, -17.5, -18, 15), new Shot("Lincoln", "mount-rushmore", 102, 0, 30, -33, -17, 18)),
+                    new Shot("Washington", "mount-rushmore", 124, 0, 30, 11, -16, 25), new Shot("Jefferson", "mount-rushmore", 130, 0, 30, -4, -16, 20),
+                    new Shot("Roosevelt", "mount-rushmore", 120, 0, 30, -18, -17, 15), new Shot("Lincoln", "mount-rushmore", 102, 0, 30, -33, -17, 18)),
                     new Shot("", "mount-rushmore", 110, 2, 5, -11, -22, 15), 110),
             new Group("hollywood-sign", "hollywood-sign-6", 78, List.of(
                     new Shot("Front, from the city", "hollywood-sign-6", 173, 4, 6.2, 8, 6, 0), new Shot("From above", "hollywood-sign-6", 173, 89.9, 6.2, 8, 6, 0),
@@ -207,6 +326,12 @@ class LandmarkBench {
                     new Shot("The casing on the tip of Khafre's", "pyramid-of-khafre", 150, 8, 9, 0, 108, 0), new Shot("The ways into Khufu's, on the north side", "pyramid-of-khufu", 5, 10, 16, -6, 16, 100),
                     new Shot("The flat top of Khufu's", "pyramid-of-khufu", 140, 25, 14, 0, 128, 0), new Shot("Khafre's south side", "pyramid-of-khafre", 215, 14, 4, 0, 20, -100)),
                     new Shot("", "pyramid-of-khafre", 150, 9, .56, -30, 50, 0), 520),
+            new Group("great-sphinx", "great-sphinx", 100, List.of(
+                    new Shot("From the southeast", "great-sphinx", 125, 14, 6.5, -20, 6, -10), new Shot("Front, from the east", "great-sphinx", 90, 5, 12, -20, 9, 0),
+                    new Shot("Its south side", "great-sphinx", 180, 12, 8.5, -40, 8, 0), new Shot("From above, with its two temples", "great-sphinx", 0, 89.9, 4.2, -5, 0, -20)), List.of(
+                    new Shot("The head", "great-sphinx", 90, 4, 30, -28, 15, 0), new Shot("The head, from the northeast", "great-sphinx", 50, 8, 24, -28, 13, 0),
+                    new Shot("The hollow, from behind", "great-sphinx", 300, 28, 8, -40, 5, 0), new Shot("The valley temple", "great-sphinx", 60, 25, 9, 26, 3, -60)),
+                    new Shot("", "great-sphinx", 130, 9, 4, -20, 6, -10), 110),
             new Group("tombs-of-giza", "pyramid-g1b", 200, List.of(
                     new Shot("The queens' pyramids and the tombs behind them, from the southeast", "pyramid-g1b", 130, 14, 2.2, 40, 6, 0), new Shot("The tombs east of Khufu's, from the northeast", "pyramid-g1b", 40, 20, 2.6, 60, 4, 0),
                     new Shot("From above", "pyramid-g1b", 0, 89.9, 1.9, 0, 0, 0), new Shot("From the east", "pyramid-g1b", 90, 5, 3, 0, 8, 0)), List.of(
@@ -235,10 +360,12 @@ class LandmarkBench {
         for (Landmarks.Column c : stamp.cells) if (c != null && (column == null || c.top > column.top)) column = c;
         // The highest of a model is not always in its middle.
         int highest = 0;
+        boolean[] every = new boolean[model.matters.size()+1];
+        java.util.Arrays.fill(every, true);
         for (int i = 0; i < 256; i++) {
             int[] pile = new int[(model.rows+1)*(model.matters.size()+1)];
             int c = model.column((i & 15)-8, (i >> 4)-8);
-            if (c >= 0) model.pile(c, pile);
+            if (c >= 0) model.pile(c, pile, every, 0, model.rows);
             for (int k = 0; k < pile.length; k++) if (pile[k] != 0) highest = Math.max(highest, k/(model.matters.size()+1)/2);
         }
         return column.top - highest - (int) model.floor;
@@ -523,10 +650,13 @@ class LandmarkBench {
                     var entry = textures.getEntry("assets/minecraft/textures/block/" + name + ".png");
                     if (entry == null) continue;
                     BufferedImage image = ImageIO.read(textures.getInputStream(entry));
+                    // Java takes a gray picture for linear light and would make it far too pale.
+                    boolean gray = image.getColorModel().getColorSpace().getType() == java.awt.color.ColorSpace.TYPE_GRAY;
                     long r = 0, g = 0, b = 0, n = 0;
                     for (int y = 0; y < Math.min(16, image.getHeight()); y++) for (int x = 0; x < image.getWidth(); x++) {
                         int c = image.getRGB(x, y);
                         if ((c >>> 24) < 128 && !id.contains("glass")) continue;
+                        if (gray) c = image.getRaster().getSample(x, y, 0)*(255/((1 << image.getColorModel().getComponentSize(0)) - 1))*0x10101;
                         r += c >> 16 & 255; g += c >> 8 & 255; b += c & 255; n++;
                     }
                     if (n > 0) return (int) (r/n*(tint >> 16 & 255)/255) << 16 | (int) (g/n*(tint >> 8 & 255)/255) << 8 | (int) (b/n*(tint & 255)/255);
