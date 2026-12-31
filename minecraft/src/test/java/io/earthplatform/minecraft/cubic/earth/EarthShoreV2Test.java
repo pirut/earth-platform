@@ -12,6 +12,7 @@ import io.earthplatform.geography.RefusedDataException;
 import io.earthplatform.geography.globe.BteDymaxionProjection;
 import io.earthplatform.geography.globe.DataWaits;
 import io.earthplatform.geography.globe.GlobalElevation;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.MemoryPressure;
 import io.earthplatform.geography.globe.MemoryPressureTestBridge;
 import io.earthplatform.geography.globe.MercatorGrid;
@@ -19,6 +20,7 @@ import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -37,6 +39,7 @@ import java.util.function.IntBinaryOperator;
 import net.minecraft.world.level.block.Blocks;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** Shore v2 against drawn maps from a local server: land to the west, sea to the east, and the elevation's sea mask in squares. */
 class EarthShoreV2Test {
@@ -493,6 +496,44 @@ class EarthShoreV2Test {
         }
     }
 
+    /** Low ground by a dock rises to its water at the edge, falls from there a block for two, and behind a dike keeps its height. */
+    @Test
+    void lowGroundByADockHasNoWall() throws Exception {
+        int[] row = {0};
+        // North of the dock low ground runs on; south of it a dike lies 8 to 24 blocks away.
+        DoubleBinaryOperator metres = (x, z) -> x > 0 ? -3 : Math.abs(z - row[0] - 30) < 8 ? 4 : -5;
+        IntBinaryOperator cover = (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA
+                : x > 0 || Math.abs(z - row[0]) < 14 && x > -900 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP;
+        try (SyntheticWorld world = world(metres, cover, true)) {
+            row[0] = -Math.floorMod(world.homeZ, EarthDocks.SAMPLE);
+            world.generator.enableHydrologyV4();
+            int[] out = new int[2];
+            int fell = 0;
+            // Past the last samples of the sea, beside which all shallow ground rises to it.
+            for (int x = -600; x < -400; x++) {
+                int[] ground = new int[161];
+                boolean[] wet = new boolean[161];
+                for (int k = 0; k < 161; k++) {
+                    world.generator.ground(world.homeX + x, world.homeZ + row[0] + k - 80, out);
+                    ground[k] = out[0];
+                    wet[k] = out[1] > out[0];
+                    if (wet[k]) assertEquals(SEA, out[1], "at " + x + " " + (k - 80));
+                }
+                for (int k = 1; k < 160; k++) {
+                    String at = "at " + x + " " + (k - 80);
+                    if (wet[k]) {
+                        assertTrue(wet[k - 1] || ground[k - 1] >= SEA, at);
+                        assertTrue(wet[k + 1] || ground[k + 1] >= SEA, at);
+                    } else if (!wet[k - 1] && k < 80) {
+                        assertTrue(Math.abs(ground[k] - ground[k - 1]) <= 1, "from " + ground[k - 1] + " to " + ground[k] + ", " + at);
+                        if (ground[k] != ground[k - 1]) fell++;
+                    } else if (k > 80 + 46) assertEquals(SEA - 5, ground[k], 1, "behind the dike, " + at);
+                }
+            }
+            assertTrue(fell > 200, "the ground should fall away from the quay: " + fell);
+        }
+    }
+
     /** A filtered network refuses the land cover for as long as it lasts: the ground is made without docks until the file comes. */
     @Test
     void whereTheLandCoverIsRefusedTheGroundIsMadeWithoutDocks() throws Exception {
@@ -511,6 +552,7 @@ class EarthShoreV2Test {
                 @Override public int cover(int x, int z) { return real.cover(x, z); }
                 @Override public boolean sea(int sx, int sz) { return real.sea(sx, sz); }
                 @Override public int level(int x, int z) { return real.level(x, z); }
+                @Override public int ground(int x, int z) { return real.ground(x, z); }
                 @Override public boolean beside(int x, int z) { return real.beside(x, z); }
                 @Override public void known(int x0, int z0, int x1, int z1) { if (refused.get()) throw new RefusedDataException("refused"); }
             }));
@@ -525,6 +567,75 @@ class EarthShoreV2Test {
             generator.ground(x, z, out);
             assertEquals(SEA, out[1]);
             assertTrue(generator.harbour(x, z));
+        }
+    }
+
+    /** What the land cover's absence said of a place, the cover itself and whether a shore is a beach, is forgotten once the file has come. */
+    @Test
+    void nothingReadFromARefusedMapIsKept(@TempDir Path save) throws Exception {
+        IntBinaryOperator map = (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > 0 || Math.abs(z - 200) < 14 && x > -900 ? WorldCoverSource.WATER : x > -100 ? WorldCoverSource.BARE : WorldCoverSource.BUILT_UP;
+        AtomicBoolean refused = new AtomicBoolean(true);
+        var gate = LocalServers.create();
+        try (SyntheticWorld world = world((x, z) -> x > 0 ? -3 : z > 100 ? 6 : 1.2, map, true); var client = java.net.http.HttpClient.newHttpClient()) {
+            gate.createContext("/", exchange -> {
+                try (exchange) {
+                    if (refused.get()) { exchange.sendResponseHeaders(403, -1); return; }
+                    var ask = java.net.http.HttpRequest.newBuilder(world.coverBase.resolve(exchange.getRequestURI().getPath().substring(1)));
+                    String range = exchange.getRequestHeaders().getFirst("Range");
+                    if (range != null) ask.header("Range", range);
+                    var answer = client.send(ask.build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+                    answer.headers().firstValue("Content-Range").ifPresent(value -> exchange.getResponseHeaders().set("Content-Range", value));
+                    exchange.sendResponseHeaders(answer.statusCode(), answer.body().length == 0 ? -1 : answer.body().length);
+                    exchange.getResponseBody().write(answer.body());
+                } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            });
+            gate.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
+            gate.start();
+            var base = java.net.URI.create("http://127.0.0.1:" + gate.getAddress().getPort() + "/");
+            try (WorldCoverSource cover = new WorldCoverSource(base, null, true, 64, 8, java.time.Duration.ofSeconds(10))) {
+                var city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(), world.tiles, cover, null, null, null, null,
+                        save, false, CityEarthGenerator.Style.STREETS_V4);
+                pin(city, true);
+                city.enableHydrologyV4();
+                int x = world.homeX - 50, z = world.homeZ;
+                long mark = city.lackMark();
+                assertEquals(WorldCoverSource.NO_DATA, whenThere(() -> city.cover(x, z, 1)));
+                assertTrue(!whenThere(() -> city.mayHaveBare(x, z, 16)));
+                assertTrue(city.lackedSince(mark) != null, "who asks hears that the file is lacking");
+                int[] out = new int[2], there = new int[2];
+                for (int at = -950; at < 60; at += 10) ground(city, world.homeX + at, z + 200, out);
+                refused.set(false);
+                var forget = WorldCoverSource.class.getDeclaredMethod("forgetRefusals");
+                forget.setAccessible(true);
+                forget.invoke(cover);
+                int before = cover.arrivalCounter().getAsInt();
+                for (int wait = 0; wait < 1000 && cover.arrivalCounter().getAsInt() == before; wait++) {
+                    cover.askRefused();
+                    Thread.sleep(10);
+                }
+                assertEquals(WorldCoverSource.BARE, whenThere(() -> city.cover(x, z, 1)));
+                assertTrue(whenThere(() -> city.mayHaveBare(x, z, 16)) && city.bare(x, z), "the beach is known once the file is there");
+                // And the ground is what it is in a world that never lacked the file.
+                world.generator.enableHydrologyV4();
+                for (int across = 0; across <= 40; across += 10) for (int at = -950; at < 60; at += 10) {
+                    ground(city, world.homeX + at, z + 180 + across, out);
+                    ground(world.generator, world.homeX + at, z + 180 + across, there);
+                    assertArrayEquals(there, out, "at " + at + " " + (180 + across));
+                }
+            }
+        } finally { gate.stop(0); }
+    }
+
+    private static void ground(EarthGenerator earth, int x, int z, int[] out) throws InterruptedException {
+        whenThere(() -> { earth.ground(x, z, out); return null; });
+    }
+
+    /** An answer that may have to wait for its data. */
+    private static <T> T whenThere(java.util.function.Supplier<T> asked) throws InterruptedException {
+        for (int wait = 0; ; wait++) try { return asked.get(); }
+        catch (MissingTerrainException missing) {
+            if (wait > 1000) throw missing;
+            Thread.sleep(10);
         }
     }
 

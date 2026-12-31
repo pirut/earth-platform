@@ -316,9 +316,14 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         Boolean cached=strands.get(key);
         if (cached != null) return cached;
         int bare=0;
-        for (int dz=-24; dz<=24; dz+=8) for (int dx=-24; dx<=24; dx+=8)
-            if (cover((i << 4)+8+dx,(j << 4)+8+dz,1) == WorldCoverSource.BARE) bare++;
-        strands.put(key,bare >= 10);
+        boolean known=true;
+        for (int dz=-24; dz<=24; dz+=8) for (int dx=-24; dx<=24; dx+=8) {
+            int x=(i << 4)+8+dx, z=(j << 4)+8+dz, code=cover(x,z,1);
+            if (code == WorldCoverSource.BARE) bare++;
+            // Refused land cover reads as none, which is no answer to keep.
+            if (code == WorldCoverSource.NO_DATA && known) known=coverKnown(x,z);
+        }
+        if (known) strands.put(key,bare >= 10);
         return bare >= 10;
     }
 
