@@ -17,7 +17,7 @@ final class AhuTongarikiModel {
     private static final double[] HIGH = {5.8, 6.6, 7.2, 5.6, 7.8, 6.2, 8.1, 7.0, 7.6, 8.7, 6.6, 8.2, 6.9, 7.5, 6.0};
     private static final int TOPKNOT = 1;
     /** They are 3 m wide, but only 2.6 m apart: in voxels of a little more than 2 m two of them can already fill what is between them, and are strokes. */
-    private static final double THICK = 1.7;
+    private static final double THICK = 1.66;
 
     static LandmarkModel whole() {
         Builder b = new Builder(-86, 86, 0, 15, -8, 20);

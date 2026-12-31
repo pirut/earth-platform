@@ -39,10 +39,15 @@ final class LandmarkModel {
      * @param part which {@link Part} it is a stroke of, or 0
      */
     record Line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, double finest, double coarsest, int part) {
-        /** The finest for what is hardly thicker than a block: in every one of more than a metre, where being half full comes and goes by chance. */
-        static final double PAST_A_METRE = 1.42;
+        /** From which share of its finest voxels on a line is drawn. */
+        private static final double NEARER = .71;
+        /**
+         * The finest for what is hardly thicker than a block: in every one of more than a metre, where being half full comes and goes by chance.
+         * Two millionths more are still a metre, as for the other letters of a sign with home at one of them.
+         */
+        static final double PAST_A_METRE = 1.000002/NEARER;
         /** Between two sizes it goes by the nearer one. What is still seen in voxels of 64 m is in all that are larger, too. */
-        boolean in(double voxel) { return (finest <= 1 || voxel > finest*.71) && (coarsest >= 64 || voxel < coarsest*1.42); }
+        boolean in(double voxel) { return (finest <= 1 || voxel > finest*NEARER) && (coarsest >= 64 || voxel < coarsest*1.42); }
         double length() { return Math.sqrt((x1-x0)*(x1-x0) + (y1-y0)*(y1-y0) + (z1-z0)*(z1-z0)); }
     }
 

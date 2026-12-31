@@ -9498,6 +9498,7 @@ public class EarthGenerator extends SurfaceGenerator {
     /**
      * Notes that what this thread is making lacks data, and may be used only while {@code good} says so. A test that has
      * said no must go on saying no, and should hold nothing but what it reads: a shared thread may outlive the world.
+     * A test tied to a thread may say no to all others and yes to its own, as {@code Unseated} of {@link Landmarks} does.
      * A kind of data gives ONE test per arrivals number, not one per square: the list is searched at every lack.
      */
     final void lacks(java.util.function.BooleanSupplier good) {

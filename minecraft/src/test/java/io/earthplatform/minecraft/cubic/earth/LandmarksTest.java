@@ -38,6 +38,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.DoubleBinaryOperator;
 import java.util.function.UnaryOperator;
 import java.util.stream.DoubleStream;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -859,15 +861,19 @@ class LandmarksTest {
     private final class Scene implements AutoCloseable {
         final Landmark mark;
         final EarthShorelineTest.SyntheticWorld land;
+        final EarthSettings settings;
         final MercatorGrid grid;
         final Path map;
         final int x, z;
 
         Scene(Landmark mark, DoubleBinaryOperator elevation, byte[]... layers) throws Exception { this(mark, elevation, WorldCoverSource.GRASSLAND, layers); }
-        Scene(Landmark mark, DoubleBinaryOperator elevation, int cover, byte[]... layers) throws Exception {
+        Scene(Landmark mark, DoubleBinaryOperator elevation, int cover, byte[]... layers) throws Exception { this(mark, 1, elevation, cover, layers); }
+        /** With blocks of so many metres there, as in a world whose home is far away. */
+        Scene(Landmark mark, double metres, DoubleBinaryOperator elevation, int cover, byte[]... layers) throws Exception {
             this.mark = mark;
-            land = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, mark.latitude(), mark.longitude(), elevation, (dx, dz) -> cover);
-            grid = new MercatorGrid(EarthSettings.at(mark.latitude(), mark.longitude()).metresPerBlock());
+            settings = new EarthSettings(mark.latitude(), mark.longitude(), home(mark).metresPerBlock()*metres);
+            land = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, settings, elevation, (dx, dz) -> cover);
+            grid = new MercatorGrid(settings.metresPerBlock());
             double[] at = grid.toBlock(mark.latitude(), mark.longitude());
             x = (int) Math.floor(at[0]);
             z = (int) Math.floor(at[1]);
@@ -882,7 +888,7 @@ class LandmarksTest {
         CityEarthGenerator city(boolean landmarks, UnaryOperator<Surface> cover) { return city(landmarks, CityEarthGenerator.Style.HORIZON_V3, cover); }
         CityEarthGenerator city(boolean landmarks, CityEarthGenerator.Style style) { return city(landmarks, style, UnaryOperator.identity()); }
         private CityEarthGenerator city(boolean landmarks, CityEarthGenerator.Style style, UnaryOperator<Surface> cover) {
-            CityEarthGenerator city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(mark.latitude(), mark.longitude()), land.tiles, land.cover,
+            CityEarthGenerator city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, settings, land.tiles, land.cover,
                     null, null, null, null, map, false, style, null, landmarks) {
                 @Override Surface surface(int x, int z, int y, int water, int slope, int voxel, ImageryGround imagery) { return cover.apply(super.surface(x, z, y, water, slope, voxel, imagery)); }
             };
@@ -1603,27 +1609,48 @@ class LandmarksTest {
 
     /** Where a block is more than a metre of ground, letters a metre and a half thick still have all their strokes, and no stone that stands is missing. */
     @Test void noStrokeOrStoneIsLostInLargerBlocks() {
-        List<Landmark> sign = Landmark.ALL.stream().filter(mark -> mark.id().startsWith("hollywood-sign-")).toList();
-        for (double metres = 1; metres < 1.5; metres += .01) {
-            int whole = 0;
-            for (Landmark letter : sign) if (spells(letter, ground(letter, metres))) whole++;
-            Landmark henge = named("stonehenge");
-            Set<Long> high = new HashSet<>();
-            for (var entry : cells(ground(henge, metres), 1, henge).entrySet()) if (entry.getValue().top >= SEA + 4 + 4) high.add(entry.getKey());
-            // By where they stand: each upright has something that high within a block of its middle.
-            int missing = 0;
-            double[] at = ground(henge, metres).toBlock(henge.latitude(), henge.longitude());
-            Set<String> stones = new HashSet<>();
-            for (LandmarkModel.Line line : henge.model().get().lines) if (line.x0() == line.x1() && line.z0() == line.z1() && line.y1() > 3.5 && stones.add(line.x0() + " " + line.z0())) {
-                double x = Math.floor(at[0]) + .5 + line.x0()/metres, z = Math.floor(at[1]) + .5 - line.z0()/metres;
-                boolean there = false;
-                for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) there |= high.contains(key((int) Math.floor(x)+i, (int) Math.floor(z)+j));
-                if (!there) missing++;
-            }
-            System.out.printf("At %.2f m a block: %d letters whole, %d tall columns of stones, %d of %d stones missing%n", metres, whole, high.size(), missing, stones.size());
-            assertEquals(9, whole, "letters at " + metres);
-            assertEquals(0, missing, "stones at " + metres);
+        Landmark henge = named("stonehenge"), moai = named("ahu-tongariki");
+        // Closest together just over a metre, where a block first misses half of a stroke.
+        DoubleStream.concat(IntStream.range(1, 50).mapToDouble(i -> 1 + i/100.), IntStream.rangeClosed(0, 20).mapToDouble(i -> 1 + i/2000.)).parallel().forEach(metres -> {
+            for (Landmark letter : sign()) assertTrue(spells(letter, ground(letter, metres)), letter.id() + " at " + metres + " m a block");
+            assertEquals(List.of(), missing(henge, ground(henge, metres)), "stones at " + metres + " m a block");
+        });
+        // With home at one letter the others are a hair more or less than a metre a block.
+        for (Landmark home : Stream.concat(sign().stream(), Stream.of(henge, moai)).toList()) {
+            for (Landmark letter : sign()) assertTrue(spells(letter, home(home)), letter.id() + " with home at " + home.id());
+            assertEquals(List.of(), missing(henge, home(home)), "stones with home at " + home.id());
         }
+    }
+    /** In blocks of a metre what is a metre and a half thick is measured, as it was before there were strokes; in any that are larger it is drawn in strokes. */
+    @Test void strokesStartJustOverAMetre() {
+        for (Landmark mark : Stream.concat(sign().stream(), Stream.of(named("stonehenge"))).toList()) {
+            List<LandmarkModel.Line> fine = mark.model().get().lines.stream().filter(line -> line.finest() == LandmarkModel.Line.PAST_A_METRE).toList();
+            assertFalse(fine.isEmpty(), mark.id());
+            for (Landmark home : mark.id().equals("stonehenge") ? List.of(mark) : sign()) {
+                double[] at = home(home).toBlock(mark.latitude(), mark.longitude());
+                double metres = home(home).groundMetresPerBlock(at[0], at[1]);
+                for (LandmarkModel.Line line : fine) assertFalse(line.in(metres), mark.id() + " with home at " + home.id() + ", at " + metres);
+            }
+            for (LandmarkModel.Line line : fine) assertTrue(line.in(1.00001) && line.in(2), mark.id());
+        }
+    }
+    private static List<Landmark> sign() { return Landmark.ALL.stream().filter(mark -> mark.id().startsWith("hollywood-sign-")).toList(); }
+    /** The uprights of Stonehenge that have nothing so high within a block of their middle. */
+    private static List<String> missing(Landmark henge, MercatorGrid grid) {
+        double[] at = grid.toBlock(henge.latitude(), henge.longitude());
+        double metres = grid.groundMetresPerBlock(at[0], at[1]);
+        Set<Long> high = new HashSet<>();
+        for (var entry : cells(grid, 1, henge).entrySet()) if (entry.getValue().top >= SEA + 4 + 4) high.add(entry.getKey());
+        Set<String> stones = new HashSet<>();
+        List<String> out = new ArrayList<>();
+        for (LandmarkModel.Line line : henge.model().get().lines) if (line.x0() == line.x1() && line.z0() == line.z1() && line.y1() > 3.5 && stones.add(line.x0() + " " + line.z0())) {
+            double x = Math.floor(at[0]) + .5 + line.x0()/metres, z = Math.floor(at[1]) + .5 - line.z0()/metres;
+            boolean there = false;
+            for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) there |= high.contains(key((int) Math.floor(x)+i, (int) Math.floor(z)+j));
+            if (!there) out.add(line.x0() + " " + line.z0());
+        }
+        assertEquals(25, stones.size());
+        return out;
     }
     /** Whether every stroke of a letter is white from end to end, seen from the front, in blocks. */
     private static boolean spells(Landmark letter, MercatorGrid grid) {
@@ -1729,10 +1756,11 @@ class LandmarksTest {
     /** Fifteen, near and in voxels of two blocks, wherever in the world home is. */
     @Test void theMoaiStandApartAtEveryScale() {
         Landmark mark = named("ahu-tongariki");
-        for (double metres = .75; metres < 1.505; metres += .01) for (int step : new int[] {1, 2}) {
-            List<Set<Long>> each = pieces(cells(ground(mark, metres), step, mark).entrySet().stream().filter(e -> e.getValue().top >= SEA + 4 + 8).map(Map.Entry::getKey).collect(java.util.stream.Collectors.toSet()));
-            assertEquals(15, each.size(), "moai at " + metres + " m a block in voxels of " + step);
-        }
+        // Home on the equator makes them .89 there, and on the other projection they are always .96. At 1000 home is right there.
+        IntStream.rangeClosed(890, 1500).parallel().forEach(thousandths -> { for (int step : new int[] {1, 2}) {
+            List<Set<Long>> each = pieces(cells(ground(mark, thousandths/1000.), step, mark).entrySet().stream().filter(e -> e.getValue().top >= SEA + 4 + 8).map(Map.Entry::getKey).collect(java.util.stream.Collectors.toSet()));
+            assertEquals(15, each.size(), "moai at " + thousandths/1000. + " m a block in voxels of " + step);
+        } });
     }
 
     /** Each moai is laid out on the blocks it stands on: alike on both sides, and like every other one of its height. */
@@ -1788,25 +1816,45 @@ class LandmarksTest {
     /** The temple beside the Sphinx stands on its slope, whichever way that falls: no wall hangs over it, and none is dug into it. */
     @Test void theTempleBesideTheSphinxStandsOnItsSlope() throws Exception {
         Landmark mark = named("great-sphinx");
-        for (double[] slope : new double[][] {{.25, 0}, {-.25, 0}, {0, .3}, {0, -.06}, {0, -.3}, {.15, .15}, {0, 0}}) try (Scene scene = new Scene(mark, (dx, dz) -> 60 + dx*slope[0] + dz*slope[1])) {
+        for (double[] slope : new double[][] {{.25, 0}, {-.25, 0}, {0, .3}, {0, -.06}, {0, -.3}, {.15, .15}, {0, 0}}) for (double metres : new double[] {1, 1.34}) try (Scene scene = new Scene(mark, metres, (dx, dz) -> 60 + dx*slope[0] + dz*slope[1], WorldCoverSource.GRASSLAND)) {
             CityEarthGenerator with = scene.city(true), without = scene.city(false);
             Landmarks alone = new Landmarks(scene.grid, SEA, List.of(mark));
             int walls = 0, seen = 0;
-            for (int z = scene.z-52; z <= scene.z-20; z++) for (int x = scene.x-8; x <= scene.x+26; x++) {
+            boolean corner = false;
+            for (int z = scene.z-52; z <= scene.z-10; z++) for (int x = scene.x-8; x <= scene.x+26; x++) {
                 Landmarks.Column wall = alone.stamp(x & ~15, z & ~15, 1, (bx, bz) -> with.surfaceY(bx, bz)).cells[(z & 15)*16 + (x & 15)];
                 if (wall == null || !wall.state(wall.top, CitySampling.NEAR).is(Blocks.MUD_BRICKS)) continue;
                 walls++;
+                corner |= x == scene.x+6 && z == scene.z-14;
                 int ground = without.surfaceY(x, z);
-                String where = slope[0] + ", " + slope[1] + " at " + (x-scene.x) + " " + (z-scene.z);
+                String where = slope[0] + ", " + slope[1] + ", " + metres + " m a block, at " + (x-scene.x) + " " + (z-scene.z);
                 for (int y = ground; y <= wall.top; y++) assertFalse(cube(with, x, y, z).isAir(), where + " hangs over " + y);
                 if (wall.top > ground) seen++;
                 // Ground that lies higher stays as it was, over the wall and beside it.
                 else for (int y = wall.top; y <= ground; y++) assertSame(cube(without, x, y, z), cube(with, x, y, z), where + " is dug in at " + y);
             }
-            assertTrue(walls > 300, "" + walls);
+            assertTrue(walls > 300/metres/metres, "" + walls);
+            // The corner next to the hollow.
+            assertEquals(metres == 1.34, corner);
             // Where it rises by that much to the north all of them are covered.
             assertTrue(slope[1] == -.3 ? seen == 0 : seen > walls/4, slope[0] + ", " + slope[1] + ": " + seen + " of " + walls + " walls are to be seen");
         }
+    }
+    /** In no size of block does it cut into the ground, not in the corner beside the hollow either, which does. */
+    @Test void noWallOfTheTempleBesideTheSphinxCutsAtAnyScale() {
+        Landmark mark = named("great-sphinx");
+        IntStream.rangeClosed(866, 1500).parallel().forEach(thousandths -> {
+            MercatorGrid grid = ground(mark, thousandths/1000.);
+            double[] at = grid.toBlock(mark.latitude(), mark.longitude());
+            int walls = 0;
+            for (var entry : cells(grid, 1, mark).entrySet()) {
+                Landmarks.Column wall = entry.getValue();
+                if (!wall.state(wall.top, CitySampling.NEAR).is(Blocks.MUD_BRICKS)) continue;
+                walls++;
+                assertFalse(wall.cuts, () -> thousandths/1000. + " m a block, at " + ((entry.getKey() >> 32) - (long) Math.floor(at[0])) + " " + ((int) (long) entry.getKey() - (long) Math.floor(at[1])));
+            }
+            assertTrue(walls > 150, "" + walls);
+        });
     }
 
     /** The rubble below the four heads lies on the slope and runs out into it. It cuts nothing away, and ends in no wall. */
