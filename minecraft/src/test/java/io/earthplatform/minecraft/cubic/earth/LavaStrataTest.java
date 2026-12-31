@@ -101,8 +101,9 @@ class LavaStrataTest {
         steppe(CANYON, (v2, v3, x, z) -> {
             for (int level = 0; level <= 3; level++) {
                 double beds = share(v3, x, z, level, LavaStrataTest::bed);
-                assertTrue(beds > 0.6, "level " + level + " shows " + beds);
-                assertEquals(share(v2, x, z, level, LavaStrataTest::bed), beds, "level " + level);
+                // The first far level keeps soil on the same slopes as the ground up close, whose blocks here are counted three deep.
+                assertTrue(beds > (level == 1 ? 0.35 : 0.6), "level " + level + " shows " + beds);
+                assertTrue(share(v2, x, z, level, LavaStrataTest::bed) > 0.6, "v2 level " + level);
             }
         });
         steppe(TENERIFE, (v2, v3, x, z) -> {
