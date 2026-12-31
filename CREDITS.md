@@ -389,6 +389,13 @@ Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com.
 
 Town names and positions from [GeoNames](https://www.geonames.org/) (`cities1000`, `admin1CodesASCII` and `countryInfo` from https://download.geonames.org/export/dump/), packed into `minecraft/src/main/resources/earthplatform/towns.bin` by `minecraft/scripts/towns.py` (names, regions and positions rounded to 1/1000 degree; nothing else kept). Natural feature names and positions from the same gazetteer (`allCountries`, with `alternateNamesV2` for which have an English Wikipedia page), packed into `minecraft/src/main/resources/earthplatform/features.bin` by `minecraft/scripts/features.py` in the same way. Licensed under [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/).
 
+## Landmarks
+
+The [landmarks](docs/CITIES.md#landmarks) are original models made for Earth Platform from published measures. No 3D model, scan or build by anyone else was copied or turned into blocks.
+
+- Outlines of Stonehenge's stones, the moai's platform, Tokyo Tower, the pyramids, the Great Sphinx with its hollow, and the Sphinx and valley temples: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
+- Heights and lengths: [English Heritage](https://www.english-heritage.org.uk/visit/places/stonehenge/) for Stonehenge, the [U.S. National Park Service](https://www.nps.gov/moru/learn/kidsyouth/how-big-are-the-heads.htm) for Mount Rushmore, [cromwell-intl.com](https://cromwell-intl.com/) for the moai, and Wikipedia for the [Great Sphinx](https://en.wikipedia.org/wiki/Great_Sphinx_of_Giza), the [ways into Khufu's pyramid](https://en.wikipedia.org/wiki/Great_Pyramid_of_Giza), the other pyramids, Ahu Tongariki, Tokyo Tower and the Hollywood Sign.
+
 ## Software
 
 Earth Platform runs on [NeoForge](https://neoforged.net/) and on [Fabric](https://fabricmc.net/) with [Fabric API](https://modrinth.com/mod/fabric-api). The NeoForge jar contains no third-party code; the Fabric jar contains none either, and needs [Forge Config API Port](https://github.com/Fuzss/forgeconfigapiport) by Fuzs (MPL-2.0) installed next to it, so settings files work the same on both. Optional companions are installed separately and keep their own licenses: [Sodium](https://modrinth.com/mod/sodium) (PolyForm Shield 1.0.0), [Iris](https://modrinth.com/mod/iris) (LGPL-3.0) and [Photon](https://github.com/sixthsurge/photon) by Benjamin Stott (SixthSurge), under the Photon Shaders License Agreement. Earth Platform's own code was written for this project; see [Originality](docs/release/LICENSING-AUDIT.md#originality-check) for how that was checked.

@@ -70,6 +70,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Nullable private final ClimateSource cityClimate;
     @Nullable private final WorldCoverSource cityCover;
     @Nullable private final Landmarks landmarks;
+    /** What a bamboo jungle is where a landmark keeps it clear. Grass has nearly the same green in both. */
+    private final net.minecraft.core.Holder<Biome> lawn;
     private final RotatingCache<Long, Boolean> warmCoasts = new RotatingCache<>(2048);
     private final RotatingCache<Long, CitySource.Features> shoreContext = new RotatingCache<>(128);
     private final RotatingCache<Long, CityShore.WaterEvidence> shoreEvidence = new RotatingCache<>(2048);
@@ -140,6 +142,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         this.bridges = this.detailed ? new CityBridges(source) : null;
         this.cityClimate = climate;
         this.cityCover = cover;
+        lawn = biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.SPARSE_JUNGLE);
         this.landmarks = landmarks && style.atLeast(Style.HORIZON_V3) ? new Landmarks(grid(), SEA) : null;
     }
 
@@ -494,9 +497,10 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return new Surface(s.biome(), s.top(), s.under(), 0, 0, 0, 0, 0, false);
     }
 
-    /** The same ground without its trees. */
-    private static Surface bare(Surface s) {
-        return new Surface(s.biome(), s.top(), s.under(), 0, s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
+    /** The same ground without its trees, and without bamboo, which is a plant of its biome and not a tree. */
+    Surface bare(Surface s) {
+        boolean bamboo = s.biome().is(net.minecraft.world.level.biome.Biomes.BAMBOO_JUNGLE);
+        return new Surface(bamboo ? lawn : s.biome(), bamboo && s.top().is(net.minecraft.world.level.block.Blocks.PODZOL) ? net.minecraft.world.level.block.Blocks.GRASS_BLOCK.defaultBlockState() : s.top(), s.under(), 0, s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
     }
 
     /**

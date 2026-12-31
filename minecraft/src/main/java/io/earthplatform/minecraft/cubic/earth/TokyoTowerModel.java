@@ -18,7 +18,7 @@ final class TokyoTowerModel {
 
     static LandmarkModel whole() {
         Builder b = new Builder(-48, 48, 0, HEIGHT, -48, 48);
-        int orange = b.matter(Matter.of(Blocks.ORANGE_CONCRETE, Blocks.ORANGE_CONCRETE, 12)), white = b.matter(Matter.of(Blocks.WHITE_CONCRETE, Blocks.WHITE_CONCRETE, 8));
+        int orange = b.matter(Matter.thin(Blocks.ORANGE_CONCRETE, Blocks.ORANGE_CONCRETE, 12, 1.8)), white = b.matter(Matter.thin(Blocks.WHITE_CONCRETE, Blocks.WHITE_CONCRETE, 8, 1.8));
         // Full walls and floors, which would outweigh the lattice from afar.
         int panel = b.matter(Blocks.WHITE_CONCRETE);
         int wall = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.SMOOTH_STONE, 1)), roof = b.matter(Blocks.SMOOTH_STONE), glass = b.matter(Matter.of(Blocks.GRAY_STAINED_GLASS, Blocks.GRAY_CONCRETE, 1)), pier = b.matter(Blocks.SMOOTH_STONE);
@@ -57,7 +57,9 @@ final class TokyoTowerModel {
         b.box(-2.5, 2.5, 20, DECK, -2.5, 2.5, wall);
         b.add(-2.5, 2.5, 20, DECK, -2.5, 2.5, (x, y, z) -> Math.abs(x) > 1.5 && Math.abs(z) > 1.5 || y % 8 < 1, steel);
         b.add(-2.5, 2.5, 20, DECK, -2.5, 2.5, (x, y, z) -> Math.min(Math.abs(x), Math.abs(z)) < .75 && y % 8 >= 4 && y % 8 < 5, lamp);
-        b.line(0, .1, 0, 0, HEIGHT*.36, 0, orange, 8, 64);
+        b.line(0, 20, 0, 0, DECK, 0, wall, 8, 16);
+        // So far away that its legs are one with it, all of it is orange.
+        b.line(0, .1, 0, 0, HEIGHT*.36, 0, orange, 32, 64);
         split(b, 0, 120, 0, 0, HEIGHT-.2, 0, orange, white, 1, 64);
 
         deck(b, 14.5, DECK, DECK_TOP, panel, glass, roof);

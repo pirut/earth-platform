@@ -293,7 +293,13 @@ final class Landmarks {
                 case SUMMIT -> summit(land);
                 // The stamp puts the lowest row at the seat, and in these that is not what is level with the ground.
                 case LEVEL -> new Seat(x, z, level(land) + 1 + (int) mark.model().get().floor);
-                case LEDGE, FLOOR -> new Seat(x, z, land.land((int) Math.floor(x), (int) Math.floor(z)) + 1 + (int) mark.model().get().floor);
+                // What is square to the compass and alike on both sides of its middle comes out even if that is the middle of a block.
+                case FLOOR -> new Seat(Math.floor(x) + .5, Math.floor(z) + .5, land.land((int) Math.floor(x), (int) Math.floor(z)) + 1 + (int) mark.model().get().floor);
+                case LEDGE -> new Seat(x, z, land.land((int) Math.floor(x), (int) Math.floor(z)) + 1 + (int) mark.model().get().floor);
+                case GROUND -> {
+                    boolean square = mark.bearing() == 0;
+                    yield new Seat(square ? Math.floor(x) + .5 : x, square ? Math.floor(z) + .5 : z, land.land((int) Math.floor(x), (int) Math.floor(z)) + 1);
+                }
                 default -> new Seat(x, z, land.land((int) Math.floor(x), (int) Math.floor(z)) + 1);
             };
         }
@@ -339,7 +345,7 @@ final class Landmarks {
                 Shape shape = shape(seat, cellX, cellZ, step);
                 if (shape == Shape.NONE) continue;
                 double dx = cellX + step*.5 - seat.x, dz = cellZ + step*.5 - seat.z;
-                Column made = new Column(shape, seat.y - (int) floor + shape.top, step, shape.bottom() <= floor, mark.footing().cuts, mark.model().get().yard.at(dx*ix + dz*iz, dx*jx + dz*jz));
+                Column made = new Column(shape, seat.y - (int) floor + shape.top, step, shape.bottom() <= floor, mark.footing().cuts, mark.model().get().yard.at(dx*ix + dz*iz, dx*jx + dz*jz), null);
                 // Two that overlap: the higher one, whatever the order of the table.
                 if (out.cells[i] == null || made.top > out.cells[i].top) out.cells[i] = made;
             }
@@ -724,14 +730,17 @@ final class Landmarks {
         final boolean cuts;
         /** What {@link LandmarkModel.Yard} says of it. */
         private final double yard;
+        /** What a path that crosses a yard is made of. */
+        @Nullable private final BlockState path;
 
-        private Column(Shape shape, int top, int step, boolean grounded, boolean cuts, double yard) {
+        private Column(Shape shape, int top, int step, boolean grounded, boolean cuts, double yard, @Nullable BlockState path) {
             this.shape = shape;
             this.top = top;
             this.step = step;
             this.grounded = grounded;
             this.cuts = cuts;
             this.yard = yard;
+            this.path = path;
             low = top+1 - shape.rows.size()*step;
         }
 
@@ -741,13 +750,17 @@ final class Landmarks {
         @Nullable Column on(int ground) {
             if (Double.isNaN(yard)) return !cuts && ground >= top ? null : this;
             int to = (int) Math.round(ground + yard*(top-ground));
-            return to == ground ? null : to == top && cuts ? this : new Column(shape, to, step, grounded, true, yard);
+            return to == ground ? null : to == top && cuts ? this : new Column(shape, to, step, grounded, true, yard, null);
         }
+        boolean yard() { return !Double.isNaN(yard); }
+        /** With a path over it. */
+        Column paved(BlockState path) { return new Column(shape, top, step, grounded, cuts, yard, path); }
         boolean over(int y) { return row(y) < 0; }
         boolean under(int y) { return row(y) >= shape.rows.size(); }
         /** Where the middle of a voxel ends up once the cell is lowered. */
         int shown(int y) { return step == 1 ? y : top + 1 + (step >> 1) - (row(y)+1)*step; }
         @Nullable BlockState state(int y, CitySampling purpose) {
+            if (path != null && row(y) == 0) return path;
             LandmarkModel.Matter matter = shape.rows.get(row(y));
             return matter == null ? null : purpose == CitySampling.FAR ? matter.far() : matter.near();
         }

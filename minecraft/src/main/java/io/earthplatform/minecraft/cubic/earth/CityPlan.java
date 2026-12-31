@@ -347,6 +347,8 @@ final class CityPlan {
         for (int cell = target < 0 ? 0 : target; cell < (target < 0 ? 256 : target+1); cell++) {
             Landmarks.Column mark = marks == null ? null : marks.cells[cell];
             if (mark != null) mark = mark.on(terrain.drawnLand(x0 + (cell & 15)*step + (step>>1), z0 + (cell >> 4)*step + (step>>1), step));
+            // The ways of the map go on over its open ground.
+            if (mark != null && mark.yard() && plan.cells[cell] != null && plan.cells[cell].road != null) mark = mark.paved(plan.cells[cell].road.paving(false, step).defaultBlockState());
             // Nothing else is left where a landmark stands on the ground. Over it, or on a roof, the rest stays.
             if (mark != null && (mark.grounded || plan.cells[cell] == null)) plan.cells[cell] = new Cell();
             Cell c = plan.cells[cell];

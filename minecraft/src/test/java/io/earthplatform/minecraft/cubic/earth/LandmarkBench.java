@@ -63,6 +63,40 @@ class LandmarkBench {
         }
     }
 
+    /**
+     * What one sees of them from 500 m, 1, 2 and 6 km, in the voxels the far view has there by its own settings, each the same size on the
+     * sheet. The first is from blocks. Meant for two trees side by side, so it goes by what the table of each has.
+     */
+    @Test void views() throws Exception {
+        if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
+        var folder = CubicSettings.class.getDeclaredField("cacheFolderOverride");
+        folder.setAccessible(true);
+        folder.set(null, CACHE);
+        Files.createDirectories(OUT);
+        String only = System.getenv().getOrDefault("EARTH_LANDMARK_ONLY", "");
+        for (Group group : GROUPS) if (group.id.contains(only) && !group.id.startsWith("tombs") && Landmark.ALL.stream().anyMatch(mark -> mark.id().equals(group.far.of))) {
+            Landmark mark = named(group.far.of);
+            Path world = Files.createTempDirectory(CACHE, "landmark-world");
+            CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true);
+            Source from = real((CityEarthGenerator) CubicSettings.open(world, 1234L, EarthShorelineTest.biomes));
+            double[] at = from.grid().toBlock(mark.latitude(), mark.longitude());
+            int x = (int) Math.floor(at[0]), z = (int) Math.floor(at[1]), foot = foot(from, mark, x, z);
+            LandmarkModel model = mark.model().get();
+            BufferedImage sheet = new BufferedImage(5*420, 420, BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = sheet.createGraphics();
+            int[] levels = {0, 1, 2, 3, 5};
+            String[] titles = {"Blocks", "From 500 m, voxels of 2 m", "From 1 km, voxels of 4 m", "From 2 km, voxels of 8 m", "From 6 km, voxels of 32 m"};
+            for (int i = 0; i < 5; i++) {
+                int level = levels[i], wide = Math.max(group.farReach*2, 40 << level), low = foot + (int) model.floor - 40, high = foot + (int) model.top + Math.max(40, 3 << level);
+                Volume v = level == 0 ? from.near(x-wide/2, z-wide/2, wide, low, high) : from.far(level, x-wide/2, z-wide/2, wide, low, high);
+                g.drawImage(shot(v, group.far, mark, x, foot, z, .87, 420, titles[i]), i*420, 0, null);
+            }
+            g.dispose();
+            ImageIO.write(sheet, "png", OUT.resolve(group.id + "-views.png").toFile());
+            System.out.println("Drew the views of " + group.id);
+        }
+    }
+
     /** Ruins of the map's own, in the style that draws them: where, how far round, and how close to look. */
     record Ruin(String id, double latitude, double longitude, int reach, double zoom, double above) {}
     static final List<Ruin> RUINS = List.of(new Ruin("pyramid-of-the-moon", 19.69958, -98.84397, 170, 2, 18),
@@ -186,8 +220,8 @@ class LandmarkBench {
             new Group("mount-rushmore", "mount-rushmore", 90, List.of(
                     new Shot("Front", "mount-rushmore", 118, 0, 9, -11, -20, 15), new Shot("From the terrace below", "mount-rushmore", 128, -14, 9, -11, -20, 15),
                     new Shot("From above", "mount-rushmore", 118, 89.9, 8, -11, -15, 15), new Shot("At an angle, wider", "mount-rushmore", 85, 14, 5, -11, -25, 15)), List.of(
-                    new Shot("Washington", "mount-rushmore", 124, 0, 30, 10.5, -16, 25), new Shot("Jefferson", "mount-rushmore", 130, 0, 30, -3.5, -17, 20),
-                    new Shot("Roosevelt", "mount-rushmore", 118, 0, 30, -17.5, -18, 15), new Shot("Lincoln", "mount-rushmore", 102, 0, 30, -33, -17, 18)),
+                    new Shot("Washington", "mount-rushmore", 124, 0, 30, 11, -16, 25), new Shot("Jefferson", "mount-rushmore", 130, 0, 30, -4, -16, 20),
+                    new Shot("Roosevelt", "mount-rushmore", 120, 0, 30, -18, -17, 15), new Shot("Lincoln", "mount-rushmore", 102, 0, 30, -33, -17, 18)),
                     new Shot("", "mount-rushmore", 110, 2, 5, -11, -22, 15), 110),
             new Group("hollywood-sign", "hollywood-sign-6", 78, List.of(
                     new Shot("Front, from the city", "hollywood-sign-6", 173, 4, 6.2, 8, 6, 0), new Shot("From above", "hollywood-sign-6", 173, 89.9, 6.2, 8, 6, 0),
@@ -207,6 +241,12 @@ class LandmarkBench {
                     new Shot("The casing on the tip of Khafre's", "pyramid-of-khafre", 150, 8, 9, 0, 108, 0), new Shot("The ways into Khufu's, on the north side", "pyramid-of-khufu", 5, 10, 16, -6, 16, 100),
                     new Shot("The flat top of Khufu's", "pyramid-of-khufu", 140, 25, 14, 0, 128, 0), new Shot("Khafre's south side", "pyramid-of-khafre", 215, 14, 4, 0, 20, -100)),
                     new Shot("", "pyramid-of-khafre", 150, 9, .56, -30, 50, 0), 520),
+            new Group("great-sphinx", "great-sphinx", 100, List.of(
+                    new Shot("From the southeast", "great-sphinx", 125, 14, 6.5, -20, 6, -10), new Shot("Front, from the east", "great-sphinx", 90, 5, 12, -20, 9, 0),
+                    new Shot("Its south side", "great-sphinx", 180, 12, 8.5, -40, 8, 0), new Shot("From above, with its two temples", "great-sphinx", 0, 89.9, 4.2, -5, 0, -20)), List.of(
+                    new Shot("The head", "great-sphinx", 90, 4, 30, -28, 15, 0), new Shot("The head, from the northeast", "great-sphinx", 50, 8, 24, -28, 13, 0),
+                    new Shot("The hollow, from behind", "great-sphinx", 300, 28, 8, -40, 5, 0), new Shot("The valley temple", "great-sphinx", 60, 25, 9, 26, 3, -60)),
+                    new Shot("", "great-sphinx", 130, 9, 4, -20, 6, -10), 110),
             new Group("tombs-of-giza", "pyramid-g1b", 200, List.of(
                     new Shot("The queens' pyramids and the tombs behind them, from the southeast", "pyramid-g1b", 130, 14, 2.2, 40, 6, 0), new Shot("The tombs east of Khufu's, from the northeast", "pyramid-g1b", 40, 20, 2.6, 60, 4, 0),
                     new Shot("From above", "pyramid-g1b", 0, 89.9, 1.9, 0, 0, 0), new Shot("From the east", "pyramid-g1b", 90, 5, 3, 0, 8, 0)), List.of(
