@@ -4251,7 +4251,7 @@ public class EarthGenerator extends SurfaceGenerator {
         } catch (RefusedDataException refused) {
             // An interrupted thread leaves its terrain for later, as with any wait.
             if (Thread.currentThread().isInterrupted()) throw refused;
-            lacksMap(asOf);
+            lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
             return null;
         }
     }
