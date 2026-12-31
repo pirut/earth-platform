@@ -64,6 +64,43 @@ class FarWireTest {
         assertFalse(Far.PREVIEW_LEVEL < Far.MIN_LEVEL);
     }
 
+    @Test void whatIsAskedOfColumnsHeldAndSaidOfThemCrossesWholeAndShort() {
+        var buffer = buffer();
+        var said = new CubePayloads.FarAsOf(0x89ABCDEF, 70_000, 300);
+        CubePayloads.FarAsOf.CODEC.encode(buffer, said);
+        assertTrue(buffer.readableBytes() < 10);
+        assertEquals(said, CubePayloads.FarAsOf.CODEC.decode(buffer));
+
+        long[] keys = new long[CubePayloads.FarCheck.MAX_KEYS];
+        int[] asOf = new int[keys.length];
+        for (int i = 0; i < keys.length; i++) {
+            keys[i] = Far.key(i % 9, i - 200, -7 * i);
+            asOf[i] = i * 131;
+        }
+        CubePayloads.FarCheck.CODEC.encode(buffer, new CubePayloads.FarCheck(12, -5, keys, asOf));
+        var check = CubePayloads.FarCheck.CODEC.decode(buffer);
+        assertEquals(12, check.serial());
+        assertEquals(-5, check.stamp());
+        assertArrayEquals(keys, check.keys());
+        assertArrayEquals(asOf, check.asOf());
+        assertEquals(0, buffer.readableBytes());
+
+        long[] same = {-1, 0, 5, Long.MIN_VALUE, 0, 0, 0, -1};
+        CubePayloads.FarSame.CODEC.encode(buffer, new CubePayloads.FarSame(12, same));
+        assertTrue(buffer.readableBytes() < 70, "a bit each");
+        var back = CubePayloads.FarSame.CODEC.decode(buffer);
+        assertEquals(12, back.serial());
+        assertArrayEquals(same, back.same());
+        assertEquals(0, buffer.readableBytes());
+
+        var tooMany = buffer();
+        CubePayloads.FarCheck.CODEC.encode(tooMany, new CubePayloads.FarCheck(1, 1, new long[513], new int[513]));
+        assertThrows(io.netty.handler.codec.DecoderException.class, () -> CubePayloads.FarCheck.CODEC.decode(tooMany));
+        var tooLong = buffer();
+        CubePayloads.FarSame.CODEC.encode(tooLong, new CubePayloads.FarSame(1, new long[9]));
+        assertThrows(io.netty.handler.codec.DecoderException.class, () -> CubePayloads.FarSame.CODEC.decode(tooLong));
+    }
+
     @Test void whatIsLetGoAndRefusedCrossesWholeAndNoLongerThanAllowed() {
         long[] keys = new long[CubePayloads.FarForget.MAX_KEYS], standIns = {Far.key(8, 0, 0), Far.key(7, -3, 9)};
         for (int i = 0; i < keys.length; i++) keys[i] = Far.key(i % 9, i - 200, -7 * i);

@@ -18,6 +18,7 @@ import javax.annotation.Nullable;
  * and until now. That is why an unsure column is asked for twice: when the view wants it again, which shows what was
  * built meanwhile, and once the player has been near it for that long, which makes it sure. No count is kept of what
  * was asked for and answered: any request may be lost, and columns come unasked. Only the planner's thread uses this.
+ * A server that says which request it had read before it sent a column (see {@link FarChecks}) settles it the first time.
  */
 final class FarUnsure {
     /**
@@ -164,13 +165,17 @@ final class FarUnsure {
      *
      * @param fresh whether no column was held there, or only a stand-in
      */
-    void answered(long key, boolean fresh, int first, int last, int came) {
+    void answered(long key, boolean fresh, int first, int last, int came) { answered(key, fresh, first, last, came, FarAsks.NONE); }
+
+    /** The same, of a column known to have been sent, or said to be the same, at tick {@code sent} or later. */
+    void answered(long key, boolean fresh, int first, int last, int came, int sent) {
         long mark = marks.get(key);
         // One that is sure stays so, and what is sent of it unasked says nothing else.
         if (mark == 0 && !fresh) return;
         int since = came - FarAsks.LONGEST;
         boolean before = cameBefore(key);
         if (fresh && !before && first != FarAsks.NONE) since = Math.max(first, since);
+        since = Math.max(sent, since);
         // One new here has a mark too if a snapshot left it out since, or it was far since.
         int marked = mark == 0 ? FarAsks.NONE : until(mark);
         if (marked <= since && (fresh ? nearSince(key, since) : since > known)) {
@@ -199,8 +204,10 @@ final class FarUnsure {
     /** Nothing that can have been sent until tick {@code now} makes anything sure. */
     void doubt(int now) { known = Math.max(known, now); }
 
-    /** Marks every column: what the server sent of them was lost count of, and where the player was until tick {@code now}. */
+    /** Marks every column: what the server sent of them, held or not, was lost count of, and where the player was until tick {@code now}. */
     void all(LongSet held, int now) {
+        forgot = forgotSince = true;
+        lately = null;
         doubt(now);
         for (LongIterator it = held.iterator(); it.hasNext(); ) left(it.nextLong(), now);
     }
