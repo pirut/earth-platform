@@ -1061,6 +1061,57 @@ class LakeLevelsTest {
 
     // A scrap and the water beside it -----------------------------------------------------------
 
+    /** The lake of Alleghe about the bay under its western bank: level but for the bay, which the survey reads up to 28 m over it. */
+    private static LakeLevels bay(Wet bay, LakeLevels.Ground ground) {
+        Wet lake = circle(300, 0, 300);
+        return Country.of((x, z) -> lake.at(x, z) || bay.at(x, z), (x, z) -> lake.at(x, z) ? 964 + noise(x, z, 0.3) : ground.metres(x, z)).levels();
+    }
+
+    @Test
+    void aBayReadUpItsBankIsTheLakesWhereWaterWasSeen() {
+        Wet bay = (x, z) -> x > -90 && x <= 30 && Math.abs(z) < 56;
+        LakeLevels levels = bay(bay, (x, z) -> 966 - 0.3 * Math.min(x, 0));
+        Answer lake = levels.at(300, 0), found = levels.at(-60, 0);
+        assertTrue(lake.level());
+        assertFalse(found.level() && found.surface() < 965, "the finder alone cannot tell it from a slope: " + found);
+        assertEquals(lake, found.inlet().lake);
+        int[] asked = {0};
+        assertTrue(found.inlet().bay((x, z) -> { asked[0]++; assertTrue(bay.at(x, z)); return z > -30; }));
+        assertTrue(found.inlet().bay((x, z) -> { throw new AssertionError("asked twice"); }));
+        assertEquals(found.inlet().columns.length, asked[0]);
+        assertFalse(bay(bay, (x, z) -> 966 - 0.3 * Math.min(x, 0)).at(-60, 0).inlet().bay((x, z) -> z > 30), "seldom seen wet: a slope in shadow");
+        // Nothing is kept where the record cannot be read.
+        LakeLevels.Inlet again = bay(bay, (x, z) -> 966 - 0.3 * Math.min(x, 0)).at(-60, 0).inlet();
+        assertThrows(IllegalStateException.class, () -> again.bay((x, z) -> { throw new IllegalStateException(); }));
+        assertTrue(again.bay((x, z) -> true));
+    }
+
+    @Test
+    void aSpeckBetweenALakeAndAStripOfItIsTheLakesAndAScrapHighOverItMayBe() {
+        // At Alleghe a cell read 8 m over the lake, between it and a strip that was the lake's too.
+        Wet lake = (x, z) -> x >= 0 && x < 400 && z >= -200 && z < 240, strip = (x, z) -> x >= -16 && x < 0 && z >= 0 && z < 160, speck = (x, z) -> x >= -8 && x < 0 && z >= -8 && z < 0;
+        LakeLevels levels = Country.of((x, z) -> lake.at(x, z) || strip.at(x, z) || speck.at(x, z), (x, z) -> strip.at(x, z) ? 982 : speck.at(x, z) ? 972 : 964).levels();
+        assertEquals(964, levels.at(-12, 80).surface(), 1e-6);
+        assertEquals(964, levels.at(-4, -4).surface(), 1e-6);
+        // Four cells that the cells' own lines cut off, 12 m over it.
+        Wet scrap = (x, z) -> x >= -20 && x < -4 && z >= -16 && z < 16;
+        LakeLevels apart = Country.of((x, z) -> lake.at(x, z) || scrap.at(x, z), (x, z) -> lake.at(x, z) ? 964 : 980).levels();
+        Answer own = apart.at(-12, -4);
+        assertEquals(980, own.surface(), 1e-6);
+        assertEquals(964, own.inlet().lake.surface(), 1e-6);
+        assertEquals(own, apart.at(-12, 4), "one answer, however often it is asked");
+        assertTrue(own.inlet().bay((x, z) -> scrap.at(x, z)));
+    }
+
+    @Test
+    void aRiverOrASlopeThatLeadsOnOrLowWaterIsNoBay() {
+        Wet river = (x, z) -> x > -700 && x <= 30 && Math.abs(z) < 28;
+        assertEquals(null, bay(river, (x, z) -> 964 - 0.05 * Math.min(x, 0)).at(-300, 0).inlet());
+        Wet upper = (x, z) -> x > -400 && x < -90 && Math.abs(z) < 150, rapids = (x, z) -> x >= -90 && x <= 30 && Math.abs(z) < 56;
+        assertEquals(null, bay((x, z) -> upper.at(x, z) || rapids.at(x, z), (x, z) -> x < -90 ? 991 : 964 - 0.3 * Math.min(x, 0)).at(-50, 0).inlet(), "rapids between two lakes");
+        assertEquals(null, bay(rapids, (x, z) -> 960 + 0.3 * Math.min(x, 0)).at(-50, 0).inlet(), "the valley under a dam");
+    }
+
     @Test
     void aScrapTakesNothingAcrossDryGroundFromWaterItDoesNotTouch() {
         // Water 2.5 or 3 m under a lake it lies 6 or 8 dry blocks from. A thread of water leads it to a pond as low, no nearer.

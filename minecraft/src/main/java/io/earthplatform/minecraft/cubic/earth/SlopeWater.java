@@ -13,6 +13,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import javax.annotation.Nullable;
 
 /**
  * Tells mountainsides in shadow, which the land cover reads as water, from water that is there, in worlds with
@@ -38,6 +39,16 @@ import java.util.function.LongSupplier;
  * </ul>
  * A body of a few cells beside a mountainside is a tip of it that the cells cut off, and goes with it if it lies in
  * shadow and was never seen wet.
+ *
+ * <p>One shadow is often on both maps, in the land cover in one place and in the surface water record in the next, and
+ * either may show it as strips and scraps that prove nothing alone. So a second one of these ({@link #SlopeWater(Site, SlopeWater)})
+ * is asked about the water of both that lies in shadow, unseen, undrained and without a level, and that the first has not
+ * judged a mountainside. It follows that over gaps of {@value #PIXEL} metres, and what it finds goes with a mountainside if
+ * it lies along one, is not in good part a level pool, hardly touches other water, and touches no stream and no water seen
+ * most of the time. A fall or a gorge in shadow with no such mountainside along it stays.
+ *
+ * <p>A third ({@link #rims}) tells the rims of lakes: a pixel of the record is {@value #PIXEL} metres across, and those on a
+ * lake's shore reach up the bank behind it. The river map takes them for a river, which then stands as high as the bank.
  *
  * <p>Safe from any thread. What it reads through must give the same answer every time and must not call back into it. Where
  * that throws, for data that is missing or refused, so does this, and nothing of the body is kept: it is judged when
@@ -71,6 +82,12 @@ final class SlopeWater {
         /** Whether the water there is a reservoir newer than the survey, which reads the valley under it. */
         default boolean reservoir(int x, int z) { return false; }
 
+        /** Whether there is water of any kind there, where {@link #wet} is only some of it. */
+        default boolean water(int x, int z) { return wet(x, z); }
+
+        /** The level in metres of the lake there, or NaN where there is none. */
+        default double level(int x, int z) { return Double.NaN; }
+
         /** A number that moves when data that was refused has come, so that it is asked for at once. */
         default int arrivals() { return 0; }
     }
@@ -103,9 +120,23 @@ final class SlopeWater {
     /** Most cells of a body asked whether they lie in shadow, spread evenly over it. */
     private static final int SKY = 200;
     private static final int[] DX = {1, 0, -1, 0}, DZ = {0, 1, 0, -1};
+    /**
+     * The share of a body's cells, one in so many, that must lie by a mountainside for the body to go with it. The sheet under
+     * Civetta has a tenth, and the one with Bridalveil Fall in it, down the wall from a mountainside, a twentieth.
+     */
+    private static final int ALONG = 15;
+    /** Most ground, in square metres, of a lake's rim, and how many metres over the lake it lies at least. */
+    static final double RIM = 8192, RIM_OVER = 2;
+    /** Metres across a pixel of the surface water record. A gap no wider parts no water, nor water from a mountainside; and the most cells that may be. */
+    static final double PIXEL = 30;
+    private static final int GAP = 6;
     private static final long[] DRY = new long[2 * WORDS];
 
     private final Site site;
+    /** What tells the mountainsides that this one's water may go with, or null where it judges water by itself. */
+    @Nullable private final SlopeWater first;
+    /** Whether this one tells rims of lakes. */
+    private final boolean rims;
     /** A tile's cells of water, and after them which of those are sea. */
     private final HydroCache<long[]> tiles = new HydroCache<>(1 << 13);
     /** A tile's cells whose answer is known, and after them which of those lie on a mountainside. */
@@ -138,7 +169,19 @@ final class SlopeWater {
         Walk(long id) { this.id = id; }
     }
 
-    SlopeWater(Site site) { this.site = site; }
+    SlopeWater(Site site) { this(site, null); }
+
+    /** One for the water that is left once {@code first} has judged. That one must never ask this. */
+    SlopeWater(Site site, @Nullable SlopeWater first) { this(site, first, false); }
+
+    private SlopeWater(Site site, @Nullable SlopeWater first, boolean rims) {
+        this.site = site;
+        this.first = first;
+        this.rims = rims;
+    }
+
+    /** One that tells only the rims of lakes among a map's rivers. */
+    static SlopeWater rims(Site site) { return new SlopeWater(site, null, true); }
 
     void shed() {
         tiles.shed();
@@ -311,7 +354,7 @@ final class SlopeWater {
         double span = span(key(cx, cz));
         if (Double.isNaN(span)) { walk.cells.add(key(cx, cz)); return false; }
         // The scale hardly changes over a body, but it does: with half as much again to spare it is too large by any cell's.
-        double most = Math.min(MOST_CELLS, 1.5 * MOST / (span * span) + 1), reach = 1.5 * REACH / span + 1;
+        double most = Math.min(MOST_CELLS, 1.5 * (rims ? RIM : MOST) / (span * span) + 1), reach = 1.5 * REACH / span + 1;
         int west = cx, east = cx, north = cz, south = cz;
         walk.cells.add(key(cx, cz));
         walk.in.add(key(cx, cz));
@@ -334,9 +377,11 @@ final class SlopeWater {
             north = Math.min(north, az);
             south = Math.max(south, az);
             if (Math.max(east - west, south - north) >= reach) return false;
-            if (poolAt(ax, az)) return false;
-            for (int d = 0; d < 4; d++) {
-                int nx = ax + DX[d], nz = az + DZ[d];
+            if (first == null && poolAt(ax, az)) return false;
+            int gap = first == null ? 1 : GAP;
+            for (int j = -gap; j <= gap; j++) for (int i = -gap; i <= gap; i++) {
+                int nx = ax + i, nz = az + j;
+                if (first == null ? Math.abs(i) + Math.abs(j) != 1 : !near(at, key(nx, nz), Math.max(Math.abs(i), Math.abs(j)))) continue;
                 Pause unread = pause(lackingTiles, tileOf(nx, nz));
                 if (unread != null) return unread;
                 if (wet(nx, nz) && walk.in.add(key(nx, nz))) walk.cells.add(key(nx, nz));
@@ -346,6 +391,9 @@ final class SlopeWater {
         walk.over = true;
         return null;
     }
+
+    /** Whether two cells so many apart are followed as one body: those side by side, and any over {@link #PIXEL} metres. The same from either. */
+    private boolean near(long a, long b, int apart) { return apart == 1 || apart > 1 && apart * (span(a) + span(b)) / 2 <= PIXEL; }
 
     /**
      * Whether a level pool, large enough for its body to stay, fills the square that begins at a cell. The squares are fixed
@@ -390,7 +438,76 @@ final class SlopeWater {
         Arrays.sort(cells);
         double span = span(cells[0]);
         if (Double.isNaN(span)) return false;
+        if (rims) return rim(cells, span);
+        if (first != null) return along(cells, walk.in, span);
         return cells.length * span * span <= TIP ? tip(cells, walk.in, span) : slopes(cells, walk.in, span);
+    }
+
+    /**
+     * Whether a small body lies along a lake, at least as long as it is deep, on ground over its level, and no other water
+     * within {@value #PIXEL} metres: water between two is a fall or a stream. One half of which was seen under water most of the time is real; less are pixels over the shoreline itself. That a stream is
+     * drained there says nothing: the mark reaches some 80 metres from it, and it may be the one the lake lies on.
+     */
+    private boolean rim(long[] cells, double span) {
+        int n = cells.length, front = 0, seen = 0;
+        if (n * span * span > RIM) return false;
+        double[] metres = new double[n];
+        double level = Double.NaN;
+        int reach = (int) Math.max(1, Math.min(GAP, PIXEL / span));
+        for (int c = 0; c < n; c++) {
+            metres[c] = site.metres(middle(x(cells[c])), middle(z(cells[c])));
+            if (Double.isNaN(metres[c]) || site.seenWet(middle(x(cells[c])), middle(z(cells[c]))) && ++seen * 2 >= n) return false;
+            boolean beside = false;
+            for (int j = -reach; j <= reach; j++) for (int i = -reach; i <= reach; i++) {
+                int bx = middle(x(cells[c]) + i), bz = middle(z(cells[c]) + j);
+                if (!site.water(bx, bz)) continue;
+                double here = site.level(bx, bz);
+                if (Double.isNaN(here) || here != level && !Double.isNaN(level)) return false;
+                level = here;
+                beside |= Math.abs(i) + Math.abs(j) == 1;
+            }
+            if (beside) front++;
+        }
+        Arrays.sort(metres);
+        return (long) front * front >= n && metres[n / 2] > level + RIM_OVER;
+    }
+
+    /** Whether water in shadow, unseen and undrained, goes with a mountainside it lies along. In any doubt it stays. */
+    private boolean along(long[] cells, LongOpenHashSet in, double span) {
+        int n = cells.length;
+        if (n * span * span > MOST || n > MOST_CELLS) return false;
+        int reach = (int) Math.max(1, Math.min(GAP, PIXEL / span)), beside = 0, other = 0;
+        Long2DoubleOpenHashMap heights = new Long2DoubleOpenHashMap(n);
+        heights.defaultReturnValue(Double.NaN);
+        for (long at : cells) {
+            if (first.slopeWithin(x(at), z(at), reach)) beside++;
+            boolean touches = false;
+            for (int d = 0; d < 4; d++) {
+                int nx = x(at) + DX[d], nz = z(at) + DZ[d];
+                if (in.contains(key(nx, nz)) || !site.water(middle(nx), middle(nz)) || first.slopeWithin(nx, nz, 0)) continue;
+                // A stream that runs into it or out of it runs through it.
+                if (site.stream(middle(nx), middle(nz)) || site.seenWet(middle(nx), middle(nz))) return false;
+                touches = true;
+            }
+            if (touches) other++;
+            heights.put(at, site.metres(middle(x(at)), middle(z(at))));
+        }
+        if (beside == 0 || beside * ALONG < n || other * FEW >= n && other > 0) return false;
+        LongOpenHashSet flat = new LongOpenHashSet();
+        int run = cellsOf(RUN, span);
+        for (long at : cells) {
+            int bx = middle(x(at)), bz = middle(z(at));
+            if (site.reservoir(bx, bz)) return false;
+            if (!Double.isNaN(heights.get(at)) && Math.hypot(rise(heights, at, 1, 0, run), rise(heights, at, 0, 1, run)) / span < LEVEL) flat.add(at);
+        }
+        // Lakes with a level are none of it, so a pool here is a flat spot that only the record has water on: a bench in a wide sheet.
+        return !pool(cells, flat, (int) Math.max(Math.max(1, Math.round(POOL / (span * span))), Math.ceil(n / (double) FEW)));
+    }
+
+    /** Whether a cell that is a mountainside lies so many cells off, or nearer. */
+    private boolean slopeWithin(int cx, int cz, int reach) {
+        for (int j = -reach; j <= reach; j++) for (int i = -reach; i <= reach; i++) if (wet(cx + i, cz + j) && cell(cx + i, cz + j)) return true;
+        return false;
     }
 
     /** Whether a few cells in shadow lie beside a larger body that is a mountainside. That one is never a tip itself, so this goes one step and no further. */

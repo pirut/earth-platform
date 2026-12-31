@@ -121,6 +121,110 @@ class EarthSlopeWaterTest {
         }
     }
 
+    /** The land cover has the west of the body for water, and the river map the rest. */
+    private static final IntBinaryOperator WEST = (x, z) -> x < 0 ? WATER.applyAsInt(x, z) : WorldCoverSource.GRASSLAND;
+
+    @Test
+    void oneShadowOnBothMapsIsLandOnBoth() throws Exception {
+        try (SyntheticWorld world = new SyntheticWorld(SHADED, WEST); Record record = new Record(world, 20, false)) {
+            int before = wet(columns(world, generator(world, record.map, 3), inOrder(), true));
+            assertTrue(before > BODY / 2, "v3 is left as it is: " + before);
+            int[] first = columns(world, generator(world, record.map, 4), inOrder(), true);
+            assertEquals(0, wet(first));
+            List<Integer> order = inOrder();
+            Collections.shuffle(order, new Random(329));
+            EarthGenerator generator = generator(world, record.map, 4);
+            int[] out = new int[2];
+            for (int far = 5; far >= 1; far--) for (int z = -HALF; z < HALF; z += 1 << far) for (int x = -HALF; x < HALF; x += 1 << far) {
+                generator.farGround(far, world.homeX + x, world.homeZ + z, out);
+                assertEquals(DRY, out[1], "level " + far + " at " + x + ", " + z);
+            }
+            assertArrayEquals(first, columns(world, generator, order, false));
+        }
+        try (SyntheticWorld world = new SyntheticWorld(SHADED, WEST); Record often = new Record(world, 70, false); Record stream = new Record(world, 20, true)) {
+            for (Record record : List.of(often, stream)) assertTrue(wet(columns(world, generator(world, record.map, 4), inOrder(), true)) > BODY / 4, "a real river");
+        }
+    }
+
+    @Test
+    void aRiverOfTheMapStaysUntilTheRecordCanBeRead() throws Exception {
+        int[] status = {403};
+        HttpServer server = answering(status);
+        try (SyntheticWorld world = new SyntheticWorld(SHADED, WEST); SurfaceWaterSource source = record(server); Record record = new Record(world, 20, false)) {
+            EarthGenerator generator = generator(world, record.map, source);
+            FarColumn far = new FarColumn();
+            generator.farColumn(1, world.homeX + 64 >> 5, world.homeZ >> 5, far);
+            assertTrue(far.provisional);
+            assertTrue(wet(columns(world, generator, inOrder(), false)) > BODY / 2, "as the older rules have it");
+            status[0] = 404;
+            SurfaceWaterServer.forget(source);
+            SurfaceWaterServer.fetch(source);
+            assertEquals(0, wet(columns(world, generator, inOrder(), false)), "on the same thread, whose memos held it");
+            assertTrue(generator.farDataReady(1, world.homeX + 64 >> 5, world.homeZ >> 5));
+        } finally { server.stop(0); }
+    }
+
+    /** A lake at 500 m whose western bay the survey reads up its bank, as far as x = -130. */
+    private static final DoubleBinaryOperator BANK = (x, z) -> x > 0 ? 500 : 502 - 0.25 * Math.clamp(x, -400, 0);
+    private static final IntBinaryOperator BAY = (x, z) -> Math.hypot(x - 260, z) < 262 || x > -130 && x <= 60 && Math.abs(z) < 70 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+
+    @Test
+    void aBayReadUpItsBankLiesAtItsLakesLevelWhereWaterWasSeen() throws Exception {
+        int[] out = new int[2];
+        int[] status = {403};
+        HttpServer server = answering(status);
+        try (SyntheticWorld world = new SyntheticWorld(BANK, BAY); Record often = new Record(world, 70, false, false); SurfaceWaterSource refused = record(server)) {
+            EarthGenerator generator = generator(world, often.map, 4), without = generator(world, null, 4), waiting = generator(world, null, refused);
+            waiting.ground(world.homeX + 200, world.homeZ, out);
+            int lake = out[1], stepped = 0, guessed = 0, at = 0;
+            assertEquals(EarthGenerator.SEA + 500, lake);
+            for (int z = -60; z <= 60; z += 6) for (int x = -120; x < 0; x += 6, at++) {
+                generator.ground(world.homeX + x, world.homeZ + z, out);
+                assertEquals(lake, out[1], "at " + x + ", " + z);
+                assertTrue(out[0] < lake);
+                generator.farGround(3, world.homeX + x, world.homeZ + z, out);
+                assertEquals(lake, out[1], "far at " + x + ", " + z);
+                without.ground(world.homeX + x, world.homeZ + z, out);
+                if (out[1] != lake) stepped++;
+                waiting.ground(world.homeX + x, world.homeZ + z, out);
+                if (out[1] != lake) guessed++;
+            }
+            assertTrue(stepped > at / 5, "nothing says water was seen: " + stepped + " of " + at);
+            assertEquals(stepped, guessed, "nor can it be read");
+        } finally { server.stop(0); }
+    }
+
+    @Test
+    void aScrapsLevelFoundWithoutTheRecordIsNoted() throws Exception {
+        // Its level is an answer like any other, and only the record can say that it is the lake's.
+        int[] status = {403};
+        HttpServer server = answering(status);
+        try (SyntheticWorld world = new SyntheticWorld((x, z) -> 500, WATER); SurfaceWaterSource refused = record(server)) {
+            EarthGenerator generator = generator(world, null, refused);
+            Field lakes = EarthGenerator.class.getDeclaredField("lakeLevels"), memos = EarthGenerator.class.getDeclaredField("coverMemo");
+            lakes.setAccessible(true);
+            memos.setAccessible(true);
+            var lakeLevel = EarthGenerator.class.getDeclaredMethod("lakeLevel", Class.forName(EarthGenerator.class.getName() + "$CoverMemo"), int.class, int.class, int.class);
+            lakeLevel.setAccessible(true);
+            // Cells fixed in the world, for the country is laid out in them.
+            int homeX = Math.floorDiv(world.homeX, 64) * 64, homeZ = Math.floorDiv(world.homeZ, 64) * 64;
+            LakeLevels.WaterMap drawn = (x, z) -> x >= homeX && x < homeX + 400 && Math.abs(z - homeZ) < 200 || x >= homeX - 20 && x < homeX - 4 && z >= homeZ - 16 && z < homeZ + 16
+                    ? LakeLevels.Water.LAKE : LakeLevels.Water.NONE;
+            lakes.set(generator, new LakeLevels(drawn, (x, z) -> x >= homeX ? 500 : 516));
+            for (int k = 0; k < 2; k++) {
+                long mark = generator.lackMark();
+                assertEquals(EarthGenerator.SEA + 516, lakeLevel.invoke(generator, ((ThreadLocal<?>) memos.get(generator)).get(), homeX - 12, homeZ - 4, 1));
+                assertTrue(generator.lackedSince(mark) != null, "asked for the " + (k + 1) + ". time");
+            }
+            status[0] = 404;
+            SurfaceWaterServer.forget(refused);
+            SurfaceWaterServer.fetch(refused);
+            long mark = generator.lackMark();
+            assertEquals(EarthGenerator.SEA + 516, lakeLevel.invoke(generator, ((ThreadLocal<?>) memos.get(generator)).get(), homeX - 12, homeZ - 4, 1), "never seen wet");
+            assertEquals(null, generator.lackedSince(mark));
+        } finally { server.stop(0); }
+    }
+
     @Test
     void waterOfTheLandCoverThatWasSeenOrThatAStreamFollowsStays() throws Exception {
         try (SyntheticWorld world = new SyntheticWorld(SHADED, WATER); Record seldom = new Record(world, 20, false, false); Record often = new Record(world, 70, false, false); Record stream = new Record(world, 20, true, false)) {
