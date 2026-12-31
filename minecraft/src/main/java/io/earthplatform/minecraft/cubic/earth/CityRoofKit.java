@@ -42,7 +42,7 @@ record CityRoofKit(double pitch, int houses, int blocks, int tallest, int hips, 
     private static final Block[] GRAVEL = {SMOOTH_STONE, POLISHED_ANDESITE, GRAY_CONCRETE, ANDESITE};
     private static final Block[] LIGHT = {SMOOTH_STONE, LIGHT_GRAY_CONCRETE, SMOOTH_SANDSTONE, CALCITE};
     private static final Block[] CONCRETE = {SMOOTH_STONE, LIGHT_GRAY_CONCRETE, POLISHED_DIORITE, ANDESITE};
-    private static final Block[] SAND = {SMOOTH_SANDSTONE, PACKED_MUD, SANDSTONE, LIGHT_GRAY_TERRACOTTA};
+    private static final Block[] SAND = {SMOOTH_SANDSTONE, PACKED_MUD, WHITE_TERRACOTTA, SANDSTONE};
 
     static final CityRoofKit RED_TILE = new CityRoofKit(1, 95, 80, 14, 10, true, tiles(CLAY, BRICK, CLAY, BRICK, WORN, SLATE), tiles(BRICK, CLAY, BRICK, SLATE), GRAVEL);
     static final CityRoofKit SLATES = new CityRoofKit(1, 95, 60, 14, 15, true, tiles(SLATE, SHINGLE, SLATE, BRICK, BROWN), tiles(SLATE, SLATE, SHINGLE, BRICK), GRAVEL);

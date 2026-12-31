@@ -165,13 +165,12 @@ public final class CityHorizon {
     static BlockState[] tops(CityRoofKit kit) {
         return TOPS.computeIfAbsent(kit, k -> {
             BlockState[] tops = ROOF_TOP.clone();
-            // Four looks for each kind, as many of them tiled as buildings have a pitched roof.
+            // Four looks for each kind, as many of them tiled as buildings have a pitched roof. Where larger ones are flat, so are
+            // some of the lower ones between them.
             for (int i = 0; i < 4; i++) {
-                tops[1 + i] = (k.houses() < i*25 + 12 ? k.flats()[i] : k.tiles()[i * k.tiles().length / 4].full()).defaultBlockState();
+                tops[1 + i] = (k.houses() < i*25 + 12 || i > 1 && k.blocks() < 20 ? k.flats()[i] : k.tiles()[i * k.tiles().length / 4].full()).defaultBlockState();
                 tops[5 + i] = (k.blocks() < i*25 + 12 ? k.flats()[i] : k.blockTiles()[i * k.blockTiles().length / 4].full()).defaultBlockState();
             }
-            // Where larger buildings are flat, so are some of the lower ones between them.
-            if (k.houses() >= 50 && k.blocks() < 20) tops[4] = k.flats()[0].defaultBlockState();
             // Few towers are dark, close up or from here.
             tops[12] = Blocks.SMOOTH_STONE.defaultBlockState();
             return tops;
