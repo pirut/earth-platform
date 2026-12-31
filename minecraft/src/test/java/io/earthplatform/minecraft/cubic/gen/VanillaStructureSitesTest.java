@@ -57,6 +57,7 @@ import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSeriali
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceType;
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadType;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -76,6 +77,7 @@ class VanillaStructureSitesTest {
         randomState = RandomState.create(lookup.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.OVERWORLD).value(),
                 lookup.lookupOrThrow(Registries.NOISE), SEED);
     }
+    @AfterAll static void giveBack() { VanillaData.giveBack(); }
 
     @Test void aRefusedStructureLeavesNoTraceAndLocateFindsTheNextOne() {
         ChunkPos refused = grid.getPotentialStructureChunk(SEED, 0, 0);

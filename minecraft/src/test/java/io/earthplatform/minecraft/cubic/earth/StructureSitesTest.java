@@ -34,6 +34,7 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.BuiltinStructures;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -47,6 +48,7 @@ class StructureSitesTest {
         EarthShorelineTest.bootRegistries();
         data = VanillaData.get();
     }
+    @AfterAll static void giveBack() { VanillaData.giveBack(); }
 
     private static final List<GlobeProjection> GRIDS = List.of(new MercatorGrid(1), new MercatorGrid(1.9), new MercatorGrid(6),
             GlobeProjection.of(BteDymaxionProjection.PROJECTION_ID, 1));

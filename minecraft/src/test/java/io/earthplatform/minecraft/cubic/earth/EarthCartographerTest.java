@@ -30,6 +30,7 @@ import net.minecraft.world.entity.npc.VillagerTrades.ItemListing;
 import net.minecraft.world.entity.npc.VillagerType;
 import net.minecraft.world.item.trading.MerchantOffers;
 import net.minecraft.world.level.Level;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -43,6 +44,7 @@ class EarthCartographerTest {
         EarthShorelineTest.bootRegistries();
         data = VanillaData.get();
     }
+    @AfterAll static void giveBack() { VanillaData.giveBack(); }
 
     private static final class Cartographer extends Villager {
         private ServerLevel level;

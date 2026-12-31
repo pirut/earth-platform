@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.gen;
 
+import io.earthplatform.minecraft.cubic.TestTags;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,10 +44,32 @@ public final class VanillaData {
     public final StructureTemplateManager templates;
 
     private static VanillaData made;
+    /** For the game's own registries, which every test shares: vanilla's tags, and those there were before. */
+    private final List<Tags<?>> shared = new ArrayList<>();
+    private boolean bound;
 
+    private record Tags<T>(Registry<T> registry, Map<TagKey<T>, List<Holder<T>>> vanilla, Map<TagKey<T>, List<Holder<T>>> before) {
+        Tags<T> bind() {
+            Tags<T> now = new Tags<>(registry, vanilla, TestTags.held(registry));
+            registry.bindTags(vanilla);
+            return now;
+        }
+        void restore() { TestTags.restore(registry, before); }
+    }
+
+    /** Vanilla's data, its tags bound in the game's own registries until {@link #giveBack}. */
     public static synchronized VanillaData get() throws Exception {
         if (made == null) made = new VanillaData();
+        if (!made.bound) made.shared.replaceAll(Tags::bind);
+        made.bound = true;
         return made;
+    }
+
+    /** Leaves the game's own registries as they were, for the tests of other classes. Call it after all tests of one that uses this. */
+    public static synchronized void giveBack() {
+        if (made == null || !made.bound) return;
+        made.shared.forEach(Tags::restore);
+        made.bound = false;
     }
 
     private VanillaData() throws Exception {
@@ -60,18 +83,22 @@ public final class VanillaData {
         RegistryAccess built = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
         RegistryAccess loaded = RegistryDataLoader.load(data, built, RegistryDataLoader.WORLDGEN_REGISTRIES);
         registries = new RegistryAccess.ImmutableRegistryAccess(java.util.stream.Stream.concat(built.registries(), loaded.registries()));
-        for (var entry : registries.registries().toList()) tags(entry.value(), data);
+        for (var entry : loaded.registries().toList()) bind(entry.value(), data);
+        for (var entry : built.registries().toList()) shared.add(shared(entry.value(), data));
         templates = new StructureTemplateManager(data, LevelStorageSource.createDefault(Files.createTempDirectory("structures")).createAccess("none"),
                 DataFixers.getDataFixer(), BuiltInRegistries.BLOCK.asLookup());
     }
 
     private static PackLocationInfo info(String id) { return new PackLocationInfo(id, Component.literal(id), PackSource.BUILT_IN, Optional.empty()); }
 
-    private static <T> void tags(Registry<T> registry, ResourceManager data) {
+    private static <T> Tags<T> shared(Registry<T> registry, ResourceManager data) { return new Tags<>(registry, tags(registry, data), Map.of()); }
+    private static <T> void bind(Registry<T> registry, ResourceManager data) { registry.bindTags(tags(registry, data)); }
+
+    private static <T> Map<TagKey<T>, List<Holder<T>>> tags(Registry<T> registry, ResourceManager data) {
         Map<TagKey<T>, List<Holder<T>>> bound = new HashMap<>();
         new TagLoader<Holder<T>>(registry::getHolder, Registries.tagsDirPath(registry.key())).loadAndBuild(data)
                 .forEach((id, holders) -> bound.put(TagKey.create(registry.key(), id), new ArrayList<>(holders)));
-        registry.bindTags(bound);
+        return bound;
     }
 
     public RandomState randomState(long seed) {
