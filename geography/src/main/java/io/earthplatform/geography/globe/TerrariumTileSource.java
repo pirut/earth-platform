@@ -422,6 +422,29 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         return read.values();
     }
 
+    /** {@link #composite}'s tiles: few, as they are coarse ones. */
+    private final LruMap<Long, float[]> compositeMemory = new LruMap<>(16);
+    private static final int COMPOSITE_KEEP = 16;
+
+    /**
+     * The composite's own tile at any zoom, mended but without any {@link ElevationLayer}: surveys of the land read the sea's
+     * surface where the composite holds its floor. The array is shared and must not be modified.
+     */
+    public float[] composite(int zoom, int x, int y) {
+        if (parent != null) return parent.composite(zoom, x, y);
+        long key = key(zoom, x, y);
+        synchronized (compositeMemory) {
+            float[] kept = compositeMemory.get(key);
+            if (kept != null) return kept;
+        }
+        var read = cleanedReading(zoom, x, y);
+        float[] values = read.values().clone();
+        TileRepair.repairImpossibleDepths(values);
+        // One mended without a neighbour is used but not kept, as anywhere.
+        if (read.clean()) synchronized (compositeMemory) { compositeMemory.putAndTrim(key, values, COMPOSITE_KEEP); }
+        return values;
+    }
+
     private static float[] use(GlobalElevation.Reading read, boolean[] clean) {
         if (!read.clean()) clean[0] = false;
         return read.values();

@@ -180,6 +180,8 @@ public class EarthGenerator extends SurfaceGenerator {
     public static final String SHORE_V1 = "v1";
     /** Experimental: v1's rules and {@link EarthShoreV2}. Never a default, and may change until its first public release. */
     public static final String SHORE_V2 = "v2";
+    /** The floor of the sea and of wide lakes: one for every level and without the data's own edges ({@link SeaFloor}). */
+    public static final String SEA_FLOOR_V1 = "v1";
     public static final String FOREST_V1 = "v1";
     /** Unreleased: v1's rules and {@link EarthForestV2}. Never a default, and may change until its first public release. */
     public static final String FOREST_V2 = "v2";
@@ -187,6 +189,8 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Shore v2's coast, or null in every other world. */
     @Nullable private EarthShoreV2 shoreV2;
     private boolean reliefV3, forestV2;
+    /** The sea's floor in worlds pinned to it, or null in every other. */
+    @Nullable private SeaFloor seaFloor;
 
     /** Keeps hydrology caches registered with {@link MemoryPressure} once all cache fields are initialized. */
     @SuppressWarnings("unused")
@@ -503,6 +507,8 @@ public class EarthGenerator extends SurfaceGenerator {
         groveColumns.shed();
         standColumns.shed();
         if (shoreV2 != null) shoreV2.shed();
+        if (seaFloor != null) seaFloor.shed();
+        if (wideCaps != null) wideCaps.shed();
         LakeLevels lakes = lakeLevels;
         if (lakes != null) lakes.shed();
         SlopeWater slopes = coverSlopes;
@@ -736,6 +742,29 @@ public class EarthGenerator extends SurfaceGenerator {
     public boolean shoreV1() { return shoreV1; }
     public void enableShoreV2() { shoreV1 = true; shoreV2 = new EarthShoreV2(this); }
     public boolean shoreV2() { return shoreV2 != null; }
+
+    /** One floor for the sea at every level ({@link SeaFloor}); a world without land cover knows no shores and stays as it was. */
+    public void enableSeaFloor() {
+        if (cover == null) return;
+        wideCaps = new HydroCache<>(1 << 12);
+        // Never finer than the tiles far terrain of the lattice's width reads, so that nothing more is fetched for the horizon.
+        int fine = Math.min(SEA_FLOOR_ZOOM, zoom(6)), coarse = Math.min(GlobalElevation.BATHYMETRY_ZOOM, fine);
+        GlobalElevation floor = new GlobalElevation(grid, tiles::composite, coarse), detail = fine == coarse ? floor : new GlobalElevation(grid, tiles::composite, fine);
+        seaFloor = new SeaFloor(new SeaFloor.World() {
+            @Override public double coarse(double x, double z) { return floor.metres(x, z); }
+            @Override public double fine(double x, double z) { return detail.metres(x, z); }
+            @Override public long[] water(int cx, int cz) {
+                long[] mask = coverWater(cx, cz), water = new long[NO_SEA.length];
+                for (int w = 0; w < water.length; w++) water[w] = mask[w] | mask[water.length + w];
+                return water;
+            }
+            @Override public double cap(int cx, int cz) { return wideDepthCap(cx, cz); }
+            @Override public long lackMark() { return EarthGenerator.this.lackMark(); }
+        });
+    }
+    public boolean seaFloor() { return seaFloor != null; }
+    /** The finest zoom the sea's floor is read at. */
+    private static final int SEA_FLOOR_ZOOM = 11;
 
     /** Shore v2's coast where it applies to a voxel, else null; quick stand-ins keep v1's rules. */
     @Nullable private EarthShoreV2 shoreV2(int voxel) { return shoreV2 != null && EarthShoreV2.covers(voxel) && !quick() ? shoreV2 : null; }
@@ -1074,7 +1103,7 @@ public class EarthGenerator extends SurfaceGenerator {
             // so treating them as lagoons collapsed entire shallow bays (e.g. Florida Bay) to 2-block shallows.
             boolean lagoon = dem.zoom() > GlobalElevation.BATHYMETRY_ZOOM
                     && sample[2] <= 0.5 && cover(x, z, voxel) == WorldCoverSource.WATER;
-            out[0] = lagoon ? lagoonBed(x, z, metres, voxel) : seabed(x, z, metres, voxel, sample[2] == 1.0);
+            out[0] = lagoon || seaFloor != null ? lagoonBed(x, z, metres, voxel) : seabed(x, z, metres, voxel, sample[2] == 1.0);
             out[1] = SEA;
             return;
         }
@@ -2251,6 +2280,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * deeper than {@value #LAGOON_DEPTH} blocks or the bathymetry.
      */
     private int lagoonBed(int x, int z, double metres, int voxel) {
+        if (seaFloor != null) return SEA - floorDepth(x, z, voxel);
         // seabed is already at or below SEA - min(LAGOON_DEPTH, lakeDepth) with cover.
         // Keep the old fallback for missing cover, real depths and NaN elevations.
         if (cover != null && metres >= -LAGOON_DEPTH)
@@ -2258,6 +2288,97 @@ public class EarthGenerator extends SurfaceGenerator {
         int bed = seabed(x, z, metres, voxel);
         // Where the detail holds real depths deeper than a lagoon lies, as in the North Sea, they stand.
         return metres < -LAGOON_DEPTH ? bed : Math.max(bed, SEA - lakeDepth(x, z, voxel, MAX_LAKE_DEPTH, shoreV1, Math.min(LAGOON_DEPTH, lowland(x, z))));
+    }
+
+    private final ThreadLocal<double[]> floorAt = ThreadLocal.withInitial(() -> new double[2]);
+
+    /** Depth of the sea in worlds pinned to its floor, at least one block: {@link SeaFloor}'s, on a shelf down from the shore. */
+    private int floorDepth(int x, int z, int voxel) {
+        double[] at = floorAt.get();
+        seaFloor.at(x + 0.5, z + 0.5, at);
+        double floor = at[0];
+        if (at[1] < SeaFloor.SHORE) floor = Math.min(floor, shelf(x, z, voxel, floor));
+        return SeaFloor.depth(floor, patches.getValue(x / 47.0, z / 47.0), voxel > 16 ? 0 : patches.getValue(x / 11.0 + 71.3, z / 11.0 - 18.9));
+    }
+
+    /** {@link SeaFloor#shelf} at a column, by its way to the shore along eight rays: the same rays at every level. */
+    private double shelf(int x, int z, int voxel, double floor) {
+        double inner = 0;
+        for (int radius : RINGS) {
+            // Water this shallow is as deep as it gets by here, whatever shore lies farther out.
+            if (SeaFloor.shelf(inner, 0) >= floor) break;
+            int land = 0, built = 0;
+            double nearest = radius;
+            for (int k = 0; k < 8; k++) {
+                int code = cover(x + RING_X[k] * radius, z + RING_Z[k] * radius, voxel);
+                if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA) continue;
+                land++;
+                if (code == WorldCoverSource.BUILT_UP) built++;
+                double low = inner, high = radius;
+                for (int step = 0; step < 4; step++) {
+                    double middle = (low + high) * 0.5;
+                    code = cover(x + RING_X[k] * middle, z + RING_Z[k] * middle, voxel);
+                    if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA) low = middle; else high = middle;
+                }
+                nearest = Math.min(nearest, (low + high) * 0.5);
+            }
+            if (land > 0) return SeaFloor.shelf(nearest, (double) built / land);
+            inner = radius;
+        }
+        return Double.POSITIVE_INFINITY;
+    }
+
+    /** {@link #wideDepthCap}'s answers in worlds pinned to the sea's floor. */
+    @Nullable private HydroCache<Double> wideCaps;
+    /** Cells round one that is all water in which {@link #wideDepthCap} looks for land, and the blocks its cap grows by for each. */
+    private static final int WIDE_CELLS = 4, WIDE_DEEPER = 7;
+
+    /**
+     * {@link #cellDepthCap} in worlds pinned to the sea's floor. There a cell of open water took the full {@value #MAX_LAKE_DEPTH}
+     * blocks as soon as none beside it held land: a wide river or lake eleven blocks deep fell to forty within one cell, along
+     * straight lines. Here open water deepens with its way from land.
+     */
+    private double wideDepthCap(int cx, int cz) {
+        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
+        Double known = wideCaps.get(key);
+        if (known != null) return known;
+        long mark = lackMark();
+        double cap = wideDepthCap(cx, cz, cellProbe);
+        if (lackMark() == mark) wideCaps.put(key, cap);
+        return cap;
+    }
+
+    static double wideDepthCap(int cx, int cz, CellProbe cells) {
+        WaterCell cell = cells.cell(cx, cz);
+        if (cell.samples <= RELIEF_WATER_LIMIT) return reliefCap(cell.relief);
+        double sum = 0, weights = 0, nearest = WIDE_CELLS + 1;
+        // Ring by ring, no farther than the first with land and the next: a cell's survey is not free.
+        for (int ring = 1, last = WIDE_CELLS; ring <= last; ring++) {
+            boolean land = false;
+            for (int dz = -ring; dz <= ring; dz++) for (int dx = -ring; dx <= ring; dx++) {
+                if (Math.max(Math.abs(dx), Math.abs(dz)) != ring) continue;
+                WaterCell n = cells.cell(cx + dx, cz + dz);
+                if (n.samples > RELIEF_WATER_LIMIT) continue;
+                double away = Math.sqrt(dx * dx + dz * dz);
+                sum += n.relief / (away * away);
+                weights += 1 / (away * away);
+                nearest = Math.min(nearest, away);
+                land = true;
+            }
+            if (land) last = Math.min(last, ring + 1);
+        }
+        if (weights == 0) return MAX_LAKE_DEPTH;
+        return Math.min(MAX_LAKE_DEPTH, reliefCap(sum / weights) + WIDE_DEEPER * (nearest - 1));
+    }
+
+    /** {@link #wideDepthCap} between cells, without a crease at their borders. */
+    private double wideDepthCap(double x, double z) {
+        double fx = x / WATER_CELL, fz = z / WATER_CELL;
+        int ix = Mth.floor(fx), iz = Mth.floor(fz);
+        double sum = 0;
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
+            sum += SeaFloor.part(fx - ix, dx) * SeaFloor.part(fz - iz, dz) * wideDepthCap(ix + dx, iz + dz);
+        return sum;
     }
 
     /** Surface, in blocks above the sea's, under which coastal-plain water also stays within {@link #lowland}. */
@@ -2324,6 +2445,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     private int inlandLakeDepth(int x, int z, int surface, int voxel, boolean shallowProfile) {
+        if (seaFloor != null) return lakeDepth(x, z, voxel, wideDepthCap((double) x, (double) z), shoreV1 && shallowProfile);
         double cap = inlandDepthCap(x, z);
         if (surface <= SEA + LOWLAND) cap = Math.min(cap, reliefCap(relief(x, z)));
         return lakeDepth(x, z, voxel, cap, shoreV1 && shallowProfile);
@@ -2579,7 +2701,10 @@ public class EarthGenerator extends SurfaceGenerator {
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
         if (memo.keys[slot] == key) return memo.codes[slot];
         int kind = cellCover(memo, ix, iz, voxel);
+        long mark = seaFloor == null ? 0 : lackMark();
         int code = kind >= 0 ? kind : coverAt(ix, iz, voxel);
+        // Not remembered where a refused file was lacking ({@link #spit}): it is read anew when that comes.
+        if (seaFloor != null && lackMark() != mark) return code;
         memo.keys[slot] = key;
         memo.codes[slot] = code;
         return code;
@@ -2804,6 +2929,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (hydrologyV2 && code == WorldCoverSource.BARE && !rivers.drained(lat, lon) && volcanic(Mth.floor(x), Mth.floor(z))) {
                 return code;
             }
+            if (seaFloor != null && spit(riverX - 0.5, riverZ - 0.5, voxel, lat, lon)) return code;
             if (code != WorldCoverSource.BUILT_UP) return RIVER;
             if (point == null) point = new GeoPoint(lat, lon);
             if (narrowRiver(point) && !climbingTownRiver(x, z, point)) return RIVER;
@@ -3032,6 +3158,61 @@ public class EarthGenerator extends SurfaceGenerator {
         Long2IntOpenHashMap stray = strayCell(cx, cz);
         if (stray.isEmpty()) return WorldCoverSource.WATER;
         return stray.getOrDefault(pixelKey(row(point.latitude()), column(point.longitude())), WorldCoverSource.WATER);
+    }
+
+    /**
+     * How often, in percent, the surface water record sees the water on both sides of a {@link #spit}, and at most the ground
+     * between; how far off, in its pixels, that water begins, and how much farther out it still is; and the least height, in
+     * metres, of such ground over the sea.
+     */
+    private static final int SPIT_WATER = 40, SPIT_SEEN = 40, SPIT_NEAR = 5, SPIT_WIDE = 6;
+    private static final double SPIT_HEIGHT = 1;
+
+    /**
+     * Whether a river the river map draws over land runs down the middle of a spit, a bar or a causeway. The map closes gaps
+     * of a few pixels between water in line, so that trees do not cut a river in pieces, and closed the ground between two
+     * seas the same way: a channel ran lengthwise down every strip some fifty to a hundred metres wide, as from Lynn to
+     * Nahant. Such ground stands clear of the water, lies between wide water on two opposite sides, and has a core two pixels
+     * across that the record never saw under water, as no bridge's deck has. A stream's own channel stays.
+     */
+    private boolean spit(double x, double z, int voxel, double lat, double lon) {
+        if (waterRecord == null) return false;
+        int px = Mth.floor((lon + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE), pz = Mth.floor((SurfaceWaterSource.NORTH - lat) * SurfaceWaterSource.PIXELS_PER_DEGREE);
+        int asOf = mapArrivals.getAsInt();
+        try {
+            if (waterRecord.certainOccurrence(px, pz) >= SPIT_SEEN || !betweenWater(px, pz) || !neverWet(px, pz) || rivers.drained(lat, lon)) return false;
+        } catch (RefusedDataException refused) {
+            // As shadedSlope: the older rule stands for now, and the ground is made anew once the file has come.
+            if (coverSlopes == null || Thread.currentThread().isInterrupted()) throw refused;
+            lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
+            return false;
+        }
+        return plain[zoom(Math.max(1, Integer.numberOfTrailingZeros(voxel)))].metres(x + 0.5, z + 0.5) >= SPIT_HEIGHT;
+    }
+
+    /** Whether wide water lies close by on two opposite sides of a pixel of the surface water record. */
+    private boolean betweenWater(int px, int pz) {
+        for (int k = 0; k < 4; k++)
+            if (wideWater(px, pz, RING_STEP_X[k], RING_STEP_Z[k]) && wideWater(px, pz, -RING_STEP_X[k], -RING_STEP_Z[k])) return true;
+        return false;
+    }
+
+    private boolean wideWater(int px, int pz, int dx, int dz) {
+        for (int near = 1; near <= SPIT_NEAR; near++) {
+            boolean water = true;
+            for (int out = 0; out <= SPIT_WIDE && water; out += SPIT_WIDE / 2)
+                water = waterRecord.certainOccurrence(px + dx * (near + out), pz + dz * (near + out)) >= SPIT_WATER;
+            if (water) return true;
+        }
+        return false;
+    }
+
+    /** Whether some two by two pixels of the surface water record that touch a pixel, or hold it, never were under water. */
+    private boolean neverWet(int px, int pz) {
+        for (int j = -2; j <= 1; j++) for (int i = -2; i <= 1; i++)
+            if (waterRecord.certainOccurrence(px + i, pz + j) == 0 && waterRecord.certainOccurrence(px + i + 1, pz + j) == 0
+                    && waterRecord.certainOccurrence(px + i, pz + j + 1) == 0 && waterRecord.certainOccurrence(px + i + 1, pz + j + 1) == 0) return true;
+        return false;
     }
 
     private static long row(double latitude) { return (long) Math.floor((90 - latitude) * WorldCoverSource.PIXELS_PER_DEGREE); }
@@ -9565,7 +9746,7 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Far columns kept on disk show the trees and detail pins they were made with, so turning them off or on makes them again. */
     @Override public String farFingerprint() {
         boolean vanillaTrees = !customTrees();
-        if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1 && fields == null && lakeLevels == null) return vanillaTrees ? "vanillaTrees" : "";
+        if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1 && fields == null && lakeLevels == null && seaFloor == null) return vanillaTrees ? "vanillaTrees" : "";
         StringBuilder stamp = new StringBuilder();
         if (vanillaTrees) stamp.append("vanillaTrees");
         if (reliefV2) appendStamp(stamp, "relief=" + (reliefV3 ? RELIEF_V3 : RELIEF_V2));
@@ -9574,6 +9755,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 != null ? SHORE_V2 + ".4" : SHORE_V1));
         if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
         if (lakeLevels != null) appendStamp(stamp, "hydrology=" + HYDROLOGY_V4);
+        if (seaFloor != null) appendStamp(stamp, "seaFloor=" + SEA_FLOOR_V1);
         if (fields != null) appendStamp(stamp, "farmland=" + FieldRules.PIN);
         return stamp.toString();
     }

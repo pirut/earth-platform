@@ -238,6 +238,11 @@ public final class CubicSettings {
                 String shore = shoreVersion(properties.getProperty("earth.shore", ""), file);
                 if (EarthGenerator.SHORE_V1.equals(shore)) earth.enableShoreV1();
                 else if (EarthGenerator.SHORE_V2.equals(shore)) earth.enableShoreV2();
+                // Worlds made without the pin keep the sea floor each far level reads for itself.
+                String seaFloor = properties.getProperty("earth.seaFloor", "");
+                if (!seaFloor.isEmpty() && !EarthGenerator.SEA_FLOOR_V1.equals(seaFloor))
+                    throw new IllegalStateException("Unsupported earth.seaFloor '" + seaFloor + "' in " + file);
+                if (!seaFloor.isEmpty()) earth.enableSeaFloor();
                 String forest = forestVersion(properties.getProperty("earth.forest", ""), file);
                 if (EarthGenerator.FOREST_V1.equals(forest)) earth.enableForestV1();
                 else if (EarthGenerator.FOREST_V2.equals(forest)) earth.enableForestV2();
@@ -310,6 +315,7 @@ public final class CubicSettings {
         pinRelief(properties, reliefSetting());
         pinShore(properties, shoreSetting());
         pinForest(properties, forestSetting());
+        if (!"false".equals(System.getProperty("earthplatform.earth.seaFloor"))) properties.setProperty("earth.seaFloor", EarthGenerator.SEA_FLOOR_V1);
         if (imageryEnabled()) properties.setProperty("earth.imagery", ImagerySource.DATASET_ID);
         if (!name.isEmpty()) properties.setProperty("earth.homeName", name);
     }

@@ -1,0 +1,319 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import java.util.Arrays;
+import net.minecraft.util.Mth;
+
+/**
+ * The sea's floor in worlds pinned to {@code earth.seaFloor=v1}: one depth for every point, the same for cubes and all far
+ * levels, without an edge that is only in the data.
+ *
+ * <p>The older rules read the floor from whichever elevation tile a level shows. Those tiles hold three things under the same
+ * water: real depths, the sea's surface a little over or under 0 m, and exact zeros to be filled from the coarse bathymetry.
+ * Each had a rule of its own, so the borders of tiles, survey sheets and masks showed on the floor as steps with straight
+ * edges, and at another place in every level. Depths of shallow water were also capped by the height range of the land round
+ * it, a number that jumps from one {@value #CELL}-block cell to the next.
+ *
+ * <p>Here the floor is worked out on a lattice of points {@value #STEP} blocks apart, fixed to the world, and read between
+ * them with a smooth kernel. Each point starts from the coarse bathymetry, takes the finer tiles' depth where these hold real
+ * ones ({@link #real}), and eases from one to the other over the points round a border. Where the bathymetry knows no water
+ * though the land cover maps some, as in a harbour or a narrow bay, the depth follows the country round it. Every step is a
+ * plain function of the position, so no answer hangs on what was asked before.
+ */
+final class SeaFloor {
+    /** Blocks between lattice points, points along a cell's side, and the blocks they come to: a water cell and its samples. */
+    static final int STEP = 64, SIDE = 16, CELL = STEP * SIDE;
+    /** How far shore is looked for, in points; the cells each way that takes, and a cell's points with those just outside it. */
+    private static final int REACH = 22, AROUND = 2, SPAN = SIDE + 2;
+    /** Deepest water whose floor the bathymetry does not know, and its least depth away from the shore. */
+    static final double UNKNOWN = 8, SHALLOW = 2;
+    /** Depth, in metres, from which the finer tiles' readings begin to be real ones, and from which they surely are. */
+    private static final double REAL_FROM = 1.5, REAL_SURE = 3.5;
+    /** Shore farther than this, in blocks, takes nothing off the floor's depth. */
+    static final double SHORE = 3 * STEP;
+
+    /** What the floor is made from. */
+    interface World {
+        /** Height in metres from the coarse bathymetry, without the finer elevation surveys laid over it, which read the sea's surface. */
+        double coarse(double x, double z);
+        /** The same from the finer tiles, whose open sea is filled from the coarse ones. */
+        double fine(double x, double z);
+        /** Which of a cell's points are water, a bit each. */
+        long[] water(int cx, int cz);
+        /** The most, in blocks, that water in a cell lies deep for the country round it. */
+        double cap(int cx, int cz);
+        long lackMark();
+    }
+
+    /** Depths in metres, down, at a cell's points, and which of them are water. */
+    private record Readings(float[] coarse, float[] fine, long[] water) {}
+
+    private final World world;
+    private final EarthGenerator.HydroCache<Readings> readings = new EarthGenerator.HydroCache<>(1 << 11);
+    /** Depths, then the way to the nearest shore in blocks, for a cell's points and those just outside it. */
+    private final EarthGenerator.HydroCache<float[]> floors = new EarthGenerator.HydroCache<>(1 << 11);
+
+    SeaFloor(World world) { this.world = world; }
+
+    void shed() {
+        readings.shed();
+        floors.shed();
+    }
+
+    /** Puts the floor's depth in metres at a point in {@code out}, then about how far the shore is, in blocks. */
+    void at(double x, double z, double[] out) {
+        double fx = x / STEP, fz = z / STEP;
+        int ix = Mth.floor(fx), iz = Mth.floor(fz), cx = Math.floorDiv(ix, SIDE), cz = Math.floorDiv(iz, SIDE);
+        float[] floor = floor(cx, cz);
+        double tx = fx - ix, tz = fz - iz;
+        // The quadratic B-spline: smooth, and never outside the range of the nine points it reads.
+        double ax = 0.5 * (1 - tx) * (1 - tx), cxw = 0.5 * tx * tx, bx = 1 - ax - cxw;
+        double az = 0.5 * (1 - tz) * (1 - tz), czw = 0.5 * tz * tz, bz = 1 - az - czw;
+        int at = (iz - cz * SIDE) * SPAN + ix - cx * SIDE;
+        out[0] = spline(floor, at, ax, bx, cxw, az, bz, czw);
+        out[1] = spline(floor, at + SPAN * SPAN, ax, bx, cxw, az, bz, czw);
+    }
+
+    private static double spline(float[] v, int at, double ax, double bx, double cx, double az, double bz, double cz) {
+        return az * (ax * v[at] + bx * v[at + 1] + cx * v[at + 2])
+                + bz * (ax * v[at + SPAN] + bx * v[at + SPAN + 1] + cx * v[at + SPAN + 2])
+                + cz * (ax * v[at + 2 * SPAN] + bx * v[at + 2 * SPAN + 1] + cx * v[at + 2 * SPAN + 2]);
+    }
+
+    private static long key(int cx, int cz) { return it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL); }
+
+    private float[] floor(int cx, int cz) {
+        long key = key(cx, cz);
+        float[] known = floors.get(key);
+        if (known != null) return known;
+        long mark = world.lackMark();
+        float[] made = new Maker(cx, cz).make();
+        // Two threads may both make it: they make the same. Made while a refused file was lacking, it is made anew when that comes.
+        if (world.lackMark() == mark) floors.put(key, made);
+        return made;
+    }
+
+    private Readings readings(int cx, int cz) {
+        long key = key(cx, cz);
+        Readings known = readings.get(key);
+        if (known != null) return known;
+        long mark = world.lackMark();
+        float[] coarse = new float[SIDE * SIDE], fine = new float[SIDE * SIDE];
+        for (int j = 0; j < SIDE; j++) for (int i = 0; i < SIDE; i++) {
+            double x = cx * (double) CELL + (i + 0.5) * STEP, z = cz * (double) CELL + (j + 0.5) * STEP;
+            coarse[j * SIDE + i] = (float) -world.coarse(x, z);
+            fine[j * SIDE + i] = (float) -world.fine(x, z);
+        }
+        Readings made = new Readings(coarse, fine, world.water(cx, cz));
+        if (world.lackMark() == mark) readings.put(key, made);
+        return made;
+    }
+
+    /** 0 up to {@code from}, 1 from {@code to} on, and smooth between. */
+    static double ramp(double v, double from, double to) {
+        double t = Mth.clamp((v - from) / (to - from), 0, 1);
+        return t * t * (3 - 2 * t);
+    }
+
+    /**
+     * How far a finer tile's depth is a real one, 0 to 1. Water it has no depth for reads as the sea's surface or a flat sheet
+     * a metre or two down, whatever the coarse bathymetry has there.
+     */
+    static double real(double fine, double coarse) {
+        return ramp(fine, REAL_FROM, REAL_SURE) * ramp(fine / Math.max(1, coarse), 0.5, 0.8);
+    }
+
+    /**
+     * The deepest a point may lie for the {@code wet} readings round it that the land cover maps as water: broken pixels stand
+     * as pits of tens and hundreds of metres along some shores. Well over the middle ones' depth: on any coast most water round
+     * a point is no pit.
+     */
+    static double believable(float[] around, int wet) {
+        if (wet == 0) return SHALLOW;
+        Arrays.sort(around, 0, wet);
+        int from = wet / 3, to = wet - from;
+        double sum = 0;
+        for (int k = from; k < to; k++) sum += around[k];
+        return 1 + 1.7 * Math.max(0.6, sum / (to - from));
+    }
+
+    /** The floor for a point the bathymetry has at {@code depth}, where water it does not know lies {@code unknown} deep. */
+    static double deeper(double depth, double unknown) {
+        double near = Math.max(0, 1 - Math.abs(depth - unknown) / 2);
+        return Math.max(depth, unknown) + 0.5 * near * near;
+    }
+
+    /**
+     * The deepest a point {@code shore} blocks from land lies in enclosed water, as a lagoon or a harbour, by how deep water
+     * lies in the country round it: the bathymetry's pixels, a hundred blocks wide or more, carry the sea outside into it.
+     */
+    static double enclosed(double cap, double shore) {
+        double wide = Math.max(0, shore - 400) / 100;
+        return cap + shore / 60 + wide * wide;
+    }
+
+    /** Works out one cell. Its window of readings is only as wide as the shore is looked for. */
+    private final class Maker {
+        /** Points past the cell whose depth is settled: the border's, and those the easing between sources reads round them. */
+        private static final int EDGE = 2, WIDE = SIDE + 2 * EDGE;
+        private final int cx, cz;
+        private final Readings[] cells = new Readings[(2 * AROUND + 1) * (2 * AROUND + 1)];
+        private final double[] caps = new double[25];
+        private boolean open = true;
+
+        Maker(int cx, int cz) {
+            this.cx = cx;
+            this.cz = cz;
+            Arrays.fill(caps, Double.NaN);
+        }
+
+        private Readings cell(int i, int j) {
+            int at = (Math.floorDiv(j, SIDE) + AROUND) * (2 * AROUND + 1) + Math.floorDiv(i, SIDE) + AROUND;
+            Readings cell = cells[at];
+            if (cell == null) cells[at] = cell = readings(cx + Math.floorDiv(i, SIDE), cz + Math.floorDiv(j, SIDE));
+            return cell;
+        }
+
+        private static int in(int i, int j) { return Math.floorMod(j, SIDE) * SIDE + Math.floorMod(i, SIDE); }
+        private float coarse(int i, int j) { return cell(i, j).coarse[in(i, j)]; }
+        private float fine(int i, int j) { return cell(i, j).fine[in(i, j)]; }
+        private boolean water(int i, int j) {
+            int k = in(i, j);
+            return (cell(i, j).water[k >> 6] >>> (k & 63) & 1) != 0;
+        }
+
+        float[] make() {
+            for (int j = -AROUND; j <= AROUND && open; j++) for (int i = -AROUND; i <= AROUND && open; i++)
+                for (long word : cell(i * SIDE, j * SIDE).water) open &= word == -1L;
+            double[] coarse = new double[WIDE * WIDE], fine = new double[WIDE * WIDE], real = new double[WIDE * WIDE];
+            float[] around = new float[25];
+            for (int j = 0; j < WIDE; j++) for (int i = 0; i < WIDE; i++) {
+                int px = i - EDGE, pz = j - EDGE, at = j * WIDE + i;
+                int wet = 0;
+                for (int k = 0; k < 25; k++) {
+                    int nx = px + 2 * (k % 5 - 2), nz = pz + 2 * (k / 5 - 2);
+                    if (open || water(nx, nz)) around[wet++] = coarse(nx, nz);
+                }
+                double most = believable(around, wet);
+                coarse[at] = Math.min(coarse(px, pz), most);
+                fine[at] = Math.min(fine(px, pz), Math.max(most, 4 + 2 * coarse[at]));
+                real[at] = real(fine[at], coarse[at]);
+            }
+            float[] out = new float[2 * SPAN * SPAN];
+            for (int j = -1; j <= SIDE; j++) for (int i = -1; i <= SIDE; i++) {
+                int at = (j + EDGE) * WIDE + i + EDGE, to = (j + 1) * SPAN + i + 1;
+                double depth = Math.max(coarse[at], open ? 0 : offshore(i, j));
+                if (real[at] > 0) {
+                    // The finer tiles count in full only a point inside their real depths, so the way over is a slope.
+                    double sum = 0;
+                    int count = 0;
+                    for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) {
+                        if (!water(i + di, j + dj)) continue;
+                        sum += real[at + dj * WIDE + di];
+                        count++;
+                    }
+                    depth += (fine[at] - depth) * real[at] * (count == 0 ? 1 : Mth.clamp(2 * sum / count - 1, 0, 1));
+                }
+                out[to + SPAN * SPAN] = REACH * STEP;
+                out[to] = (float) (open ? deeper(depth, SHALLOW) : ashore(i, j, depth, out, to + SPAN * SPAN));
+            }
+            return out;
+        }
+
+        /**
+         * The depth of the water off the shore a point by it lies on. The bathymetry's pixels there hold land and sea in one and
+         * read shallow, so a pale rim in their squares lay round every coast; how the floor falls away from the true
+         * shore is for {@link #shelf} to say.
+         */
+        private double offshore(int i, int j) {
+            if (!water(i, j) || clear(i, j)) return 0;
+            double sum = 0, weights = 0;
+            for (int dj = -3; dj <= 3; dj++) for (int di = -3; di <= 3; di++) {
+                int away = di * di + dj * dj;
+                if (away == 0 || away > 10 || !water(i + di, j + dj) || !clear(i + di, j + dj)) continue;
+                double depth = coarse(i + di, j + dj);
+                if (depth <= 0.5) continue;
+                sum += depth / away;
+                weights += 1.0 / away;
+            }
+            // Fewer such points count for less, so that none is a step.
+            return weights == 0 ? 0 : 0.85 * sum / weights * ramp(weights, 0, 0.6);
+        }
+
+        /** Whether a point's bathymetry has no land in it. */
+        private boolean clear(int i, int j) { return water(i + 2, j) && water(i - 2, j) && water(i, j + 2) && water(i, j - 2); }
+
+        private static final int[] DX = {1, 1, 0, -1, -1, -1, 0, 1}, DZ = {0, 1, 1, 1, 0, -1, -1, -1};
+
+        /** The floor of a point with land about, whose way to the shore goes into {@code out}. */
+        private double ashore(int i, int j, double depth, float[] out, int to) {
+            int shores = 0;
+            double nearest = water(i, j) ? REACH : 0;
+            for (int d = 0; d < 8; d++) {
+                double length = (d & 1) == 0 ? 1 : 1.4142135623730951;
+                for (int k = 1; k * length <= REACH; k++) {
+                    if (water(i + DX[d] * k, j + DZ[d] * k)) continue;
+                    shores++;
+                    nearest = Math.min(nearest, (k - 0.5) * length);
+                    break;
+                }
+            }
+            out[to] = (float) (nearest * STEP);
+            int wet = 0;
+            double unknown = 0;
+            for (int d = 0; d <= 8; d++) for (int k = d == 8 ? 8 : 2; k <= 8; k *= 2) {
+                int px = d == 8 ? i : i + DX[d] * k, pz = d == 8 ? j : j + DZ[d] * k;
+                if (!water(px, pz)) continue;
+                wet++;
+                // Along any shore the bathymetry's wide pixels blur land over a strip of water. Off the shore they know none.
+                if (coarse(px, pz) <= 0.5) unknown += clear(px, pz) ? 1 : 0.35;
+            }
+            double lost = wet == 0 ? 0 : ramp(unknown / wet, 0.14, 0.45), within = ramp(shores / 8.0, 0.55, 0.95);
+            if (lost == 0 && within == 0) return deeper(depth, SHALLOW);
+            double cap = cap(i, j);
+            double floor = deeper(depth, SHALLOW + lost * (Mth.clamp(cap, SHALLOW, UNKNOWN) - SHALLOW));
+            return floor - within * Math.max(0, floor - Math.max(SHALLOW, enclosed(cap, nearest * STEP)));
+        }
+
+        /** {@link World#cap} between cells, as smoothly as the floor itself. */
+        private double cap(int i, int j) {
+            double fx = (i + 0.5) / SIDE, fz = (j + 0.5) / SIDE;
+            int ix = Mth.floor(fx), iz = Mth.floor(fz);
+            double tx = fx - ix, tz = fz - iz, sum = 0;
+            for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) sum += part(tx, di) * part(tz, dj) * cellCap(ix + di, iz + dj);
+            return sum;
+        }
+
+        private double cellCap(int i, int j) {
+            int at = (j + 2) * 5 + i + 2;
+            double cap = caps[at];
+            if (Double.isNaN(cap)) caps[at] = cap = world.cap(cx + i, cz + j);
+            return cap;
+        }
+    }
+
+    /** The quadratic B-spline's share of the point {@code d} from the one a cell {@code t} along is in. */
+    static double part(double t, int d) {
+        if (d < 0) return 0.5 * (1 - t) * (1 - t);
+        if (d > 0) return 0.5 * t * t;
+        return 0.5 + t - t * t;
+    }
+
+    /**
+     * How deep water lies {@code shore} blocks from land at most: a shelf of one block in six that falls off ever steeper, more
+     * so along a built-up shore, whose quays and walls stand in deeper water.
+     *
+     * @param built share of the shore found that is built up
+     */
+    static double shelf(double shore, double built) {
+        shore *= 1 + 2 * built;
+        if (shore >= 90) return Double.POSITIVE_INFINITY;
+        double out = Math.max(0, shore - 36);
+        return 1 + shore / 6 + shore * shore / 400 + 0.8 * out * out / (90 - shore);
+    }
+
+    /** The floor's block depth, with a little natural unevenness, so that no line of equal depth runs smooth and crisp. */
+    static int depth(double floor, double broad, double fine) {
+        double uneven = Math.min(1, 0.15 + 0.12 * Math.max(0, floor - 1));
+        return Math.max(1, Mth.floor(floor + 0.5 + uneven * (0.65 * broad + 0.35 * fine)));
+    }
+}
