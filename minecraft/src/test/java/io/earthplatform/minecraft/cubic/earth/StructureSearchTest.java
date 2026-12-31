@@ -66,7 +66,7 @@ class StructureSearchTest {
         CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
         List<Boolean> seen = new ArrayList<>();
         dispatcher.register(Commands.literal("locate").then(Commands.literal("structure").then(Commands.literal("village").executes(context -> {
-            seen.add(StructureSearch.typed(context, context.getSource()));
+            seen.add(StructureSearch.typed(context, context.getSource(), context.getSource().source));
             return 1;
         }))));
         var execute = dispatcher.register(Commands.literal("execute"));
@@ -190,5 +190,7 @@ class StructureSearchTest {
     /** These tests run in a loaded game, so the hook is in its class by now. */
     @Test void theHookIsInTheCommand() {
         assertTrue(java.util.Arrays.stream(net.minecraft.server.commands.LocateCommand.class.getDeclaredMethods()).anyMatch(m -> m.getName().contains("searchAside")));
+        CommandSourceStack source = source(CommandSource.NULL, null);
+        assertSame(CommandSource.NULL, ((io.earthplatform.minecraft.cubic.mixin.EarthCommandSenderMixin) source).earthplatform$sender());
     }
 }

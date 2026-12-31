@@ -75,6 +75,7 @@
     "CubicBiomeLocateMixin",
     "CubicStructureManagerMixin",
     "CubicLocateMixin",
+    "EarthCommandSenderMixin",
     "EarthLocateMixin",
     "CubicStructureStateMixin",
     "EarthCompassReequipMixin",

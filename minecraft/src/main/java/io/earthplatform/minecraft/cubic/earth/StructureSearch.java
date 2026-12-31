@@ -6,6 +6,7 @@ import com.mojang.logging.LogUtils;
 import io.earthplatform.minecraft.cubic.CubicLevel;
 import io.earthplatform.minecraft.cubic.ServerCubeWorld;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
+import io.earthplatform.minecraft.cubic.mixin.EarthCommandSenderMixin;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
@@ -17,6 +18,7 @@ import javax.annotation.Nullable;
 import net.minecraft.ChatFormatting;
 import net.minecraft.Util;
 import net.minecraft.commands.CommandResultCallback;
+import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.arguments.ResourceOrTagKeyArgument;
 import net.minecraft.core.BlockPos;
@@ -58,7 +60,7 @@ public final class StructureSearch {
      * @return the command's result, or null to leave it to vanilla
      */
     @Nullable public static Integer begin(CommandContext<CommandSourceStack> context, CommandSourceStack source, ResourceOrTagKeyArgument.Result<Structure> structure) {
-        if (!typed(context, source) || !(CubicLevel.of(source.getLevel()) instanceof ServerCubeWorld cubes)
+        if (!typed(context, source, ((EarthCommandSenderMixin) source).earthplatform$sender()) || !(CubicLevel.of(source.getLevel()) instanceof ServerCubeWorld cubes)
                 || !(cubes.generator() instanceof CityEarthGenerator city) || !city.keepsStructuresClear()) return null;
         var registry = source.getLevel().registryAccess().registryOrThrow(Registries.STRUCTURE);
         HolderSet<Structure> wanted = structure.unwrap().<HolderSet<Structure>>map(
@@ -84,14 +86,16 @@ public final class StructureSearch {
     /**
      * Whether a command was typed as it stands, by a player for themselves or at a dedicated server's console: not run by
      * another command, a function or a block, and with nobody waiting for its result.
+     *
+     * @param sender who sent it, whoever it runs as
      */
-    static boolean typed(CommandContext<CommandSourceStack> context, CommandSourceStack source) {
+    static boolean typed(CommandContext<CommandSourceStack> context, CommandSourceStack source, CommandSource sender) {
         if (context.getNodes().isEmpty() || source.isSilent() || source.callback() != CommandResultCallback.EMPTY) return false;
         // What /execute runs starts farther on in what was typed.
         String before = context.getInput().substring(0, context.getNodes().getFirst().getRange().getStart());
         if (!before.isBlank() && !before.equals("/")) return false;
-        if (source.source instanceof ServerPlayer player) return source.getEntity() == player;
-        return source.source instanceof MinecraftServer server && server.isDedicatedServer() && source.getEntity() == null;
+        if (sender instanceof ServerPlayer player) return source.getEntity() == player;
+        return sender instanceof MinecraftServer server && server.isDedicatedServer() && source.getEntity() == null;
     }
 
     /** Looks for something beside the game, for one who is not waiting for another search yet. False if they are. */
