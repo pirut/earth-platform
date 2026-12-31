@@ -34,7 +34,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
  *
  * <p>Off unless asked for: {@code EARTH_TRAVEL=<cache dir>}. {@code EARTH_TRAVEL_WARM=1} downloads what is needed, without
  * it the run is offline. {@code EARTH_TRAVEL_FAR} columns a level (120), {@code EARTH_TRAVEL_REST} seconds of quiet (17).
- * {@code EARTH_TRAVEL_CITY=1} goes round New York's harbour in a world with cities instead. {@code EARTH_TRAVEL_DUMP=<file>}
+ * {@code EARTH_TRAVEL_CITY=1} goes round New York's harbour in a world with cities instead, always online. {@code EARTH_TRAVEL_DUMP=<file>}
  * writes this process's heap there at the end.
  */
 class TravelMemoryBench {
@@ -51,7 +51,8 @@ class TravelMemoryBench {
     void travel() throws Exception {
         boolean city = "1".equals(System.getenv("EARTH_TRAVEL_CITY"));
         List<Place> places = city ? HARBOUR : PLACES;
-        boolean warm = "1".equals(System.getenv("EARTH_TRAVEL_WARM"));
+        // The map of a city belongs to its world, and this one is new.
+        boolean warm = city || "1".equals(System.getenv("EARTH_TRAVEL_WARM"));
         int each = Integer.parseInt(System.getenv().getOrDefault("EARTH_TRAVEL_FAR", "120"));
         long rest = Long.parseLong(System.getenv().getOrDefault("EARTH_TRAVEL_REST", "17")) * 1000;
         Path previousCache = CubicSettings.cacheFolderOverride, folder = Files.createTempDirectory("earth-travel");
@@ -92,11 +93,12 @@ class TravelMemoryBench {
                         return cube;
                     }));
                 }
-                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                MessageDigest digest = MessageDigest.getInstance("SHA-256"), farDigest = MessageDigest.getInstance("SHA-256");
                 for (Future<byte[]> cube : near) digest.update(cube.get());
                 double cubed = (System.nanoTime() - t0) / 1e6;
                 t0 = System.nanoTime();
                 List<Future<FarColumn>> columns = new ArrayList<>();
+                LongArrayList made = new LongArrayList();
                 for (int level = Far.MAX_LEVEL; level >= Far.MIN_LEVEL; level--) {
                     int lv = level, px = Far.column(home[0], level), pz = Far.column(home[1], level);
                     LongArrayList keys = new LongArrayList();
@@ -116,17 +118,32 @@ class TravelMemoryBench {
                         });
                         far.execute(task);
                         columns.add(task);
+                        made.add(key);
                     }
                 }
-                for (Future<FarColumn> column : columns) BenchSupport.fingerprint(digest, column.get(), game.biomes().asHolderIdMap());
+                long runs = 0;
+                int guessed = 0;
+                for (int i = 0; i < columns.size(); i++) {
+                    FarColumn distantColumn = columns.get(i).get();
+                    // Made with a guess for data on its way: as the game does, made again once that is there.
+                    for (int again = 0; distantColumn.provisional && again < 100; again++) {
+                        long key = made.getLong(i);
+                        if (again > 0) Thread.sleep(100);
+                        distantColumn = new FarColumn();
+                        gen.farColumnCompact(Far.level(key), Far.x(key), Far.z(key), distantColumn);
+                    }
+                    if (distantColumn.provisional) guessed++;
+                    if (distantColumn.packet != null) runs += distantColumn.packet.memoryBytes();
+                    BenchSupport.fingerprint(farDigest, distantColumn, game.biomes().asHolderIdMap());
+                }
                 double distant = (System.nanoTime() - t0) / 1e6;
-                int made = columns.size();
+                int count = columns.size();
                 near.clear();
                 columns.clear();
                 Thread.sleep(rest);
                 total += cubed + distant;
-                System.out.printf(Locale.ROOT, "TRAVEL %-14s prepare %6.0f ms, %d cubes %6.0f ms, %d far columns %6.0f ms, processor %6.0f ms; in use after it %5d MB; %s%n", place.name,
-                        prepared, 11 * 11 * 7, cubed, made, distant, (cpu.get() - cpuBefore) / 1e6, collected(), HexFormat.of().formatHex(digest.digest(), 0, 8));
+                System.out.printf(Locale.ROOT, "TRAVEL %-14s prepare %6.0f ms, %d cubes %6.0f ms, %d far columns of %4d MB %6.0f ms, processor %6.0f ms; in use after it %5d MB; cubes %s, far %s, %d of them with a guess%n", place.name,
+                        prepared, 11 * 11 * 7, cubed, count, runs >> 20, distant, (cpu.get() - cpuBefore) / 1e6, collected(), HexFormat.of().formatHex(digest.digest(), 0, 8), HexFormat.of().formatHex(farDigest.digest(), 0, 8), guessed);
             }
             System.out.printf(Locale.ROOT, "TRAVEL making all places %.0f ms, processor %.0f ms%n", total, cpu.get() / 1e6);
             String dump = System.getenv("EARTH_TRAVEL_DUMP");

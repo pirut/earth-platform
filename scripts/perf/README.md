@@ -53,6 +53,10 @@ collection of the heap. Run it with a game's heap, first with `EARTH_TRAVEL_WARM
 EARTH_TRAVEL=DIR EARTH_BENCH_HEAP=7168m gradle -I ../scripts/perf/bench-heap.gradle test --tests '*TravelMemoryBench' -i
 ```
 
+`EARTH_TRAVEL_FAR=100000` makes the whole far view at each place, as in the game, and
+`EARTH_TRAVEL_CITY=1` goes round New York with cities on. In a city a few far columns
+differ from run to run on the same code, so compare its cubes, not its far fingerprint.
+
 ## Old-engine paired performance baseline
 
 This harness runs the existing `CubicBench` and `FirstVisitBench` methods in
