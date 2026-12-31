@@ -147,7 +147,7 @@ class SeaLifeTest {
     @Test void seagrassGrowsInMeadowsWithBareSandBetween() {
         // Over the old strewing every square of sixteen had about as much as any other: a third.
         int thick = 0, bare = 0, all = 0;
-        for (int z = 0; z < 3200; z += 16) for (int x = 0; x < 3200; x += 16) {
+        for (int z = 0; z < 42_000; z += 211) for (int x = 0; x < 42_000; x += 211) {
             double sum = 0;
             for (int k = 0; k < 16; k++) sum += SeaLife.meadow(NOISE, x + k % 4 * 4, z + k / 4 * 4, 4, Double.NEGATIVE_INFINITY) / 16;
             all++;

@@ -42,7 +42,7 @@ public final class SeaLife {
     }
     private static final Layer COUNTRY = Layer.of(1130, 71.9), REEFS = Layer.of(151, 13.7), BASINS = Layer.of(53, 27.1), HEADS = Layer.of(19, 81.3), KNOBS = Layer.of(7, 33.1), WINDING = Layer.of(47, 59.9),
             SPURS = Layer.of(11, 3.1), ROUGH = Layer.of(4.3, 9.7), KIND_A = Layer.of(15, 45.1), KIND_B = Layer.of(16, 91.9),
-            GROUNDS = Layer.of(870, 20.3), MEADOWS = Layer.of(127, 61.7), CLEARINGS = Layer.of(41, 38.3), TUFTS = Layer.of(13, 5.3), STANDS = Layer.of(83, 55.7), FRONDS = Layer.of(23, 47.3);
+            BANKS = Layer.of(5300, 17.9), FLATS = Layer.of(2100, 66.1), GROUNDS = Layer.of(690, 20.3), MEADOWS = Layer.of(233, 36.7), PATCHES = Layer.of(127, 61.7), CLEARINGS = Layer.of(41, 38.3), TUFTS = Layer.of(13, 5.3), STANDS = Layer.of(83, 55.7), FRONDS = Layer.of(23, 47.3);
 
     /** Depths, in blocks, between which corals grow. */
     public static final int REEF_TOP = 3, REEF_FOOT = 24;
@@ -106,8 +106,11 @@ public final class SeaLife {
      */
     public static double meadow(Noise noise, int x, int z, int depth, double reef) {
         if (depth < 2 || depth > 20 || reef > -GRAZED) return 0;
-        // Some stretches are nearly all seagrass and others nearly all sand: one mixture everywhere looked, from far up, like a leopard's skin.
-        double field = 0.75 * GROUNDS.at(noise, x, z) + 0.42 * MEADOWS.at(noise, x, z) + 0.25 * CLEARINGS.at(noise, x, z) + 0.14 * TUFTS.at(noise, x, z);
+        // Of every size from miles down to a few blocks: any one of them alone looked, from far up, like a leopard's skin.
+        double field = 0.5 * BANKS.at(noise, x, z) + 0.45 * FLATS.at(noise, x, z) + 0.4 * GROUNDS.at(noise, x, z) + 0.32 * MEADOWS.at(noise, x, z);
+        // What is finer adds at most 0.5.
+        if (field < -0.5) return 0;
+        field += 0.24 * PATCHES.at(noise, x, z) + 0.16 * CLEARINGS.at(noise, x, z) + 0.1 * TUFTS.at(noise, x, z);
         return ramp(field - 0.06 * Math.max(0, depth - 5), 0, 0.14);
     }
 

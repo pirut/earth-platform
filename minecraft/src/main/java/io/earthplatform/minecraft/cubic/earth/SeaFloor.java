@@ -82,11 +82,10 @@ final class SeaFloor {
         return made;
     }
 
-    /** Depths in metres, down, at a cell's points. */
-    private record Readings(float[] coarse, float[] fine) {}
 
     private final World world;
-    private final EarthGenerator.HydroCache<Kept<Readings>> readings = new EarthGenerator.HydroCache<>(1 << 11);
+    /** The bathymetry's depths in metres, down, at a cell's points, and the finer tiles'. */
+    private final EarthGenerator.HydroCache<Kept<float[]>> readings = new EarthGenerator.HydroCache<>(1 << 11), details = new EarthGenerator.HydroCache<>(1 << 11);
     /** Depths, then the way to the nearest shore in blocks if any is near, for a cell's points and those just outside it. */
     private final EarthGenerator.HydroCache<Kept<float[]>> floors = new EarthGenerator.HydroCache<>(1 << 11);
 
@@ -104,6 +103,7 @@ final class SeaFloor {
         deeps.shed();
         sparse.shed();
         readings.shed();
+        details.shed();
         floors.shed();
     }
 
@@ -187,16 +187,16 @@ final class SeaFloor {
 
     private static long key(int cx, int cz) { return it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL); }
 
-    private Readings readings(int cx, int cz) { return kept(readings, key(cx, cz), () -> read(cx, cz)).value; }
+    private float[] readings(int cx, int cz) { return kept(readings, key(cx, cz), () -> read(cx, cz, false)).value; }
+    private float[] details(int cx, int cz) { return kept(details, key(cx, cz), () -> read(cx, cz, true)).value; }
 
-    private Readings read(int cx, int cz) {
-        float[] coarse = new float[SIDE * SIDE], fine = new float[SIDE * SIDE];
+    private float[] read(int cx, int cz, boolean fine) {
+        float[] depths = new float[SIDE * SIDE];
         for (int j = 0; j < SIDE; j++) for (int i = 0; i < SIDE; i++) {
             double x = cx * (double) CELL + (i + 0.5) * STEP, z = cz * (double) CELL + (j + 0.5) * STEP;
-            coarse[j * SIDE + i] = (float) -world.coarse(x, z);
-            fine[j * SIDE + i] = (float) -world.fine(x, z);
+            depths[j * SIDE + i] = (float) -(fine ? world.fine(x, z) : world.coarse(x, z));
         }
-        return new Readings(coarse, fine);
+        return depths;
     }
 
     /** 0 up to {@code from}, 1 from {@code to} on, and smooth between. */
@@ -289,8 +289,12 @@ final class SeaFloor {
         }
 
         private static int in(int i, int j) { return Math.floorMod(j, SIDE) * SIDE + Math.floorMod(i, SIDE); }
-        private Readings cell(int i, int j) { return readings(cx + Math.floorDiv(i, SIDE), cz + Math.floorDiv(j, SIDE)); }
-        private float fine(int i, int j) { return cell(i, j).fine[in(i, j)]; }
+        /** Few points are wanted ({@link #sparse}), so the finer tiles are read for them alone. */
+        private boolean few;
+        private float fine(int i, int j) {
+            return few ? (float) -world.fine(cx * (double) CELL + (i + 0.5) * STEP, cz * (double) CELL + (j + 0.5) * STEP)
+                    : details(cx + Math.floorDiv(i, SIDE), cz + Math.floorDiv(j, SIDE))[in(i, j)];
+        }
         private float coarse(int i, int j) {
             int at = (j + NEAR) * READ + i + NEAR;
             float depth = coarse[at];
@@ -299,10 +303,10 @@ final class SeaFloor {
 
         /** Reads the depths of all points in the same cell. */
         private float read(int i, int j, int wanted) {
-            Readings cell = cell(i, j);
+            float[] cell = readings(cx + Math.floorDiv(i, SIDE), cz + Math.floorDiv(j, SIDE));
             int ox = Math.floorDiv(i, SIDE) * SIDE, oz = Math.floorDiv(j, SIDE) * SIDE;
             for (int pz = Math.max(oz, -NEAR); pz < Math.min(oz + SIDE, SIDE + NEAR); pz++) for (int px = Math.max(ox, -NEAR); px < Math.min(ox + SIDE, SIDE + NEAR); px++)
-                coarse[(pz + NEAR) * READ + px + NEAR] = cell.coarse[(pz - oz) * SIDE + px - ox];
+                coarse[(pz + NEAR) * READ + px + NEAR] = cell[(pz - oz) * SIDE + px - ox];
             return coarse[wanted];
         }
 
@@ -404,6 +408,7 @@ final class SeaFloor {
 
         /** The same for only every {@code apart}th point, whose way over to the finer tiles hangs on the point alone. */
         float[] sparse(int apart) {
+            few = true;
             look(false);
             int side = SIDE / apart;
             float[] out = new float[2 * side * side];
@@ -522,6 +527,8 @@ final class SeaFloor {
     private static final double UNSEEN = 40;
     /** Depth, in metres, from which water is deep sea: deeper than any that lies as deep as water the bathymetry does not know ({@link #UNKNOWN}). */
     static final double DEEP = 10;
+    /** Depth, in metres, from which nobody sees the floor's shape from any level: the lattice's rounding of its hills and pits does not matter. */
+    static final double ABYSS = 100;
 
     /**
      * Whether the bathymetry at a pixel is that of deep sea, whose floor the lattice has as the bathymetry itself has it.
@@ -532,7 +539,7 @@ final class SeaFloor {
     static boolean plain(double depth, double bend, double pixel) {
         // The spline rounds a floor off by an eighth of the points' distance squared times its bend, which leaves it well within a block.
         // And no depth that bends by so little of itself is a pit.
-        return depth > DEEP && bend <= Math.min(depth / 10, 0.4 * 8 * pixel * pixel / (STEP * STEP));
+        return depth > ABYSS || depth > DEEP && bend <= Math.min(depth / 10, 0.4 * 8 * pixel * pixel / (STEP * STEP));
     }
 
     /** The floor's block depth, with a little natural unevenness, so that no line of equal depth runs smooth and crisp. */

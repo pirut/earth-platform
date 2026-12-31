@@ -25,8 +25,9 @@ final class ReefWaters {
     private final GroundScale scale;
     /** Blocks along a square's side: a power of two, about a mile on the ground. */
     private final int side;
-    /** A square's points that are open sea, shelf and sea, four bits each. */
-    private final EarthGenerator.HydroCache<SeaFloor.Kept<Integer>> squares = new EarthGenerator.HydroCache<>(1 << 13);
+    /** Of each square in a block of {@value #BLOCK} by {@value #BLOCK}, how many points are open sea, shelf and sea, four bits each. */
+    private final EarthGenerator.HydroCache<SeaFloor.Kept<short[]>> blocks = new EarthGenerator.HydroCache<>(1 << 9);
+    private static final int BLOCK = 8;
     private final EarthGenerator.HydroCache<SeaFloor.Kept<Round>> rounds = new EarthGenerator.HydroCache<>(1 << 11);
 
     /** Metres on the ground a block spans at a place. */
@@ -40,7 +41,7 @@ final class ReefWaters {
     }
 
     void shed() {
-        squares.shed();
+        blocks.shed();
         rounds.shed();
     }
 
@@ -104,17 +105,28 @@ final class ReefWaters {
         // At a scale where the round is within one square there is no telling, nor does anyone see a reef.
         int out = (int) Math.min(24, Math.ceil(reach));
         double open = 0, shelf = 0, sea = 0, all = 0;
+        int west = Math.floorDiv(cx - out, BLOCK), north = Math.floorDiv(cz - out, BLOCK), wide = Math.floorDiv(cx + out, BLOCK) - west + 1;
+        short[][] near = new short[wide * (Math.floorDiv(cz + out, BLOCK) - north + 1)][];
+        for (int k = 0; k < near.length; k++) {
+            int bx = west + k % wide, bz = north + k / wide;
+            near[k] = SeaFloor.kept(world, blocks, key(bx, bz), () -> block(bx, bz)).value();
+        }
         for (int dz = -out; dz <= out; dz++) for (int dx = -out; dx <= out; dx++) {
             double weight = 1 - (dx * dx + dz * dz) / (reach * reach);
             if (weight <= 0) continue;
-            int px = cx + dx, pz = cz + dz;
-            int square = SeaFloor.kept(world, squares, key(px, pz), () -> square(px, pz)).value();
+            int px = cx + dx - west * BLOCK, pz = cz + dz - north * BLOCK, square = near[pz / BLOCK * wide + px / BLOCK][pz % BLOCK * BLOCK + px % BLOCK];
             open += weight * (square & 15);
             shelf += weight * (square >> 4 & 15);
             sea += weight * (square >> 8 & 15);
             all += weight * POINTS * POINTS;
         }
         return new Round((float) (open / all), (float) (shelf / all), (float) (sea / all));
+    }
+
+    private short[] block(int bx, int bz) {
+        short[] squares = new short[BLOCK * BLOCK];
+        for (int k = 0; k < squares.length; k++) squares[k] = (short) square(bx * BLOCK + k % BLOCK, bz * BLOCK + k / BLOCK);
+        return squares;
     }
 
     private int square(int cx, int cz) {

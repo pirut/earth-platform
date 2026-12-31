@@ -986,6 +986,7 @@ public class EarthGenerator extends SurfaceGenerator {
         for (GeoBox box : boxes)
             if (box.minLon() > box.maxLon() || Math.abs(box.minLat()) > 85 || Math.abs(box.maxLat()) > 85
                     || !onTheMap(pixels(box, coarse, 3), coarse) || !onTheMap(pixels(box, fine, 2), fine)) return false;
+        boolean abyss = true;
         for (GeoBox box : boxes) {
             int[] in = pixels(box, coarse, 3);
             int wide = in[2] - in[0] + 1, high = in[3] - in[1] + 1;
@@ -998,8 +999,11 @@ public class EarthGenerator extends SurfaceGenerator {
             for (int j = 1; j < high - 1; j++) for (int i = 1; i < wide - 1; i++) {
                 int k = j * wide + i;
                 if (!SeaFloor.plain(-at[k], Math.abs(at[k - 1] + at[k + 1] + at[k - wide] + at[k + wide] - 4 * at[k]), pixel)) return false;
+                abyss &= -at[k] > SeaFloor.ABYSS;
             }
         }
+        // A ship's soundings of a floor nobody sees do not matter either.
+        float unseen = abyss ? (float) -SeaFloor.ABYSS : Float.NEGATIVE_INFINITY;
         int asOf = mapArrivals.getAsInt();
         for (GeoBox box : boxes) {
             int code = cover.scanBox(box.minLat(), box.minLon(), box.maxLat(), box.maxLon(), WATER_OVERVIEW, WorldCoverSource.GRASSLAND);
@@ -1012,7 +1016,7 @@ public class EarthGenerator extends SurfaceGenerator {
             }
             // Where the finer tiles have no depths of their own they read exactly 0.
             if (fine != coarse && !eachRow(composite, fine, pixels(box, fine, 2), (values, from, count, row, column) -> {
-                for (int k = from; k < from + count; k++) if (values[k] != 0) return false;
+                for (int k = from; k < from + count; k++) if (values[k] != 0 && !(values[k] < unseen)) return false;
                 return true;
             })) return false;
         }
@@ -2798,6 +2802,15 @@ public class EarthGenerator extends SurfaceGenerator {
     /** What {@link #wideDepthCap} asks of a cell, from its survey alone: the levels of its water cost many times more, and play no part. */
     private final CellProbe surveyProbe = (cx, cz) -> {
         int asOf = floorArrivals();
+        // A cell that is mostly water is asked for nothing but that, which the land cover knows. Its survey reads 256 heights besides, and
+        // round every column of a wide shallow sea lie dozens of such cells.
+        long[] mask = coverWater(cx, cz);
+        int covered = 0;
+        for (int w = 0; w < NO_SEA.length; w++) covered += Long.bitCount(mask[w] | mask[NO_SEA.length + w]);
+        if (covered > RELIEF_WATER_LIMIT) {
+            if (mask.length > 2 * NO_SEA.length) lacksMap(asOf);
+            return new WaterCell(0, covered, 0, NO_SEA, NO_SEA);
+        }
         Survey survey = survey(cx, cz);
         if (survey.lacking) lacksMap(asOf);
         // The open sea has no land cover.
