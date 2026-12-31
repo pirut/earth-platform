@@ -483,6 +483,28 @@ class CityUseTest {
         assertThrows(IOException.class, () -> CityTile.read(CityFixture.join(town, CityFixture.layer("water", 3, new String[]{"class", "ocean"}, new int[]{5, 5})), true));
     }
 
+    @Test void ruinsAreOnlyKnownWhereTheyAreAskedFor() throws Exception {
+        byte[] ruins = tagged("castle", "ruins", 110, 110), town = CityFixture.building(9, box(100, 100, 130, 130));
+        Path world = world(new byte[0], CityFixture.join(town, ruins));
+        for (boolean uses : new boolean[]{false, true}) {
+            assertEquals(CityUse.RUINS, only(new CitySource(world, MercatorGrid.UNIT, false, null, uses, true), 62, 62, 8));
+            // As if the point were not there.
+            assertEquals(only(source(world(new byte[0], town), uses), 62, 62, 8), only(source(world, uses), 62, 62, 8));
+        }
+        // Without the other uses nothing else is told apart.
+        assertEquals(CityUse.UNKNOWN, only(new CitySource(world(new byte[0], CityFixture.join(town, poi("hospital", 110, 110))), MercatorGrid.UNIT, false, null, false, true), 62, 62, 8));
+        // Over a tile's edge, with the point in one of the two: from either side, and with the outline it has always had.
+        byte[] west = CityFixture.building(30, box(4016, 100, 4160, 160)), east = CityFixture.building(30, box(-64, 100, 80, 160));
+        for (Path edge : List.of(world(CityFixture.join(west, tagged("castle", "ruins", 4020, 130)), east), world(west, CityFixture.join(east, tagged("castle", "ruins", 75, 130)))))
+            for (int[] order : new int[][]{{-40, 30}, {30, -40}}) {
+                CitySource source = new CitySource(edge, MercatorGrid.UNIT, false, null, false, true), before = source(edge, false);
+                for (int x : order) {
+                    assertEquals(CityUse.RUINS, only(source, x, 75, 4), "from " + x);
+                    assertArrayEquals(before.query(x, 75, 4).buildings().getFirst().rings().getFirst(), source.query(x, 75, 4).buildings().getFirst().rings().getFirst());
+                }
+            }
+    }
+
     @Test void olderStylesNeverParseUses() throws Exception {
         byte[] town = CityFixture.building(30, box(100, 100, 130, 130));
         // Contents a parser would refuse, which older styles must step over as they always have.

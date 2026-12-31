@@ -57,9 +57,9 @@ final class CityUses {
      * a point repeated in two tiles' overlap counts once, so the answer doesn't depend on which piece was found first.
      * Points inside the footprint decide by count, then the land it stands on, then its size; ties take the
      * earlier {@link CityUse}. Points that name the whole building are counted alone if there are any, so a hotel stays a
-     * hotel however many bars it holds.
+     * hotel however many bars it holds. Points of ruins count only if {@code ruins}: older worlds never knew of them.
      */
-    static CityUse of(List<Piece> found, long squareMetres, int height, int base) {
+    static CityUse of(List<Piece> found, long squareMetres, int height, int base, boolean ruins) {
         List<Piece> pieces = found.stream().filter(Piece::owns).toList();
         if (pieces.isEmpty()) pieces = found;
         record Seen(long x, long y, CityUse use, boolean whole) {}
@@ -78,7 +78,7 @@ final class CityUses {
                 int dx = (shape.tx - source.tx) * EXTENT, dy = (shape.ty - source.ty) * EXTENT;
                 for (int i = b[0] + dx >> BIN; i <= b[2] + dx >> BIN; i++) for (int j = b[1] + dy >> BIN; j <= b[3] + dy >> BIN; j++)
                     for (Poi p : source.uses.pois.getOrDefault(bin(i, j), List.of()))
-                        if (contains(shape.rings, p.x - dx, p.y - dy)
+                        if ((ruins || p.use != CityUse.RUINS) && contains(shape.rings, p.x - dx, p.y - dy)
                                 && seen.add(new Seen(world(source.tx, p.x), world(source.ty, p.y), p.use, p.whole)))
                             (p.whole ? wholeVotes : votes)[p.use.ordinal()]++;
             }

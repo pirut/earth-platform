@@ -158,7 +158,7 @@ final class CityTile {
             if (keys.get(k).equals("class")) kind = values.get(v).toString();
             else if (keys.get(k).equals("subclass")) sub = values.get(v).toString();
         }
-        CityUse use = layerKind == Layer.POI ? CityUse.ofPoi(kind, sub) : CityUse.ofLanduse(kind);
+        CityUse use = layerKind == Layer.POI ? sub.equals("ruins") ? CityUse.RUINS : CityUse.ofPoi(kind, sub) : CityUse.ofLanduse(kind);
         if (use == CityUse.UNKNOWN) return;
         boolean whole = CityUse.whole(kind, sub);
         int x = 0, y = 0;

@@ -102,6 +102,12 @@ final class Landmarks {
         return false;
     }
 
+    /** Whether a place is kept free of trees for a landmark. */
+    boolean open(int x, int z, Ground ground) {
+        for (Placed p : placed) if (p.mark.open() > 0 && p.near(x, z, 1) && p.open(p.settled(ground), x, z)) return true;
+        return false;
+    }
+
     /**
      * The same for a coarse or passing column, where the map's buildings are not drawn.
      *
@@ -310,6 +316,11 @@ final class Landmarks {
                 // Two that overlap: the higher one, whatever the order of the table.
                 if (out.cells[i] == null || made.top > out.cells[i].top) out.cells[i] = made;
             }
+        }
+
+        boolean open(Seat seat, int bx, int bz) {
+            double dx = bx+.5 - seat.x, dz = bz+.5 - seat.z;
+            return Math.hypot(dx*ix + dz*iz, dx*jx + dz*jz) < mark.open();
         }
 
         Shape shape(Seat seat, int cellX, int cellZ, int step) { return layout(seat, step).at(Math.floorDiv(cellX, step), Math.floorDiv(cellZ, step)); }
@@ -570,6 +581,12 @@ final class Landmarks {
             for (int k = 0; k < places.size(); k++) if (places.get(k).keepsQuay(step))
                 for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++)
                     if (places.get(k).shape(seats.get(k), x0 + (i+di)*step, z0 + (j+dj)*step, step) != Shape.NONE) return true;
+            return false;
+        }
+
+        /** Whether a place is kept free of trees. */
+        boolean open(int x, int z) {
+            for (int i = 0; i < places.size(); i++) if (places.get(i).open(seats.get(i), x, z)) return true;
             return false;
         }
 

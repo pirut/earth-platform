@@ -6,6 +6,8 @@ package io.earthplatform.geography.globe;
  */
 public enum CityUse {
     HEALTH, EDUCATION, WORSHIP, CIVIC, CULTURE, LODGING, INDUSTRIAL, RETAIL, FOOD, OFFICE, HOME,
+    /** What is left of a building. Only for sources that are asked for ruins, see {@link CitySource}. */
+    RUINS,
     /** Nothing on the map says, and neither does the building's shape. Always the answer in styles before streets-v4. */
     UNKNOWN;
 

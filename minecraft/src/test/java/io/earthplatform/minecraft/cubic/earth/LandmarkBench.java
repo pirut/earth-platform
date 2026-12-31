@@ -160,7 +160,13 @@ class LandmarkBench {
                     new Shot("Khafre's, from the south, high", "pyramid-of-khafre", 185, 30, 2.1, 0, 40, -20), new Shot("Menkaure's, from the northeast", "pyramid-of-menkaure", 25, 10, 4.6, 0, 25, 0)), List.of(
                     new Shot("The casing on the tip of Khafre's", "pyramid-of-khafre", 150, 8, 9, 0, 108, 0), new Shot("The ways into Khufu's, on the north side", "pyramid-of-khufu", 5, 10, 16, -6, 16, 100),
                     new Shot("The flat top of Khufu's", "pyramid-of-khufu", 140, 25, 14, 0, 128, 0), new Shot("Khafre's south side", "pyramid-of-khafre", 215, 14, 4, 0, 20, -100)),
-                    new Shot("", "pyramid-of-khafre", 150, 9, .56, -30, 50, 0), 520));
+                    new Shot("", "pyramid-of-khafre", 150, 9, .56, -30, 50, 0), 520),
+            new Group("tombs-of-giza", "pyramid-g1b", 200, List.of(
+                    new Shot("The queens' pyramids and the tombs behind them, from the southeast", "pyramid-g1b", 130, 14, 2.2, 40, 6, 0), new Shot("The tombs east of Khufu's, from the northeast", "pyramid-g1b", 40, 20, 2.6, 60, 4, 0),
+                    new Shot("From above", "pyramid-g1b", 0, 89.9, 1.9, 0, 0, 0), new Shot("From the east", "pyramid-g1b", 90, 5, 3, 0, 8, 0)), List.of(
+                    new Shot("The southern queen's", "pyramid-g1c", 130, 10, 9, 0, 8, 0), new Shot("Tombs up close", "pyramid-g1b", 60, 25, 9, 90, 2, 0),
+                    new Shot("Menkaure's queens", "pyramid-g3b", 160, 12, 4, 0, 10, 0), new Shot("Broken walls", "pyramid-g1b", 200, 30, 9, 40, 2, 60)),
+                    new Shot("", "pyramid-g1b", 130, 14, 1.4, 40, 6, 0), 200));
 
     static Landmark named(String id) { return Landmark.ALL.stream().filter(mark -> mark.id().equals(id)).findFirst().orElseThrow(); }
 

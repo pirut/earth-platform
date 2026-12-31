@@ -26,8 +26,8 @@ final class ChristTheRedeemerModel {
 
     static LandmarkModel whole() {
         Builder b = new Builder(-16, 16, FLOOR, 38, -20, 22);
-        // Shades hardly darker than the stone, and from afar he is of one colour.
-        int stone = b.matter(Matter.of(Blocks.SMOOTH_QUARTZ, Blocks.SMOOTH_QUARTZ, 2)), fold = b.matter(Matter.of(Blocks.CALCITE, Blocks.SMOOTH_QUARTZ, 2));
+        // One stone all over: his folds are cut into it, and light and shadow show them. Only the hair is of another, hardly darker.
+        int stone = b.matter(Matter.of(Blocks.SMOOTH_QUARTZ, Blocks.SMOOTH_QUARTZ, 12)), hair = b.matter(Matter.of(Blocks.CALCITE, Blocks.SMOOTH_QUARTZ, 12));
         summit(b);
         int granite = b.matter(Blocks.POLISHED_DEEPSLATE);
         b.box(-5, 5, 0, 2, -5, 5, granite);
@@ -36,19 +36,18 @@ final class ChristTheRedeemerModel {
 
         double p = PEDESTAL;
         // The robe falls in upright folds, deeper towards the hem.
-        b.add(-6, 6, p, p+25.1, -5, 5, (x, y, z) -> inRobe(x, y-p, z, 0), (x, y, z) -> y < p+17 && folds(x, z) < -.4 && !inRobe(x, y-p, z, 1) ? fold : stone);
+        b.add(-6, 6, p, p+25.1, -5, 5, (x, y, z) -> y < p+25 && inRobe(x, y-p, z, 0), stone);
         // The mantle lies over it, from the left shoulder down to the right hip.
-        b.add(-5, 5, p+7, p+23, 0, 5, (x, y, z) -> y > hem(x) + p && inRobe(x, y-p, z, -.9) && Math.abs(x) < 3.7,
-                (x, y, z) -> y < hem(x) + p + 1 ? fold : stone);
+        b.add(-5, 5, p+7, p+23, 0, 5, (x, y, z) -> y > hem(x) + p && inRobe(x, y-p, z, -.9) && Math.abs(x) < 3.7, stone);
         for (int side = -1; side <= 1; side += 2) {
             int s = side;
             // The arms are held out level. The sleeves hang from them, widest at the body, and once more at the wrist.
             b.add(-11, 11, p+14, p+25, -3, 3, (x, y, z) -> {
                 double u = x*s;
                 if (u < 2 || u > 10.6) return false;
-                double high = p + 24.1 - (u-2)*.13, low = p + (u < 8 ? 15.5 + 5.2*Math.sqrt((u-2)/6) : 20.7 - (u-8)*.65), half = 2.1 - (u-2)*.09;
+                double high = p + 24.1 - (u-2)*.13, low = p + (u < 8 ? 15.5 + 5.2*Math.sqrt((u-2)/6) : 19.9), half = 2.1 - (u-2)*.09;
                 return y <= high && y >= low && Math.abs(z) <= half*(y < high-1 ? 1 : .75);
-            }, (x, y, z) -> x*s > 9.6 && y < p+20.4 ? fold : stone);
+            }, stone);
             b.box(s > 0 ? 10 : -12.6, s > 0 ? 12.6 : -10, p+21, p+23, -.7, .7, stone);
             b.box(s > 0 ? 12 : -14, s > 0 ? 14 : -12, p+22, p+23, -.7, .7, stone);
             b.line(0, p+22.5, 0, s*13.9, p+22.5, 0, stone, 16);
@@ -57,9 +56,9 @@ final class ChristTheRedeemerModel {
         b.box(-.6, .6, p+24.5, p+26.6, -.6, .9, stone);
         b.box(-1.5, 1.5, p+26, p+29, -1.5, 1.5, stone);
         b.box(-1.0, 1.0, p+29, p+30, -1.0, 1.2, stone);
-        b.box(-1.5, 1.5, p+26, p+29, -1.6, -.5, fold);
-        b.box(-.6, .6, p+25, p+26, -1.6, -.5, fold);
-        b.box(-.6, .6, p+26, p+28, 1.4, 2.4, stone);
+        b.box(-1.5, 1.5, p+26, p+29, -1.6, -.5, hair);
+        b.box(-.6, .6, p+25, p+26, -1.6, -.5, hair);
+        b.box(-.6, .6, p+26, p+27, 1.4, 2.4, stone);
         b.line(0, 0, 0, 0, p, 0, granite, 64);
         b.line(0, p, 0, 0, p+29.8, 0, stone, 64);
         return b.build();
