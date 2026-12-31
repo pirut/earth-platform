@@ -1721,12 +1721,12 @@ final class LakeLevels {
         }
     }
 
-    private static RuntimeException rethrown(ExecutionException failed) {
+    static RuntimeException rethrown(ExecutionException failed) {
         if (failed.getCause() instanceof Error error) throw error;
         return failed.getCause() instanceof RuntimeException runtime ? runtime : new IllegalStateException(failed.getCause());
     }
 
-    private static Interrupted interrupted() {
+    static Interrupted interrupted() {
         Thread.currentThread().interrupt();
         return new Interrupted();
     }

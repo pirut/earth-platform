@@ -302,6 +302,9 @@ public final class RiverMap {
         return source.occurrence(latitude, longitude);
     }
 
+    /** The record the rivers are traced from. */
+    public SurfaceWaterSource source() { return source; }
+
     /**
      * The greatest strength, 0 to 1, of any pixel within about {@value #CELL} pixels (half a
      * kilometre) of a latitude and longitude: zero means no river near.
@@ -502,7 +505,7 @@ public final class RiverMap {
         int[] occurrence;
         float[] streamValues;
         try {
-            occurrence = source.riverWindow(originX, originY, span, NONE);
+            occurrence = source.riverWindow(originX, originY, span, NONE, () -> inputs.clean = false);
             streamValues = streams == null ? null : finished(streams);
         } finally {
             if (streams != null) streams.cancel(true);

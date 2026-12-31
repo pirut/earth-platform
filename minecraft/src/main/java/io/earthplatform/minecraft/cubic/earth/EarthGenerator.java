@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.RefusedDataException;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.CanopySource;
@@ -25,6 +26,7 @@ import io.earthplatform.geography.globe.MemoryPressure;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.RiverMap;
+import io.earthplatform.geography.globe.SurfaceWaterSource;
 import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
@@ -164,6 +166,10 @@ public class EarthGenerator extends SurfaceGenerator {
     private boolean hydrologyV2, levelLakeInteriors;
     /** Finds each lake's one level, or null in worlds made before it. */
     @Nullable private LakeLevels lakeLevels;
+    /** Finds the shadowed mountainsides among the land cover's water, or null in worlds before {@link #lakeLevels}. */
+    @Nullable private SlopeWater coverSlopes;
+    /** The surface water record {@link #coverSlopes} goes by. */
+    @Nullable private SurfaceWaterSource waterRecord;
     public static final String ALPINE_FACES = "v1";
     private boolean alpineFaces;
     /** Opt-in world detail pins; absent pins preserve Build 98 behavior. */
@@ -499,6 +505,8 @@ public class EarthGenerator extends SurfaceGenerator {
         if (shoreV2 != null) shoreV2.shed();
         LakeLevels lakes = lakeLevels;
         if (lakes != null) lakes.shed();
+        SlopeWater slopes = coverSlopes;
+        if (slopes != null) slopes.shed();
     }
     /** How tall the trees stand, or null in worlds made before trees followed the canopy height map. */
     @Nullable private CanopySource canopy;
@@ -685,9 +693,24 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Give each lake one level, over v3's rules. A world without land cover knows no lakes and stays as in v3. */
-    public void enableHydrologyV4() {
+    public void enableHydrologyV4() { enableHydrologyV4(rivers == null ? null : rivers.source()); }
+
+    /**
+     * As above.
+     *
+     * @param record how often each place was seen under water, to tell shadows from lakes by, or null to go without. It should ask
+     *               again for files the server refused, unlike the one the rivers are traced from: a river has nothing that makes
+     *               the ground beside it anew, so one that was refused stays away for the session
+     */
+    public void enableHydrologyV4(@Nullable SurfaceWaterSource record) {
         enableHydrologyV3();
-        if (cover != null) lakeLevels = new LakeLevels(new LakeWater(), (x, z) -> plain[WATER_ZOOM].metres(x + 0.5, z + 0.5));
+        if (cover == null) return;
+        waterRecord = record;
+        lakeLevels = new LakeLevels(new LakeWater(), (x, z) -> plain[WATER_ZOOM].metres(x + 0.5, z + 0.5));
+        coverSlopes = new SlopeWater(new CoverSlopes());
+        java.util.function.IntSupplier land = cover.arrivalCounter(), seen = record == null ? () -> 0 : record.arrivalCounter(),
+                traced = rivers == null ? () -> 0 : rivers.source().arrivalCounter();
+        mapArrivals = () -> land.getAsInt() + seen.getAsInt() + traced.getAsInt();
     }
 
     /** Whether lakes have one level each. */
@@ -1092,8 +1115,8 @@ public class EarthGenerator extends SurfaceGenerator {
             // A mountainside the land cover maps as water (#254) is land, whatever level the water round it has,
             // unless a stream is traced down it or level water lies beside it, as in any shadow reach. Its foot,
             // about the sea's level, is left to the shore's own rules, so the coast keeps the survey's line.
-            boolean mountainside = hillside || !river && hydrologyV2 && metres > TIDAL && onMountainside(x, z)
-                    && mountainsideLand(dem, memo, x, z, voxel);
+            boolean mountainside = hillside || !river && (shadedSlope(x, z, voxel) || hydrologyV2 && metres > TIDAL && onMountainside(x, z)
+                    && mountainsideLand(dem, memo, x, z, voxel));
             boolean[] lakeFlags = river ? null : new boolean[4];
             int surface = mountainside ? SEA : river ? riverSurface(x, z) : lakeSurface(dem, x, z, voxel, lakeFlags);
             boolean isGlacial = lakeFlags != null && lakeFlags[0];
@@ -1181,8 +1204,10 @@ public class EarthGenerator extends SurfaceGenerator {
             }
             boolean[] under = drownedMemo == null ? new boolean[1] : drownedMemo.under;
             double drowned = drownedMemo == null ? drownedLevel(x, z, under) : drownedLevel(drownedMemo, x, z);
-            if (!Double.isNaN(drowned)) {
-                int level = Mth.floor(SEA + 0.5 + drowned), lake = drownedLake(memo, x, z, voxel, drowned);
+            int lake = Double.isNaN(drowned) ? DRY : drownedLake(memo, x, z, voxel, drowned);
+            // A mountainside in shadow is no reservoir, though its slope may read as one the survey is older than.
+            if (!Double.isNaN(drowned) && (lake != DRY || !drownedByShade(x, z, voxel, drowned))) {
+                int level = Mth.floor(SEA + 0.5 + drowned);
                 if (lake != DRY) level = lake;
                 if (under[0] && y < level) { out[0] = y; out[1] = level; return; }
                 if (y < level && y >= level - DROWNED_SHORE) y = level;
@@ -1371,7 +1396,7 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean river = rivers != null && rawCover(memo, sx, sz, voxel) == RIVER;
         int held = river ? DRY : lakeLevel(memo, sx, sz, voxel);
         if (held != DRY) return held;
-        if (!river && metres > TIDAL && onMountainside(sx, sz) && mountainsideLand(dem, memo, sx, sz, voxel)) return DRY;
+        if (!river && (shadedSlope(sx, sz, voxel) || metres > TIDAL && onMountainside(sx, sz) && mountainsideLand(dem, memo, sx, sz, voxel))) return DRY;
         if (river && hillsideRiver(dem, memo, sx, sz, voxel, metres, sample)) return DRY;
         boolean[] lakeFlags = river ? null : new boolean[4];
         int surface = river ? riverSurface(px, pz) : lakeSurface(dem, px, pz, voxel, lakeFlags);
@@ -3202,13 +3227,18 @@ public class EarthGenerator extends SurfaceGenerator {
     boolean iceWater(double x, double z, int overview, double metresPerBlock) {
         // The cells are a first look at a finer overview, to spare the rings; a quick stand-in reads only its own, so goes by the rings alone.
         if (!quick() && !icyCell(Math.floorDiv(Mth.floor(x), WATER_CELL), Math.floorDiv(Mth.floor(z), WATER_CELL))) return false;
+        return iceRound(x, z, overview, metresPerBlock, false);
+    }
+
+    /** The rings of {@link #iceWater}, whose data is {@code certain} or missing. */
+    private boolean iceRound(double x, double z, int overview, double metresPerBlock, boolean certain) {
         int snow = 0, other = 0, water = 0;
         for (double ring : ICE_RINGS) {
             double r = Math.max(ring, PIXEL_METRES * (1 << overview)) / metresPerBlock;
             for (int i = 0; i < 8; i++) {
                 GeoPoint point = grid.tryGeographic(x + 0.5 + RING_X[i] * r, z + 0.5 + RING_Z[i] * r);
                 if (point == null) { water++; continue; }
-                int code = cover.code(point.latitude(), point.longitude(), overview);
+                int code = certain ? cover.certainCode(point.latitude(), point.longitude(), overview) : cover.code(point.latitude(), point.longitude(), overview);
                 if (code == WorldCoverSource.SNOW_AND_ICE) snow++;
                 else if (code == WorldCoverSource.WATER) water++;
                 else other++;
@@ -3572,6 +3602,130 @@ public class EarthGenerator extends SurfaceGenerator {
         @Override public boolean wet(int x, int z) { return isWorldCoverWater(coverMemo.get(), x, z, 1) || worldCoverAt(x, z, 1) == WorldCoverSource.NO_DATA; }
         @Override public boolean joinsSea(int x, int z) { return followsToSea(x, z); }
         @Override public boolean river(int x, int z) { return rivers != null && rawCover(coverMemo.get(), x, z, 1) == RIVER; }
+    }
+
+    /** Share of the time, in percent, from which the record saw water somewhere too often for a shadow, which comes and goes with the season. */
+    private static final int SEEN_OFTEN = 40;
+    /** Directions from north, in degrees, the sun stands in as the mapping satellites pass, at ten to half past ten in the morning; mirrored south of the equator. */
+    private static final int[] MORNING = {115, 140, 165};
+    /** The cosine of the sun's way from noon then. */
+    private static final double MORNING_SUN = Math.cos(Math.toRadians(22.5));
+    /** The latitude past which the land cover was imaged in summer alone, under snow and a low sun for the rest of the year, and how far the sun then stands from the equator, in degrees. */
+    private static final double SUMMER_LATITUDE = 60, SUMMER_SUN = 18;
+    /** The latitudes the surface water record has data between. Its files reach 80 north, but hold nothing past 78. */
+    private static final double RECORD_NORTH = 78, RECORD_SOUTH = -60;
+    /** The nearest and farthest ground, in metres, that may shade a column, and how much farther each reading goes. */
+    private static final double SHADE_NEAR = 30, SHADE_FAR = 3000, SHADE_STEP = 1.35;
+
+    /**
+     * What {@link SlopeWater} reads of the land cover's water, but for what is more of a glacier's ice. Its answers are kept, so each is certain or
+     * throws: none comes from what the generator remembers, which may date from when a server refused its files.
+     */
+    private final class CoverSlopes implements SlopeWater.Site {
+        private int code(int x, int z) {
+            GeoPoint point = warpedCoverPoint(x, z, 1);
+            return point == null ? WorldCoverSource.NO_DATA : cover.certainCode(point.latitude(), point.longitude(), coverOverview(x, z, 1));
+        }
+
+        @Override public boolean wet(int x, int z) {
+            int code = code(x, z);
+            if (code != WorldCoverSource.WATER) return code == WorldCoverSource.NO_DATA;
+            double perBlock = grid.groundMetresPerBlock(x, z);
+            return !iceRound(warpCoverX(x, z, 1, perBlock), warpCoverZ(x, z, 1, perBlock), overview(perBlock, 1), perBlock, true);
+        }
+
+        /**
+         * The open sea, which has no land cover, and water about as low as the tides reach, which may be the sea's. Water
+         * where there is no record goes with it, so that nothing joined to it is judged: that it was never seen says nothing there.
+         */
+        @Override public boolean sea(int x, int z) {
+            double latitude = latitude(x, z);
+            return latitude > RECORD_NORTH || latitude < RECORD_SOUTH || code(x, z) == WorldCoverSource.NO_DATA || metres(x, z) <= TIDAL;
+        }
+
+        @Override public double metres(int x, int z) { return plain[WATER_ZOOM].metres(x + 0.5, z + 0.5); }
+        @Override public double metresPerBlock(int x, int z) { return grid.groundMetresPerBlock(x + 0.5, z + 0.5); }
+
+        @Override public boolean shaded(int x, int z) {
+            GeoPoint here = grid.tryGeographic(x + 0.5, z + 0.5);
+            double perBlock = metresPerBlock(x, z);
+            if (here == null || Math.abs(here.latitude()) > 85 || !(perBlock > 0)) return false;
+            // At the equinox, so that it is a shadow half the year; where the images are of the summer, under the summer's sun.
+            double latitude = Math.toRadians(Math.abs(here.latitude())), season = Math.toRadians(Math.abs(here.latitude()) > SUMMER_LATITUDE ? SUMMER_SUN : 0);
+            double sun = Math.tan(Math.asin(Math.sin(latitude) * Math.sin(season) + Math.cos(latitude) * Math.cos(season) * MORNING_SUN)), low = metres(x, z);
+            // True east in blocks; south lies a quarter turn from it.
+            double[] unit = grid.eastUnit(x + 0.5, z + 0.5);
+            for (int degrees : MORNING) {
+                double turn = Math.toRadians(here.latitude() < 0 ? 180 - degrees : degrees), east = Math.sin(turn), south = -Math.cos(turn);
+                double dx = (east * unit[0] - south * unit[1]) / perBlock, dz = (east * unit[1] + south * unit[0]) / perBlock;
+                for (double r = SHADE_NEAR; r < SHADE_FAR; r *= SHADE_STEP)
+                    if (metres(Mth.floor(x + dx * r), Mth.floor(z + dz * r)) - low > sun * r) return true;
+            }
+            return false;
+        }
+
+        @Override public boolean seenWet(int x, int z) {
+            GeoPoint point = waterRecord == null ? null : warpedCoverPoint(x, z, 1);
+            return point != null && waterRecord.certainOccurrence(point.latitude(), point.longitude()) >= SEEN_OFTEN;
+        }
+
+        @Override public boolean stream(int x, int z) { return drainedAt(x, z, 1); }
+        @Override public int arrivals() { return mapArrivals.getAsInt(); }
+        @Override public boolean reservoir(int x, int z) { return lakeAnswer(x, z, 1).why() == LakeLevels.Why.DROWNED; }
+    }
+
+    /** Whether a stream drained from the elevation runs at a column. */
+    private boolean drainedAt(int x, int z, int voxel) {
+        GeoPoint point = rivers == null ? null : warpedCoverPoint(x, z, voxel);
+        return point != null && rivers.drained(point.latitude(), point.longitude());
+    }
+
+    /**
+     * Whether water the land cover maps, with no level of its own, is a mountainside in shadow ({@link SlopeWater}).
+     * A stream traced through it stays. Near and far alike as far as lakes are ({@link #LAKE_VOXEL}). Where a server refused
+     * the data to tell by it is not, for now: the older rules place the water, for the ground cannot wait as long as that
+     * may last, and it is made anew once the file has come. Data missing for another reason is waited for, as ever.
+     */
+    private boolean shadedSlope(int x, int z, int voxel) {
+        if (coverSlopes == null || voxel > LAKE_VOXEL || quick()) return false;
+        int asOf = mapArrivals.getAsInt();
+        try {
+            return coverSlopes.mountainside(x, z, voxel) && !drainedAt(x, z, voxel);
+        } catch (LakeLevels.Interrupted interrupted) {
+            throw new MissingTerrainException("Interrupted while waiting for Earth data");
+        } catch (RefusedDataException refused) {
+            // An interrupted thread leaves its terrain for later, as with any wait.
+            if (Thread.currentThread().isInterrupted()) throw refused;
+            lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
+            return false;
+        }
+    }
+
+    /** How many files of the land cover and the surface water record their servers refused have since been answered for. Holds no generator. */
+    private java.util.function.IntSupplier mapArrivals = () -> 0;
+    /** By {@link #mapArrivals}, the test for what the older rules placed for want of a refused file then. */
+    private final Map<Integer, java.util.function.BooleanSupplier> mapLacked = new ConcurrentHashMap<>();
+
+    /**
+     * Whether all the drowned water that gives a column its level ({@link #drownedLake}, by the same walk) is a mountainside
+     * in shadow, whose slope read as a valley from before its dam. Any that is not keeps the level.
+     */
+    private boolean drownedByShade(int x, int z, int voxel, double level) {
+        if (coverSlopes == null || voxel > LAKE_VOXEL || quick()) return false;
+        int spacing = WATER_CELL / WATER_SAMPLES, sx = Math.floorDiv(x - spacing / 2, spacing), sz = Math.floorDiv(z - spacing / 2, spacing);
+        boolean any = false;
+        for (int c = 0; c < 4; c++) for (int d = 0; d < 4; d++) for (int step = 0; step <= ENCLOSED; step++) {
+            int px = sx + (c & 1) + (int) RING_X[2 * d] * step, pz = sz + (c >> 1) + (int) RING_Z[2 * d] * step;
+            int cx = Math.floorDiv(px, WATER_SAMPLES), cz = Math.floorDiv(pz, WATER_SAMPLES), k = Math.floorMod(pz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(px, WATER_SAMPLES);
+            if (survey(cx, cz).kind[k] == DRY_LAND) continue;
+            Reaches reaches = reachLevels(cx, cz);
+            if ((reaches.drowned[k >> 6] >>> (k & 63) & 1) != 0 && reaches.samples[k] == level) {
+                if (!shadedSlope(px * spacing + spacing / 2, pz * spacing + spacing / 2, LAKE_VOXEL)) return false;
+                any = true;
+            }
+            break;
+        }
+        return any;
     }
 
     /** Whether the water sample nearest a column or one beside it is snow or ice. */
@@ -5889,7 +6043,10 @@ public class EarthGenerator extends SurfaceGenerator {
                 | Integer.numberOfTrailingZeros(voxel) & 15;
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
         if (memo.shoreKeys[slot] == key && memo.shoreTiles[slot] == dem) return memo.shoreLevels[slot];
+        long mark = lackMark();
         int surface = shoreWaterAt(dem, memo, sx, sz, sx, sz, voxel, sample);
+        // Not kept where a refused file was lacking: it is worked out anew when that comes.
+        if (lackMark() != mark) return surface;
         memo.shoreKeys[slot] = key;
         memo.shoreTiles[slot] = dem;
         memo.shoreLevels[slot] = surface;
@@ -6342,6 +6499,12 @@ public class EarthGenerator extends SurfaceGenerator {
             // Nothing near asks for a refused file again, so a column that waits for one does: for every refused file,
             // as the column may have read across a file's edge.
             if (canopy != null) canopy.askRefused();
+            if (coverSlopes != null) {
+                cover.askRefused();
+                if (waterRecord != null) waterRecord.askRefused();
+                // Only for parts of files, which the rivers wait for: a file that was refused whole reads dry for the session.
+                if (rivers != null) rivers.source().askRefused();
+            }
             rest = false;
         }
         // The canopy and the fields are each asked even when the rest is not there, so as to load.
