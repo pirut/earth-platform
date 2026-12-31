@@ -39,6 +39,7 @@ import io.earthplatform.minecraft.cubic.gen.Towers;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.gen.Undergrowth;
 import io.earthplatform.minecraft.cubic.play.EarthConfig;
+import it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap;
 import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -412,6 +413,8 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean frayValid;
         double frayLat, frayLon;
         int ecoX = Integer.MIN_VALUE, ecoZ = Integer.MIN_VALUE, ecoVal;
+        /** Whether each square of 64 blocks a far voxel asked about is rainforest. */
+        final Long2BooleanOpenHashMap rainforestSquares = new Long2BooleanOpenHashMap();
         int shadeX = Integer.MIN_VALUE, shadeZ = Integer.MIN_VALUE, shadeZoom;
         boolean shaded;
         /** Whether forest v2 took the trees off the surface made last, and the near column last asked, with its own answer. */
@@ -9871,25 +9874,51 @@ public class EarthGenerator extends SurfaceGenerator {
         return canopy < 9 ? RegionalTrees.Species.CONIFER_LOW : RegionalTrees.Species.CONIFER;
     }
 
-    /** A conifer's thin head fills few of a 4-block voxel: with forest v2 four blocks of it show there, so no tree vanishes. */
+    /**
+     * A conifer's thin head fills few of a 4-block voxel: with forest v2 four blocks of it show over a voxel that shows,
+     * so the points stay, and twelve at a crown's foot, so it spreads over no more columns than it must.
+     */
     @Override protected int farTreeFill(BlockState leaves, int v, int quarter) {
         return forestV2 && v == 4 && leaves.is(Blocks.SPRUCE_LEAVES) ? quarter / 4 : quarter;
     }
 
+    @Override protected int farTreeBaseFill(BlockState leaves, int v, int quarter) {
+        return forestV2 && v == 4 && leaves.is(Blocks.SPRUCE_LEAVES) ? quarter * 3 / 4 : quarter;
+    }
+
     /**
-     * Forest v2's far voxels keep two things off what cannot be seen from there: a birch trunk's white side, a pale speck
-     * at a far clearing's edge, is drawn as dark bark, and a rainforest's dark oak and mangrove crowns, the same green as
-     * jungle's, as jungle leaves, so that the far mesh joins their faces.
+     * Forest v2's far voxels join what looks the same from there, so that the far mesh can merge its faces: jungle and
+     * spruce leaves lose the distance to their trunk, and from voxels of 4 blocks on a rainforest's dark oak and mangrove
+     * crowns, the same green as jungle's, are drawn as jungle leaves. Level 1 lies against the near trees and keeps them.
      */
     @Override protected BlockState farTreeBlock(BlockState tree, int x, int z, int v) {
-        if (!forestV2 || v < 2) return tree;
-        if (tree.is(Blocks.BIRCH_LOG) || tree.is(Blocks.BIRCH_WOOD))
-            return Blocks.OAK_WOOD.defaultBlockState();
-        if ((tree.is(Blocks.DARK_OAK_LEAVES) || tree.is(Blocks.MANGROVE_LEAVES)) && Ecoregions.get() != null) {
-            int eco = ecoregion(x, z);
-            if (eco != 0 && Ecoregions.get().biome(eco) == Ecoregions.TROPICAL_MOIST) return Blocks.JUNGLE_LEAVES.defaultBlockState();
-        }
+        if (!forestV2) return tree;
+        if (tree.is(Blocks.JUNGLE_LEAVES) || tree.is(Blocks.SPRUCE_LEAVES)) return tree.getBlock().defaultBlockState();
+        if (v >= 4 && (tree.is(Blocks.DARK_OAK_LEAVES) || tree.is(Blocks.MANGROVE_LEAVES)) && farRainforest(x, z)
+                // Mangrove swamps keep their own, wherever they are mapped.
+                && cover(x, z, v) != WorldCoverSource.MANGROVES)
+            return Blocks.JUNGLE_LEAVES.defaultBlockState();
         return tree;
+    }
+
+    /**
+     * Whether a far voxel lies in rainforest, asked once for a square of 64 blocks: far voxels come in no order, so
+     * the column memos would miss. Moist tropical forest by its ecoregion, in a rainforest climate, with no woods of a
+     * country's own.
+     */
+    private boolean farRainforest(int x, int z) {
+        Long2BooleanOpenHashMap squares = columnMemo.get().rainforestSquares;
+        long square = (long) (x >> 6) << 32 | z >> 6 & 0xFFFFFFFFL;
+        if (squares.containsKey(square)) return squares.get(square);
+        int cx = (x & ~63) + 32, cz = (z & ~63) + 32, eco = ecoregion(cx, cz);
+        boolean rainforest = false;
+        if (eco != 0 && Ecoregions.get().biome(eco) == Ecoregions.TROPICAL_MOIST) {
+            Local local = local(cx, cz, SEA);
+            rainforest = local.zone() == ClimateZone.RAINFOREST && country(cx, cz, local) == EarthRegionalWoods.Country.NONE;
+        }
+        if (squares.size() >= 4096) squares.clear();
+        squares.put(square, rainforest);
+        return rainforest;
     }
 
     @Override protected boolean onlyNamedTrees(int x, int z) {

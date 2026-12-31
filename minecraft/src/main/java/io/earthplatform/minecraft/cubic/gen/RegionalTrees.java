@@ -288,17 +288,21 @@ public final class RegionalTrees {
 
     /**
      * A young or open-grown spruce or fir, exactly {@code height} blocks tall: needles from just over the ground, widest at
-     * the foot and tapering to one tip, in tiers that draw in every other block.
+     * the foot and tapering to one tip. Up to 9 blocks it is about 7 wide at the foot and steps in through 5 and 3 to the
+     * tip; a taller one has tiers that draw in every other block.
      */
     private void conifer(int height) {
         int top = height - 1, foot = height >= 9 ? 2 : 1;
+        boolean low = height <= 9;
         for (int y = 0; y < top - 1; y++) putWood(0, y, 0, SPRUCE_LOG);
-        double widest = Math.min(3.2, 1.1 + height * 0.14) + 0.3 * random.nextDouble();
+        // No taller one is narrower at the foot than the low ones.
+        double widest = low ? 2.8 + 0.55 * random.nextDouble()
+                : Math.max(2.8, Math.min(3.2, 1.1 + height * 0.14) + 0.3 * random.nextDouble());
         for (int y = foot; y < top; y++) {
-            double radius = widest * (top - y) / (double) (top - foot) * ((y - foot) % 2 == 0 ? 1 : 0.75);
+            double radius = widest * (top - y) / (double) (top - foot) * (low || (y - foot) % 2 == 0 ? 1 : 0.75);
             int reach = (int) Math.ceil(radius);
             for (int dz = -reach; dz <= reach; dz++) for (int dx = -reach; dx <= reach; dx++)
-                if (Math.hypot(dx, dz) <= Math.max(1, radius + 0.25)) putLeaf(dx, y, dz, SPRUCE_LEAVES);
+                if (Math.hypot(dx, dz) <= (low ? radius + 0.25 : Math.max(1, radius + 0.25))) putLeaf(dx, y, dz, SPRUCE_LEAVES);
         }
         blocks.remove(BlockPos.asLong(0, top, 0));
         putLeaf(0, top - 1, 0, SPRUCE_LEAVES);

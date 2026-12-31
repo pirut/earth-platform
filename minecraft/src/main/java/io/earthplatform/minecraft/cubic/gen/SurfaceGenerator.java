@@ -1231,7 +1231,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 else if (block instanceof RotatedPillarBlock && block != Blocks.MUDDY_MANGROVE_ROOTS) { int k = scratch.mark(i); scratch.logCount[k]++; scratch.logKind[k] = state; }
                 else if (block == Blocks.SNOW) { int k = scratch.mark(i); scratch.snowCount[k]++; }
             };
-            vegetation.trees(x0, baseY, z0, x0 + width - 1, baseY + height * v - 1, z0 + width - 1, giantsOnly, v < RegionalTrees.FLAT_MATS, sink);
+            farTreeBlocks(x0, baseY, z0, x0 + width - 1, baseY + height * v - 1, z0 + width - 1, giantsOnly, v < RegionalTrees.FLAT_MATS, sink);
             int touchedCount = scratch.slots.size();
             int[] leafCount = scratch.leafCount, logCount = scratch.logCount, snowCount = scratch.snowCount;
             BlockState[] leafKind = scratch.leafKind, logKind = scratch.logKind;
@@ -1245,8 +1245,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             for (int k = 0; k < touchedCount; k++) {
                 int i = touched[k];
                 int vx = i & 15, vz = i >> 4 & 15, vy = i >> 8;
-                int fill = giantsOnly || leafKind[k] == null ? quarter : farTreeFill(leafKind[k], v, quarter);
-                if (leafCount[k] + logCount[k] < fill && leafCount[k] < loose) continue;
+                if (!farTreeShows(scratch, k, v, quarter, giantsOnly) && leafCount[k] < loose) continue;
                 // A trunk inside its crown shows as crown: a voxel is log only where the trunk stands nearly bare, or a
                 // thick trunk under a thin top would stand out of the forest as a brown post as wide as the voxel.
                 BlockState state = leafCount[k] >= loose || leafCount[k] * 4 >= logCount[k] ? leafKind[k] : logCount[k] < quarter ? null : giantsOnly ? Vegetation.leaves(Tree.SEQUOIA) : logKind[k];
@@ -1254,7 +1253,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 // the leaves below them stay green, as the trees' sides do nearer.
                 int above = scratch.slots.get(i + 256);
                 int snow = snowCount[k] + (above >= 0 ? snowCount[above] : 0);
-                boolean covered = above >= 0 && (leafCount[above] >= quarter || logCount[above] >= quarter);
+                boolean covered = above >= 0 && farTreeCovers(scratch, above, v, quarter, giantsOnly);
                 if (state == leafKind[k] && !covered && snow > 0 && snow * 4 >= v * v) state = SNOW_BLOCK;
                 if (state != null) writer.place(vx, vy, vz, farTreeBlock(state, x0 + vx * v, z0 + vz * v, v));
             }
@@ -1263,8 +1262,45 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         }
     }
 
+    /** The trees' blocks that {@link #rasterizeTrees} counts into far voxels. */
+    void farTreeBlocks(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, boolean mats, TreeShape.Sink sink) {
+        vegetation.trees(x0, y0, z0, x1, y1, z1, giantsOnly, mats, sink);
+    }
+
+    /**
+     * Whether a far voxel holds enough of a tree to show: {@link #farTreeBaseFill} blocks, or over a voxel of the same
+     * column that shows, {@link #farTreeFill}. It goes by the counts below alone, whatever order the voxels are asked in.
+     */
+    private boolean farTreeShows(FarTreeScratch scratch, int slot, int v, int quarter, boolean giantsOnly) {
+        while (true) {
+            BlockState leaves = scratch.leafKind[slot];
+            int count = scratch.leafCount[slot] + scratch.logCount[slot];
+            if (giantsOnly || leaves == null) return count >= quarter;
+            if (count < farTreeFill(leaves, v, quarter)) return false;
+            if (count >= farTreeBaseFill(leaves, v, quarter)) return true;
+            slot = scratch.slots.get(scratch.touched[slot] - 256);
+            if (slot < 0) return false;
+        }
+    }
+
+    /**
+     * Whether the voxel above keeps a voxel's snow from showing: a quarter of it leaves or log, and where the generator
+     * asks its trees for another share than a quarter, whether that voxel above is drawn.
+     */
+    private boolean farTreeCovers(FarTreeScratch scratch, int above, int v, int quarter, boolean giantsOnly) {
+        BlockState leaves = scratch.leafKind[above];
+        int leafCount = scratch.leafCount[above], logCount = scratch.logCount[above];
+        if (giantsOnly || leaves == null || farTreeFill(leaves, v, quarter) == quarter && farTreeBaseFill(leaves, v, quarter) == quarter)
+            return leafCount >= quarter || logCount >= quarter;
+        // A few leaves round much more trunk than leaf, and not a quarter of log, are not drawn.
+        return (leafCount * 4 >= logCount || logCount >= quarter) && farTreeShows(scratch, above, v, quarter, giantsOnly);
+    }
+
     /** How many of a far voxel's {@code v*v*v} blocks a tree with these leaves must fill for the voxel to show it. */
     protected int farTreeFill(BlockState leaves, int v, int quarter) { return quarter; }
+
+    /** As {@link #farTreeFill}, for a voxel with no shown voxel under it, as at a crown's foot; at least as many. */
+    protected int farTreeBaseFill(BlockState leaves, int v, int quarter) { return farTreeFill(leaves, v, quarter); }
 
     /** The block a far voxel of {@code v} blocks shows for a tree's leaves or log at a column. */
     protected BlockState farTreeBlock(BlockState tree, int x, int z, int v) { return tree; }

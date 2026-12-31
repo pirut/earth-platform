@@ -44,6 +44,13 @@ class CrownOutlineTest {
             assertEquals(1, wide[height - 1], told);
             assertTrue(wide[height - 2] <= 5, told);
             for (int y = foot + 2; y < height - 2; y++) assertTrue(wide[y] <= wide[y - 2], told);
+            if (height > 9) continue;
+            // A low one is no post: from 7 wide at the foot it steps in through 5 and 3 to its tip.
+            int[] across = new int[height];
+            for (BlockPos p : leaves) across[p.getY()] = Math.max(across[p.getY()], 2 * Math.abs(p.getX()) + 1);
+            assertEquals(7, across[foot], told);
+            for (int y = foot + 1; y < height; y++) assertTrue(across[y] <= across[y - 1], told);
+            for (int width : new int[] {5, 3, 1}) assertTrue(java.util.Arrays.stream(across).anyMatch(w -> w == width), width + " in " + told);
         }
     }
 
@@ -52,11 +59,13 @@ class CrownOutlineTest {
         for (var species : new RegionalTrees.Species[] {RegionalTrees.Species.TROPICAL_SMALL, RegionalTrees.Species.TROPICAL_CROWN,
                 RegionalTrees.Species.TROPICAL_EMERGENT}) {
             var shapes = RegionalTrees.shapes(species, SurfaceGenerator.Tree.JUNGLE);
+            int asked = species == RegionalTrees.Species.TROPICAL_SMALL ? 12 : species == RegionalTrees.Species.TROPICAL_CROWN ? 18 : 28;
+            for (long seed = 0; seed < 8; seed++) assertEquals(asked, 1 + leaves(RegionalTrees.growTall(seed, species, asked))
+                    .stream().mapToInt(BlockPos::getY).max().orElseThrow(), species.name());
             int offCentre = 0;
             for (TreeShape shape : shapes) {
                 var leaves = leaves(shape);
                 int top = leaves.stream().mapToInt(BlockPos::getY).max().orElseThrow();
-                assertEquals(shape.height(), top + 1, species.name());
                 var head = leaves.stream().filter(p -> p.getY() == top).toList();
                 assertTrue(head.size() >= 3, species + ": " + head);
                 if (head.stream().mapToInt(BlockPos::getX).average().orElseThrow() != 0
