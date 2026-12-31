@@ -497,7 +497,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (layers == null || !reliefV3) return layers;
         if (onLava(x, z)) return null;
         boolean sand = sandPlain(x, z);
-        if (sand && rain(x, z) < DUNES) return null;
+        if (sand && hardlyRains(x, z)) return null;
         boolean lone = sand && redCountry(x, z);
         columnMemo.get().lone = lone;
         return layers.with(lone ? canyonBeds.ribbed(x, z) : canyonBeds.at(layers.sequenceName(), x, z));
@@ -509,8 +509,14 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private static final double DUNES = 150;
 
+    /** How red a {@link #sandPlain} is at least, see there. */
+    private static final double RED_SAND_PLAIN = 0.45;
+
     /** Whether a column's high ground is dunes. No quick stand-in asks, which has no such climate row. */
-    private boolean dunes(int x, int z) { return reliefV3 && !quick() && sandPlain(x, z) && rain(x, z) < DUNES; }
+    private boolean dunes(int x, int z) { return reliefV3 && !quick() && sandPlain(x, z) && hardlyRains(x, z); }
+
+    /** Whether a column has less rain than {@link #DUNES}, by a line frayed as {@link #redCountry}'s is, up to 14 mm either way. False where the climate has no rain. */
+    private boolean hardlyRains(int x, int z) { return frayed(rain(x, z) / DUNES, x, z, 0.5) < 1; }
 
     /** Yearly rain at a column in mm, or NaN where the climate has none. */
     private double rain(int x, int z) {
@@ -519,13 +525,14 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * Whether a column lies on a sand plain with a red cast from orbit, and nothing but loose sand on the rock map for a cell round. What
+     * Whether a column lies on a sand plain that is red from orbit, with nothing but loose sand on the rock map for a cell round. What
      * stands high there is a dune, or, in {@link #redCountry}, by itself the hard stump of steeply tilted beds, as Uluru and Kata Tjuta
      * are, and has no level layers either way; country cut into layers is mapped as the rock it is, as Monument Valley and Australia's
-     * Kings Canyon are. Paler sand is left out, for the map calls Wadi Rum's sandstone loose sand too: 0.17 red, the Namib's dunes 0.3 to 0.6.
+     * Kings Canyon are. Paler sand is left out, for the rock map calls sandstone loose sand too in Wadi Rum, up to 0.27 red, and the Hisma
+     * south of it, up to 0.37. The dunes round Sossusvlei have 0.53 to 0.63; the Namib's paler ones, 0.27 to 0.4, are left out with the sandstone.
      */
     private boolean sandPlain(int x, int z) {
-        if (maps == null || rock(x, z) != EarthMaps.SEDIMENT || !(frayed(redness(x, z), x, z, 0.3) > 0.25)) return false;
+        if (maps == null || rock(x, z) != EarthMaps.SEDIMENT || !(frayed(redness(x, z), x, z, 0.3) > RED_SAND_PLAIN)) return false;
         int cell = Mth.floor(ROCK_CELL / grid.groundMetresPerBlock(x, z));
         return rock(x + cell, z) == EarthMaps.SEDIMENT && rock(x - cell, z) == EarthMaps.SEDIMENT && rock(x, z + cell) == EarthMaps.SEDIMENT && rock(x, z - cell) == EarthMaps.SEDIMENT;
     }
@@ -7060,8 +7067,8 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private static final int BROAD = 12;
 
-    /** The slope at which dry sand slides, in the units of {@link #broadSteep}. */
-    private static final double SLIDING = 0.8;
+    /** The rise per run, straight up the slope, at which dry sand slides: 34 degrees. */
+    private static final double SLIDING = 0.675;
 
     /**
      * Whether ground is gentler than {@code limit}, counting a single block's step on flat land as flat: tested on the
@@ -7074,6 +7081,13 @@ public class EarthGenerator extends SurfaceGenerator {
     /** The rise per run over {@link #BROAD} blocks each way, in the units of a column's steepness. */
     double broadSteep(int x, int z) {
         return steepOver(x, z, BROAD);
+    }
+
+    /** The true rise per run over {@link #BROAD} blocks each way, straight up the slope whichever way it faces. */
+    private double gradient(int x, int z) {
+        GlobalElevation dem = elevation[zoom(1)];
+        return Math.hypot(dem.metres(x + 0.5 + BROAD, z + 0.5) - dem.metres(x + 0.5 - BROAD, z + 0.5),
+                dem.metres(x + 0.5, z + 0.5 + BROAD) - dem.metres(x + 0.5, z + 0.5 - BROAD)) / (2 * BROAD);
     }
 
     /** The rise per run over {@code reach} blocks each way, in the units of a column's steepness. */
@@ -7455,7 +7469,7 @@ public class EarthGenerator extends SurfaceGenerator {
             double broad = broadSteep(x, z);
             // Steep only over a few blocks, as at a road cut, embankment or ditch: ground, not bare rock. Sand slides from 34 degrees
             // on, so on dunes all that is no steeper is sand: the ledges their ground has where it passes for a canyon's drew lines of rock.
-            if (broad < 0.55 || broad < SLIDING && dunes(x, z)) {
+            if (broad < 0.55 || dunes(x, z) && gradient(x, z) < SLIDING) {
                 steep = 0.6;
                 slope = 1;
             }

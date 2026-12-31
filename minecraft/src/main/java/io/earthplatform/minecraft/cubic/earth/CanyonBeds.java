@@ -216,7 +216,7 @@ final class CanyonBeds {
         private final Column column;
         private final int x, z;
         /** The span asked for last, see {@link #span}. */
-        private long last;
+        private volatile long last;
 
         Layered(Column column, int x, int z) { this.column = column; this.x = x; this.z = z; }
 

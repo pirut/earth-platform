@@ -358,6 +358,52 @@ class CanyonBedsTest {
             assertTrue(tops(v3, x, z, 0, CanyonBedsTest::ribs) > 0.95));
     }
 
+    /**
+     * The rock map calls the sandstone of southern Wadi Rum and the Hisma loose sand as well, and it hardly ever rains there either. Only
+     * its paler red tells it from the Namib's dunes: all of it keeps its beds.
+     */
+    @Test void desertSandstoneIsNoDune() throws Exception {
+        for (double[] at : new double[][] {{29.45, 35.35}, {29.28, 35.35}, {29.20, 35.28}, {28.55, 35.85}, {28.6, 35.9}}) worlds(at, CanyonBedsTest::canyon, ClimateSource.BWH, 35, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+            int layered = 0;
+            for (int dx = -6000; dx <= 6000; dx += 400) for (int dz = -6000; dz <= 6000; dz += 400) {
+                if (v2.layers(x + dx, z + dz) == null) continue;
+                layered++;
+                assertNotNull(v3.layers(x + dx, z + dz), at[0] + ", " + at[1] + ": " + dx + ", " + dz);
+            }
+            assertTrue(layered > 500, "layered " + layered);
+            // The valley's side shows them, at the far levels too.
+            for (int voxel = 1; voxel <= 8; voxel *= 2) for (int k = 0; k < 400; k++) {
+                int bx = x + k % 20 * 45, bz = z + 400 + k / 20 * 40, y = v3.surfaceY(bx, bz);
+                assertEquals(v3.layers(bx, bz).at(y), v3.surface(bx, bz, y, Integer.MIN_VALUE, 4, voxel, null).top(), "voxel " + voxel);
+            }
+        });
+    }
+
+    /** Sand slides at the same slope whichever way it faces, and the line where it rains too much for dunes is frayed. */
+    @Test void dunesEndAtSlidingSandAndAtAFrayedLine() throws Exception {
+        for (double rise : new double[] {0.62, 0.73}) for (double turn : new double[] {0, 45, 90}) {
+            double east = rise * Math.cos(Math.toRadians(turn)), south = rise * Math.sin(Math.toRadians(turn));
+            worlds(new double[] {-24.73, 15.47}, (dx, dz) -> 900 + dx * east + dz * south, ClimateSource.BWH, 30, 33, 45, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+                int sand = 0;
+                for (int k = 0; k < 400; k++) {
+                    int bx = x + k % 20 * 5, bz = z + k / 20 * 5;
+                    if (v3.surface(bx, bz, v3.surfaceY(bx, bz), Integer.MIN_VALUE, 4, 1, null).top().is(Blocks.RED_SAND)) sand++;
+                }
+                assertEquals(rise < 0.675 ? 400 : 0, sand, rise + " towards " + turn);
+            });
+        }
+        for (int rain : new int[] {130, 150, 170}) worlds(new double[] {-24.73, 15.47}, CanyonBedsTest::dunes, ClimateSource.BWH, 30, 33, rain, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+            int dunes = 0, all = 0;
+            for (int k = 0; k < 900; k++) {
+                int bx = x + k % 30 * 97, bz = z + k / 30 * 97;
+                if (v2.layers(bx, bz) == null) continue;
+                all++;
+                if (v3.layers(bx, bz) == null) dunes++;
+            }
+            assertTrue(all > 800 && (rain == 130 ? dunes == all : rain == 170 ? dunes == 0 : dunes > 150 && dunes < 750), rain + " mm: " + dunes + " of " + all);
+        });
+    }
+
     /** A sand plain that climbs a few metres in a hundred is no lone rock over its own low side. */
     @Test void aSlopingPlainStaysSand() throws Exception {
         worlds(ULURU, (dx, dz) -> loneRock(dx, dz) + Math.max(-150, Math.min(150, dz * 0.03)), ClimateSource.BWH, 300, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
