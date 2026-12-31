@@ -10,7 +10,7 @@ The same credits appear in game under Mods → Earth Platform, on the Credits pa
 
 **Thank you** to © OpenStreetMap contributors for mapping streets and buildings, to © OpenMapTiles for the vector tiles and to OpenFreeMap for hosting them.
 
-[OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). OpenStreetMap data is available under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Earth Platform requests vector tiles only in worlds with Cities & Roads enabled. It projects footprints and street centrelines onto the terrain, estimates missing dimensions and supplies Minecraft materials and details.
+[OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). OpenStreetMap data is available under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). New worlds with Cities & Roads off use the lines of roads, railways and bridges to take them out of the ground, and the waters, land use and buildings to tell a causeway of fill from natural land. With it on, Earth Platform projects footprints and street centrelines onto the terrain, estimates missing dimensions and supplies Minecraft materials and details.
 
 ## West Palm Beach building heights (bundled)
 
