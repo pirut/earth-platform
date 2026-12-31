@@ -395,12 +395,10 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     /** Not null only in tests, which want the town houses of a place that is not on their map. */
     @Nullable CityFront.Kit onlyFronts;
 
-    @Override public CityFront.Kit fronts(int x, int z) {
-        if (onlyFronts != null && streetCities()) return onlyFronts;
-        var p = regionalRoofs && streetCities() ? grid().tryBlockCentre(x, z) : null;
-        if (p == null) return null;
-        String country = CityRegions.at(p.latitude(), p.longitude());
-        return CityFront.kit(country, p.latitude(), CityRoofKit.of(country, p.latitude(), () -> realm(x, z), () -> dry(x, z)));
+    @Override public CityFront.Kit fronts(int x, int z, CityRoofKit roofs) {
+        if (onlyFronts != null) return onlyFronts;
+        var p = grid().tryBlockCentre(x, z);
+        return CityFront.kit(p == null ? null : CityRegions.at(p.latitude(), p.longitude()), p == null ? 90 : p.latitude(), roofs);
     }
 
     /** A fixed neighbourhood around the lot, independent of the camera, zoom and request order. */

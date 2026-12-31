@@ -169,7 +169,7 @@ public final class CityHorizon {
         if (roofed == null) return null;
         if (!looked) {
             kit = roofed.roofs(x0 + (Far.SIZE << level >> 1), z0 + (Far.SIZE << level >> 1));
-            if (kit != null) fronts = roofed.fronts(x0 + (Far.SIZE << level >> 1), z0 + (Far.SIZE << level >> 1));
+            if (kit != null) fronts = roofed.fronts(x0 + (Far.SIZE << level >> 1), z0 + (Far.SIZE << level >> 1), kit);
             looked = true;
         }
         return kit != null ? kit : roofed.roofs(x, z);

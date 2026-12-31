@@ -61,7 +61,7 @@ class CityFrontTest {
         @Override public boolean detailedCities() { return true; }
         @Override public boolean streetCities() { return true; }
         @Override public CityRoofKit roofs(int x, int z) { return KITS.get(kit); }
-        @Override public CityFront.Kit fronts(int x, int z) { return kit; }
+        @Override public CityFront.Kit fronts(int x, int z, CityRoofKit roofs) { return kit; }
         @Override public CitySource.Features nearby(int x0, int z0, int width) {
             return new CitySource.Features(buildings, List.of(new Road(-10000, -street, 10000, -street, "residential", false, false, false, 0, 0, 0)));
         }

@@ -509,7 +509,7 @@ final class CityBuilding {
         // The balconies of warm coast blocks run through their upper rooms.
         home = streets && feature.base() == 0 && !tower && !belfry && !(coastal && !house)
                 && CityHome.is(use, CityHome.area(outline) * scale * scale, guessed ? storeys : CityHome.storeys(h), house);
-        CityFront.Kit fronts = kit == null || coastal || belfry || tower || nave && !house ? null : terrain.fronts(x, z);
+        CityFront.Kit fronts = kit == null || coastal || belfry || tower || nave && !house ? null : terrain.fronts(x, z, kit);
         // Town houses under flat roofs stand in a row. Some places have a look of their own for them.
         boolean row = fronts != null && fronts.rows() != null && home && slopes == null && h >= 8 && Math.min(depth, reach)*2*scale <= 11;
         stoop = row && (use == CityUse.HOME || use == CityUse.UNKNOWN) && CityFront.stoop(terrain, outline, ground, scale) ? CityFront.STOOP : 0;

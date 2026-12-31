@@ -34,11 +34,8 @@ final class CityPlan {
         default int typicalHeight(int x, int z) { return 0; }
         /** What roofs are like at a place, or null for those of the styles before streets-v4. */
         @Nullable default CityRoofKit roofs(int x, int z) { return null; }
-        /** What walls and windows are like there, or null where {@link #roofs} is. */
-        @Nullable default CityFront.Kit fronts(int x, int z) {
-            CityRoofKit roofs = roofs(x, z);
-            return roofs == null ? null : CityFront.kit(null, 90, roofs);
-        }
+        /** What walls and windows are like there, given what {@link #roofs} said. */
+        default CityFront.Kit fronts(int x, int z, CityRoofKit roofs) { return CityFront.kit(null, 90, roofs); }
         double scale(int x, int z);
         default CityBridges bridges() { return null; }
         /** Landmarks in one column of cells, or null if none is near it, or this world has none. */
