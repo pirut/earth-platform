@@ -52,8 +52,11 @@ final class TokyoTowerModel {
                 last = at;
             }
         }
-        // The shaft of the lifts, up the middle.
+        // The shaft of the lifts, up the middle, of gray steel. The deck keeps the daylight off it, so it has lamps, a few to a floor.
+        int steel = b.matter(Matter.of(Blocks.LIGHT_GRAY_CONCRETE, Blocks.SMOOTH_STONE, 1)), lamp = b.matter(Matter.of(Blocks.SEA_LANTERN, Blocks.SMOOTH_STONE, 1));
         b.box(-2.5, 2.5, 20, DECK, -2.5, 2.5, wall);
+        b.add(-2.5, 2.5, 20, DECK, -2.5, 2.5, (x, y, z) -> Math.abs(x) > 1.5 && Math.abs(z) > 1.5 || y % 8 < 1, steel);
+        b.add(-2.5, 2.5, 20, DECK, -2.5, 2.5, (x, y, z) -> Math.min(Math.abs(x), Math.abs(z)) < .75 && y % 8 >= 4 && y % 8 < 5, lamp);
         b.line(0, .1, 0, 0, HEIGHT*.36, 0, orange, 8, 64);
         split(b, 0, 120, 0, 0, HEIGHT-.2, 0, orange, white, 1, 64);
 
@@ -61,7 +64,7 @@ final class TokyoTowerModel {
         deck(b, 6.2, UPPER, UPPER_TOP, panel, glass, roof);
         // The mast.
         b.add(-3, 3, 253, HEIGHT, -3, 3, (x, y, z) -> Math.max(Math.abs(x), Math.abs(z)) < Math.max(.8, half(y)), paint);
-        return b.build();
+        return b.bands(DECK_TOP, HEIGHT, 7, orange, white).build();
     }
 
     /** Two floors with windows all round, wider than the tower. */

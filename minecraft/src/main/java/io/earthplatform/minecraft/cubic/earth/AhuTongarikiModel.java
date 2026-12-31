@@ -14,33 +14,49 @@ final class AhuTongarikiModel {
 
     private static final double TOP = 4, APART = 5.6;
     /** From the statues' own left to their right. */
-    private static final double[] HIGH = {6.2, 6.6, 6.9, 5.6, 7.4, 6.4, 7.8, 7.1, 7.6, 8.7, 7.3, 7.9, 6.8, 7.2, 6.0};
+    private static final double[] HIGH = {5.8, 6.6, 7.2, 5.6, 7.8, 6.2, 8.1, 7.0, 7.6, 8.7, 6.6, 8.2, 6.9, 7.5, 6.0};
+    private static final int TOPKNOT = 1;
 
     static LandmarkModel whole() {
         Builder b = new Builder(-86, 86, 0, 15, -8, 20);
-        int wall = b.matter(Matter.of(Blocks.POLISHED_BASALT, Blocks.DEEPSLATE, 1)), top = b.matter(Blocks.COBBLESTONE), ramp = b.matter(Blocks.ANDESITE);
-        int tuff = b.matter(Matter.of(Blocks.TUFF, Blocks.TUFF, 8)), shade = b.matter(Matter.of(Blocks.DEEPSLATE, Blocks.TUFF, 14)), scoria = b.matter(Matter.of(Blocks.RED_TERRACOTTA, Blocks.RED_TERRACOTTA, 12));
+        int wall = b.matter(Matter.of(Blocks.POLISHED_BASALT, Blocks.POLISHED_DEEPSLATE, 1)), top = b.matter(Blocks.COBBLESTONE), ramp = b.matter(Matter.of(Blocks.ANDESITE, Blocks.POLISHED_ANDESITE, 1));
+        int tuff = b.matter(Matter.thin(Blocks.TUFF, Blocks.POLISHED_TUFF, 8, 3.2)), shade = b.matter(Matter.thin(Blocks.DEEPSLATE, Blocks.POLISHED_TUFF, 14, 3.2)), scoria = b.matter(Matter.thin(Blocks.RED_TERRACOTTA, Blocks.BRICKS, 40, 3.2));
         // The wings, lower, then the platform and its cobbled ramp down towards the land.
         b.add(-86, 86, 0, 2, -4, 20, (x, y, z) -> y < Math.min(2, (17-z)*.22), (x, y, z) -> z < -2.5 ? wall : ramp);
         b.box(-49, 49, 0, TOP, -4.5, 4, top).box(-49, 49, 0, TOP, -4.5, -3, wall);
         b.add(-49, 49, 0, TOP, 4, 20, (x, y, z) -> y < TOP - (z-4)*.27, ramp);
-        for (int i = 0; i < HIGH.length; i++) moai(b, (i-7)*APART, HIGH[i], i == 1, tuff, shade, scoria);
+        for (int i = 0; i < HIGH.length; i++) moai(b, (i-7)*APART, HIGH[i], tuff, shade);
+        double red = (TOPKNOT-7)*APART, crown = TOP + HIGH[TOPKNOT];
+        b.add(red-2, red+2, crown, crown+2, -2, 2, (x, y, z) -> Math.hypot(x-red, z) < 1.6, scoria);
+        // From afar each is one stroke. Where all fifteen would run into one another every second one is left out, but never this one.
+        for (int from = 0; from < 2; from++) for (int i = TOPKNOT-from; i < HIGH.length; i += 2) if (i >= 0) {
+            double at = (i-7)*APART;
+            b.part(1).line(at, .1, 0, at, TOP + HIGH[i] - .3, 0, tuff, 2, 8);
+            // A voxel of 8 m would be a whole red house.
+            if (i == TOPKNOT) b.line(at, crown+.1, 0, at, crown+1.7, 0, scoria, 2, 4).line(at, crown+.1, 0, at, crown+1.7, 0, tuff, 8, 8);
+        }
         return b.build();
     }
 
-    private static void moai(Builder b, double at, double high, boolean topknot, int tuff, int shade, int scoria) {
-        double head = high*.45, neck = TOP + high - head, half = Math.max(1.5, high*.22), front = Math.max(1.1, high*.15);
-        // A body with its arms at its sides, then a long head: broad brow, deep eyes, a long nose and a jutting chin.
-        b.add(at-3, at+3, TOP, neck, -3, 3, (x, y, z) -> Math.abs(x-at) < half && z > -front && z < front + (y < TOP+1 ? .5 : 0), tuff);
-        double wide = Math.max(1.25, half*.8), brow = neck + head*.7, chin = neck + head*.22;
-        b.add(at-3, at+3, neck, neck+head, -3, 4, (x, y, z) -> {
-            double out = y > brow ? front + .6 : y < chin ? front + .6 : front - .2;
-            if (Math.abs(x-at) < .6 && y > chin+.4) out = front + 1.1;
-            return Math.abs(x-at) < wide && z > -front && z < out;
-        }, (x, y, z) -> y > brow-1.2 && y < brow && Math.abs(x-at) >= .5 && z > front - 1.3 ? shade : tuff);
-        if (topknot) b.add(at-2, at+2, TOP+high, TOP+high+2, -2, 2, (x, y, z) -> Math.hypot(x-at, z) < 1.6, scoria);
-        double up = TOP + high;
-        b.line(at, 0, 0, at, up-.1, 0, tuff, 8);
-        if (topknot) b.line(at, up+.1, 0, at, up+1.9, 0, scoria, 4);
+    /**
+     * A body with its arms at its sides, and on it a head at least as long: a heavy brow, a long nose, lips that draw back under it,
+     * a chin, and long ears. It is laid out in blocks of a metre that it stands across, with its nose along their corners.
+     */
+    private static void moai(Builder b, double at, double high, int tuff, int shade) {
+        int all = (int) Math.round(high), body = all < 9 ? Math.max(2, all-5) : 3, head = all-body;
+        b.add(at-2.8, at+2.8, TOP, TOP+all, -2.8, 2.8, (x, y, z) -> moai(x-at, y-TOP, z, body, head) > 0, (x, y, z) -> moai(x-at, y-TOP, z, body, head) == 2 ? shade : tuff);
+        b.figure(at, 0, 2.8, TOP);
+    }
+    /** 0 for nothing, 1 for stone and 2 for its shadows. */
+    private static int moai(double x, double y, double z, int body, int head) {
+        int i = (int) Math.rint((z+x)*Math.sqrt(.5)), j = (int) Math.rint((z-x)*Math.sqrt(.5)), a = Math.max(i, j), c = Math.min(i, j);
+        boolean core = a <= 1 && c >= -1 && a-c < 2, ears = a == 1 && c == -1, nose = a == 1 && c == 1;
+        if (y < body) return core || ears ? 1 : 0;
+        // Down from the crown.
+        int row = body + head - 1 - (int) y;
+        if (row == 0) return core || ears && head < 6 ? 1 : 0;
+        if (row == head-1) return core ? 1 : 0;
+        if (row == head-2 && head > 4) return core && !nose || ears ? 1 : 0;
+        return row == 1 && a == 1 && c == 0 ? 2 : core || ears ? 1 : 0;
     }
 }
