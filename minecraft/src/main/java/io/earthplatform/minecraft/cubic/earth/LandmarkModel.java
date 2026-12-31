@@ -14,29 +14,105 @@ final class LandmarkModel {
     /** Half-metre cells to a metre. */
     static final int FINE = 2;
 
-    /** What a part is made of. A far voxel takes the matter that has most weight in it, so a heavier one shows up early. */
-    record Matter(BlockState near, BlockState far, int weight) {
+    /**
+     * What a part is made of. A far voxel takes the matter that has most weight in it, so a heavier one shows up early.
+     *
+     * @param thin how thick the parts of it are in metres, or 0 if they are not thin. Voxels that are larger do not count how much
+     *             of it they hold, which comes and goes with where they fall: there its strokes are drawn instead
+     * @param from only voxels larger than this have it, in metres: what fills a notch that would be a bite out of a thing from afar
+     */
+    record Matter(BlockState near, BlockState far, int weight, double thin, double from) {
         static Matter of(Block block) { return of(block, block, 1); }
-        static Matter of(Block near, Block far, int weight) {
-            return new Matter(near.defaultBlockState(), far.defaultBlockState(), weight);
+        static Matter of(Block near, Block far, int weight) { return thin(near, far, weight, 0); }
+        static Matter thin(Block near, Block far, int weight, double thick) {
+            return new Matter(near.defaultBlockState(), far.defaultBlockState(), weight, thick, 0);
+        }
+        Matter from(double voxel) { return new Matter(near, far, weight, thin, voxel); }
+        /** Whether voxels so many metres wide count how much of it they hold. */
+        boolean counts(double voxel) { return voxel > from && (thin == 0 || voxel < thin*1.25); }
+    }
+
+    /**
+     * The middle of a thin part, as an arm or a ray. In voxels from one size to another, in metres, it is drawn in every one its line
+     * goes through, so that it never breaks up or gets lost between their centres.
+     *
+     * @param part which {@link Part} it is a stroke of, or 0
+     */
+    record Line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, double finest, double coarsest, int part) {
+        /** From which share of its finest voxels on a line is drawn. */
+        private static final double NEARER = .71;
+        /**
+         * The finest for what is hardly thicker than a block: in every one of more than a metre, where being half full comes and goes by chance.
+         * Two millionths more are still a metre, as for the other letters of a sign with home at one of them.
+         */
+        static final double PAST_A_METRE = 1.000002/NEARER;
+        /** Between two sizes it goes by the nearer one. What is still seen in voxels of 64 m is in all that are larger, too. */
+        boolean in(double voxel) { return (finest <= 1 || voxel > finest*NEARER) && (coarsest >= 64 || voxel < coarsest*1.42); }
+        double length() { return Math.sqrt((x1-x0)*(x1-x0) + (y1-y0)*(y1-y0) + (z1-z0)*(z1-z0)); }
+    }
+
+    /**
+     * A thing drawn in strokes from afar, as a letter or a standing stone. Its strokes are drawn with a pen one voxel wide, which
+     * would run over its outline and into what is beside it. So they move in towards its middle until the pen stays inside, and a
+     * voxel is free on the way to its neighbour.
+     *
+     * @param row   things of one row that would touch are not all drawn: the first in the model's order that has a side in common with
+     *              an earlier one is left out, so that a ring of stones stays one of stones and does not become a wall. 0 is no row
+     * @param half  from its middle to its outline, in metres, or 0 where nothing moves
+     * @param thick of its strokes
+     * @param clear from its outline to that of its neighbour
+     * @param hollow whether one can look through it. Where that would close up, but it is nearly two voxels wide, it is drawn three wide,
+     *              one of them open, with its middle on that of a voxel: one tells a letter by its hole sooner than by the gap beside it
+     */
+    record Part(int row, double x, double z, double half, double thick, double clear, boolean hollow) {
+        double fit(double voxel) {
+            return half == 0 ? 1 : opened(voxel) ? voxel/(half - thick/2) : Math.clamp((half - in(voxel))/(half - thick/2), 0, 1);
+        }
+        private double in(double voxel) { return Math.max(voxel/2, voxel - clear/2); }
+        /** Whether its hole is kept open at the cost of the gap to its neighbour. */
+        boolean opened(double voxel) { return hollow && half - in(voxel) < voxel && half > voxel*.9; }
+    }
+
+    /**
+     * Paint in equal bands by height, the first one down from the top. Where a voxel is about as high as a band or higher, one or the other
+     * would win by chance: there the rows of voxels take turns.
+     */
+    record Bands(double low, double high, int count, int first, int second) {
+        boolean has(int matter, double y) { return (matter == first || matter == second) && y > low && y < high; }
+        int at(double y, int step) {
+            double band = (high-low)/count;
+            return ((int) ((high-y)/(step > band*.75 ? step : band)) & 1) == 0 ? first : second;
         }
     }
 
     /**
-     * A thin part, as an arm or a ray. In voxels from one size to another it is drawn in every one its line goes through, so
-     * that it never breaks up or gets lost between their centres.
+     * A statue so small that single blocks make its face. At a slant to the blocks every feature of it would come out broken, and in each of
+     * them otherwise. So it stands on the middle of a block and looks the nearest of eight ways, and where blocks are nearly a metre it is
+     * drawn as if they were one. All that is over {@code low} within
+     * {@code half} metres of its middle is part of it, and it is then {@code blocks} wide.
      */
-    record Line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, int finest, int coarsest) {
-        boolean in(int step) { return step >= finest && step <= coarsest; }
-        /** Whether it can have anything in a box of the model's metres. */
-        boolean near(double minX, double maxX, double minZ, double maxZ) {
-            return Math.max(x0, x1) >= minX && Math.min(x0, x1) <= maxX && Math.max(z0, z1) >= minZ && Math.min(z0, z1) <= maxZ;
-        }
-        double length() { return Math.sqrt((x1-x0)*(x1-x0) + (y1-y0)*(y1-y0) + (z1-z0)*(z1-z0)); }
+    record Figure(double x, double z, double half, double low, int blocks) {
+        boolean has(double px, double pz) { return Math.abs(px-x) < half && Math.abs(pz-z) < half; }
     }
+
+    /**
+     * The open ground of a landmark, as a court or the floor of a quarry: how far the real ground goes to the model's height at a place, from
+     * 0 for not at all to 1 for all the way, or NaN where there is something else. So an edge can fade into the land.
+     */
+    @FunctionalInterface interface Yard { double at(double x, double z); }
+
+    /** A part of the ground. */
+    @FunctionalInterface interface Area { boolean has(double x, double z); }
 
     final List<Matter> matters;
     final List<Line> lines;
+    /** By the number of a part, less one. */
+    final List<Part> parts;
+    final List<Bands> bands;
+    final List<Figure> figures;
+    final Yard yard;
+    /** Where it only lies on the ground, though the rest of it cuts into that. */
+    final Area lies;
     /** The corner of the first column, in metres, and how many columns there are each way. */
     final double minX, minZ;
     final int nx, nz;
@@ -52,6 +128,11 @@ final class LandmarkModel {
     private LandmarkModel(Builder b) {
         matters = List.copyOf(b.matters);
         lines = List.copyOf(b.lines);
+        parts = List.copyOf(b.parts);
+        bands = List.copyOf(b.bands);
+        figures = List.copyOf(b.figures);
+        yard = b.yard;
+        lies = b.lies;
         minX = b.minX;
         minZ = b.minZ;
         nx = b.nx;
@@ -92,13 +173,17 @@ final class LandmarkModel {
         return i < 0 || j < 0 || i >= nx || j >= nz ? -1 : j*nx + i;
     }
     boolean empty(int column) { return first[column] == first[column+1]; }
-    /** Whether a column is filled from its lowest row. */
-    boolean stands(int column) { return !empty(column) && kinds[first[column]] != 0; }
+    /** Which matter, by its number, voxels of a size count. */
+    boolean[] counted(double voxel) {
+        boolean[] out = new boolean[matters.size() + 1];
+        for (int m = 1; m < out.length; m++) out[m] = matters.get(m-1).counts(voxel);
+        return out;
+    }
     /** Adds a column to a pile: for each half-metre row and matter, how many columns have it there. */
-    void pile(int column, int[] into) {
+    void pile(int column, int[] into, boolean[] counted, int low, int high) {
         int width = matters.size() + 1, from = 0;
         for (int i = first[column]; i < first[column+1]; i++) {
-            if (kinds[i] != 0) for (int r = from; r < ends[i]; r++) into[r*width + kinds[i]]++;
+            if (kinds[i] != 0 && counted[kinds[i]]) for (int r = Math.max(low, from); r < Math.min(high, ends[i]); r++) into[r*width + kinds[i]]++;
             from = ends[i];
         }
     }
@@ -137,6 +222,12 @@ final class LandmarkModel {
         private final byte[][] cells;
         private final List<Matter> matters = new ArrayList<>();
         private final List<Line> lines = new ArrayList<>();
+        private final List<Part> parts = new ArrayList<>();
+        private final List<Bands> bands = new ArrayList<>();
+        private final List<Figure> figures = new ArrayList<>();
+        private int part;
+        private Yard yard = (x, z) -> Double.NaN;
+        private Area lies = (x, z) -> false;
 
         Builder(double minX, double maxX, double floor, double maxY, double minZ, double maxZ) {
             this.minX = Math.floor(minX);
@@ -202,11 +293,40 @@ final class LandmarkModel {
                     }, paint);
         }
 
-        Builder line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, int coarsest) {
+        Builder line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, double coarsest) {
             return line(x0, y0, z0, x1, y1, z1, matter, 1, coarsest);
         }
-        Builder line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, int finest, int coarsest) {
-            lines.add(new Line(x0, y0, z0, x1, y1, z1, matter, finest, coarsest));
+        Builder line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, double finest, double coarsest) {
+            lines.add(new Line(x0, y0, z0, x1, y1, z1, matter, finest, coarsest, part));
+            return this;
+        }
+
+        /** Lines from here on are the strokes of one thing in a row, that is not to run into the others. */
+        Builder part(int row) { return part(new Part(row, 0, 0, 0, 0, 0, false)); }
+        Builder part(Part next) {
+            parts.add(next);
+            part = parts.size();
+            return this;
+        }
+        /** Lines from here on belong to no part. */
+        Builder whole() {
+            part = 0;
+            return this;
+        }
+        Builder figure(double x, double z, double half, double low, int blocks) {
+            figures.add(new Figure(x, z, half, low, blocks));
+            return this;
+        }
+        Builder yard(Yard yard) {
+            this.yard = yard;
+            return this;
+        }
+        Builder lies(Area lies) {
+            this.lies = lies;
+            return this;
+        }
+        Builder bands(double low, double high, int count, int first, int second) {
+            bands.add(new Bands(low, high, count, first, second));
             return this;
         }
 
