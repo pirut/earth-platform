@@ -447,6 +447,8 @@ public class EarthGenerator extends SurfaceGenerator {
         double dwarfThick;
         /** Whether relief v3 lays a floe on the surface made last. */
         boolean floe;
+        /** Whether the rock {@link #beds} found last stands by itself on a sand plain. */
+        boolean lone;
         int nearX = Integer.MIN_VALUE, nearZ = Integer.MIN_VALUE, nearY, nearWater, nearSlope;
         /** What footpaths are laid in, by cell of {@link #LEDGE_CELL} blocks: a rock, or NO_LEDGE for their own surface. */
         final long[] ledgeKeys = new long[LEDGE_MEMO];
@@ -485,16 +487,36 @@ public class EarthGenerator extends SurfaceGenerator {
         Strata.Layers layers = cachedStrata(x, z);
         if (layers == null || !reliefV3) return layers;
         if (onLava(x, z)) return null;
-        return layers.with(loneRock(x, z) ? canyonBeds.ribbed(x, z) : canyonBeds.at(layers.sequenceName(), x, z));
+        boolean sand = sandPlain(x, z);
+        if (sand && rain(x, z) < DUNES) return null;
+        boolean lone = sand && redCountry(x, z);
+        columnMemo.get().lone = lone;
+        return layers.with(lone ? canyonBeds.ribbed(x, z) : canyonBeds.at(layers.sequenceName(), x, z));
     }
 
     /**
-     * Whether a rock stands by itself out of a red sand plain: red land, and nothing but loose sand on the rock map for a cell round.
-     * Such a rock is the hard stump of steeply tilted beds, as Uluru and Kata Tjuta are, and has no level layers; country cut into
-     * layers is mapped as the rock it is, as Monument Valley and Australia's Kings Canyon are.
+     * Yearly rain in mm under which high ground on a {@link #sandPlain} is dunes, which wander where next to nothing grows: the Namib's
+     * round Sossusvlei, up to 300 m high, have 35 to 55, Uluru and Kata Tjuta 300.
      */
-    private boolean loneRock(int x, int z) {
-        if (maps == null || rock(x, z) != EarthMaps.SEDIMENT || !redCountry(x, z)) return false;
+    private static final double DUNES = 150;
+
+    /** Whether a column's high ground is dunes. No quick stand-in asks, which has no such climate row. */
+    private boolean dunes(int x, int z) { return reliefV3 && !quick() && sandPlain(x, z) && rain(x, z) < DUNES; }
+
+    /** Yearly rain at a column in mm, or NaN where the climate has none. */
+    private double rain(int x, int z) {
+        GeoPoint p = climate == null ? null : grid.tryGeographic(x + 0.5, z + 0.5);
+        return p == null || !(Math.abs(p.latitude()) <= 90) ? Double.NaN : climate.precipitation(p.latitude(), p.longitude());
+    }
+
+    /**
+     * Whether a column lies on a sand plain with a red cast from orbit, and nothing but loose sand on the rock map for a cell round. What
+     * stands high there is a dune, or, in {@link #redCountry}, by itself the hard stump of steeply tilted beds, as Uluru and Kata Tjuta
+     * are, and has no level layers either way; country cut into layers is mapped as the rock it is, as Monument Valley and Australia's
+     * Kings Canyon are. Paler sand is left out, for the map calls Wadi Rum's sandstone loose sand too: 0.17 red, the Namib's dunes 0.3 to 0.6.
+     */
+    private boolean sandPlain(int x, int z) {
+        if (maps == null || rock(x, z) != EarthMaps.SEDIMENT || !(frayed(redness(x, z), x, z, 0.3) > 0.25)) return false;
         int cell = Mth.floor(ROCK_CELL / grid.groundMetresPerBlock(x, z));
         return rock(x + cell, z) == EarthMaps.SEDIMENT && rock(x - cell, z) == EarthMaps.SEDIMENT && rock(x, z + cell) == EarthMaps.SEDIMENT && rock(x, z - cell) == EarthMaps.SEDIMENT;
     }
@@ -505,7 +527,8 @@ public class EarthGenerator extends SurfaceGenerator {
     /**
      * {@link #lavaCountry}, and along a coast, where the rock map calls a cell sea and not rock, what the land beside it is. Where it has
      * no rock even there the land is an island it leaves out altogether, as Santo Antão, São Nicolau and Saint Helena: those stand
-     * alone in the ocean and are volcanoes, if they rise high enough to be cut into layered country, and not a reef.
+     * alone in the ocean and are volcanoes, if they rise high enough to be cut into layered country, and not a reef. A quick stand-in,
+     * which must not look for that country in finer tiles and climate than it has, takes a dry island's high ground for it.
      */
     private boolean onLava(int x, int z) {
         if (maps == null) return lavaCountry(x, z);
@@ -519,7 +542,18 @@ public class EarthGenerator extends SurfaceGenerator {
             if (EarthMaps.volcanic(kind)) return true;
             mapped |= kind != EarthMaps.NO_ROCK;
         }
-        return !mapped && cachedStrata(x, z) != null;
+        return !mapped && (quick() ? dryHeight(x, z) : cachedStrata(x, z) != null);
+    }
+
+    /** Metres above the sea over which dry land on an island counts as layered country in a quick stand-in. */
+    private static final double DRY_HEIGHT = 100;
+
+    /** Whether a quick stand-in's column is high ground in a dry climate, from the tile and the climate row it has read already. */
+    private boolean dryHeight(int x, int z) {
+        double metres = plain[zoom(previewing.get()[0])].metres(x + 0.5, z + 0.5);
+        if (!(metres > DRY_HEIGHT)) return false;
+        ClimateZone zone = local(x, z, SEA + Mth.floor(metres)).zone();
+        return zone == ClimateZone.HOT_DESERT || zone == ClimateZone.COLD_DESERT || zone == ClimateZone.HOT_STEPPE || zone == ClimateZone.COLD_STEPPE;
     }
 
     /**
@@ -6949,6 +6983,9 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private static final int BROAD = 12;
 
+    /** The slope at which dry sand slides, in the units of {@link #broadSteep}. */
+    private static final double SLIDING = 0.8;
+
     /**
      * Whether ground is gentler than {@code limit}, counting a single block's step on flat land as flat: tested on the
      * step alone, each contour of a low coast or marsh, as the Everglades', drew a line of other ground through it.
@@ -7250,10 +7287,14 @@ public class EarthGenerator extends SurfaceGenerator {
         // Summed block steps over two blocks each way, as a rough rise per run.
         double steep = slope / 2.4;
         int steps = slope;
-        if (steep > 0.6 && voxel < BROAD && broadSteep(x, z) < 0.55) {
-            // Steep only over a few blocks, as at a road cut, embankment or ditch: ground, not bare rock.
-            steep = 0.6;
-            slope = 1;
+        if (steep > 0.6 && voxel < BROAD) {
+            double broad = broadSteep(x, z);
+            // Steep only over a few blocks, as at a road cut, embankment or ditch: ground, not bare rock. Sand slides from 34 degrees
+            // on, so on dunes all that is no steeper is sand: the ledges their ground has where it passes for a canyon's drew lines of rock.
+            if (broad < 0.55 || broad < SLIDING && dunes(x, z)) {
+                steep = 0.6;
+                slope = 1;
+            }
         }
         ModdedBiomes modded = this.modded;
         long r = mix(x, 7, z);
@@ -7320,6 +7361,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (highland && covered != null && !built) covered = highlandTurf(covered, code);
             // Layered country already shows its own beds, so relief rock stays off it.
             Strata.Layers rock = quick() ? null : beds(x, z);
+            boolean lone = rock != null && reliefV3 && columnMemo.get().lone;
             if ((reliefV1 || reliefV2) && rock == null && !built) covered = relieved(covered, mapped, local, x, z, y, voxel);
             // Asked before the imagery, which turns dry-looking grass to soil but leaves the pines near by standing on it.
             boolean mat = forestV2 && covered != null && (voxel >= EarthRegionalWoods.FLAT_MATS || quick()) && matAt(covered, x, z);
@@ -7328,12 +7370,12 @@ public class EarthGenerator extends SurfaceGenerator {
             // A field's plants stand on grass: imagery that turned it to soil would take them off, as it cannot with farmland.
             Surface ground = imageryGround == null || built || farming != null && farming.standsOnGrass(x, z) ? covered
                     : imageryGround.apply(covered, code, x, z, local.zone(), steep, voxel, (mix(x, 0x494D47L, z) >>> 11) * 0x1.0p-53);
-            if (reliefV3 && !highland && rock == null && ground != null) ground = summerDrySoil(ground, code, local, x, z, voxel);
+            if (reliefV3 && !(highland && code != WorldCoverSource.BARE) && rock == null && ground != null) ground = summerDrySoil(ground, code, local, x, z, voxel);
             if (reliefV3 && rock == null && ground != null && !built) {
                 ground = alpineTurf(ground, code, local, x, z, y, steep, roll, slope, voxel, modded);
                 ground = faces(ground, code, local, x, z, steps, voxel);
             }
-            Surface dressed = rock != null && reliefV3 && loneRock(x, z) && standsOut(x, z, y) ? wall(ground, rock.at(y), badlands)
+            Surface dressed = lone && ground.under() != modded.driedSalt && standsOut(x, z, y) ? wall(ground, rock.at(y), badlands)
                     : dressed(rock, ground, modded.driedSalt, y, rock != null && reliefV3 ? stepped(steep, voxel) : steep, voxel);
             // Laid last, on soil: where a face, the strata or the imagery show rock no pine stands near by either.
             return mat && RegionalTrees.matSoil(dressed.top()) ? flatMat(dressed) : dressed;
@@ -8063,7 +8105,7 @@ public class EarthGenerator extends SurfaceGenerator {
                             : sagebrush(rocky != null ? rocky : patch > 0.3 || roll < 55 ? scrubGround(x, z) : GRASS, trees, modded);
                     // Chaparral and maquis: dry where summers are hot.
                     // Maquis and garrigue: oaks and pines among the scrub, never acacias.
-                    case MEDITERRANEAN -> parched(local) ? garrigue(x, z, local, patch, rocky, trees, modded)
+                    case MEDITERRANEAN -> parched(local, x, z) ? garrigue(x, z, local, patch, rocky, trees, modded)
                             : new Surface(modded.shrubland, top, DIRT, 9 * trees, t < 10 ? 5 : 0, 0, 330, 350, false);
                     case SUBPOLAR_OCEANIC -> {
                         int subpolarTrees = t < -3 || lowStand(x, z, voxel) ? 0 : trees;
@@ -8425,8 +8467,13 @@ public class EarthGenerator extends SurfaceGenerator {
         return new IceMargin(edge, wide * Math.sqrt(wide) * narrow, wallX, wallZ);
     }
 
-    /** The tropics' edge, in degrees, and the yearly rain in mm from which a tropical highland's open slopes stay green. */
-    private static final double TROPIC = 23.4, GREEN_HIGHLAND = 800;
+    /**
+     * The tropics' edge, in degrees, the most degrees a tropical highland's warmest quarter stands over its year, and the yearly rain in mm
+     * from which its open slopes stay green. The swing draws the line, along the climate's own frayed borders: such highlands have
+     * 0.1 to 3.4 degrees, from the Andes to Ethiopia, and the Sierra Madre Occidental over 4. The tropics' edge, which no land
+     * of this climate with so small a swing lies on, only leaves out coasts with cool summers further off, as California's.
+     */
+    private static final double TROPIC = 23.4, EVEN_YEAR = 3.5, GREEN_HIGHLAND = 800;
 
     /**
      * Whether a climate mapped as Mediterranean is a tropical highland's, as in the high Andes. The class asks only for a mild year whose
@@ -8434,11 +8481,13 @@ public class EarthGenerator extends SurfaceGenerator {
      * parched summer, which the lands it is named for have, all of them well outside the tropics. A highland with little rain, as the
      * dry valleys of the Andes, is brown for months all the same and keeps that ground.
      */
-    private boolean tropicalHighland(Local local, int x, int z) { return local.zone() == ClimateZone.MEDITERRANEAN && local.rain() >= GREEN_HIGHLAND && Math.abs(latitude(x, z)) < TROPIC; }
+    private boolean tropicalHighland(Local local, int x, int z) { return local.zone() == ClimateZone.MEDITERRANEAN && local.rain() >= GREEN_HIGHLAND
+            && local.warmest() - local.temperature() < EVEN_YEAR && Math.abs(latitude(x, z)) < TROPIC; }
 
-    /** The open slopes and fields of a green highland, without the bare earth of a dry summer. Bare ground, woods and rock stay. */
+    /** The open slopes, clearings and fields of a green highland, without the bare earth of a dry summer. Bare ground, rock and the floor of woods stay. */
     private static Surface highlandTurf(Surface s, int code) {
-        if (s.top() != COARSE_DIRT || code != WorldCoverSource.SHRUBLAND && code != WorldCoverSource.GRASSLAND && code != WorldCoverSource.CROPLAND) return s;
+        if (s.top() != COARSE_DIRT || code != WorldCoverSource.SHRUBLAND && code != WorldCoverSource.GRASSLAND && code != WorldCoverSource.CROPLAND
+                && !(code == WorldCoverSource.TREE_COVER && s.trees() == 0)) return s;
         return new Surface(s.biome(), GRASS, s.under(), s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf());
     }
 
@@ -8451,7 +8500,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 || s.top() != COARSE_DIRT && s.top() != DIRT && !s.top().is(Blocks.PACKED_MUD)) return s;
         if (maps == null ? oldRegion(x, z, OldRegions::redRock) : reddish(x, z)) return s;
         // Turf needs earth under it: on lava and stone the bare patches are all grit and rock.
-        BlockState top = MountainGround.soil(patches::getValue, x, z, maps != null && EarthMaps.granitic(rock(x, z)), !parched(local),
+        BlockState top = MountainGround.soil(patches::getValue, x, z, maps != null && EarthMaps.granitic(rock(x, z)), !parched(local, x, z),
                 code != WorldCoverSource.BARE && s.under() == DIRT, (mix(x, 0x534F494CL, z) >>> 11) * 0x1.0p-53, voxel);
         // Dead bushes and scrub grass stand on earth only.
         return top == s.top() ? s : new Surface(s.biome(), top, s.under(), s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(),
@@ -8912,8 +8961,8 @@ public class EarthGenerator extends SurfaceGenerator {
             case COLD_DESERT, COLD_STEPPE -> new Surface(modded.scrubland, top, DIRT, 2, 10, 0, 380, 390, false);
             // Mediterranean meadows are parched brown by summer: as much bare earth as grass.
             // Where summers are long and hot, as in Tuscany and Provence, the grass is straw and olive, never lawn green.
-            case MEDITERRANEAN -> new Surface(parched(local) ? modded.rockyShrubland : modded.grassland, top == GRASS && patch > -0.1 ? COARSE_DIRT : top, DIRT,
-                    parched(local) ? 0 : 1, 0, 0, 300, 320, false);
+            case MEDITERRANEAN -> new Surface(parched(local, x, z) ? modded.rockyShrubland : modded.grassland, top == GRASS && patch > -0.1 ? COARSE_DIRT : top, DIRT,
+                    parched(local, x, z) ? 0 : 1, 0, 0, 300, 320, false);
             // Rainforest clearings and floodplain meadows: jungle ground among scattered trees, not open prairie.
             case RAINFOREST -> new Surface(modded.tropics, top, DIRT, 5, 0, 0, 380, 400, true, Tree.JUNGLE);
             // Alpine and arctic meadows.
@@ -9009,6 +9058,9 @@ public class EarthGenerator extends SurfaceGenerator {
     private static boolean parched(Local local) {
         return local.zone() == ClimateZone.MEDITERRANEAN && local.warmest() >= 19 && local.temperature() >= 10 && local.rain() < 1100;
     }
+
+    /** The same for open ground at a column: in relief v3 a wet tropical highland is not parched, however warm it is. */
+    private boolean parched(Local local, int x, int z) { return parched(local) && !(reliefV3 && tropicalHighland(local, x, z)); }
 
     /**
      * Garrigue and dry maquis: pale limestone, scree and dust with low scrub between, more of it bare the drier the place, and
@@ -9158,15 +9210,20 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     static double stepped(double steep, int voxel) { return voxel == 2 && steep < 0.9 ? 0 : steep; }
 
-    /** Metres a column of a {@link #loneRock} stands over the plain round it before it is bare rock, about, and how far out the plain is looked for. */
-    private static final double STANDS_OUT = 18, PLAIN = 2000;
+    /** Metres a column of a lone rock stands over the plain round it before it is bare rock, about, and how far out the plain is looked for. */
+    private static final double STANDS_OUT = 18, PLAIN = 5000;
 
-    /** Whether a column belongs to the lone rock itself and not to the sand round its foot: by its height over the plain, for its top is as bare as its sides. */
+    /**
+     * Whether a column belongs to the lone rock itself and not to the sand round its foot: by its height over the plain, for its top is as
+     * bare as its sides. The plain is the middle of the heights round it, so that a plain that slopes does not stand out over its own low side.
+     */
     private boolean standsOut(int x, int z, int y) {
         GlobalElevation dem = plain[FAR_ZOOM];
-        double low = Double.MAX_VALUE, out = PLAIN / grid.groundMetresPerBlock(x, z);
-        for (int k = 0; k < 8; k++) low = Math.min(low, dem.metres(x + 0.5 + RING_X[k] * out, z + 0.5 + RING_Z[k] * out));
-        return y - SEA - low > STANDS_OUT + 6 * patches.getValue(x / 37.0 + 19.3, z / 37.0 - 61.1);
+        double out = PLAIN / grid.groundMetresPerBlock(x, z);
+        double[] round = new double[8];
+        for (int k = 0; k < 8; k++) round[k] = dem.metres(x + 0.5 + RING_X[k] * out, z + 0.5 + RING_Z[k] * out);
+        Arrays.sort(round);
+        return y - SEA - (round[3] + round[4]) / 2 > STANDS_OUT + 6 * patches.getValue(x / 37.0 + 19.3, z / 37.0 - 61.1);
     }
 
     /** Salt pan cells, in blocks, and whether each is a salt pan. */

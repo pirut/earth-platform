@@ -30,7 +30,7 @@ import org.junit.jupiter.api.Test;
 class CanyonBedsTest {
     @BeforeAll static void boot() throws Exception { EarthShorelineTest.bootRegistries(); }
 
-    private static final double[] CANYON = {36.1, -112.1}, ULURU = {-25.345, 131.03}, MONUMENT_VALLEY = {36.98, -110.10};
+    private static final double[] CANYON = {36.1, -112.1}, ULURU = {-25.345, 131.03}, KATA_TJUTA = {-25.30, 130.73}, MONUMENT_VALLEY = {36.98, -110.10};
     private static final int SEA = EarthGenerator.SEA;
 
     interface Use { void run(EarthGenerator v2, EarthGenerator v3, int x, int z) throws Exception; }
@@ -247,7 +247,7 @@ class CanyonBedsTest {
 
     /** Uluru is one colour with upright ribs; Monument Valley, as red but mapped as sandstone and not as a plain of sand, has its beds. */
     @Test void aLoneRockOnASandPlainHasNoLevelBeds() throws Exception {
-        worlds(ULURU, CanyonBedsTest::loneRock, ClimateSource.BWH, 300, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
+        for (double[] at : new double[][] {ULURU, KATA_TJUTA}) worlds(at, CanyonBedsTest::loneRock, ClimateSource.BWH, 300, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
             var seen = new HashMap<Block, Integer>();
             int checked = 0, layered = 0;
             for (int k = 0; k < 900; k++) {
@@ -306,7 +306,7 @@ class CanyonBedsTest {
 
     /** A lone rock is bare on its flat top too, and the plain round it is sand. Before, its top was sand up close. */
     @Test void aLoneRockIsBareAndItsPlainIsSand() throws Exception {
-        worlds(ULURU, CanyonBedsTest::loneRock, ClimateSource.BWH, 300, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
+        for (double[] at : new double[][] {ULURU, KATA_TJUTA}) worlds(at, CanyonBedsTest::loneRock, ClimateSource.BWH, 300, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
             for (int level = 0; level <= 3; level++) {
                 double rock = tops(v3, x, z, level, CanyonBedsTest::ribs), sand = tops(v3, x - 2600, z, level, s -> s.is(Blocks.RED_SAND));
                 assertTrue(rock > 0.95, "level " + level + " rock " + rock);
@@ -325,6 +325,85 @@ class CanyonBedsTest {
             if (rise < 1) assertTrue(near < 0.02 && first < 0.02 && before > 0.1, near + " " + first + " " + before);
             else assertTrue(near > 0.7 && first > 0.7, near + " " + first);
         });
+    }
+
+    /** Dunes 280 m high with slopes of sliding sand, one after the other, on a plain at 560 m. */
+    private static double dunes(double dx, double dz) {
+        double wave = Math.abs(Math.floorMod((long) Math.floor(dx + dz * 0.1), 1800L) - 900);
+        return 560 + Math.max(0, 280 - wave * 0.4);
+    }
+
+    /** The Namib's great dunes lie on red sand as Uluru does, but where it hardly ever rains: they are sand, near and far, and no rock. */
+    @Test void redDunesAreSandAndNoRock() throws Exception {
+        for (double[] at : new double[][] {{-24.73, 15.47}, {-24.765, 15.295}}) worlds(at, CanyonBedsTest::dunes, ClimateSource.BWH, 30, 33, 45, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+            assertNotNull(v2.layers(x, z));
+            for (int d = -900; d <= 900; d += 50) assertNull(v3.layers(x + d, z + d));
+            for (int level = 0; level <= 3; level++) {
+                for (int flank : new int[] {500, 900}) assertTrue(tops(v3, x + flank, z, level, CanyonBedsTest::rock) < 0.01, "level " + level + " at " + flank);
+                if (level > 0) assertTrue(tops(v2, x + 500, z, level, CanyonBedsTest::rock) > 0.25, "v2 level " + level);
+            }
+        });
+        // Where the canyon ledges cut a step in a slope sand still lies on, it is sand as well; a face too steep for sand is not.
+        for (double rise : new double[] {0.5, 1.2}) worlds(new double[] {-24.73, 15.47}, (dx, dz) -> 900 + dx * rise + dz * 0.25, ClimateSource.BWH, 30, 33, 45, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+            int sand = 0;
+            for (int k = 0; k < 400; k++) {
+                int bx = x + k % 20 * 5, bz = z + k / 20 * 5;
+                if (v3.surface(bx, bz, v3.surfaceY(bx, bz), Integer.MIN_VALUE, 4, 1, null).top().is(Blocks.RED_SAND)) sand++;
+                assertTrue(!v2.surface(bx, bz, v2.surfaceY(bx, bz), Integer.MIN_VALUE, 4, 1, null).top().is(Blocks.RED_SAND));
+            }
+            assertEquals(rise < 1 ? 400 : 0, sand);
+        });
+        // The same place with Uluru's rain has its bare rock.
+        worlds(new double[] {-24.73, 15.47}, CanyonBedsTest::loneRock, ClimateSource.BWH, 300, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) ->
+            assertTrue(tops(v3, x, z, 0, CanyonBedsTest::ribs) > 0.95));
+    }
+
+    /** A sand plain that climbs a few metres in a hundred is no lone rock over its own low side. */
+    @Test void aSlopingPlainStaysSand() throws Exception {
+        worlds(ULURU, (dx, dz) -> loneRock(dx, dz) + Math.max(-150, Math.min(150, dz * 0.03)), ClimateSource.BWH, 300, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
+            assertTrue(tops(v3, x, z, 0, CanyonBedsTest::ribs) > 0.95);
+            for (int level = 0; level <= 1; level++) {
+                double sand = tops(v3, x - 2600, z, level, s -> s.is(Blocks.RED_SAND));
+                assertTrue(sand > 0.95, "level " + level + " " + sand);
+            }
+        });
+    }
+
+    /**
+     * A quick stand-in of an island without a rock class asks for no elevation finer than its own level's and no climate row it does not
+     * hold, and still shows the lava the finished terrain has. Low islands, as sand on a reef, are no lava.
+     */
+    @Test void quickStandInsOfUnmappedIslandsReadNothingFine() throws Exception {
+        var zoom = EarthGenerator.class.getDeclaredMethod("zoom", int.class);
+        zoom.setAccessible(true);
+        for (int height : new int[] {600, 40}) for (int cover : new int[] {WorldCoverSource.BARE, WorldCoverSource.SHRUBLAND}) {
+            // Shrubland in a climate of dry summers, whose pale rock asks for lava too.
+            boolean shrubs = cover == WorldCoverSource.SHRUBLAND;
+            HttpServer chelsa = EarthForestPlacementTest.chelsa(2932, 2982, 3000, shrubs ? ClimateSource.CSA : ClimateSource.BSH);
+            double[] at = {17.07, -25.17};
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, at[0], at[1], (dx, dz) -> height, (dx, dz) -> cover);
+                 var climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10))) {
+                var earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(at[0], at[1]), world.tiles, world.cover, climate, null);
+                earth.data(null, true, false);
+                earth.enableReliefV3();
+                climate.prefetchCoarse(at[0] - 4, at[1] - 4, at[0] + 4, at[1] + 4);
+                long rows = climate.stats().downloads();
+                for (int level = 8; level >= 5; level--) {
+                    int black = 0, all = 0;
+                    earth.previewing(level);
+                    try {
+                        for (int k = 0; k < 400; k++) {
+                            var top = earth.previewSurface(level, world.homeX + k % 20 * 97, world.homeZ + k / 20 * 89, SEA + height, Integer.MIN_VALUE, 0).top();
+                            all++;
+                            if (top.is(Blocks.SMOOTH_BASALT) || top.is(Blocks.BLACKSTONE)) black++;
+                        }
+                    } finally { earth.previewing(0); }
+                    assertTrue(world.maxTerrariumZoom.get() <= (int) zoom.invoke(earth, level), "level " + level + " read zoom " + world.maxTerrariumZoom.get());
+                    assertEquals(rows, climate.stats().downloads(), "level " + level + " asked for climate");
+                    if (!shrubs) assertTrue(height > 100 ? black > all / 2 : black == 0, "level " + level + ", " + height + " m: " + black);
+                }
+            } finally { chelsa.stop(0); }
+        }
     }
 
     /** Volcanic islands the rock map leaves out altogether have no beds; an island it knows as sediment keeps them. */
@@ -368,6 +447,19 @@ class CanyonBedsTest {
         for (double[] at : new double[][] {{38.4, -122.7, 1200}, {37.39, -5.99, 1200}, {37.35, 22.35, 1200}, {-34.1, -70.95, 1200}, {-33.75, 19.1, 1200}, {-31.95, 116.1, 1200}, {-13.2, -72.2, 500}})
             worlds(at, level, ClimateSource.CSB, 12, 13, (int) at[2], WorldCoverSource.GRASSLAND, (v2, v3, x, z) ->
                 assertTrue(count(v3, x, z, DRY) > 1500, at[0] + ": " + count(v3, x, z, DRY)));
+        // Clearings in mapped forest, which forest v2 opens where the canopy map reads bare, and warm slopes that would be garrigue where summers are dry.
+        for (double[] at : new double[][] {{4.98, -73.77}, {-13.2, -72.2}}) worlds(at, level, ClimateSource.CSB, 12, 13, 1200, WorldCoverSource.TREE_COVER, (v2, v3, x, z) -> {
+            for (EarthGenerator earth : List.of(v2, v3)) { earth.setCanopyReadings((cx, cz) -> 0); earth.enableForestV2(); }
+            assertEquals(0, count(v3, x, z, DRY));
+            assertTrue(count(v2, x, z, DRY) > 900, "v2 clearings " + count(v2, x, z, DRY));
+        });
+        for (int cover : new int[] {WorldCoverSource.SHRUBLAND, WorldCoverSource.GRASSLAND}) worlds(new double[] {-7.2, -78.5}, level, ClimateSource.CSB, 17, 20, 900, cover, (v2, v3, x, z) -> {
+            assertEquals(0, count(v3, x, z, DRY), "warm, cover " + cover);
+            assertTrue(count(v2, x, z, DRY) > 900);
+        });
+        // Just inside the tropics but with real summers, as the north of the Sierra Madre Occidental has, it is dry; and no line runs along the tropic.
+        for (double lat : new double[] {23.2, 23.6}) worlds(new double[] {lat, -104.5}, level, ClimateSource.CSB, 14, 18.5, 1000, WorldCoverSource.GRASSLAND, (v2, v3, x, z) ->
+            assertTrue(count(v3, x, z, DRY) > 1500, lat + ": " + count(v3, x, z, DRY)));
         // Bare ground up there stays bare.
         worlds(new double[] {4.98, -73.77}, level, ClimateSource.CSB, 12, 13, 1200, WorldCoverSource.BARE, (v2, v3, x, z) -> assertTrue(count(v3, x, z, Blocks.GRASS_BLOCK) < 3000));
     }

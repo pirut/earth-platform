@@ -215,6 +215,8 @@ final class CanyonBeds {
     private final class Layered implements Strata.Rock {
         private final Column column;
         private final int x, z;
+        /** The span asked for last, see {@link #span}. */
+        private long last;
 
         Layered(Column column, int x, int z) { this.column = column; this.x = x; this.z = z; }
 
@@ -222,7 +224,9 @@ final class CanyonBeds {
             if (depth >= column.total) return column.basement;
             if (depth >= column.schist) return schist(depth);
             int bed = column.bed[depth];
-            return bed < 0 || !(Math.abs(depth + 0.5 - middle(bed)) < half(bed)) ? column.main[depth] : column.rock[bed];
+            if (bed < 0) return column.main[depth];
+            long span = span(bed);
+            return depth >= first(span) && depth < after(span) ? column.rock[bed] : column.main[depth];
         }
 
         @Override public int top(int depth) {
@@ -230,14 +234,26 @@ final class CanyonBeds {
             if (depth >= column.schist) return depth;
             int bed = column.bed[depth], room = column.top[depth];
             if (bed < 0) return room;
-            // The bed is where |d + 0.5 - middle| < half.
-            double middle = middle(bed), half = half(bed);
-            int first = Mth.floor(middle - half - 0.5) + 1, after = Mth.ceil(middle + half - 0.5);
+            long span = span(bed);
+            int first = first(span), after = after(span);
             if (first >= after || depth < first) return room;
             return Math.max(room, depth < after ? first : after);
         }
 
-        private double middle(int bed) { return column.start[bed] + column.thick[bed] / 2; }
+        /**
+         * The whole depths a bed fills at this column, from its first to the one after its last, packed with its number. The last bed asked
+         * for is kept, for a band asks for its top and its rock.
+         */
+        private long span(int bed) {
+            long known = last;
+            if (known >>> 40 == bed + 1) return known;
+            // A metre is the bed's where its middle is.
+            double middle = column.start[bed] + column.thick[bed] / 2, half = half(bed);
+            return last = (long) (bed + 1) << 40 | (long) (Mth.floor(middle - half - 0.5) + 1) << 20 | Mth.ceil(middle + half - 0.5);
+        }
+
+        private static int first(long span) { return (int) (span >>> 20) & 0xFFFFF; }
+        private static int after(long span) { return (int) span & 0xFFFFF; }
 
         /** Half the bed's thickness at this column: nothing where it has pinched out, over about a sixth of its length. */
         private double half(int bed) {
