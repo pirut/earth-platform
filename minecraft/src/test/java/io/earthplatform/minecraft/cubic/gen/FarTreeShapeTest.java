@@ -32,11 +32,14 @@ class FarTreeShapeTest {
 
     /** Flat forest ground at 70 whose only tree is the cone at one place, showing in voxels of {@code wide} by the given shares. */
     private static final class Lone extends SurfaceGenerator {
-        private final TreeShape tree = cone();
+        private final TreeShape tree;
+        private final boolean snow;
         private final int ox, oy, oz, wide, over, base;
 
-        Lone(int ox, int oy, int oz, int wide, int over, int base) {
+        Lone(TreeShape tree, boolean snow, int ox, int oy, int oz, int wide, int over, int base) {
             super(5L, SurfacePacketFixtures.biomes(), RandomSource.create(5L));
+            this.tree = tree;
+            this.snow = snow;
             this.ox = ox;
             this.oy = oy;
             this.oz = oz;
@@ -46,7 +49,7 @@ class FarTreeShapeTest {
         }
 
         @Override void farTreeBlocks(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, boolean mats, TreeShape.Sink sink) {
-            tree.place(ox, oy, oz, 0, 1L, true, 0, x0, y0, z0, x1, y1, z1, (x, z) -> -1, sink);
+            tree.place(ox, oy, oz, 0, 1L, snow, 0, x0, y0, z0, x1, y1, z1, (x, z) -> -1, sink);
         }
         @Override protected int farTreeFill(BlockState leaves, int v, int quarter) { return v == wide ? over : quarter; }
         @Override protected int farTreeBaseFill(BlockState leaves, int v, int quarter) { return v == wide ? base : quarter; }
@@ -63,12 +66,59 @@ class FarTreeShapeTest {
         @Override protected boolean emeralds(int maxGround) { return false; }
     }
 
+    /**
+     * A giant's 2 by 2 trunk with a skirt at its foot, a leaf now and then up its side and a few leaves on its head: where
+     * the trunk lies across two voxels, a middle one holds enough to count but too much trunk to be drawn.
+     */
+    private static Long2ObjectOpenHashMap<BlockState> giant() {
+        var blocks = new Long2ObjectOpenHashMap<BlockState>();
+        BlockState leaves = Blocks.SPRUCE_LEAVES.defaultBlockState();
+        for (int z = -2; z <= 3; z++) for (int x = -2; x <= 3; x++) for (int y = 1; y <= 2; y++) blocks.put(BlockPos.asLong(x, y, z), leaves);
+        for (int y = 0; y < 14; y++) for (int z = 0; z <= 1; z++) for (int x = 0; x <= 1; x++)
+            blocks.put(BlockPos.asLong(x, y, z), Blocks.SPRUCE_LOG.defaultBlockState());
+        for (int y = 3; y < 14; y += 2) {
+            blocks.put(BlockPos.asLong(-1, y, 0), leaves);
+            blocks.put(BlockPos.asLong(2, y, 1), leaves);
+        }
+        for (int z = 0; z <= 1; z++) for (int x = 0; x <= 1; x++) blocks.put(BlockPos.asLong(x, 14, z), leaves);
+        return blocks;
+    }
+
+    /** A voxel drawn with none drawn under it holds a crown's foot's share: nothing stands on a voxel left out. */
+    private static void nothingStandsOverAir(int level, int over, int base) {
+        int v = 1 << level;
+        var blocks = giant();
+        for (int ay = 0; ay < v; ay++) for (int az = 0; az < v; az++) for (int ax = 0; ax < v; ax++) {
+            int ox = 12 + ax, oy = 80 + ay, oz = 12 + az;
+            FarColumn column = new FarColumn();
+            new Lone(new TreeShape(new Long2ObjectOpenHashMap<>(blocks), 0f), false, ox, oy, oz, v, over, base).farColumn(level, 0, 0, column);
+            var count = new java.util.HashMap<BlockPos, Integer>();
+            for (long at : blocks.keySet())
+                count.merge(new BlockPos(ox + BlockPos.getX(at) >> level, oy + BlockPos.getY(at) >> level, oz + BlockPos.getZ(at) >> level), 1, Integer::sum);
+            int drawn = 0;
+            for (var voxel : count.entrySet()) {
+                BlockPos p = voxel.getKey();
+                if (!drawn(column, p.getX(), p.getY(), p.getZ())) continue;
+                drawn++;
+                if (p.getY() > oy >> level && !drawn(column, p.getX(), p.getY() - 1, p.getZ()))
+                    assertTrue(voxel.getValue() >= base, "level " + level + " at " + ax + " " + ay + " " + az + ": " + voxel + " stands over air");
+            }
+            assertTrue(drawn > 0, "the tree is gone");
+        }
+    }
+
+    private static boolean drawn(FarColumn column, int x, int y, int z) {
+        int row = y - column.bottom * 16;
+        if (row < 0 || row >> 4 >= column.sections.size() || column.sections.get(row >> 4) == null) return false;
+        return !column.sections.get(row >> 4).getBlockState(x, row & 15, z).isAir();
+    }
+
     private static void everyAlignment(int level, int over, int base) {
         int v = 1 << level, white = 0;
         for (int ay = 0; ay < v; ay++) for (int az = 0; az < v; az++) for (int ax = 0; ax < v; ax++) {
             int ox = 12 + ax, oy = 80 + ay, oz = 12 + az;
             FarColumn column = new FarColumn();
-            new Lone(ox, oy, oz, v, over, base).farColumn(level, 0, 0, column);
+            new Lone(cone(), true, ox, oy, oz, v, over, base).farColumn(level, 0, 0, column);
             String told = "level " + level + " at " + ax + " " + ay + " " + az;
             int top = Integer.MIN_VALUE;
             boolean snowed = false;
@@ -91,6 +141,11 @@ class FarTreeShapeTest {
             if (snowed) white++;
         }
         assertTrue(white > 0, "level " + level + " shows no snow at all");
+    }
+
+    @Test void nothingOfAGiantStandsOverAirAtAnyAlignment() {
+        nothingStandsOverAir(1, 2, 2);
+        nothingStandsOverAir(2, 4, 12);
     }
 
     @Test void aLoneConiferShowsAtLevelOneWhateverItsAlignment() { everyAlignment(1, 2, 2); }

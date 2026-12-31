@@ -436,8 +436,8 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean frayValid;
         double frayLat, frayLon;
         int ecoX = Integer.MIN_VALUE, ecoZ = Integer.MIN_VALUE, ecoVal;
-        /** Whether each square of 64 blocks a far voxel asked about is rainforest. */
-        final Long2BooleanOpenHashMap rainforestSquares = new Long2BooleanOpenHashMap();
+        /** Whether each square of 64 blocks a far voxel asked about is rainforest, and the same as stand-ins read it. */
+        final Long2BooleanOpenHashMap rainforestSquares = new Long2BooleanOpenHashMap(), previewSquares = new Long2BooleanOpenHashMap();
         int shadeX = Integer.MIN_VALUE, shadeZ = Integer.MIN_VALUE, shadeZoom;
         boolean shaded;
         /** Whether forest v2 took the trees off the surface made last, and the near column last asked, with its own answer. */
@@ -10132,7 +10132,9 @@ public class EarthGenerator extends SurfaceGenerator {
      * country's own.
      */
     private boolean farRainforest(int x, int z) {
-        Long2BooleanOpenHashMap squares = columnMemo.get().rainforestSquares;
+        ColumnMemo memo = columnMemo.get();
+        // A quick stand-in reads a coarser climate: what one is told never answers for a real column, nor the other way.
+        Long2BooleanOpenHashMap squares = quick() ? memo.previewSquares : memo.rainforestSquares;
         long square = (long) (x >> 6) << 32 | z >> 6 & 0xFFFFFFFFL;
         if (squares.containsKey(square)) return squares.get(square);
         int cx = (x & ~63) + 32, cz = (z & ~63) + 32, eco = ecoregion(cx, cz);

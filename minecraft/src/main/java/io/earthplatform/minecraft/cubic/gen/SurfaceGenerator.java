@@ -1268,13 +1268,16 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     }
 
     /**
-     * Whether a far voxel holds enough of a tree to show: {@link #farTreeBaseFill} blocks, or over a voxel of the same
-     * column that shows, {@link #farTreeFill}. It goes by the counts below alone, whatever order the voxels are asked in.
+     * Whether a far voxel shows: it holds {@link #farTreeBaseFill} blocks of a tree, or over a voxel of the same column
+     * that shows, {@link #farTreeFill}, and they are not nearly all trunk. It goes by the counts below alone, whatever
+     * order the voxels are asked in.
      */
     private boolean farTreeShows(FarTreeScratch scratch, int slot, int v, int quarter, boolean giantsOnly) {
         while (true) {
             BlockState leaves = scratch.leafKind[slot];
-            int count = scratch.leafCount[slot] + scratch.logCount[slot];
+            int leafCount = scratch.leafCount[slot], logCount = scratch.logCount[slot], count = leafCount + logCount;
+            // A few leaves round much more trunk than leaf, and not a quarter of log, are not drawn: nothing stands on them.
+            if (leafCount * 4 < logCount && logCount < quarter) return false;
             if (giantsOnly || leaves == null) return count >= quarter;
             if (count < farTreeFill(leaves, v, quarter)) return false;
             if (count >= farTreeBaseFill(leaves, v, quarter)) return true;
@@ -1292,8 +1295,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         int leafCount = scratch.leafCount[above], logCount = scratch.logCount[above];
         if (giantsOnly || leaves == null || farTreeFill(leaves, v, quarter) == quarter && farTreeBaseFill(leaves, v, quarter) == quarter)
             return leafCount >= quarter || logCount >= quarter;
-        // A few leaves round much more trunk than leaf, and not a quarter of log, are not drawn.
-        return (leafCount * 4 >= logCount || logCount >= quarter) && farTreeShows(scratch, above, v, quarter, giantsOnly);
+        return farTreeShows(scratch, above, v, quarter, giantsOnly);
     }
 
     /** How many of a far voxel's {@code v*v*v} blocks a tree with these leaves must fill for the voxel to show it. */

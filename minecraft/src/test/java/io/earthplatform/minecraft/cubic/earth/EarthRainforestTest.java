@@ -78,7 +78,13 @@ class EarthRainforestTest {
     }
 
     private static void in(Wood wood, double ground, java.util.function.IntBinaryOperator cover, Over over) throws Exception {
-        HttpServer chelsa = EarthForestPlacementTest.chelsa(wood.mean, wood.warmest, wood.rain, wood.koppen);
+        in(wood, Map.of(), ground, cover, over);
+    }
+
+    /** The same, with some rows of the warmest quarter as given. */
+    private static void in(Wood wood, Map<Integer, short[]> warmestRows, double ground, java.util.function.IntBinaryOperator cover,
+                           Over over) throws Exception {
+        HttpServer chelsa = EarthForestPlacementTest.chelsa(wood.mean, wood.warmest, warmestRows, wood.rain, wood.koppen);
         URI base = URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/");
         try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, wood.latitude, wood.longitude,
                      (dx, dz) -> ground, cover);
@@ -204,6 +210,23 @@ class EarthRainforestTest {
             for (BlockState leaves : new BlockState[] {dark, mangrove})
                 assertEquals(leaves, earth.farTreeBlock(leaves, world.homeX, world.homeZ, 4), "no rainforest");
         });
+    }
+
+    @Test void aStandInAndARealColumnEachAskForThemselvesWhetherTheySeeRainforest() throws Exception {
+        // Stand-ins read every thirty-second row of the climate alone: here the Amazon's is cold, and no column reads it.
+        int row = (int) Math.floor((84 - AMAZON.latitude) * 120) / 32 * 32 + 16;
+        short[] cold = new short[43200];
+        java.util.Arrays.fill(cold, (short) 2781);
+        BlockState dark = Blocks.DARK_OAK_LEAVES.defaultBlockState(), jungle = Blocks.JUNGLE_LEAVES.defaultBlockState();
+        for (boolean previewFirst : new boolean[] {true, false})
+            in(AMAZON, Map.of(row, cold), EarthForestPlacementTest.HEIGHT, (dx, dz) -> WorldCoverSource.TREE_COVER, (earth, world) -> {
+                for (boolean preview : new boolean[] {previewFirst, !previewFirst, previewFirst}) {
+                    earth.previewing(preview ? 5 : 0);
+                    assertEquals(preview ? dark : jungle, earth.farTreeBlock(dark, world.homeX, world.homeZ, 32),
+                            "preview " + preview + ", preview first " + previewFirst);
+                }
+                earth.previewing(0);
+            });
     }
 
     @Test void lowConifersAreConesAndShowOnFewerBlocksOfAFarVoxel() throws Exception {
