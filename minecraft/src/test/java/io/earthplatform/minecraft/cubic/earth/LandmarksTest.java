@@ -1292,7 +1292,11 @@ class LandmarksTest {
             MercatorGrid grid = new MercatorGrid(home(mark).metresPerBlock()*by);
             Set<Long> high = new HashSet<>();
             // Over the platform, or over the stones that lie.
-            for (var entry : cells(grid, step, mark).entrySet()) if (entry.getValue().top >= SEA + 4 + (moai ? 8 : 3)) high.add(entry.getKey());
+            Map<Long, Landmarks.Column> cells = cells(grid, step, mark);
+            for (var entry : cells.entrySet()) if (entry.getValue().top >= SEA + 4 + (moai ? 8 : 3)) high.add(entry.getKey());
+            // Those there is no room for are gone. They leave no stumps where their stone happens to fill much of a voxel, and none is so
+            // low that the far view would take it for the ground.
+            if (!moai && step > 2) for (Landmarks.Column stone : cells.values()) assertTrue(stone.top >= SEA + 4 + step*3/4, "a stump in voxels of " + step + " by " + by + ": " + (stone.top-SEA-4));
             List<Set<Long>> pieces = pieces(high);
             int largest = pieces.stream().mapToInt(Set::size).max().orElseThrow();
             String where = mark.id() + " in voxels of " + step + " by " + by + ": " + pieces.size() + " pieces, the largest of " + largest;
@@ -1375,14 +1379,45 @@ class LandmarksTest {
                 System.out.printf("Tokyo Tower in voxels of %d: %.0f %% of its square is filled at 60 m%n", step, share*100);
                 assertTrue(share > .01 && share < (step < 8 ? .35 : step == 8 ? .5 : .8), "in voxels of " + step + ": " + share);
             }
+        }
+        for (int step : new int[] {2, 4, 8, 16, 32, 64}) {
+            Map<Long, Landmarks.Column> cells = cells(home(mark), step, mark);
             Landmarks.Column mast = cells.values().stream().max(java.util.Comparator.comparingInt(c -> c.top)).orElseThrow();
             List<Block> bands = new ArrayList<>();
-            for (double up = 333 - step*.5; up > 250; up -= step) {
-                BlockState state = shown(mast, step, up);
-                if (state != null && (bands.isEmpty() || bands.getLast() != state.getBlock())) bands.add(state.getBlock());
+            int rows = 0;
+            for (double up = 333 - step*.5; up > 131 + step*.5 + 2; up -= step) {
+                // Its upper deck is white all over.
+                if (up > 215 && up < 233 && step < 16) continue;
+                Map<Block, Integer> paint = new HashMap<>();
+                for (Landmarks.Column c : cells.values()) {
+                    BlockState state = c == mast || mast.top - c.top >= step ? shown(c, step, up) : null;
+                    if (state != null && (state.is(Blocks.ORANGE_CONCRETE) || state.is(Blocks.WHITE_CONCRETE))) paint.merge(state.getBlock(), 1, Integer::sum);
+                }
+                Block most = paint.entrySet().stream().max(Map.Entry.comparingByValue()).map(Map.Entry::getKey).orElse(null);
+                if (most == null) continue;
+                rows++;
+                if (bands.isEmpty() || bands.getLast() != most) bands.add(most);
             }
-            assertTrue(bands.size() >= 3, step + ": " + bands);
-            for (int i = 0; i < bands.size(); i++) assertSame(i%2 == 0 ? Blocks.ORANGE_CONCRETE : Blocks.WHITE_CONCRETE, bands.get(i), step + ": " + bands);
+            String where = bands.size() + " bands in " + rows + " rows of " + step;
+            System.out.println("Tokyo Tower: " + where);
+            // One of them is 28.9 m. Rows that are nearly as high, or higher, are of one band each and take turns.
+            assertEquals(step > 28.9*.75 ? rows : 7, bands.size(), where);
+            for (int i = 0; i < bands.size(); i++) assertSame(i%2 == 0 ? Blocks.ORANGE_CONCRETE : Blocks.WHITE_CONCRETE, bands.get(i), where);
+        }
+    }
+
+    /** What stands and is lower than a voxel is drawn most of one high, so that it is not taken for the ground, and not at all below half of one. */
+    @Test void whatIsLowIsRaisedOrLeftOut() {
+        for (int[] want : new int[][] {{5, 8, 7}, {4, 8, 7}, {3, 8, 0}, {3, 4, 4}, {2, 4, 4}, {1, 4, 0}, {7, 8, 7}, {12, 8, 12}}) {
+            Landmark post = new Landmark("post", 0, 0, 0, Landmark.Footing.GROUND, 10, 0, () -> {
+                LandmarkModel.Builder b = new LandmarkModel.Builder(-2, 2, 0, 16, -2, 2);
+                int stone = b.matter(LandmarkModel.Matter.thin(Blocks.STONE_BRICKS, Blocks.STONE_BRICKS, 1, 1));
+                return b.box(-.5, .5, 0, want[0], -.5, .5, stone).part(1).line(0, .1, 0, 0, want[0]-.1, 0, stone, 2, 64).build();
+            }, (x, z) -> true);
+            Map<Long, Landmarks.Column> cells = cells(new MercatorGrid(1), want[1], post);
+            String where = want[0] + " m in voxels of " + want[1];
+            assertEquals(want[2] == 0 ? 0 : 1, cells.size(), where);
+            for (Landmarks.Column c : cells.values()) assertEquals(SEA + 4 + want[2], c.top, where);
         }
     }
 

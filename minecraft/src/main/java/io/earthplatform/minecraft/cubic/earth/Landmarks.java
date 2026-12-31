@@ -389,7 +389,7 @@ final class Landmarks {
         /** By cell, the matter of the strokes that go through it, block by block up from the floor. */
         private int[][] strokes(Foot foot, LandmarkModel model, Layout out) {
             int[][] all = new int[out.nx*out.nz][];
-            int blocks = (model.rows+1)/2, step = foot.step;
+            int step = foot.step, blocks = blocks(model, step);
             double voxel = step*scale;
             // What stands in a row already, by cell.
             Map<Integer, Set<Integer>> rows = new HashMap<>();
@@ -411,7 +411,9 @@ final class Landmarks {
                         own.computeIfAbsent(j*out.nx + i, cell -> new int[blocks])[y] = line.matter();
                     }
                 }
-                if (of != null && of.row() != 0 && !own.isEmpty()) {
+                // What is not half a voxel high is not seen, and leaves its place to others.
+                if (of != null && own.values().stream().allMatch(made -> height(made)*2 < step)) continue;
+                if (of != null && of.row() != 0) {
                     Set<Integer> row = rows.computeIfAbsent(of.row(), none -> new HashSet<>());
                     if (own.keySet().stream().anyMatch(cell -> row.contains(cell) || touches(out, row, cell))) continue;
                     row.addAll(own.keySet());
@@ -437,10 +439,17 @@ final class Landmarks {
          * gives it the look of that.
          */
         private static void raise(int[] made, int step) {
-            int least = step == 1 ? 0 : step*3/4 + 1, top = made.length-1;
-            while (made[top] == 0) top--;
-            if (made[0] == 0 || top+1 >= least || (top+1)*2 < step || least > made.length) return;
-            Arrays.fill(made, top+1, least, made[top]);
+            int least = least(step), high = height(made);
+            if (made[0] != 0 && high < least) Arrays.fill(made, high, least, made[high-1]);
+        }
+        private static int least(int step) { return step == 1 ? 0 : step*3/4 + 1; }
+        /** How many blocks there can be in a column of a model, with what is raised. */
+        private static int blocks(LandmarkModel model, int step) { return Math.max((model.rows+1)/2, least(step)); }
+        /** How many blocks up from the floor strokes reach. */
+        private static int height(int[] made) {
+            int high = made.length;
+            while (high > 0 && made[high-1] == 0) high--;
+            return high;
         }
 
         private Shape sample(Foot seat, LandmarkModel model, int cellX, int cellZ, int step, boolean[] counted, @Nullable int[] forced) {
@@ -450,6 +459,7 @@ final class Landmarks {
             double halfX = step*.5*(Math.abs(ix)+Math.abs(iz)), halfZ = step*.5*(Math.abs(jx)+Math.abs(jz));
             if (midX+halfX < model.minX || midX-halfX > model.maxX() || midZ+halfZ < model.minZ || midZ-halfZ > model.maxZ()) return Shape.NONE;
             int side = Math.clamp((int) Math.ceil(step*2*Math.hypot(ix, iz)), 2, 16), width = model.matters.size() + 1;
+            int blocks = blocks(model, step);
             int[] pile = null;
             for (int j = 0; j < side; j++) for (int i = 0; i < side; i++) {
                 double wx = ox + (i+.5)*step/side, wz = oz + (j+.5)*step/side, mx = wx*ix + wz*iz, mz = wx*jx + wz*jz;
@@ -462,15 +472,14 @@ final class Landmarks {
                     double tx = (dx*slantCos + dz*slantSin)*whole, tz = (dz*slantCos - dx*slantSin)*whole, ax = figure.x() + tx*ix + tz*iz, az = figure.z() + tx*jx + tz*jz;
                     int column = figure.has(ax, az) ? model.column(ax, az) : -1;
                     if (column < 0 || model.empty(column)) continue;
-                    if (pile == null) pile = new int[(model.rows+1)*width];
+                    if (pile == null) pile = new int[blocks*2*width];
                     model.pile(column, pile, counted, low, model.rows);
                 }
                 int column = model.column(mx, mz);
                 if (column < 0 || model.empty(column)) continue;
-                if (pile == null) pile = new int[(model.rows+1)*width];
+                if (pile == null) pile = new int[blocks*2*width];
                 model.pile(column, pile, counted, 0, high);
             }
-            int blocks = (model.rows+1)/2;
             if (pile == null && forced == null) return Shape.NONE;
             // Half a block, but a little less of a voxel: the sides of a big thing should not come and go with the distance.
             double enough = (step == 1 ? .5 : .4)*side*side;
