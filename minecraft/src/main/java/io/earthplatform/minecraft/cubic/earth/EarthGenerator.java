@@ -7701,7 +7701,7 @@ public class EarthGenerator extends SurfaceGenerator {
                         wood = new Surface(taiga, wood.top(), wood.under(), wood.trees(), wood.spruce(), wood.birch(), wood.grass(), wood.flowers(), wood.ferns(), wood.broadleaf(), wood.scrub());
                     if (reading < 0 || reading >= EarthForestV2.FULL) return wood;
                     // Low subpolar birch was made sparse by its height already.
-                    boolean sparse = !own && (zone == ClimateZone.SUBPOLAR_OCEANIC || subpolarOpen(local)) && standHeight(x, z, voxel) <= 6;
+                    boolean sparse = !own && (zone == ClimateZone.SUBPOLAR_OCEANIC || subpolarOpen(local)) && lowHeight(x, z, voxel) <= 6;
                     return sparse ? wood : EarthForestV2.thinned(wood, EarthForestV2.density(reading));
                 }
                 // Duff in patches, grass between, so from afar the slope stays green rather than speckled brown.
@@ -8604,7 +8604,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Whether the canopy map measures the stand here under 4 m: scrub, not trees. Unmeasured ground is not low. */
     private boolean lowStand(int x, int z, int voxel) {
-        double height = standHeight(x, z, voxel);
+        double height = lowHeight(x, z, voxel);
         return height >= 0 && height < 4;
     }
 
@@ -9892,6 +9892,9 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Stand canopy height in metres, or -1 when canopy data is absent, skipped in quick preview / coarse far LOD, or has no reading. */
     private double standHeight(int x, int z) { return standHeight(x, z, 1); }
 
+    /** {@link #standHeight}, which in forest v2's quick stand-ins reads what is loaded, so that low woods are thin there too. */
+    private double lowHeight(int x, int z, int voxel) { return forestV2 && quick() ? loadedStand(x, z, voxel, true) : standHeight(x, z, voxel); }
+
     private double standHeight(int x, int z, int voxel) {
         if (quick() || voxel > 8 && !coarse(voxel)) return -1;
         Double override = standOverride;
@@ -10145,7 +10148,7 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         // Subpolar oceanic dwarf birch/scrub with measured low canopy (0..6 m) stays sparse/treeless even when forest types mark broadleaf.
         if (local.zone() == ClimateZone.SUBPOLAR_OCEANIC || subpolarOpen(local)) {
-            double height = standHeight(x, z, voxel);
+            double height = lowHeight(x, z, voxel);
             if (height >= 0 && height <= 6)
                 return new Surface(modded.grassland, GRASS, DIRT, height < 2 ? 0 : 18, 3, 7, 200, 220, true);
         }

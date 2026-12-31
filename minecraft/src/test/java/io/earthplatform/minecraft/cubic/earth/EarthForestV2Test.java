@@ -1295,6 +1295,23 @@ class EarthForestV2Test {
         }
     }
 
+    @Test void aStandInThinsLowSubpolarWoodsAsTheRealColumnDoes() throws Exception {
+        try (Forest at = new Forest(64, 9.3, 4, 10, 1200, ClimateSource.DFC)) {
+            for (int metres : new int[] {1, 5, 20}) {
+                EarthGenerator earth = at.generator(2, (cx, cz) -> metres);
+                int[] ground = new int[2];
+                earth.ground(at.x, at.z, ground);
+                int real = earth.surface(at.x, at.z, ground[0], ground[1], 0, 1, null).trees();
+                earth.previewing(4);
+                earth.previewGround(4, at.x, at.z, ground);
+                int standIn = earth.farSurface(4, at.x, at.z, ground[0], ground[1], 0).trees();
+                earth.previewing(0);
+                assertEquals(real == 0, standIn == 0, metres + " m: " + real + " near, " + standIn + " in the stand-in");
+                assertEquals(metres == 1, standIn == 0, metres + " m");
+            }
+        }
+    }
+
     @Test void theShadeRuleDownloadsNoElevationV1DoesNot() throws Exception {
         for (double latitude : new double[]{45, 62}) for (int level = 0; level <= 3; level++) for (boolean relief : new boolean[]{false, true}) {
             Set<String> v1 = tilesRead(latitude, 1, level, relief), more = tilesRead(latitude, 2, level, relief);
