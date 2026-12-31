@@ -257,7 +257,23 @@ final class Landmarks {
         }
 
         private Seat sit(Ground land) {
-            return mark.footing() == Landmark.Footing.SUMMIT ? summit(land) : new Seat(x, z, land.land((int) Math.floor(x), (int) Math.floor(z)) + 1);
+            return switch (mark.footing()) {
+                case SUMMIT -> summit(land);
+                // The stamp puts the lowest row at the seat, and in these that is not what is level with the ground.
+                case LEVEL -> new Seat(x, z, level(land) + 1 + (int) mark.model().get().floor);
+                case LEDGE -> new Seat(x, z, land.land((int) Math.floor(x), (int) Math.floor(z)) + 1 + (int) mark.model().get().floor);
+                default -> new Seat(x, z, land.land((int) Math.floor(x), (int) Math.floor(z)) + 1);
+            };
+        }
+
+        private int level(Ground land) {
+            int[] heights = new int[48];
+            for (int i = 0; i < heights.length; i++) {
+                double turn = Math.PI*2*i/heights.length, mx = Math.sin(turn)*mark.reach(), mz = Math.cos(turn)*mark.reach();
+                heights[i] = land.land((int) Math.floor(x + mx*rx + mz*fx), (int) Math.floor(z + mx*rz + mz*fz));
+            }
+            Arrays.sort(heights);
+            return heights[heights.length/2];
         }
 
         private Seat summit(Ground land) {
@@ -289,7 +305,7 @@ final class Landmarks {
                 int cellX = x0 + (i & 15)*step, cellZ = z0 + (i >> 4)*step;
                 Shape shape = shape(seat, cellX, cellZ, step);
                 if (shape == Shape.NONE) continue;
-                Column made = new Column(shape, seat.y - (int) floor + shape.top, step, shape.bottom() <= floor);
+                Column made = new Column(shape, seat.y - (int) floor + shape.top, step, shape.bottom() <= floor, mark.footing().cuts);
                 // Two that overlap: the higher one, whatever the order of the table.
                 if (out.cells[i] == null || made.top > out.cells[i].top) out.cells[i] = made;
             }
@@ -340,7 +356,7 @@ final class Landmarks {
             int blocks = (model.rows+1)/2;
             int[] forced = null;
             for (LandmarkModel.Line line : model.lines) {
-                if (!line.in(step)) continue;
+                if (!line.in(step) || !line.near(midX-halfX-.01, midX+halfX+.01, midZ-halfZ-.01, midZ+halfZ+.01)) continue;
                 int parts = (int) Math.ceil(line.length()*4);
                 for (int k = 0; k <= parts; k++) {
                     double t = k/(double) parts, mx = line.x0() + t*(line.x1()-line.x0()), mz = line.z0() + t*(line.z1()-line.z0());
@@ -579,17 +595,22 @@ final class Landmarks {
         final int top, low;
         /** Whether it stands on the ground here, which then goes up to it, rather than over it or on a building. */
         final boolean grounded;
+        /** Whether ground that lies higher makes way for it. */
+        final boolean cuts;
 
-        private Column(Shape shape, int top, int step, boolean grounded) {
+        private Column(Shape shape, int top, int step, boolean grounded, boolean cuts) {
             this.shape = shape;
             this.top = top;
             this.step = step;
             this.grounded = grounded;
+            this.cuts = cuts;
             low = top+1 - shape.rows.size()*step;
         }
 
         /** Rows go down from the row the top is in. The engine then lowers a far cell until its top is where it should be. */
         private int row(int y) { return Math.floorDiv(top, step) - Math.floorDiv(y, step); }
+        /** Whether there is nothing to see of it under ground this high. */
+        boolean buried(int ground) { return !cuts && ground >= top; }
         boolean over(int y) { return row(y) < 0; }
         boolean under(int y) { return row(y) >= shape.rows.size(); }
         /** Where the middle of a voxel ends up once the cell is lowered. */
