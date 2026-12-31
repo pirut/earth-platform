@@ -483,26 +483,59 @@ class CityUseTest {
         assertThrows(IOException.class, () -> CityTile.read(CityFixture.join(town, CityFixture.layer("water", 3, new String[]{"class", "ocean"}, new int[]{5, 5})), true));
     }
 
+    private static CitySource ruins(Path world) { return new CitySource(world, MercatorGrid.UNIT, false, null, true, true); }
+
     @Test void ruinsAreOnlyKnownWhereTheyAreAskedFor() throws Exception {
-        byte[] ruins = tagged("castle", "ruins", 110, 110), town = CityFixture.building(9, box(100, 100, 130, 130));
-        Path world = world(new byte[0], CityFixture.join(town, ruins));
-        for (boolean uses : new boolean[]{false, true}) {
-            assertEquals(CityUse.RUINS, only(new CitySource(world, MercatorGrid.UNIT, false, null, uses, true), 62, 62, 8));
-            // As if the point were not there.
-            assertEquals(only(source(world(new byte[0], town), uses), 62, 62, 8), only(source(world, uses), 62, 62, 8));
-        }
-        // Without the other uses nothing else is told apart.
-        assertEquals(CityUse.UNKNOWN, only(new CitySource(world(new byte[0], CityFixture.join(town, poi("hospital", 110, 110))), MercatorGrid.UNIT, false, null, false, true), 62, 62, 8));
-        // Over a tile's edge, with the point in one of the two: from either side, and with the outline it has always had.
-        byte[] west = CityFixture.building(30, box(4016, 100, 4160, 160)), east = CityFixture.building(30, box(-64, 100, 80, 160));
-        for (Path edge : List.of(world(CityFixture.join(west, tagged("castle", "ruins", 4020, 130)), east), world(west, CityFixture.join(east, tagged("castle", "ruins", 75, 130)))))
-            for (int[] order : new int[][]{{-40, 30}, {30, -40}}) {
-                CitySource source = new CitySource(edge, MercatorGrid.UNIT, false, null, false, true), before = source(edge, false);
+        byte[] point = tagged("castle", "ruins", 110, 110), town = CityFixture.building(9, box(100, 100, 130, 130));
+        Path world = world(new byte[0], CityFixture.join(town, point)), bare = world(new byte[0], town);
+        assertEquals(CityUse.RUINS, only(ruins(world), 62, 62, 8));
+        // As if the point were not there.
+        assertEquals(CityUse.HOME, only(ruins(bare), 62, 62, 8));
+        assertEquals(CityUse.HOME, only(source(world, true), 62, 62, 8));
+        // Styles that read no uses know of no ruins either, whatever they ask for.
+        assertEquals(CityUse.UNKNOWN, only(new CitySource(world, MercatorGrid.UNIT, false, null, false, true), 62, 62, 8));
+        // A broken one is stepped over unread where nobody asks for it, and the hospital beside it stays.
+        byte[] broken = CityFixture.points(new String[][]{{"hospital", "hospital"}, {"castle", "ruins"}}, new int[][]{{110, 110}, {}});
+        assertEquals(CityUse.HEALTH, only(source(world(new byte[0], CityFixture.join(town, broken)), true), 62, 62, 8));
+    }
+
+    /** A copy that lies wholly in a tile's overlap has no point of its own, and its owner need not cross the edge. */
+    @Test void aRuinIsOneFromEverySide() throws Exception {
+        byte[] point = tagged("castle", "ruins", 4060, 130), beside = CityFixture.building(9, box(4040, 100, 4090, 160)), copy = CityFixture.building(9, box(-56, 100, -6, 160));
+        byte[] west = CityFixture.building(9, box(4016, 100, 4160, 160)), east = CityFixture.building(9, box(-64, 100, 80, 160));
+        for (Path edge : List.of(world(CityFixture.join(beside, point), copy), world(CityFixture.join(west, point), east), world(west, CityFixture.join(east, tagged("castle", "ruins", 70, 130)))))
+            for (int[] order : new int[][]{{-14, -4}, {-4, -14}}) {
+                CitySource source = ruins(edge);
                 for (int x : order) {
                     assertEquals(CityUse.RUINS, only(source, x, 75, 4), "from " + x);
-                    assertArrayEquals(before.query(x, 75, 4).buildings().getFirst().rings().getFirst(), source.query(x, 75, 4).buildings().getFirst().rings().getFirst());
+                    assertEquals(CityUse.RUINS, only(ruins(edge), x, 75, 4), "from " + x + " alone");
                 }
             }
+    }
+
+    @Test void whatStandsIsNoRuin() throws Exception {
+        byte[] point = tagged("castle", "ruins", 110, 110, 112, 112, 114, 114), low = CityFixture.building(9, box(100, 100, 130, 130));
+        assertEquals(CityUse.RUINS, only(ruins(world(new byte[0], CityFixture.join(CityFixture.building(20, box(100, 100, 130, 130)), point))), 62, 62, 8));
+        // Too high, and a part that starts higher up.
+        assertEquals(CityUse.UNKNOWN, only(ruins(world(new byte[0], CityFixture.join(CityFixture.building(21, box(100, 100, 130, 130)), point))), 62, 62, 8));
+        assertEquals(CityUse.UNKNOWN, only(ruins(world(new byte[0], CityFixture.join(CityFixture.building(9, 3, new int[][]{box(100, 100, 130, 130)}), point))), 62, 62, 8));
+        // The land it stands on says nothing for or against.
+        assertEquals(CityUse.RUINS, only(ruins(world(new byte[0], CityFixture.join(low, point, landuse("residential", 0, 0, 300, 300)))), 62, 62, 8));
+        // A roof mapped over it, larger or smaller than the walls.
+        for (int[] roof : List.of(box(98, 98, 132, 132), box(110, 110, 120, 120)))
+            for (var b : ruins(world(new byte[0], CityFixture.join(low, CityFixture.building(12, 8, new int[][]{roof}), point))).query(62, 62, 8).buildings())
+                assertNotEquals(CityUse.RUINS, b.use());
+        Object[][] standing = {{"castle", "castle", CityUse.CULTURE}, {"shop", "shoes", CityUse.RETAIL}, {"cafe", "cafe", CityUse.FOOD}, {"museum", "museum", CityUse.CULTURE},
+                {"place_of_worship", "christian", CityUse.WORSHIP}, {"railway", "station", CityUse.HOME}, {"bus", "bus_station", CityUse.HOME}, {"monument", "monument", CityUse.HOME},
+                {"castle", "fort", CityUse.CULTURE}, {"palace", "palace", CityUse.HOME}};
+        for (Object[] s : standing) assertEquals(s[2], only(ruins(world(new byte[0], CityFixture.join(low, point, tagged((String) s[0], (String) s[1], 120, 120)))), 62, 62, 8), s[1] + "");
+        // A church in ruins is one, though its class would name the whole building.
+        assertEquals(CityUse.RUINS, only(ruins(world(new byte[0], CityFixture.join(low, tagged("place_of_worship", "ruins", 110, 110)))), 62, 62, 8));
+        assertEquals(CityUse.LODGING, only(ruins(world(new byte[0], CityFixture.join(low, tagged("place_of_worship", "ruins", 110, 110, 111, 111), tagged("lodging", "hotel", 120, 120)))), 62, 62, 8));
+        // A stop in the street is no station.
+        assertEquals(CityUse.RUINS, only(ruins(world(new byte[0], CityFixture.join(low, point, tagged("bus", "bus_stop", 120, 120)))), 62, 62, 8));
+        // The whole castle, however many shops are in it.
+        assertEquals(CityUse.CULTURE, only(source(world(new byte[0], CityFixture.join(low, tagged("castle", "castle", 105, 105), tagged("shop", "gift", 110, 110, 112, 112, 114, 114))), true), 62, 62, 8));
     }
 
     @Test void olderStylesNeverParseUses() throws Exception {

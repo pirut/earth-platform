@@ -41,17 +41,23 @@ final class CityTile {
     private enum Layer { BUILDING, TRANSPORTATION, WATER, LANDCOVER, LANDUSE, POI }
 
     static final int MAX_USE_FEATURES = 50000, MAX_USE_POINTS = 250000;
-    private final boolean wantsUses;
+    private final boolean wantsUses, wantsRuins;
     private final List<CityUses.Poi> pois = new ArrayList<>();
     private final List<CityUses.Zone> zones = new ArrayList<>();
     private int poiFeatures, zoneFeatures, zonePoints, landusePoints, landusePaths;
 
-    private CityTile(boolean wantsUses) { this.wantsUses = wantsUses; }
+    private CityTile(boolean wantsUses, boolean wantsRuins) {
+        this.wantsUses = wantsUses;
+        this.wantsRuins = wantsRuins;
+    }
 
     static CityTile read(byte[] data) throws IOException { return read(data, false); }
 
-    static CityTile read(byte[] data, boolean uses) throws IOException {
-        CityTile tile = new CityTile(uses);
+    static CityTile read(byte[] data, boolean uses) throws IOException { return read(data, uses, false); }
+
+    /** With {@code ruins} the points of ruins are read too, and those that say something still stands. */
+    static CityTile read(byte[] data, boolean uses, boolean ruins) throws IOException {
+        CityTile tile = new CityTile(uses, ruins);
         Reader input = new Reader(data, 0, data.length);
         while (input.more()) {
             int tag = input.integer();
@@ -158,9 +164,10 @@ final class CityTile {
             if (keys.get(k).equals("class")) kind = values.get(v).toString();
             else if (keys.get(k).equals("subclass")) sub = values.get(v).toString();
         }
-        CityUse use = layerKind == Layer.POI ? sub.equals("ruins") ? CityUse.RUINS : CityUse.ofPoi(kind, sub) : CityUse.ofLanduse(kind);
-        if (use == CityUse.UNKNOWN) return;
-        boolean whole = CityUse.whole(kind, sub);
+        boolean ruin = wantsRuins && layerKind == Layer.POI && sub.equals("ruins");
+        CityUse use = ruin ? CityUse.RUINS : layerKind == Layer.POI ? CityUse.ofPoi(kind, sub) : CityUse.ofLanduse(kind);
+        if (use == CityUse.UNKNOWN && !(wantsRuins && layerKind == Layer.POI && CityUse.stands(kind, sub))) return;
+        boolean whole = !ruin && CityUse.whole(kind, sub);
         int x = 0, y = 0;
         if (layerKind == Layer.POI) {
             while (geometry.more()) {

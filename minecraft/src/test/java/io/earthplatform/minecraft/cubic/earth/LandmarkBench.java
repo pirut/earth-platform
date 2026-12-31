@@ -60,6 +60,49 @@ class LandmarkBench {
         }
     }
 
+    /** Ruins of the map's own, in the style that draws them: where, how far round, and how close to look. */
+    record Ruin(String id, double latitude, double longitude, int reach, double zoom, double above) {}
+    static final List<Ruin> RUINS = List.of(new Ruin("ruins-of-giza", 29.9780, 31.1378, 150, 2.6, 20), new Ruin("pyramid-of-the-moon", 19.69958, -98.84397, 170, 2, 18),
+            new Ruin("bayon", 13.44122, 103.85892, 120, 3, 18));
+
+    /** {@code EARTH_LANDMARK_RUIN} adds one as {@code id,latitude,longitude,reach,zoom,above}. */
+    @Test void ruins() throws Exception {
+        if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
+        var folder = CubicSettings.class.getDeclaredField("cacheFolderOverride");
+        folder.setAccessible(true);
+        folder.set(null, CACHE);
+        Files.createDirectories(OUT);
+        String only = System.getenv().getOrDefault("EARTH_LANDMARK_ONLY", ""), more = System.getenv().getOrDefault("EARTH_LANDMARK_RUIN", "");
+        List<Ruin> all = new ArrayList<>(RUINS);
+        for (String line : more.split(";")) if (!line.isBlank()) {
+            String[] w = line.split(",");
+            all.add(new Ruin(w[0], Double.parseDouble(w[1]), Double.parseDouble(w[2]), Integer.parseInt(w[3]), Double.parseDouble(w[4]), Double.parseDouble(w[5])));
+        }
+        System.setProperty("earthplatform.earth.cityStyle", "streets-v4");
+        try {
+            for (Ruin ruin : all) if (ruin.id.contains(only)) {
+                Path world = Files.createTempDirectory(CACHE, "landmark-world");
+                CubicSettings.pinEarth(world, EarthSettings.at(ruin.latitude, ruin.longitude), "", true);
+                CityEarthGenerator city = (CityEarthGenerator) CubicSettings.open(world, 1234L, EarthShorelineTest.biomes);
+                double[] at = city.grid().toBlock(ruin.latitude, ruin.longitude);
+                int x = (int) Math.floor(at[0]), z = (int) Math.floor(at[1]), low = Integer.MAX_VALUE, high = Integer.MIN_VALUE;
+                for (int j = -ruin.reach; j <= ruin.reach; j += 6) for (int i = -ruin.reach; i <= ruin.reach; i += 6) {
+                    int bx = x+i, bz = z+j;
+                    low = Math.min(low, patiently(() -> city.surfaceY(bx, bz)));
+                    high = Math.max(high, patiently(() -> city.skyTopY(bx, bz)));
+                }
+                int y = patiently(() -> city.surfaceY(x, z));
+                Volume near = near(city, x-ruin.reach, z-ruin.reach, 2*ruin.reach, low-4, high+6);
+                sheet(ruin.id, "near", List.of(shot(near, x, y+4, z, 150, ruin.above, ruin.zoom, 720, "From the southeast"), shot(near, x, y+4, z, 330, ruin.above, ruin.zoom, 720, "From the northwest"),
+                        shot(near, x, y+4, z, 0, 89.9, ruin.zoom*.8, 720, "From above"), shot(near, x, y+4, z, 150, 12, ruin.zoom*2.4, 720, "Closer")), 2);
+                List<BufferedImage> far = new ArrayList<>();
+                for (int level = 1; level <= 3; level++)
+                    far.add(shot(far(city, level, x-ruin.reach, z-ruin.reach, 2*ruin.reach, low-20, high+20), x, y+4, z, 150, ruin.above, ruin.zoom*.7, 480, "Level " + level + ", " + (1 << level) + " m voxels"));
+                sheet(ruin.id, "far", far, 3);
+            }
+        } finally { System.clearProperty("earthplatform.earth.cityStyle"); }
+    }
+
     /** What landmarks cost a place that has none, and one that has. */
     @Test void cost() throws Exception {
         CityStyleFixtureTest.bootstrap();
