@@ -423,7 +423,9 @@ final class CityPlan {
         Terrain natural = terrain.streets() != null && step > 1 && terrain instanceof CityEarthGenerator city ? city.shoreTerrain(step) : terrain;
         for (int cell = target < 0 ? 0 : target; cell < (target < 0 ? 256 : target+1); cell++) {
             Landmarks.Column mark = marks == null ? null : marks.cells[cell];
-            if (mark != null && mark.buried(terrain.drawnLand(x0 + (cell & 15)*step + (step>>1), z0 + (cell >> 4)*step + (step>>1), step))) mark = null;
+            if (mark != null) mark = mark.on(terrain.drawnLand(x0 + (cell & 15)*step + (step>>1), z0 + (cell >> 4)*step + (step>>1), step));
+            // The ways of the map go on over its open ground.
+            if (mark != null && mark.yard() && plan.cells[cell] != null && plan.cells[cell].road != null) mark = mark.paved(plan.cells[cell].road.paving(false, step).defaultBlockState());
             // Nothing else is left where a landmark stands on the ground. Over it, or on a roof, the rest stays.
             if (mark != null && (mark.grounded || plan.cells[cell] == null)) plan.cells[cell] = new Cell();
             Cell c = plan.cells[cell];
@@ -482,9 +484,10 @@ final class CityPlan {
         plan.clearance = Math.max(34, 2*step);
         for (int i = 0; i < 256; i++) if (marks.cells[i] != null) {
             int drawn = land.applyAsInt(x0 + (i & 15)*step + (step>>1), z0 + (i >> 4)*step + (step>>1));
-            if (marks.cells[i].buried(drawn)) continue;
+            Landmarks.Column mark = marks.cells[i].on(drawn);
+            if (mark == null) continue;
             Cell c = plan.cells[i] = new Cell();
-            c.landmark(marks.cells[i], drawn, true);
+            c.landmark(mark, drawn, true);
             plan.reach(c, step);
         }
         return plan.highest == Integer.MIN_VALUE ? EMPTY : plan;

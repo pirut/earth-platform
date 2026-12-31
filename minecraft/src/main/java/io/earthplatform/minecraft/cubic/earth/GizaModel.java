@@ -19,11 +19,23 @@ final class GizaModel {
     static LandmarkModel khufu() {
         double half = 115.15, full = 146.6, high = 138.5;
         Builder b = new Builder(-116, 116, 0, high, -116, 116);
-        int stone = b.matter(Blocks.SANDSTONE), worn = b.matter(Matter.of(Blocks.CUT_SANDSTONE, Blocks.SANDSTONE, 1)), dark = b.matter(Matter.of(Blocks.BROWN_TERRACOTTA, Blocks.SANDSTONE, 1));
+        int stone = b.matter(Blocks.SANDSTONE), worn = b.matter(Matter.of(Blocks.CUT_SANDSTONE, Blocks.SANDSTONE, 1)), smooth = b.matter(Matter.of(Blocks.SMOOTH_SANDSTONE, Blocks.SMOOTH_SANDSTONE, 2));
         b.add(-116, 116, 0, high, -116, 116, (x, y, z) -> stepped(x, y, z, half, half, full), (x, y, z) -> worn(x, y, z, half, half, full) ? worn : stone);
-        // The old way in, 17 m up the north side and 7.3 m east of its middle, and the one people use, 7 m up in the middle.
-        b.add(-2, 10, 6, 20, 80, 116, (x, y, z) -> stepped(x, y, z, half, half, full) && z > half*(1 - course(y)*COURSE/full) - 3
-                && (Math.abs(x-7.3) < 2.2 && y > 16 && y < 20 || Math.abs(x) < 1 && y > 6 && y < 8), dark);
+        // The old way in, 17 m up the north side and 7.3 m east of its middle. The stones before it are gone, so it lies at the back of
+        // a niche, under two pairs of great blocks that lean on each other to take the weight off it.
+        double at = 7, back = 97.5;
+        b.add(1, 14, 15, 25, back, 116, (x, y, z) -> z > back && Math.abs(x-at) < 4.8 + Math.sin(y*1.7 + x)*.5 - Math.max(0, y-21)*.4, 0);
+        for (int pair = 0; pair < 2; pair++) {
+            double foot = 17 + pair*2, out = pair == 0 ? 2 : 3;
+            b.add(2, 13, 15, 25, back, back+3, (x, y, z) -> {
+                double a = Math.rint(Math.abs(x-at)), up = foot + 3 - a;
+                return z < back+out && a < 4 && y > up && y < up + 1;
+            }, smooth);
+        }
+        // The passage itself is only about a metre wide. It is walled up a few blocks further in.
+        b.add(6, 8, 15, 18, back-4, back+1, (x, y, z) -> Math.abs(x-at) < .5 && y < 17, 0);
+        // The one people use, that was broken in 7 m up and in the middle.
+        b.add(-3, 3, 6, 10, 103, 116, (x, y, z) -> Math.abs(x) < (z > 107 ? 1.6 : .7) + Math.sin(y*2 + z)*.3 && y < (z > 107 ? 9 : 8.4), 0);
         return b.build();
     }
 
@@ -34,7 +46,7 @@ final class GizaModel {
         int stone = b.matter(Blocks.SANDSTONE), worn = b.matter(Matter.of(Blocks.CUT_SANDSTONE, Blocks.SANDSTONE, 1)), smooth = b.matter(Matter.of(Blocks.SMOOTH_QUARTZ, Blocks.SMOOTH_QUARTZ, 2)), granite = b.matter(Matter.of(Blocks.POLISHED_GRANITE, Blocks.SANDSTONE, 1));
         // The ground before the south side, where the elevation data has a part of the pyramid, and the ruin of a small one on it.
         int sand = b.matter(Blocks.SAND);
-        b.add(-100, 72, -6, 9, -163, -100, (x, y, z) -> y < court(x, z), sand);
+        b.add(-100, 72, -6, 9, -163, -100, (x, y, z) -> y < court(x, z), sand).yard(GizaModel::yard);
         for (int i = 0; i < 3; i++) b.box(-9+i*2, 12-i*2, -3, 2+i*1.5, -159+i*2, -133-i*2, stone);
         b.add(-109, 109, -6, high, -109, 109, (x, y, z) -> {
             double out = Math.max(Math.abs(x), Math.abs(z));
@@ -49,6 +61,14 @@ final class GizaModel {
     private static double court(double x, double z) {
         double level = Math.clamp(-x*.04, -3.5, 4)*Math.clamp(.5 + (-108-z)/100, .5, 1), beside = 8 + (z+100)*.19;
         return level + Math.max(0, beside-level)*Math.clamp((x-57)/15, 0, 1);
+    }
+
+    /** Out to where the court fades into the plateau, along an uneven line. The pyramid itself and the ruin stand on it. */
+    private static double yard(double x, double z) {
+        if (z > -108 || x < -100 || x > 72 || z < -163 || x > -9.5 && x < 12.5 && z > -159.5 && z < -132.5) return Double.NaN;
+        double edge = Math.min(Math.min(x+100, 72-x), z+163) - 5 - Math.sin(x*.11 + z*.05)*3 - Math.sin(z*.17 - x*.06 + 1)*2;
+        double t = Math.clamp(edge/24, 0, 1);
+        return t*t*(3-2*t);
     }
 
     /** The lower edge of the casing is ragged. */
