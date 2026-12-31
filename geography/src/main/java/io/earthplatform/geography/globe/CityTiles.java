@@ -55,6 +55,7 @@ final class CityTiles {
     CityTiles(Path path, URI planet, boolean online) { this(path, planet, online, false); }
 
     CityTiles(Path path, URI planet, boolean online, boolean uses) { this(path, planet, online, uses, false); }
+    CityTiles(Path path, URI planet, boolean online, boolean uses, Duration timeout) { this(path, planet, online, uses, false, timeout); }
     CityTiles(Path path, URI planet, boolean online, boolean uses, boolean ruins) { this(path, planet, online, uses, ruins, TIMEOUT); }
 
     CityTiles(Path path, URI planet, boolean online, boolean uses, boolean ruins, Duration timeout) {
