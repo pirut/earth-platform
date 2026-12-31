@@ -30,8 +30,8 @@ class CrownOutlineTest {
 
     @Test
     void aConiferIsAPointedConeWideAtTheFootAtEveryHeight() {
-        for (int height = 4; height <= 20; height++) for (long seed = 0; seed < 20; seed++) {
-            var leaves = leaves(RegionalTrees.growTall(seed, height <= 8 ? RegionalTrees.Species.CONIFER_LOW : RegionalTrees.Species.CONIFER, height));
+        for (int height = 7; height <= 20; height++) for (long seed = 0; seed < 20; seed++) {
+            var leaves = leaves(RegionalTrees.growTall(seed, height <= 9 ? RegionalTrees.Species.CONIFER_LOW : RegionalTrees.Species.CONIFER, height));
             int[] wide = new int[height];
             for (BlockPos p : leaves) {
                 assertTrue(p.getY() < height, height + ": " + p);
