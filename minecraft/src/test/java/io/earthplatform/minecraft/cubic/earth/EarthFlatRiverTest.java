@@ -56,6 +56,14 @@ class EarthFlatRiverTest {
         assertEquals(9, window(6, 9, true).sunk()[10 * SPAN + 5], "less than half of it level");
     }
 
+    @Test
+    void halfAnAnswerLiftsTheWaterHalfway() {
+        // The water's middle is 8.4 m and its lower quarter 8; the shores stand 1.25 m over the middle, half way along the ramp.
+        float[] sunk = window(2, 9.65F, true).sunk();
+        assertNotNull(sunk);
+        for (int i = 2; i < SPAN - 2; i++) assertEquals(8.825F, sunk[10 * SPAN + i], 1e-3, "column " + i);
+    }
+
     /** The water a flat terrace lies under, with the old river's channel cut 30 m into it, one column wide, and two columns of old hills. */
     @Test
     void aChannelCutIntoAFlatTerraceIsADrownedValley() {
