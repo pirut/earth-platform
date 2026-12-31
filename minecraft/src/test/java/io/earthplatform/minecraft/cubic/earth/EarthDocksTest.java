@@ -76,6 +76,7 @@ class EarthDocksTest {
         for (int x = -204; x > -400; x--) {
             int level = Math.min(4, x >= -256 ? 0 : docks.slack(x, 20, true));
             assertTrue(level >= before && level <= before + 1, "from " + before + " to " + level + " at " + x);
+            assertEquals(FREE, docks.slack(x, 20, false), "only down to the sea, never up to it");
             before = level;
         }
         assertEquals(4, before);
