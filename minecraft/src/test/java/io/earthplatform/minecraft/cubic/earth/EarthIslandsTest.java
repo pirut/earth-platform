@@ -189,12 +189,45 @@ class EarthIslandsTest {
             }
     }
 
+    /** Shore v2 lays a dune by the column's own bare pixel, while its trees are bounded by the town or marsh read beside it. */
+    @Test void aDuneBesideATownKeepsItsTreesInBothOrders() throws Exception {
+        Place hawaii = ISLANDS.get(2);
+        Place dune = new Place(hawaii.name, hawaii.latitude, hawaii.longitude, hawaii.mean, hawaii.warmest, hawaii.rain, hawaii.koppen, 5);
+        // Bare and built-up stripes two blocks wide in marsh: many columns are bare and read built-up.
+        java.util.function.IntBinaryOperator cover = (dx, dz) -> Math.abs(dx) >= 150 || Math.abs(dz) >= 150 ? WorldCoverSource.WETLAND
+                : Math.floorMod(dx, 4) < 2 ? WorldCoverSource.BARE : WorldCoverSource.BUILT_UP;
+        for (int forest = 1; forest <= 2; forest++) {
+            int version = forest;
+            long[] made = new long[2];
+            for (int order = 0; order < 2; order++) {
+                int slot = order;
+                in(dune, cover, 15, version, true, false, (earth, world) -> {
+                    earth.enableShoreV2();
+                    int cx = world.homeX >> 4, cz = world.homeZ >> 4, cy = earth.surfaceY(cx * 16 + 8, cz * 16 + 8) >> 4;
+                    if (slot == 1) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) earth.generate(cx + dx * 3, cy, cz + dz * 3);
+                    long hash = 7;
+                    for (int k = -1; k <= 1; k++) for (int dx = -1; dx <= 1; dx++) hash = hash(hash, earth.generate(cx + dx, cy + k, cz));
+                    made[slot] = hash;
+                });
+            }
+            assertEquals(made[0], made[1], "v" + version);
+            in(dune, cover, 15, version, true, false, (earth, world) -> {
+                earth.enableShoreV2();
+                boundHolds(earth, world, "dune, v" + version, 1);
+            });
+        }
+    }
+
     /** No column's trees roll higher than the bound that leaves them out unasked. */
     private static void boundHolds(EarthGenerator earth, EarthShorelineTest.SyntheticWorld world, String where) throws Exception {
+        boundHolds(earth, world, where, 3);
+    }
+
+    private static void boundHolds(EarthGenerator earth, EarthShorelineTest.SyntheticWorld world, String where, int step) throws Exception {
         var cover = io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.class.getDeclaredMethod("treeCoverAt", int.class, int.class, int.class, int.class);
         cover.setAccessible(true);
         int[] at = new int[2];
-        for (int z = world.homeZ - 64; z < world.homeZ + 64; z += 3) for (int x = world.homeX - 64; x < world.homeX + 64; x += 3) {
+        for (int z = world.homeZ - 64; z < world.homeZ + 64; z += step) for (int x = world.homeX - 64; x < world.homeX + 64; x += step) {
             earth.ground(x, z, at);
             int most = earth.maxTreeRoll(x, z, at[0], at[1]);
             if (most < 0) continue;
@@ -261,6 +294,18 @@ class EarthIslandsTest {
                 flora = EarthIslands.flora(EarthGenerator.nearestEcoregion(map, at[0], at[1]), at[0], at[1]);
             assertEquals(EarthIslands.Flora.TROPICAL, flora, at[0] + ", " + at[1]);
         }
+        // Trindade, Fakaofo, Palmyra, Nukuoro, Banaba and Tromelin, and Darwin and Wolf of the Galápagos.
+        for (double[] at : new double[][] {{-20.51, -29.32}, {-9.38, -171.25}, {5.88, -162.08}, {3.85, 154.95}, {-0.86, 169.53},
+                {-15.89, 54.52}, {1.678, -92.003}, {1.382, -91.816}}) {
+            int eco = map.ecoregion(at[0], at[1]);
+            EarthIslands.Flora flora = EarthIslands.flora(eco, at[0], at[1]);
+            if (eco == 0 && flora == EarthIslands.Flora.NONE)
+                flora = EarthIslands.flora(EarthGenerator.nearestEcoregion(map, at[0], at[1]), at[0], at[1]);
+            assertEquals(at[1] < -91 && at[1] > -93 ? EarthIslands.Flora.GALAPAGOS : EarthIslands.Flora.TROPICAL, flora, at[0] + ", " + at[1] + " eco " + eco);
+        }
+        // Lubang shares its tag with islands of the Indian Ocean.
+        assertEquals(EarthIslands.Flora.NONE, EarthIslands.flora(243, 13.8, 120.2));
+        assertEquals(EarthIslands.Flora.TROPICAL, EarthIslands.flora(243, 12.0, 92.8));
         assertEquals(EarthIslands.Flora.TREELESS, EarthIslands.flora(map.ecoregion(-60.6, -45.5), -60.6, -45.5));
         // The African mainland shares the eastern Canaries' ecoregion.
         for (double latitude : new double[] {27.53, 27.55, 27.58}) assertEquals(EarthIslands.Flora.NONE, EarthIslands.flora(796, latitude, -13.22));
@@ -291,6 +336,12 @@ class EarthIslandsTest {
             Surface beach = new Surface(registry.getHolderOrThrow(Biomes.BEACH), sand, sand, 6, 0, 0, 0, 0, false, Tree.JUNGLE);
             for (int code : new int[] {WorldCoverSource.TREE_COVER, WorldCoverSource.BUILT_UP, WorldCoverSource.GRASSLAND})
                 assertEquals(beach, EarthIslands.dress(EarthIslands.Flora.TROPICAL, beach, code, true, true, 3000, 2, -1, 50, biomes));
+            // No gardens' trees above the tree line either.
+            assertEquals(0, EarthIslands.dress(EarthIslands.Flora.CANARY, wooded, WorldCoverSource.BUILT_UP, true, true, 600, 2200, -1, 10, biomes).trees());
+            // A marsh made mangrove swamp beside mapped mangroves keeps its mangroves.
+            Surface swamp = new Surface(registry.getHolderOrThrow(Biomes.MANGROVE_SWAMP), grass, dirt, 45, 0, 0, 0, 0, false, Tree.MANGROVE);
+            for (int code : new int[] {WorldCoverSource.WATER, WorldCoverSource.WETLAND, WorldCoverSource.GRASSLAND, WorldCoverSource.BARE})
+                assertEquals(swamp, EarthIslands.dress(EarthIslands.Flora.TROPICAL, swamp, code, true, true, 3000, 2, -1, 50, biomes));
             Surface savanna = new Surface(biomes.savanna(), grass, dirt, 8, 0, 0, 260, 262, false, Tree.ACACIA);
             for (int code : new int[] {WorldCoverSource.TREE_COVER, WorldCoverSource.GRASSLAND, WorldCoverSource.SHRUBLAND, WorldCoverSource.BUILT_UP})
                 for (EarthIslands.Flora flora : EarthIslands.Flora.values()) {

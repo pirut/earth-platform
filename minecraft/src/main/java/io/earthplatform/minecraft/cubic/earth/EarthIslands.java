@@ -65,17 +65,19 @@ final class EarthIslands {
             case 628 -> Flora.RAPA_NUI;
             case 623, 636, 639, 640, 641 -> Flora.HAWAII;
             // The Pacific's islands, then the Comoros, Seychelles, Cape Verde, Aldabra, Christmas, the Maldives, Cocos,
-            // Trindade, Clipperton, Lord Howe, Norfolk, Juan Fernández and San Félix.
+            // Clipperton, Lord Howe, Norfolk, Juan Fernández and San Félix.
             // São Tomé, Príncipe and Annobón, Europa, Noronha and Revillagigedo among them.
             case 618, 619, 620, 621, 622, 624, 625, 626, 627, 629, 630, 631, 632, 633, 634, 635, 637, 638,
-                    4, 13, 27, 31, 91, 96, 142, 147, 227, 243, 455, 462, 509, 533, 560, 562, 568 -> Flora.TROPICAL;
+                    4, 13, 27, 31, 91, 96, 142, 147, 227, 455, 462, 509, 533, 560, 562, 568 -> Flora.TROPICAL;
+            // The map tags Lubang in the Philippines so too.
+            case 243 -> longitude < 100 ? Flora.TROPICAL : Flora.NONE;
             case 20 -> Flora.MASCARENE;
             case 645 -> Flora.AZORES;
             case 668 -> Flora.MADEIRA;
             case 787 -> Flora.CANARY;
             // East of 13.3° W the same ecoregion is the African mainland's.
             case 796 -> latitude > 27.6 && latitude < 29.6 && longitude > -18.3 && longitude < -13.3 ? Flora.CANARY : Flora.NONE;
-            case 0 -> unmapped(latitude, longitude) ? Flora.TROPICAL : Flora.NONE;
+            case 0 -> unmapped(latitude, longitude);
             case 601 -> Flora.GALAPAGOS;
             case 105 -> Flora.SOCOTRA;
             case 37, 60 -> Flora.ATLANTIC;
@@ -87,10 +89,19 @@ final class EarthIslands {
         };
     }
 
-    /** Whether a place is on one of the islands the ecoregion map puts several kilometres aside or leaves out: Kiritimati, Tabuaeran, Teraina and Nauru. */
-    private static boolean unmapped(double latitude, double longitude) {
-        return within(latitude, longitude, 1.65, 2.05, -157.6, -157.15) || within(latitude, longitude, 3.78, 3.95, -159.45, -159.25)
-                || within(latitude, longitude, 4.65, 4.74, -160.44, -160.33) || within(latitude, longitude, -0.58, -0.48, 166.88, 166.98);
+    /**
+     * The plants of the islands the ecoregion map puts several kilometres aside or leaves out: Kiritimati, Tabuaeran,
+     * Teraina, Nauru, Banaba, Palmyra, Fakaofo, Nukuoro, Tromelin and Trindade, and the Galápagos' Darwin and Wolf.
+     */
+    private static Flora unmapped(double latitude, double longitude) {
+        if (within(latitude, longitude, 1.64, 1.70, -92.03, -91.98) || within(latitude, longitude, 1.36, 1.40, -91.84, -91.79))
+            return Flora.GALAPAGOS;
+        boolean tropical = within(latitude, longitude, 1.65, 2.05, -157.6, -157.15) || within(latitude, longitude, 3.78, 3.95, -159.45, -159.25)
+                || within(latitude, longitude, 4.65, 4.74, -160.44, -160.33) || within(latitude, longitude, -0.58, -0.48, 166.88, 166.98)
+                || within(latitude, longitude, -0.90, -0.82, 169.50, 169.57) || within(latitude, longitude, 5.85, 5.91, -162.14, -162.00)
+                || within(latitude, longitude, -9.45, -9.33, -171.30, -171.18) || within(latitude, longitude, 3.80, 3.90, 154.90, 155.00)
+                || within(latitude, longitude, -15.91, -15.87, 54.50, 54.54) || within(latitude, longitude, -20.55, -20.46, -29.37, -29.27);
+        return tropical ? Flora.TROPICAL : Flora.NONE;
     }
 
     private static boolean within(double latitude, double longitude, double south, double north, double west, double east) {
@@ -131,7 +142,8 @@ final class EarthIslands {
      */
     static Surface dress(Flora flora, Surface s, int code, boolean gardens, boolean warm, double rain, double height, double needle,
                          int roll, Biomes biomes) {
-        if (code == WorldCoverSource.MANGROVES) return s;
+        // A marsh beside mapped mangroves may be made mangrove swamp too.
+        if (code == WorldCoverSource.MANGROVES || s.broadleaf() == Tree.MANGROVE) return s;
         // Vanilla's savanna villages would bring the acacias back.
         if (s.biome() == biomes.savanna() || s.biome() == biomes.windsweptSavanna())
             s = new Surface(biomes.plains(), s.top(), s.under(), s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(),
@@ -154,7 +166,7 @@ final class EarthIslands {
         }
         if (code == WorldCoverSource.BUILT_UP && gardens) {
             // Gardens: a few palms, and gums where those are what is planted.
-            if (s.trees() <= 0 || flora == Flora.TREELESS) return trees(s, 0);
+            if (s.trees() <= 0 || flora == Flora.TREELESS || height >= treeLine(flora)) return trees(s, 0);
             boolean palm = warm && flora != Flora.COLD && roll < 30;
             return new Surface(s.biome(), s.top(), s.under(), Math.min(6, s.trees()), 0, flora.gums() ? 7 : 0, s.grass(), s.flowers(),
                     s.ferns(), palm ? Tree.JUNGLE : Tree.OAK, s.scrub());

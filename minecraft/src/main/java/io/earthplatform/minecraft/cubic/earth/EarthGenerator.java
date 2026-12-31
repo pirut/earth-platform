@@ -409,6 +409,9 @@ public class EarthGenerator extends SurfaceGenerator {
         /** The column last asked whose plants it has, and the answer: several rules ask of each column. */
         int islandX, islandZ;
         @Nullable EarthIslands.Flora island;
+        /** The last square of the ecoregion map that was empty, and the ecoregion nearest to it. */
+        long nearSquare = Long.MIN_VALUE;
+        int nearEcoregion;
         final long[] strataKeys = new long[STRATA_MEMO_SIZE];
         final Object[] strataVals = new Object[STRATA_MEMO_SIZE];
         int frayX = Integer.MIN_VALUE, frayZ = Integer.MIN_VALUE;
@@ -7013,7 +7016,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (eco == 0) {
             EarthIslands.Flora flora = EarthIslands.flora(0, latitude, longitude);
             if (flora != EarthIslands.Flora.NONE) return flora;
-            eco = nearestEcoregion(map, latitude, longitude);
+            eco = lastNearest(map, memo, latitude, longitude);
         }
         return EarthIslands.flora(eco, latitude, longitude);
     }
@@ -7039,6 +7042,20 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     private static final int ISLAND_REACH = 3;
+
+    /**
+     * {@link #nearestEcoregion} from the middle of a place's square of the map, kept for the next column: over Greenland
+     * and Antarctica the map is empty, and every column would search all the rings again.
+     */
+    private static int lastNearest(Ecoregions map, ColumnMemo memo, double latitude, double longitude) {
+        int south = (int) Math.floor((90 - latitude) * 20), east = (int) Math.floor((longitude + 180) * 20);
+        long square = (long) south << 32 | east & 0xFFFFFFFFL;
+        if (memo.nearSquare != square) {
+            memo.nearEcoregion = nearestEcoregion(map, 90 - (south + 0.5) / 20, (east + 0.5) / 20 - 180);
+            memo.nearSquare = square;
+        }
+        return memo.nearEcoregion;
+    }
 
     /** The column's surface by the mainland's rules. */
     private Surface climateSurface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
@@ -9784,8 +9801,16 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         // Dwarf pine stands on ground the map calls open, with more attempts than any forest.
         if (forestV2 && ground > SEA + EarthForestV2.DWARF_HEIGHT && EarthRegionalWoods.dwarfPines(ecoregion(x, z))) return -1;
-        return treeRolls(code, ground, x, z);
+        int bound = treeRolls(code, ground, x, z);
+        // Shore v2 lays a dune where the column's own pixel is bare, while the cover here is read a block or two off and
+        // may bound its trees lower: an island's dune keeps its two jungle palms whatever that is.
+        if (bound >= 0 && shoreV2 != null && ground <= SEA + BEACH_RISE && island(x, z) != EarthIslands.Flora.NONE)
+            bound = Math.max(bound, BEACH_PALMS);
+        return bound;
     }
+
+    /** Two jungle trees' attempts, the most an island beach keeps, in 65536ths a column. */
+    private static final int BEACH_PALMS = 2 * 24 * 256 / 100;
 
     /** The most a town garden's trees may roll, the same upper bound as parkland. */
     private static final int TOWN_TREES = 738;
