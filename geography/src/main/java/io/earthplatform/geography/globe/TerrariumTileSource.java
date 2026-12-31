@@ -422,28 +422,97 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         return read.values();
     }
 
-    /** {@link #composite}'s tiles: few, as they are coarse ones. */
-    private final LruMap<Long, float[]> compositeMemory = new LruMap<>(16);
+    /** {@link #composite}'s tiles: few, as they are coarse ones. One mended without a neighbour is among them until it can be mended anew. */
+    private final LruMap<Long, GlobalElevation.Reading> compositeMemory = new LruMap<>(16);
     private static final int COMPOSITE_KEEP = 16;
+    /** The composite's tiles that lack a neighbour, and when each is to be tried again. Guarded, with their arrivals, by {@link #compositeMemory}. */
+    private final Map<Long, Unmended> unmended = new java.util.HashMap<>();
+    private final java.util.concurrent.atomic.AtomicInteger compositeArrivals = new java.util.concurrent.atomic.AtomicInteger();
+    /** The first wait before a tile is mended again, doubled each time up to the longest, and how many are tried at once. */
+    private static final long MEND_WAIT_NANOS = TimeUnit.MINUTES.toNanos(1), MEND_WAIT_MOST_NANOS = TimeUnit.MINUTES.toNanos(16);
+    private static final int MEND_AT_ONCE = 4;
+    private final AtomicLong mendPassed = new AtomicLong();
+
+    private static final class Unmended {
+        long at, wait = MEND_WAIT_NANOS;
+        boolean asking;
+    }
+
+    private long mendClock() { return System.nanoTime() + mendPassed.get(); }
 
     /**
      * The composite's own tile at any zoom, mended but without any {@link ElevationLayer}: surveys of the land read the sea's
-     * surface where the composite holds its floor. The array is shared and must not be modified.
+     * surface where the composite holds its floor. One mended without a neighbour it should have says so, and is to be used for
+     * now but not kept: {@link #compositeArrivals} moves once it has been mended with all of them. Its pixels are shared and must
+     * not be modified.
      */
-    public float[] composite(int zoom, int x, int y) {
+    public GlobalElevation.Reading composite(int zoom, int x, int y) {
         if (parent != null) return parent.composite(zoom, x, y);
-        long key = key(zoom, x, y);
         synchronized (compositeMemory) {
-            float[] kept = compositeMemory.get(key);
+            GlobalElevation.Reading kept = compositeMemory.get(key(zoom, x, y));
             if (kept != null) return kept;
         }
+        return mendComposite(zoom, x, y);
+    }
+
+    private GlobalElevation.Reading mendComposite(int zoom, int x, int y) {
+        long key = key(zoom, x, y);
         var read = cleanedReading(zoom, x, y);
+        // A neighbour an interrupted thread did not wait for may well be there.
+        if (!read.clean() && Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted reading elevation tile " + zoom + "/" + x + "/" + y);
         float[] values = read.values().clone();
         TileRepair.repairImpossibleDepths(values);
-        // One mended without a neighbour is used but not kept, as anywhere.
-        if (read.clean()) synchronized (compositeMemory) { compositeMemory.putAndTrim(key, values, COMPOSITE_KEEP); }
-        return values;
+        var made = new GlobalElevation.Reading(values, read.clean());
+        synchronized (compositeMemory) {
+            GlobalElevation.Reading other = compositeMemory.get(key);
+            if (other != null && other.clean()) return other;
+            compositeMemory.putAndTrim(key, made, COMPOSITE_KEEP);
+            if (!made.clean()) unmended.computeIfAbsent(key, k -> new Unmended()).at = mendClock();
+            else if (unmended.remove(key) != null) compositeArrivals.incrementAndGet();
+        }
+        return made;
     }
+
+    /** Tells how many of the {@link #composite}'s tiles that lacked a neighbour have since been mended with it. Holds the counter alone. */
+    public java.util.function.IntSupplier compositeArrivals() { return parent != null ? parent.compositeArrivals() : compositeArrivals::get; }
+
+    /** Mends again, in the background, a few of the {@link #composite}'s tiles that lacked a neighbour and whose wait is over. */
+    public void askUnmended() {
+        if (parent != null) {
+            parent.askUnmended();
+            return;
+        }
+        var due = new java.util.ArrayList<Long>(MEND_AT_ONCE);
+        synchronized (compositeMemory) {
+            if (unmended.isEmpty()) return;
+            long now = mendClock();
+            int asking = 0;
+            for (Unmended one : unmended.values()) if (one.asking) asking++;
+            for (var one : unmended.entrySet()) {
+                if (asking + due.size() >= MEND_AT_ONCE) break;
+                if (one.getValue().asking || now - one.getValue().at < one.getValue().wait) continue;
+                one.getValue().asking = true;
+                due.add(one.getKey());
+            }
+        }
+        for (long key : due) Thread.ofVirtual().name("earth-unmended").start(() -> {
+            try { mendComposite((int) (key >>> 58), (int) (key >>> 29 & 0x1fffffff), (int) (key & 0x1fffffff)); }
+            catch (RuntimeException stillMissing) { /* Tried again once its wait is over. */ }
+            finally {
+                synchronized (compositeMemory) {
+                    Unmended one = unmended.get(key);
+                    if (one != null) {
+                        one.asking = false;
+                        one.at = mendClock();
+                        one.wait = Math.min(2 * one.wait, MEND_WAIT_MOST_NANOS);
+                    }
+                }
+            }
+        });
+    }
+
+    /** For tests: as when the wait of every tile that lacks a neighbour is over. */
+    void forgetUnmended() { mendPassed.addAndGet(MEND_WAIT_MOST_NANOS); }
 
     private static float[] use(GlobalElevation.Reading read, boolean[] clean) {
         if (!read.clean()) clean[0] = false;

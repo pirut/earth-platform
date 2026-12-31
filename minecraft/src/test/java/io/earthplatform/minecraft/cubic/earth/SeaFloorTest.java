@@ -11,7 +11,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.DoubleBinaryOperator;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
@@ -26,7 +28,10 @@ class SeaFloorTest {
 
     private static SeaFloor sea(DoubleBinaryOperator coarse, DoubleBinaryOperator fine, Land land, double cap) { return sea(coarse, fine, land, cap, new AtomicLong()); }
 
-    private static SeaFloor sea(DoubleBinaryOperator coarse, DoubleBinaryOperator fine, Land land, double cap, AtomicLong lacks) {
+    private static SeaFloor sea(DoubleBinaryOperator coarse, DoubleBinaryOperator fine, Land land, double cap, AtomicLong lacks) { return sea(coarse, fine, land, cap, lacks, new AtomicBoolean()); }
+
+    /** @param waits whether what was lacking is lacking still */
+    private static SeaFloor sea(DoubleBinaryOperator coarse, DoubleBinaryOperator fine, Land land, double cap, AtomicLong lacks, AtomicBoolean waits) {
         return new SeaFloor(new SeaFloor.World() {
             @Override public double coarse(double x, double z) { return -coarse.applyAsDouble(x, z); }
             @Override public double fine(double x, double z) { return -fine.applyAsDouble(x, z); }
@@ -37,7 +42,22 @@ class SeaFloorTest {
                 return water;
             }
             @Override public double cap(int cx, int cz) { return cap; }
+            @Override public boolean deepSea(double x, double z, double half) {
+                for (double px = x - half; px <= x + half; px += 32) for (double pz = z - half; pz <= z + half; pz += 32) {
+                    double depth = coarse.applyAsDouble(px, pz);
+                    if (!(depth > SeaFloor.DEEP) || fine.applyAsDouble(px, pz) != depth || land.at(px, pz)) return false;
+                }
+                return true;
+            }
             @Override public long lackMark() { return lacks.get(); }
+            @Override public BooleanSupplier lackedSince(long mark) {
+                if (lacks.get() == mark) return null;
+                return () -> {
+                    if (!waits.get()) return false;
+                    lacks.incrementAndGet();
+                    return true;
+                };
+            }
         });
     }
 
@@ -93,14 +113,54 @@ class SeaFloorTest {
     @Test
     void onlyWideDeepSeaWithoutADoubtSkipsTheLattice() {
         SeaFloor.Spot spot = new SeaFloor.Spot();
-        assertTrue(sea((x, z) -> 80, (x, z) -> 80, NONE, 8).deep(100, 100, spot));
-        spot = new SeaFloor.Spot();
+        DoubleBinaryOperator sloping = (x, z) -> 80 + x / 200;
+        SeaFloor deep = sea(sloping, sloping, NONE, 8);
+        for (int x = 100; x < 8000; x += 517) {
+            assertTrue(deep.deep(x, 100, spot));
+            assertEquals(depth(deep, x, 100), spot.depth, 0.5, "near ground at " + x);
+        }
         SeaFloor island = sea((x, z) -> x > 9000 && x < 10000 ? -4 : 80, (x, z) -> x > 9000 && x < 10000 ? -4 : 80, NONE, 8);
         assertTrue(island.deep(100, 100, spot));
         assertFalse(island.deep(8200, 100, spot), "an island in the square");
         assertTrue(island.deep(100, 100, spot), "the thread's last square is not the answer for another");
+        assertFalse(sea((x, z) -> 80, (x, z) -> 80, (x, z) -> Math.hypot(x - 8400, z - 3000) < 60, 8).deep(100, 100, new SeaFloor.Spot()), "an islet past the square whose shore reaches into it");
+        assertFalse(sea((x, z) -> 30, (x, z) -> x < 3000 ? 50 : 30, NONE, 8).deep(100, 100, new SeaFloor.Spot()), "a survey near ground takes");
         assertFalse(sea((x, z) -> 80, (x, z) -> x < 3000 ? 0.2 : 80, NONE, 8).deep(100, 100, new SeaFloor.Spot()), "the sea's surface in the finer tiles");
         assertFalse(sea((x, z) -> 12, (x, z) -> 12, NONE, 8).deep(100, 100, new SeaFloor.Spot()), "shallow");
+    }
+
+    @Test
+    void wideShallowWaterHasNoWallWhereLandDropsOutOfACellsSight() {
+        // Florida Bay and Lake Pontchartrain: water the bathymetry has at 0 m. The cell from x = 2048 on has no land in the five by
+        // five cells round it, and the one before it does: one had the floor at 2 m and the other at 8.
+        SeaFloor sea = sea((x, z) -> 0, (x, z) -> 0, (x, z) -> x < 0, 8);
+        for (int z = -1500; z < 1500; z += 50) {
+            assertEquals(depth(sea, 2047.99, z), depth(sea, 2048.01, z), 0.01, "at " + z);
+            assertEquals(SeaFloor.UNKNOWN, depth(sea, 2300, z), 0.6, "far from land it is as deep as unknown water lies, not a shallow");
+        }
+        assertTrue(steepest(sea, 1500, 2600, 30) < 0.05, "" + steepest(sea, 1500, 2600, 30));
+        for (int apart : new int[] {2, 4}) {
+            SeaFloor.Spot before = new SeaFloor.Spot(), after = new SeaFloor.Spot();
+            sea.at(2048 - 32 * apart + 0.5, 100, apart, before);
+            sea.at(2048 + 32 * apart + 0.5, 100, apart, after);
+            assertEquals(before.depth, after.depth, 0.3, apart + " points apart");
+        }
+    }
+
+    @Test
+    void aFloorIsAFunctionOfItsPlaceWhateverCellAsks() {
+        // Shoals, holes in the bathymetry, islets and surveys strewn about: every border point is read by up to four cells.
+        Random strewn = new Random(7);
+        double[][] spots = new double[60][];
+        for (int k = 0; k < spots.length; k++) spots[k] = new double[] {strewn.nextInt(14000) - 7000, strewn.nextInt(14000) - 7000, 100 + strewn.nextInt(1100), k % 20 == 0 ? 3 : k % 3};
+        Land islets = (x, z) -> { for (double[] s : spots) if (s[3] == 3 && Math.hypot(x - s[0], z - s[1]) < s[2] / 4) return true; return false; };
+        DoubleBinaryOperator coarse = (x, z) -> { double d = 12 + 6 * Math.sin(x / 2500) * Math.cos(z / 1900); for (double[] s : spots) if (s[3] < 2 && Math.hypot(x - s[0], z - s[1]) < s[2]) d = s[3] == 0 ? 0 : 60; return islets.at(x, z) ? -3 : d; };
+        DoubleBinaryOperator fine = (x, z) -> { for (double[] s : spots) if (s[3] == 2 && Math.hypot(x - s[0], z - s[1]) < s[2]) return 25; return coarse.applyAsDouble(x, z); };
+        SeaFloor sea = sea(coarse, fine, islets, 9);
+        for (int border = -5120; border <= 5120; border += SeaFloor.CELL) for (int along = -5000; along < 5000; along += 37) {
+            assertEquals(depth(sea, border - 1e-6, along), depth(sea, border + 1e-6, along), 1e-3, "west and east of " + border + ", " + along);
+            assertEquals(depth(sea, along, border - 1e-6), depth(sea, along, border + 1e-6), 1e-3, "north and south of " + along + ", " + border);
+        }
     }
 
     @Test

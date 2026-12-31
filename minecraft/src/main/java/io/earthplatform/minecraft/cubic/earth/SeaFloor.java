@@ -1,6 +1,8 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import java.util.Arrays;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import net.minecraft.util.Mth;
 import javax.annotation.Nullable;
 
@@ -42,22 +44,50 @@ final class SeaFloor {
         long[] water(int cx, int cz);
         /** The most, in blocks, that water in a cell lies deep for the country round it. */
         double cap(int cx, int cz);
+        /**
+         * Whether a square, by its middle and half its side, holds nothing but the {@link #coarse} bathymetry of deep sea: more than
+         * {@link #DEEP} metres and without bends everywhere, no land, and no finer depths.
+         */
+        boolean deepSea(double x, double z, double half);
+        /** A mark on what this thread has lacked so far, and the test of whether what it made since may still be used, or null if it lacked nothing. */
         long lackMark();
+        @Nullable BooleanSupplier lackedSince(long mark);
+    }
+
+    /**
+     * Something worked out, with the test it was made under if data was lacking. Asking the test notes the lack again for whatever
+     * is being made of it, so that a file a server refuses costs nothing while it is away, and all is made anew once it has come.
+     */
+    record Kept<T>(T value, @Nullable BooleanSupplier good) {
+        boolean holds() { return good == null || good.getAsBoolean(); }
+    }
+
+    private <T> Kept<T> kept(EarthGenerator.HydroCache<Kept<T>> cache, long key, Supplier<T> make) {
+        Kept<T> known = cache.get(key);
+        if (known != null && known.holds()) return known;
+        long mark = world.lackMark();
+        T value = make.get();
+        // Two threads may both make it: they make the same.
+        Kept<T> made = new Kept<>(value, world.lackedSince(mark));
+        cache.put(key, made);
+        return made;
     }
 
     /** Depths in metres, down, at a cell's points. */
     private record Readings(float[] coarse, float[] fine) {}
 
     private final World world;
-    private final EarthGenerator.HydroCache<Readings> readings = new EarthGenerator.HydroCache<>(1 << 11);
+    private final EarthGenerator.HydroCache<Kept<Readings>> readings = new EarthGenerator.HydroCache<>(1 << 11);
     /** Depths, then the way to the nearest shore in blocks if any is near, for a cell's points and those just outside it. */
-    private final EarthGenerator.HydroCache<float[]> floors = new EarthGenerator.HydroCache<>(1 << 11);
+    private final EarthGenerator.HydroCache<Kept<float[]>> floors = new EarthGenerator.HydroCache<>(1 << 11);
 
     /** The same for only some of a cell's points: {@link #at(double, double, int, Spot)}. */
-    private final EarthGenerator.HydroCache<float[]> sparse = new EarthGenerator.HydroCache<>(1 << 11);
-    /** Whether all sources have nothing but the same deep sea in a square of {@value #SQUARE} blocks. */
-    private final EarthGenerator.HydroCache<Boolean> deeps = new EarthGenerator.HydroCache<>(1 << 11);
+    private final EarthGenerator.HydroCache<Kept<float[]>> sparse = new EarthGenerator.HydroCache<>(1 << 11);
+    /** {@link World#deepSea} for squares of {@value #SQUARE} blocks. */
+    private final EarthGenerator.HydroCache<Kept<Boolean>> deeps = new EarthGenerator.HydroCache<>(1 << 11);
     private static final int SQUARE = 8192;
+    /** How far round a point, in points, anything can change its floor in deep sea: the readings that tell pits, and the bathymetry's own reach. */
+    private static final int ROUND = 7;
 
     SeaFloor(World world) { this.world = world; }
 
@@ -73,47 +103,46 @@ final class SeaFloor {
         /** The floor's depth in metres, and about how far the shore is, in blocks. */
         double depth, shore;
         private int cx, cz, px, pz, apart, sx, sz;
-        @Nullable private float[] floor, points;
-        @Nullable private Boolean deep;
+        @Nullable private Kept<float[]> floor, points;
+        @Nullable private Kept<Boolean> deep;
     }
 
     /**
-     * Whether a point lies in wide deep sea, where far terrain may show the depth it has read for itself: no shore, no pit and
-     * no border is near, and all sources agree. A lattice cell holds only a few columns of a far level, and
-     * out there it would cost many times what they do.
+     * As {@link #at(double, double, int, Spot)}, but straight from the bathymetry in wide deep sea. A lattice cell holds only a few
+     * columns of a far level, and out there it would cost many times what they do. The lattice has the same depth within a
+     * block, for it is made of the same readings: every pixel of the square has been looked at ({@link World#deepSea}), so there is
+     * no pit, shore, islet or survey that near ground knows and this does not.
      */
-    boolean deep(int x, int z, Spot last) {
-        int sx = Math.floorDiv(x, SQUARE), sz = Math.floorDiv(z, SQUARE);
-        if (last.deep != null && last.sx == sx && last.sz == sz) return last.deep;
-        long key = key(sx, sz);
-        Boolean deep = deeps.get(key);
-        if (deep == null) {
-            long mark = world.lackMark();
-            deep = true;
-            for (int j = 0; j <= 16 && deep; j++) for (int i = 0; i <= 16 && deep; i++) {
-                double px = sx * (double) SQUARE + i * (SQUARE / 16), pz = sz * (double) SQUARE + j * (SQUARE / 16), coarse = -world.coarse(px, pz);
-                deep = coarse > DEEP && real(-world.fine(px, pz), coarse) == 1;
-            }
-            if (world.lackMark() != mark) return deep;
-            deeps.put(key, deep);
+    boolean deep(double x, double z, Spot out) {
+        int sx = Math.floorDiv(Mth.floor(x), SQUARE), sz = Math.floorDiv(Mth.floor(z), SQUARE);
+        if (out.deep == null || out.sx != sx || out.sz != sz || !out.deep.holds()) {
+            out.deep = kept(deeps, key(sx, sz), () -> world.deepSea((sx + 0.5) * SQUARE, (sz + 0.5) * SQUARE, SQUARE / 2.0 + ROUND * STEP));
+            out.sx = sx;
+            out.sz = sz;
         }
-        last.sx = sx;
-        last.sz = sz;
-        return last.deep = deep;
+        if (!out.deep.value) return false;
+        out.depth = deeper(-world.coarse(x, z), SHALLOW);
+        out.shore = REACH * STEP;
+        return true;
     }
 
     /** Puts the floor at a point into {@code out}. */
     void at(double x, double z, Spot out) {
         double fx = x / STEP, fz = z / STEP;
         int ix = Mth.floor(fx), iz = Mth.floor(fz), cx = Math.floorDiv(ix, SIDE), cz = Math.floorDiv(iz, SIDE);
-        float[] floor = out.floor != null && out.cx == cx && out.cz == cz ? out.floor : floor(cx, cz, out);
+        if (out.floor == null || out.cx != cx || out.cz != cz || !out.floor.holds()) {
+            out.floor = kept(floors, key(cx, cz), () -> new Maker(cx, cz).make());
+            out.cx = cx;
+            out.cz = cz;
+        }
+        float[] floor = out.floor.value;
         double tx = fx - ix, tz = fz - iz;
         // The quadratic B-spline: smooth, and never outside the range of the nine points it reads.
         double ax = 0.5 * (1 - tx) * (1 - tx), cxw = 0.5 * tx * tx, bx = 1 - ax - cxw;
         double az = 0.5 * (1 - tz) * (1 - tz), czw = 0.5 * tz * tz, bz = 1 - az - czw;
         int at = (iz - cz * SIDE) * SPAN + ix - cx * SIDE;
         out.depth = spline(floor, at, ax, bx, cxw, az, bz, czw);
-        out.shore = floor.length == SPAN * SPAN ? REACH * STEP : spline(floor, at + SPAN * SPAN, ax, bx, cxw, az, bz, czw);
+        out.shore = spline(floor, at + SPAN * SPAN, ax, bx, cxw, az, bz, czw);
     }
 
     /**
@@ -122,7 +151,13 @@ final class SeaFloor {
      */
     void at(double x, double z, int apart, Spot out) {
         int ix = Mth.floor(x / STEP), iz = Mth.floor(z / STEP), cx = Math.floorDiv(ix, SIDE), cz = Math.floorDiv(iz, SIDE), side = SIDE / apart;
-        float[] points = points(cx, cz, apart, out);
+        if (out.points == null || out.px != cx || out.pz != cz || out.apart != apart || !out.points.holds()) {
+            out.points = kept(sparse, it.unimi.dsi.fastutil.HashCommon.mix(key(cx, cz) + apart), () -> new Maker(cx, cz).sparse(apart));
+            out.px = cx;
+            out.pz = cz;
+            out.apart = apart;
+        }
+        float[] points = out.points.value;
         int at = (iz - cz * SIDE) / apart * side + (ix - cx * SIDE) / apart;
         out.depth = points[at];
         out.shore = points[at + side * side];
@@ -136,52 +171,16 @@ final class SeaFloor {
 
     private static long key(int cx, int cz) { return it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL); }
 
-    private float[] floor(int cx, int cz, Spot last) {
-        long key = key(cx, cz);
-        float[] known = floors.get(key);
-        if (known != null) {
-            last.cx = cx;
-            last.cz = cz;
-            last.floor = known;
-            return known;
-        }
-        long mark = world.lackMark();
-        float[] made = new Maker(cx, cz).make();
-        // Two threads may both make it: they make the same. Made while a refused file was lacking, it is made anew when that comes.
-        if (world.lackMark() == mark) floors.put(key, made);
-        return made;
-    }
+    private Readings readings(int cx, int cz) { return kept(readings, key(cx, cz), () -> read(cx, cz)).value; }
 
-    private float[] points(int cx, int cz, int apart, Spot last) {
-        if (last.points != null && last.px == cx && last.pz == cz && last.apart == apart) return last.points;
-        long key = it.unimi.dsi.fastutil.HashCommon.mix(key(cx, cz) + apart);
-        float[] points = sparse.get(key);
-        if (points == null) {
-            long mark = world.lackMark();
-            points = new Maker(cx, cz).sparse(apart);
-            if (world.lackMark() != mark) return points;
-            sparse.put(key, points);
-        }
-        last.px = cx;
-        last.pz = cz;
-        last.apart = apart;
-        return last.points = points;
-    }
-
-    private Readings readings(int cx, int cz) {
-        long key = key(cx, cz);
-        Readings known = readings.get(key);
-        if (known != null) return known;
-        long mark = world.lackMark();
+    private Readings read(int cx, int cz) {
         float[] coarse = new float[SIDE * SIDE], fine = new float[SIDE * SIDE];
         for (int j = 0; j < SIDE; j++) for (int i = 0; i < SIDE; i++) {
             double x = cx * (double) CELL + (i + 0.5) * STEP, z = cz * (double) CELL + (j + 0.5) * STEP;
             coarse[j * SIDE + i] = (float) -world.coarse(x, z);
             fine[j * SIDE + i] = (float) -world.fine(x, z);
         }
-        Readings made = new Readings(coarse, fine);
-        if (world.lackMark() == mark) readings.put(key, made);
-        return made;
+        return new Readings(coarse, fine);
     }
 
     /** 0 up to {@code from}, 1 from {@code to} on, and smooth between. */
@@ -239,7 +238,11 @@ final class SeaFloor {
         return cap + shore / 60 + wide * wide;
     }
 
-    /** Works out one cell. Its window of readings is only as wide as the shore is looked for. */
+    /**
+     * Works out one cell. Its window of readings is only as wide as the shore is looked for. A point's floor hangs on the points round
+     * it alone, never on the cell that asks: the points on a border are worked out by the cells on both sides, and must come out the
+     * same. So {@link #open} and {@link #sounded} may only leave out work that would change nothing.
+     */
     private final class Maker {
         /** Points past the cell whose depth is settled: the border's, and those the easing between sources reads round them. */
         private static final int EDGE = 2, WIDE = SIDE + 2 * EDGE;
@@ -256,7 +259,10 @@ final class SeaFloor {
         /** What {@link #settle} makes of a point. */
         private double most, known, settled, finer, real;
         private final double[] caps = new double[25];
+        /** All water in the whole window: no shore in reach of any point, and every reading clear of land. */
         private boolean open = true;
+        /** Besides, no point in reach of {@link #ashore} is without a depth. */
+        private boolean sounded;
 
         Maker(int cx, int cz) {
             this.cx = cx;
@@ -304,6 +310,8 @@ final class SeaFloor {
                 clear[j] = water[j] & water[j] >>> 2 & water[j] << 2 & water[j - 2] & water[j + 2] & beside >>> 1 & beside << 1;
             }
             Arrays.fill(coarse, Float.NaN);
+            sounded = open;
+            for (int j = -NEAR; j < SIDE + NEAR && sounded; j++) for (int i = -NEAR; i < SIDE + NEAR && sounded; i++) sounded = coarse(i, j) > 0.5;
         }
 
         /** Works out a point's depth in the bathymetry and in the finer tiles, and how far the latter is a real one. */
@@ -337,7 +345,7 @@ final class SeaFloor {
                 real[at] = this.real;
                 known[at] = this.known;
             }
-            float[] out = new float[(open ? 1 : 2) * SPAN * SPAN];
+            float[] out = new float[2 * SPAN * SPAN];
             for (int j = -1; j <= SIDE; j++) for (int i = -1; i <= SIDE; i++) {
                 int at = (j + EDGE) * WIDE + i + EDGE, to = (j + 1) * SPAN + i + 1;
                 double depth = coarse[at];
@@ -352,7 +360,7 @@ final class SeaFloor {
                     }
                     depth += (fine[at] - depth) * real[at] * (count == 0 ? 1 : Mth.clamp(2 * sum / count - 1, 0, 1));
                 }
-                out[to] = (float) (open ? deeper(depth, SHALLOW) : ashore(i, j, depth, known[at], out, to + SPAN * SPAN));
+                out[to] = (float) ashore(i, j, depth, known[at], out, to + SPAN * SPAN);
             }
             return out;
         }
@@ -366,8 +374,7 @@ final class SeaFloor {
                 int px = i * apart + apart / 2, pz = j * apart + apart / 2, to = j * side + i;
                 settle(px, pz);
                 double depth = settled + (finer - settled) * real * Mth.clamp(2 * real - 1, 0, 1);
-                out[to + side * side] = REACH * STEP;
-                out[to] = (float) (open ? deeper(depth, SHALLOW) : ashore(px, pz, depth, known, out, to + side * side));
+                out[to] = (float) ashore(px, pz, depth, known, out, to + side * side);
             }
             return out;
         }
@@ -400,7 +407,7 @@ final class SeaFloor {
         private double ashore(int i, int j, double depth, double known, float[] out, int to) {
             int shores = 0;
             double nearest = water(i, j) ? REACH : 0;
-            for (int d = 0; d < 8; d++) {
+            for (int d = 0; d < 8 && !open; d++) {
                 double length = (d & 1) == 0 ? 1 : 1.4142135623730951;
                 for (int k = 1; k * length <= REACH; k++) {
                     if (water(i + DX[d] * k, j + DZ[d] * k)) continue;
@@ -410,6 +417,8 @@ final class SeaFloor {
                 }
             }
             out[to] = (float) (nearest * STEP);
+            // No shore, so not enclosed, and nothing unknown: all below would leave the depth as it is.
+            if (sounded) return deeper(depth, SHALLOW);
             int wet = 0;
             double unknown = 0, near = 0, nears = 0;
             for (int d = 0; d <= 8; d++) for (int k = d == 8 ? 8 : 2; k <= 8; k *= 2) {
@@ -474,8 +483,8 @@ final class SeaFloor {
     static double uneven(double floor) { return Math.min(1, 0.15 + 0.12 * Math.max(0, floor - 1)) * Mth.clamp((UNSEEN - floor) / 10, 0, 1); }
     /** Depth from which nobody sees a block more or less. */
     private static final double UNSEEN = 40;
-    /** Depth, in metres, all of a square has to have to be deep sea. */
-    static final double DEEP = 20;
+    /** Depth, in metres, all of a square has to have to be deep sea, and the most a pixel may lie off the plane of the four round it, all four together. */
+    static final double DEEP = 20, BEND = 2;
 
     /** The floor's block depth, with a little natural unevenness, so that no line of equal depth runs smooth and crisp. */
     static int depth(double floor, double uneven, double broad, double fine) {

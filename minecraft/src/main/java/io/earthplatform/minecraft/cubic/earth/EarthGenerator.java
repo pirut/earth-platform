@@ -757,19 +757,95 @@ public class EarthGenerator extends SurfaceGenerator {
         if (cover == null) return;
         // Never finer than the tiles far terrain of the lattice's width reads, so that nothing more is fetched for the horizon.
         int fine = Math.min(SEA_FLOOR_ZOOM, zoom(6)), coarse = Math.min(GlobalElevation.BATHYMETRY_ZOOM, fine);
-        GlobalElevation floor = new GlobalElevation(grid, tiles::composite, coarse), detail = fine == coarse ? floor : new GlobalElevation(grid, tiles::composite, fine);
+        GlobalElevation.Tiles composite = new Composite();
+        GlobalElevation floor = GlobalElevation.certain(grid, composite, coarse), detail = fine == coarse ? floor : GlobalElevation.certain(grid, composite, fine);
+        // Worlds whose hydrology is older than v4 wait for no refused file but the land cover's.
+        if (coverSlopes == null) mapArrivals = cover.arrivalCounter();
         seaFloor = new SeaFloor(new SeaFloor.World() {
             @Override public double coarse(double x, double z) { return floor.metres(x, z); }
             @Override public double fine(double x, double z) { return detail.metres(x, z); }
             @Override public long[] water(int cx, int cz) {
+                int asOf = mapArrivals.getAsInt();
                 long[] mask = coverWater(cx, cz), water = new long[NO_SEA.length];
+                if (mask.length > 2 * water.length) lacksMap(asOf);
                 for (int w = 0; w < water.length; w++) water[w] = mask[w] | mask[water.length + w];
                 return water;
             }
             @Override public double cap(int cx, int cz) { return wideDepthCap(cx, cz); }
+            @Override public boolean deepSea(double x, double z, double half) { return EarthGenerator.this.deepSea(floor, detail, x, z, half); }
             @Override public long lackMark() { return EarthGenerator.this.lackMark(); }
+            @Override @Nullable public java.util.function.BooleanSupplier lackedSince(long mark) { return EarthGenerator.this.lackedSince(mark); }
         });
     }
+
+    /** The elevation composite's own tiles, telling {@link #lacks} of each that was mended without a neighbour. */
+    private final class Composite implements GlobalElevation.Tiles {
+        private final java.util.function.IntSupplier arrivals = tiles.compositeArrivals();
+        private final Map<Integer, java.util.function.BooleanSupplier> lacked = new ConcurrentHashMap<>();
+
+        @Override public float[] tile(int zoom, int x, int y) { return reading(zoom, x, y).values(); }
+        @Override public GlobalElevation.Reading reading(int zoom, int x, int y) {
+            // Before the tile: should its neighbour come meanwhile, it is asked for once more than it need be, not once less.
+            int asOf = arrivals.getAsInt();
+            GlobalElevation.Reading read = tiles.composite(zoom, x, y);
+            if (!read.clean()) lacks(lacked.computeIfAbsent(asOf, then -> until(arrivals, then)));
+            return read;
+        }
+    }
+
+    /** {@link SeaFloor.World#deepSea}, from every pixel of the bathymetry, the finer tiles and the land cover's overview there. */
+    private boolean deepSea(GlobalElevation floor, GlobalElevation detail, double x, double z, double half) {
+        List<GeoBox> boxes = geoBoxes(x, z, half);
+        for (GeoBox box : boxes) {
+            if (Math.abs(box.minLat()) > 85 || Math.abs(box.maxLat()) > 85) return false;
+            int left = pixelX(box.minLon(), floor.zoom()) - 2, right = pixelX(box.maxLon(), floor.zoom()) + 2;
+            int top = pixelY(box.maxLat(), floor.zoom()) - 2, bottom = pixelY(box.minLat(), floor.zoom()) + 2;
+            for (int j = top; j <= bottom; j++) for (int i = left; i <= right; i++) {
+                float at = floor.rawPixel(i, j);
+                if (!(at < -SeaFloor.DEEP) || Math.abs(floor.rawPixel(i - 1, j) + floor.rawPixel(i + 1, j) + floor.rawPixel(i, j - 1) + floor.rawPixel(i, j + 1) - 4 * at) > SeaFloor.BEND) return false;
+            }
+        }
+        int asOf = mapArrivals.getAsInt();
+        for (GeoBox box : boxes) {
+            int code = cover.scanBox(box.minLat(), box.minLon(), box.maxLat(), box.maxLon(), WATER_OVERVIEW, WorldCoverSource.GRASSLAND);
+            if (code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA) return false;
+            // Far smaller than a file of the land cover, so a corner lies in each it touches.
+            if (code == WorldCoverSource.NO_DATA && (refused(box.minLat(), box.minLon()) || refused(box.minLat(), box.maxLon()) || refused(box.maxLat(), box.minLon()) || refused(box.maxLat(), box.maxLon()))) {
+                lacksMap(asOf);
+                return false;
+            }
+            if (detail == floor) continue;
+            // Where the finer tiles have no depths of their own they read exactly 0.
+            int left = pixelX(box.minLon(), detail.zoom()) - 2, right = pixelX(box.maxLon(), detail.zoom()) + 2;
+            int top = pixelY(box.maxLat(), detail.zoom()) - 2, bottom = pixelY(box.minLat(), detail.zoom()) + 2;
+            for (int j = top; j <= bottom; j++) for (int i = left; i <= right; i++) if (detail.rawPixel(i, j) != 0) return false;
+        }
+        return !boxes.isEmpty();
+    }
+
+    private static int pixelX(double longitude, int zoom) { return Mth.floor(MercatorGrid.UNIT.pixelX(MercatorGrid.UNIT.blockX(new GeoPoint(0, longitude)), zoom)); }
+    private static int pixelY(double latitude, int zoom) { return Mth.floor(MercatorGrid.UNIT.pixelY(MercatorGrid.UNIT.blockZ(new GeoPoint(latitude, 0)), zoom)); }
+
+    /** Whether the land cover has no data at a point only because its server refused the file. */
+    private boolean refused(double latitude, double longitude) {
+        try {
+            cover.certainCode(latitude, longitude, WATER_OVERVIEW);
+            return false;
+        } catch (RefusedDataException refused) {
+            if (Thread.currentThread().isInterrupted()) throw refused;
+            return true;
+        }
+    }
+
+    /** The file of the land cover a point lies in. */
+    private static long coverFile(GeoPoint point) { return Math.floorDiv((long) Math.floor(point.latitude()), WorldCoverSource.SQUARE) * 1000L + Math.floorDiv((long) Math.floor(point.longitude()), WorldCoverSource.SQUARE); }
+
+    /** {@link #mapArrivals} in worlds pinned to the sea's floor, whose surveys of water cells are made anew once a refused file has come. Always 0 in others: they keep what a refusal made. */
+    private int floorArrivals() { return seaFloor == null ? 0 : mapArrivals.getAsInt(); }
+
+    /** Notes that what is being made lacks a file of the land cover or the surface water record. */
+    private void lacksMap(int asOf) { lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then))); }
+
     public boolean seaFloor() { return seaFloor != null; }
     /** The finest zoom the sea's floor is read at. */
     private static final int SEA_FLOOR_ZOOM = 11;
@@ -2290,7 +2366,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * deeper than {@value #LAGOON_DEPTH} blocks or the bathymetry.
      */
     private int lagoonBed(int x, int z, double metres, int voxel) {
-        if (seaFloor != null) return SEA - floorDepth(x, z, metres, voxel);
+        if (seaFloor != null) return SEA - floorDepth(x, z, voxel);
         // seabed is already at or below SEA - min(LAGOON_DEPTH, lakeDepth) with cover.
         // Keep the old fallback for missing cover, real depths and NaN elevations.
         if (cover != null && metres >= -LAGOON_DEPTH)
@@ -2300,54 +2376,54 @@ public class EarthGenerator extends SurfaceGenerator {
         return metres < -LAGOON_DEPTH ? bed : Math.max(bed, SEA - lakeDepth(x, z, voxel, MAX_LAKE_DEPTH, shoreV1, Math.min(LAGOON_DEPTH, lowland(x, z))));
     }
 
-    /** Width of a far column from which wide deep sea is as deep as the level reads it. */
-    private static final int DEEP_VOXEL = 8;
+    /** Width of a far column from which wide deep sea is read straight from the bathymetry. */
+    private static final int DEEP_VOXEL = 32;
     private final ThreadLocal<SeaFloor.Spot> floorAt = ThreadLocal.withInitial(SeaFloor.Spot::new);
 
     /** Depth of the sea in worlds pinned to its floor, at least one block: {@link SeaFloor}'s, on a shelf down from the shore. */
-    private int floorDepth(int x, int z, double metres, int voxel) {
+    private int floorDepth(int x, int z, int voxel) {
         SeaFloor.Spot at = floorAt.get();
-        double floor = -metres;
-        if (voxel < DEEP_VOXEL || !(floor > SeaFloor.DEEP) || !seaFloor.deep(x, z, at)) {
+        if (voxel < DEEP_VOXEL || !seaFloor.deep(x + 0.5, z + 0.5, at)) {
             if (voxel > SeaFloor.STEP) seaFloor.at(x + 0.5, z + 0.5, Math.min(4, voxel / SeaFloor.STEP), at);
             else seaFloor.at(x + 0.5, z + 0.5, at);
-            floor = at.depth;
-            // The shelf is hardly wider than such columns: the way to the shore by the points does for them.
-            if (at.shore < SeaFloor.SHORE) floor = Math.min(floor, voxel >= SeaFloor.STEP ? SeaFloor.shelf(at.shore, 0) : shelf(x, z, voxel, floor));
         }
+        double floor = at.depth;
+        // The shelf is hardly wider than the widest columns: the way to the shore by the points does for them.
+        if (at.shore < SeaFloor.SHORE) floor = Math.min(floor, voxel >= SeaFloor.STEP ? SeaFloor.shelf(at.shore, 0) : shelf(x, z, voxel, floor));
         double uneven = SeaFloor.uneven(floor);
         return uneven == 0 ? Mth.floor(floor + 0.5) : SeaFloor.depth(floor, uneven, patches.getValue(x / 47.0, z / 47.0), voxel > 16 ? 0 : patches.getValue(x / 11.0 + 71.3, z / 11.0 - 18.9));
     }
 
     /** {@link SeaFloor#shelf} at a column, by its way to the shore along eight rays: the same rays at every level. */
     private double shelf(int x, int z, int voxel, double floor) {
-        double inner = 0;
+        double inner = 0, most = floor;
+        int met = 0;
         for (int radius : RINGS) {
             // Water this shallow is as deep as it gets by here, whatever shore lies farther out.
-            if (SeaFloor.shelf(inner, 0) >= floor) break;
-            int land = 0, built = 0;
-            double nearest = radius;
+            if (SeaFloor.shelf(inner, 0) >= most) break;
             for (int k = 0; k < 8; k++) {
+                // Each way to land has a shelf of its own, down from the first it meets: shared by all, a quay coming into a wider
+                // ring's sight changed the shelf of the beach beside the column at a stroke.
+                if ((met >> k & 1) != 0) continue;
                 int code = cover(x + RING_X[k] * radius, z + RING_Z[k] * radius, voxel);
                 if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA) continue;
-                land++;
-                if (code == WorldCoverSource.BUILT_UP) built++;
+                met |= 1 << k;
+                boolean built = code == WorldCoverSource.BUILT_UP;
                 double low = inner, high = radius;
                 for (int step = 0; step < 4; step++) {
                     double middle = (low + high) * 0.5;
                     code = cover(x + RING_X[k] * middle, z + RING_Z[k] * middle, voxel);
                     if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA) low = middle; else high = middle;
                 }
-                nearest = Math.min(nearest, (low + high) * 0.5);
+                most = Math.min(most, SeaFloor.shelf((low + high) * 0.5, built ? 1 : 0));
             }
-            if (land > 0) return SeaFloor.shelf(nearest, (double) built / land);
             inner = radius;
         }
-        return Double.POSITIVE_INFINITY;
+        return most;
     }
 
     /** {@link #wideDepthCap}'s answers in worlds pinned to the sea's floor. */
-    private final HydroCache<Double> wideCaps = new HydroCache<>(1 << 10);
+    private final HydroCache<SeaFloor.Kept<Double>> wideCaps = new HydroCache<>(1 << 10);
     /** Cells round one that is all water in which {@link #wideDepthCap} looks for land, and the blocks its cap grows by for each. */
     private static final int WIDE_CELLS = 4, WIDE_DEEPER = 7;
 
@@ -2358,19 +2434,22 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private double wideDepthCap(int cx, int cz) {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
-        Double known = wideCaps.get(key);
-        if (known != null) return known;
+        SeaFloor.Kept<Double> known = wideCaps.get(key);
+        if (known != null && known.holds()) return known.value();
         long mark = lackMark();
         double cap = wideDepthCap(cx, cz, surveyProbe);
-        if (lackMark() == mark) wideCaps.put(key, cap);
+        wideCaps.put(key, new SeaFloor.Kept<>(cap, lackedSince(mark)));
         return cap;
     }
 
     /** What {@link #wideDepthCap} asks of a cell, from its survey alone: the levels of its water cost many times more, and play no part. */
     private final CellProbe surveyProbe = (cx, cz) -> {
+        int asOf = floorArrivals();
         Survey survey = survey(cx, cz);
+        if (survey.lacking) lacksMap(asOf);
+        // The open sea has no land cover.
         int water = 0;
-        for (byte kind : survey.kind) if (kind == WET || kind == FLAT) water++;
+        for (byte kind : survey.kind) if (kind != DRY_LAND) water++;
         return new WaterCell(0, water, survey.relief, NO_SEA, NO_SEA);
     };
 
@@ -2725,10 +2804,10 @@ public class EarthGenerator extends SurfaceGenerator {
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
         if (memo.keys[slot] == key) return memo.codes[slot];
         int kind = cellCover(memo, ix, iz, voxel);
-        long mark = seaFloor == null ? 0 : lackMark();
+        long mark = lackMark();
         int code = kind >= 0 ? kind : coverAt(ix, iz, voxel);
-        // Not remembered where a refused file was lacking ({@link #spit}): it is read anew when that comes.
-        if (seaFloor != null && lackMark() != mark) return code;
+        // Not kept where a refused file was lacking: it is asked for anew when that comes.
+        if (lackMark() != mark) return code;
         memo.keys[slot] = key;
         memo.codes[slot] = code;
         return code;
@@ -3185,30 +3264,30 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * How often, in percent, the surface water record sees the water on both sides of a {@link #spit}, and at most the ground
-     * between; how far off, in its pixels, that water begins, and how much farther out it still is; and the least height, in
+     * How often, in percent, the surface water record sees the water on both sides of a {@link #spit}; how far off, in
+     * its pixels, that water begins, and how much farther out it still is; and the least height, in
      * metres, of such ground over the sea.
      */
-    private static final int SPIT_WATER = 40, SPIT_SEEN = 40, SPIT_NEAR = 5, SPIT_WIDE = 6;
+    private static final int SPIT_WATER = 40, SPIT_NEAR = 5, SPIT_WIDE = 6;
     private static final double SPIT_HEIGHT = 1;
 
     /**
      * Whether a river the river map draws over land runs down the middle of a spit, a bar or a causeway. The map closes gaps
      * of a few pixels between water in line, so that trees do not cut a river in pieces, and closed the ground between two
      * seas the same way: a channel ran lengthwise down every strip some fifty to a hundred metres wide, as from Lynn to
-     * Nahant. Such ground stands clear of the water, lies between wide water on two opposite sides, and has a core two pixels
-     * across that the record never saw under water, as no bridge's deck has. A stream's own channel stays.
+     * Nahant. Such ground stands clear of the water, lies between wide water on two opposite sides, and is part of a core two
+     * pixels across that the record never saw under water, as no bridge's deck is. A stream's own channel stays.
      */
     private boolean spit(double x, double z, int voxel, double lat, double lon) {
         if (waterRecord == null) return false;
         int px = Mth.floor((lon + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE), pz = Mth.floor((SurfaceWaterSource.NORTH - lat) * SurfaceWaterSource.PIXELS_PER_DEGREE);
         int asOf = mapArrivals.getAsInt();
         try {
-            if (waterRecord.certainOccurrence(px, pz) >= SPIT_SEEN || !betweenWater(px, pz) || !neverWet(px, pz) || rivers.drained(lat, lon)) return false;
+            if (!neverWet(px, pz) || !betweenWater(px, pz) || rivers.drained(lat, lon)) return false;
         } catch (RefusedDataException refused) {
             // As shadedSlope: the older rule stands for now, and the ground is made anew once the file has come.
             if (coverSlopes == null || Thread.currentThread().isInterrupted()) throw refused;
-            lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
+            lacksMap(asOf);
             return false;
         }
         return plain[zoom(Math.max(1, Integer.numberOfTrailingZeros(voxel)))].metres(x + 0.5, z + 0.5) >= SPIT_HEIGHT;
@@ -3231,9 +3310,12 @@ public class EarthGenerator extends SurfaceGenerator {
         return false;
     }
 
-    /** Whether some two by two pixels of the surface water record that touch a pixel, or hold it, never were under water. */
+    /**
+     * Whether a pixel of the surface water record is one of some two by two that never were under water. A cut or a creek of a
+     * pixel's width, seen wet but a few times, stays, however dry the ground beside it.
+     */
     private boolean neverWet(int px, int pz) {
-        for (int j = -2; j <= 1; j++) for (int i = -2; i <= 1; i++)
+        for (int j = -1; j <= 0; j++) for (int i = -1; i <= 0; i++)
             if (waterRecord.certainOccurrence(px + i, pz + j) == 0 && waterRecord.certainOccurrence(px + i + 1, pz + j) == 0
                     && waterRecord.certainOccurrence(px + i, pz + j + 1) == 0 && waterRecord.certainOccurrence(px + i + 1, pz + j + 1) == 0) return true;
         return false;
@@ -3882,7 +3964,12 @@ public class EarthGenerator extends SurfaceGenerator {
          */
         boolean river(int x, int z) {
             int code = code(x, z);
-            return code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA && rivers != null && coverAt(x, z, 1) == RIVER;
+            if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA || rivers == null) return false;
+            long mark = lackMark();
+            boolean river = coverAt(x, z, 1) == RIVER;
+            // What is a river only for now, as faintRiver may tell, is no answer to keep.
+            if (lackMark() != mark) throw new RefusedDataException("Data to judge a river by was refused");
+            return river;
         }
 
         @Override public int arrivals() { return mapArrivals.getAsInt(); }
@@ -3961,7 +4048,7 @@ public class EarthGenerator extends SurfaceGenerator {
         } catch (RefusedDataException refused) {
             // An interrupted thread leaves its terrain for later, as with any wait.
             if (Thread.currentThread().isInterrupted()) throw refused;
-            lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
+            lacksMap(asOf);
             return null;
         }
     }
@@ -5328,18 +5415,26 @@ public class EarthGenerator extends SurfaceGenerator {
      * open sea), as {@link #survey} reads it: {@link #NO_SEA}'s length of words each.
      */
     private long[] coverWater(int cx, int cz) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
+        long key = arrivalKey(cx, cz, floorArrivals());
         long[] known = coverWater.get(key);
         if (known != null) return known;
         int words = WATER_SAMPLES * WATER_SAMPLES / 64;
+        long asked = Long.MIN_VALUE;
+        boolean lacking = false;
         long[] mask = new long[2 * words];
         double spacing = (double) WATER_CELL / WATER_SAMPLES;
         for (int j = 0; j < WATER_SAMPLES; j++) for (int i = 0; i < WATER_SAMPLES; i++) {
             GeoPoint point = grid.tryGeographic(cx * (double) WATER_CELL + (i + 0.5) * spacing, cz * (double) WATER_CELL + (j + 0.5) * spacing);
             int k = j * WATER_SAMPLES + i, code = point == null ? WorldCoverSource.NO_DATA : cover.code(point.latitude(), point.longitude(), WATER_OVERVIEW);
             if (code == WorldCoverSource.WATER) mask[k >> 6] |= 1L << (k & 63);
-            else if (code == WorldCoverSource.NO_DATA) mask[words + (k >> 6)] |= 1L << (k & 63);
+            else if (code == WorldCoverSource.NO_DATA) {
+                mask[words + (k >> 6)] |= 1L << (k & 63);
+                if (seaFloor == null || lacking || point == null || asked == (asked = coverFile(point))) continue;
+                lacking = refused(point.latitude(), point.longitude());
+            }
         }
+        // A word more says that some of it is unknown only for now.
+        if (lacking) mask = Arrays.copyOf(mask, mask.length + 1);
         coverWater.put(key, mask);
         return mask;
     }
@@ -5617,7 +5712,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * water on real ground, or water on {@link #coarse} ground or at sea level, which may be the
      * sea; and the range of the cell's ground (middle 80%).
      */
-    private record Survey(float[] metres, byte[] kind, double relief, long[] ice) {}
+    private record Survey(float[] metres, byte[] kind, double relief, long[] ice, boolean lacking) {}
     private static final byte DRY_LAND = 0, WET = 1, FLAT = 2, OPEN = 3;
     /**
      * Surveys kept for neighbouring cells' floods and the far levels' water: the coarsest levels
@@ -5630,7 +5725,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final double SEA_METRES = 0.5;
 
     private Survey survey(int cx, int cz) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
+        long key = arrivalKey(cx, cz, floorArrivals());
         Survey known = surveys.get(key);
         if (known != null) return known;
         return RotatingCache.singleFlight(surveyInFlight, key, () -> {
@@ -5643,6 +5738,8 @@ public class EarthGenerator extends SurfaceGenerator {
             float[] metres = new float[WATER_SAMPLES * WATER_SAMPLES];
             double[] ground = new double[metres.length];
             byte[] kind = new byte[metres.length];
+            long asked = Long.MIN_VALUE;
+            boolean lacking = false;
             long[] ice = NO_SEA;
             double spacing = (double) WATER_CELL / WATER_SAMPLES;
             for (int j = 0; j < WATER_SAMPLES; j++) for (int i = 0; i < WATER_SAMPLES; i++) {
@@ -5655,13 +5752,15 @@ public class EarthGenerator extends SurfaceGenerator {
                 int code = point == null ? WorldCoverSource.NO_DATA : cover.code(point.latitude(), point.longitude(), WATER_OVERVIEW);
                 kind[k] = code == WorldCoverSource.NO_DATA ? OPEN : code != WorldCoverSource.WATER ? DRY_LAND
                         : m <= SEA_METRES || coarse(dem, x, z, m, 48) ? FLAT : WET;
+                if (code == WorldCoverSource.NO_DATA && seaFloor != null && !lacking && point != null && asked != (asked = coverFile(point)))
+                    lacking = refused(point.latitude(), point.longitude());
                 if (code == WorldCoverSource.SNOW_AND_ICE) {
                     if (ice == NO_SEA) ice = new long[NO_SEA.length];
                     ice[k >> 6] |= 1L << (k & 63);
                 }
             }
             java.util.Arrays.sort(ground);
-            Survey survey = new Survey(metres, kind, ground[ground.length * 9 / 10] - ground[ground.length / 10], ice);
+            Survey survey = new Survey(metres, kind, ground[ground.length * 9 / 10] - ground[ground.length / 10], ice, lacking);
             surveys.put(key, survey);
             return survey;
         });
@@ -5909,7 +6008,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private Survey coverKinds(int cx, int cz) {
         byte[] kind = new byte[WATER_SAMPLES * WATER_SAMPLES];
         for (int k = 0; k < kind.length; k++) kind[k] = open(cx, cz, k) ? OPEN : DRY_LAND;
-        return new Survey(null, kind, Double.NaN, NO_SEA);
+        return new Survey(null, kind, Double.NaN, NO_SEA, false);
     }
 
     /** Whether a sample's water spans all eight samples around it, so it is no river or creek. */
@@ -6775,7 +6874,8 @@ public class EarthGenerator extends SurfaceGenerator {
             // Nothing near asks for a refused file again, so a column that waits for one does: for every refused file,
             // as the column may have read across a file's edge.
             if (canopy != null) canopy.askRefused();
-            if (coverSlopes != null) {
+            if (seaFloor != null) tiles.askUnmended();
+            if (coverSlopes != null || seaFloor != null) {
                 cover.askRefused();
                 if (waterRecord != null) waterRecord.askRefused();
                 // Only for parts of files, which the rivers wait for: a file that was refused whole reads dry for the session.
