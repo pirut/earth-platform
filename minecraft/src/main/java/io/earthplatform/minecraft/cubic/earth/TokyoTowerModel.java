@@ -5,20 +5,22 @@ import io.earthplatform.minecraft.cubic.earth.LandmarkModel.Matter;
 import net.minecraft.world.level.block.Blocks;
 
 /**
- * Tokyo Tower: 333 m of lattice on four legs, painted orange and white in seven equal bands. Its taper follows
- * OpenStreetMap's outlines of its sections. The decks are at the heights over its own ground that those outlines have; the
- * 150 and 250 m on its tickets count from the sea.
+ * Tokyo Tower: 333 m of lattice on four legs, 88 m from one to the next. It is orange up to the top of its main deck, and
+ * painted in seven equal bands of orange and white from there. Its taper follows OpenStreetMap's outlines of its sections. The
+ * decks are about 120 and 223.55 m over its own ground; the 150 and 250 m its operator gives count from the sea.
  */
 final class TokyoTowerModel {
     private TokyoTowerModel() {}
 
-    private static final double HEIGHT = 333, DECK = 119, DECK_TOP = 131, UPPER = 219, UPPER_TOP = 229;
+    private static final double HEIGHT = 333, DECK = 119, DECK_TOP = 131, UPPER = 219, UPPER_TOP = 229, BAND = (HEIGHT-DECK_TOP)/7;
     /** Height, then half the distance between the legs. */
-    private static final double[][] TAPER = {{0, 41}, {20, 34.5}, {40, 28.8}, {53, 25}, {66, 20.6}, {77, 17}, {88, 15}, {106, 12.4}, {120, 11}, {150, 8.6}, {190, 6}, {220, 4.3}, {253, 3}, {258, 1.5}, {301, 1}, {333, .4}};
+    private static final double[][] TAPER = {{0, 44}, {20, 35.5}, {40, 28.8}, {53, 25}, {66, 20.6}, {77, 17}, {88, 15}, {106, 12.4}, {120, 11}, {150, 8.6}, {190, 6}, {220, 4.3}, {253, 3}, {258, 1.5}, {301, 1}, {333, .4}};
 
     static LandmarkModel whole() {
-        Builder b = new Builder(-44, 44, 0, HEIGHT, -44, 44);
-        int orange = b.matter(Matter.of(Blocks.ORANGE_CONCRETE, Blocks.ORANGE_CONCRETE, 8)), white = b.matter(Matter.of(Blocks.WHITE_CONCRETE, Blocks.WHITE_CONCRETE, 8));
+        Builder b = new Builder(-48, 48, 0, HEIGHT, -48, 48);
+        int orange = b.matter(Matter.of(Blocks.ORANGE_CONCRETE, Blocks.ORANGE_CONCRETE, 12)), white = b.matter(Matter.of(Blocks.WHITE_CONCRETE, Blocks.WHITE_CONCRETE, 8));
+        // Full walls and floors, which would outweigh the lattice from afar.
+        int panel = b.matter(Blocks.WHITE_CONCRETE);
         int wall = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.SMOOTH_STONE, 1)), roof = b.matter(Blocks.SMOOTH_STONE), glass = b.matter(Matter.of(Blocks.GRAY_STAINED_GLASS, Blocks.GRAY_CONCRETE, 1)), pier = b.matter(Blocks.SMOOTH_STONE);
         // The building between the legs, five floors of it.
         b.box(-22, 22, 0, 20, -30, 30, wall).box(-22, 22, 19, 20, -30, 30, roof);
@@ -27,7 +29,7 @@ final class TokyoTowerModel {
 
         // The legs, each a thick corner post, and rings and crosses between them on every side.
         for (int sx = -1; sx <= 1; sx += 2) for (int sz = -1; sz <= 1; sz += 2) {
-            b.box(sx*41-4, sx*41+4, 0, 3, sz*41-4, sz*41+4, pier);
+            b.box(sx*44-3.5, sx*44+3.5, 0, 3, sz*44-3.5, sz*44+3.5, pier);
             for (int i = 0; i+1 < TAPER.length; i++) {
                 double y0 = TAPER[i][0], r0 = TAPER[i][1], y1 = TAPER[i+1][0], r1 = TAPER[i+1][1], thick = y0 < 40 ? 2.1 : y0 < 106 ? 1.5 : y0 < 190 ? 1.1 : .8;
                 b.limb(sx*r0, y0, sz*r0, thick, sx*r1, y1, sz*r1, thick, paint);
@@ -55,8 +57,8 @@ final class TokyoTowerModel {
         b.line(0, .1, 0, 0, HEIGHT*.36, 0, orange, 8, 64);
         split(b, 0, 120, 0, 0, HEIGHT-.2, 0, orange, white, 1, 64);
 
-        deck(b, 13, DECK, DECK_TOP, white, glass, roof);
-        deck(b, 6.2, UPPER, UPPER_TOP, white, glass, roof);
+        deck(b, 14.5, DECK, DECK_TOP, panel, glass, roof);
+        deck(b, 6.2, UPPER, UPPER_TOP, panel, glass, roof);
         // The mast.
         b.add(-3, 3, 253, HEIGHT, -3, 3, (x, y, z) -> Math.max(Math.abs(x), Math.abs(z)) < Math.max(.8, half(y)), paint);
         return b.build();
@@ -88,13 +90,13 @@ final class TokyoTowerModel {
     private static void split(Builder b, double x0, double y0, double z0, double x1, double y1, double z1, int orange, int white, int finest, int coarsest) {
         double from = 0;
         while (from < 1) {
-            double y = y0 + from*(y1-y0), edge = (Math.floor(y/(HEIGHT/7) + 1e-6) + 1)*HEIGHT/7, to = y1 > y0 ? Math.min(1, (edge-y0)/(y1-y0)) : 1;
+            double y = y0 + from*(y1-y0), edge = DECK_TOP + (Math.max(-1, Math.floor((y-DECK_TOP)/BAND + 1e-6)) + 1)*BAND, to = y1 > y0 ? Math.min(1, (edge-y0)/(y1-y0)) : 1;
             b.line(x0 + from*(x1-x0), y, z0 + from*(z1-z0), x0 + to*(x1-x0), y0 + to*(y1-y0), z0 + to*(z1-z0), band(y1 > y0 ? y+.01 : y, orange, white), finest, coarsest);
             from = to;
         }
     }
 
-    private static int band(double y, int orange, int white) { return ((int) (y/(HEIGHT/7)) & 1) == 0 ? orange : white; }
+    private static int band(double y, int orange, int white) { return y < DECK_TOP || ((int) ((y-DECK_TOP)/BAND) & 1) == 0 ? orange : white; }
 
     private static double half(double y) {
         int i = 0;
