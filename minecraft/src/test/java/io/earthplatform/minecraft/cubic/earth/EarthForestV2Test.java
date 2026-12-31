@@ -1261,6 +1261,57 @@ class EarthForestV2Test {
         }
     }
 
+    /** Dwarf pine is told by the finest heights, which a far crown of the Alps must not ask for. */
+    @Test void aColdFarColumnOfTheAlpsReadsNoFinerElevationThanItsLevel() throws Exception {
+        for (int level : new int[] {4, 6, 8}) {
+            Set<String> v1 = alpsRead(1, level), more = alpsRead(2, level);
+            assertFalse(v1.isEmpty());
+            more.removeAll(v1);
+            assertEquals(Set.of(), more, "far level " + level);
+        }
+    }
+
+    private static Set<String> alpsRead(int version, int level) throws Exception {
+        try (Forest at = new Forest(47.0, 11.5, 1, 10, 1400, ClimateSource.DFC, WorldCoverSource.TREE_COVER,
+                (dx, dz) -> 600, EarthShorelineTest.biomes)) {
+            EarthGenerator earth = at.generator(version, (cx, cz) -> 20);
+            earth.farColumn(level, Math.floorDiv(at.x, 16 << level), Math.floorDiv(at.z, 16 << level), new FarColumn());
+            return new TreeSet<>(at.world.pngCache.keySet());
+        }
+    }
+
+    @Test void aStandInClearsWhereTheLoadedMapReadsBare() throws Exception {
+        try (Forest at = temperate()) {
+            for (int metres : new int[] {0, 20, CanopySource.NOT_LOADED}) {
+                EarthGenerator earth = at.generator(2, (cx, cz) -> metres);
+                int[] ground = new int[2];
+                earth.previewing(4);
+                earth.previewGround(4, at.x, at.z, ground);
+                Surface surface = earth.farSurface(4, at.x, at.z, ground[0], ground[1], 0);
+                earth.previewing(0);
+                // Nothing loaded leaves the forest.
+                assertEquals(metres == 0, surface.trees() == 0, metres + " m: " + surface);
+            }
+        }
+    }
+
+    @Test void aStandInThinsLowSubpolarWoodsAsTheRealColumnDoes() throws Exception {
+        try (Forest at = new Forest(64, 9.3, 4, 10, 1200, ClimateSource.DFC)) {
+            for (int metres : new int[] {1, 5, 20}) {
+                EarthGenerator earth = at.generator(2, (cx, cz) -> metres);
+                int[] ground = new int[2];
+                earth.ground(at.x, at.z, ground);
+                int real = earth.surface(at.x, at.z, ground[0], ground[1], 0, 1, null).trees();
+                earth.previewing(4);
+                earth.previewGround(4, at.x, at.z, ground);
+                int standIn = earth.farSurface(4, at.x, at.z, ground[0], ground[1], 0).trees();
+                earth.previewing(0);
+                assertEquals(real == 0, standIn == 0, metres + " m: " + real + " near, " + standIn + " in the stand-in");
+                assertEquals(metres == 1, standIn == 0, metres + " m");
+            }
+        }
+    }
+
     @Test void theShadeRuleDownloadsNoElevationV1DoesNot() throws Exception {
         for (double latitude : new double[]{45, 62}) for (int level = 0; level <= 3; level++) for (boolean relief : new boolean[]{false, true}) {
             Set<String> v1 = tilesRead(latitude, 1, level, relief), more = tilesRead(latitude, 2, level, relief);

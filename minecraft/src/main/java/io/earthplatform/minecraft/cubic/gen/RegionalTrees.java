@@ -45,7 +45,13 @@ public final class RegionalTrees {
         SNOW_GUM,
         SOUTHERN_BEECH,
         LENGA,
-        PODOCARP
+        PODOCARP,
+        /** A rainforest's young and small trees under its canopy, in whichever leaves their place has. */
+        TROPICAL_UNDER,
+        /** A rainforest's lower, main and emergent crowns, in whichever leaves their place has. */
+        TROPICAL_SMALL,
+        TROPICAL_CROWN,
+        TROPICAL_EMERGENT
     }
 
     static final int VARIANTS = 8;
@@ -124,7 +130,11 @@ public final class RegionalTrees {
         TreeShape[] made = BY_KIND.get(id);
         if (made == null) {
             Block leaves = Vegetation.leaves(kind).getBlock();
-            made = Arrays.stream(shapes(species)).filter(shape -> shape.hasOnlyLeaves(leaves)).toArray(TreeShape[]::new);
+            if (tropical(species)) {
+                made = new TreeShape[VARIANTS];
+                for (int i = 0; i < VARIANTS; i++)
+                    made[i] = grow(0x524547494F4EL * (species.ordinal() + 1) + i * 0x9E3779B97F4A7C15L, species, i, height(species, i), Vegetation.leaves(kind));
+            } else made = Arrays.stream(shapes(species)).filter(shape -> shape.hasOnlyLeaves(leaves)).toArray(TreeShape[]::new);
             BY_KIND.set(id, made);
         }
         return made;
@@ -146,16 +156,19 @@ public final class RegionalTrees {
     }
 
     private static TreeShape grow(long seed, Species species, int variant) {
-        // The species with a height range spread their variants evenly over it, so a planter can match the forest's height.
-        int height = Math.round(shortest(species) + variant * (tallest(species) - shortest(species)) / (float) (VARIANTS - 1));
-        return grow(seed, species, variant, height);
+        return grow(seed, species, variant, height(species, variant), JUNGLE_LEAVES);
+    }
+
+    /** The species with a height range spread their variants evenly over it, so a planter can match the forest's height. */
+    private static int height(Species species, int variant) {
+        return Math.round(shortest(species) + variant * (tallest(species) - shortest(species)) / (float) (VARIANTS - 1));
     }
 
     /** Grows one of the species with a chosen height exactly {@code height} blocks tall. */
     static TreeShape growTall(long seed, Species species, int height) {
         if (tallest(species) == 0 || height < shortest(species) || height > tallest(species))
             throw new IllegalArgumentException(species + " cannot be " + height + " blocks tall");
-        return grow(seed, species, 0, height);
+        return grow(seed, species, 0, height, JUNGLE_LEAVES);
     }
 
     private static int shortest(Species species) {
@@ -165,6 +178,10 @@ public final class RegionalTrees {
             case DWARF_PINE -> 2;
             case SOUTHERN_BEECH, LENGA -> 6;
             case PODOCARP -> 8;
+            case TROPICAL_UNDER -> 6;
+            case TROPICAL_SMALL -> 12;
+            case TROPICAL_CROWN -> 18;
+            case TROPICAL_EMERGENT -> 28;
             default -> 0;
         };
     }
@@ -176,14 +193,26 @@ public final class RegionalTrees {
             case MALLEE -> 8;
             case SNOW_GUM -> 12;
             case DWARF_PINE -> 2;
+            case TROPICAL_UNDER -> 10;
+            case TROPICAL_SMALL -> 16;
+            case TROPICAL_CROWN -> 24;
+            case TROPICAL_EMERGENT -> 32;
             default -> 0;
+        };
+    }
+
+    /** Whether a species is a rainforest crown, grown in whichever leaves its place in the canopy has. */
+    private static boolean tropical(Species species) {
+        return switch (species) {
+            case TROPICAL_UNDER, TROPICAL_SMALL, TROPICAL_CROWN, TROPICAL_EMERGENT -> true;
+            default -> false;
         };
     }
 
     /** Whether a southern beech is a grey-barked one: every other height, so a stand of any height has both. */
     private static boolean silver(int variant) { return (variant & 1) == 1; }
 
-    private static TreeShape grow(long seed, Species species, int variant, int height) {
+    private static TreeShape grow(long seed, Species species, int variant, int height, BlockState tropics) {
         RegionalTrees tree = new RegionalTrees(seed);
         switch (species) {
             case PALM -> tree.palm();
@@ -203,6 +232,10 @@ public final class RegionalTrees {
             case SOUTHERN_BEECH -> tree.southernBeech(height, silver(variant) ? ACACIA_WOOD : DARK_OAK_LOG, silver(variant) ? ACACIA_WOOD : DARK_OAK_WOOD, DARK_OAK_LEAVES);
             case LENGA -> tree.southernBeech(height, OAK_LOG, OAK_WOOD, OAK_LEAVES);
             case PODOCARP -> tree.podocarp(height);
+            case TROPICAL_UNDER -> tree.tropical(height, 2.6, 0, tropics);
+            case TROPICAL_SMALL -> tree.tropical(height, 4.3, 3, tropics);
+            case TROPICAL_CROWN -> tree.tropical(height, 5.6, 4, tropics);
+            case TROPICAL_EMERGENT -> tree.tropical(height, 6.4, 5, tropics);
         }
         tree.blocks.keySet().removeIf(key ->
                 Math.abs(BlockPos.getX(key)) > Trees.REACH
@@ -216,6 +249,26 @@ public final class RegionalTrees {
     }
 
     // Species generators --------------------------------------------------------------------------
+
+    /**
+     * A rainforest tree: a bare bole under a rounded crown about {@code wide} blocks across from the middle, lumpy with a
+     * smaller clump at the end of each of its {@code limbs}.
+     */
+    private void tropical(int height, double wide, int limbs, BlockState leaves) {
+        double high = Math.max(1.6, wide * 0.55);
+        int top = height - 1, middle = Math.max(2, top - (int) Math.round(high));
+        for (int y = 0; y <= middle; y++) putWood(0, y, 0, JUNGLE_LOG);
+        pad(0, middle, 0, wide, top - middle, 0.45, leaves);
+        double start = random.nextDouble() * Math.PI * 2;
+        for (int i = 0; i < limbs; i++) {
+            double angle = start + i * Math.PI * 2 / limbs + (random.nextDouble() - 0.5) * 0.6, reach = wide * (0.55 + 0.25 * random.nextDouble());
+            int x = (int) Math.round(Math.cos(angle) * reach), z = (int) Math.round(Math.sin(angle) * reach);
+            int y = middle + random.nextInt(2);
+            limb(0, Math.max(1, middle - 2), 0, x, y, z, JUNGLE_WOOD);
+            pad(x, y, z, wide * 0.45, Math.max(1.2, high * 0.6), 0.5, leaves);
+        }
+        crownTop(top, leaves);
+    }
 
     /** Curved tropical palm (8-15 blocks) with radiating arched fronds and coconuts under the crown. */
     private void palm() {
@@ -692,23 +745,22 @@ public final class RegionalTrees {
     }
 
     /**
-     * Snow gum (5-12 blocks) of the Australian Alps: two to four smooth pale stems from one stump, spreading like a vase,
-     * each to a clump of leaves of its own height. The lowest clumps hang halfway down the tree, so from a hill or the
-     * air the crown hides the stems.
+     * Snow gum (5-12 blocks) of the Australian Alps: two smooth pale stems from one stump, leaning apart, each to
+     * a clump of leaves of its own height. A stem steps aside once or twice and else stands straight: full blocks that
+     * step at every other level read as a stack of cubes. The lowest clumps hang halfway down the tree, so from a hill or
+     * the air the crown hides the stems.
      */
     private void snowGum(int height) {
-        int stems = height < 7 ? 2 + random.nextInt(2) : height < 10 ? 3 : 3 + random.nextInt(2), first = random.nextInt(4);
+        int first = random.nextInt(4);
         int low = Math.max(2, Math.round(height * 0.45f)), high = height - 2;
         putWood(0, 0, 0, STRIPPED_BIRCH_LOG);
-        for (int i = 0; i < stems; i++) {
-            Direction out = HORIZONTAL[(first + i) % 4];
-            // The first is the tallest and nearly upright; the others take turns between low and high.
-            int y = i == 0 ? high : Math.min(high, low + (i % 2 == 1 ? random.nextInt(2) : (high - low + 1) / 2));
-            int reach = i == 0 ? 1 : Math.min(y, (int) Math.round(1.9 + (height - 5) * 0.2 + random.nextDouble() * 0.8));
-            int aside = i == 0 || reach == y ? 0 : random.nextInt(3) - 1;
-            int x = out.getStepX() * reach + out.getStepZ() * aside, z = out.getStepZ() * reach - out.getStepX() * aside;
-            BlockPos end = stem(out, x, y, z);
-            dome(end.getX(), end.getY(), end.getZ(), 2.5 + random.nextDouble() * 0.4 + (height - 5) * 0.07);
+        for (int i = 0; i < 2; i++) {
+            // Two stems lean opposite ways, a gap between them; the first is the taller.
+            Direction out = i == 0 ? HORIZONTAL[first] : HORIZONTAL[first].getOpposite();
+            int y = i == 0 ? high : Math.min(high, low + random.nextInt(2));
+            // Each parts from the stump at once; the tallest takes its second step halfway up, the others low down.
+            BlockPos end = leaningStem(out, Math.min(y, 2), y, i == 0 ? Math.max(2, y / 2) : 2);
+            dome(end.getX(), end.getY(), end.getZ(), 3.1 + random.nextDouble() * 0.4 + (height - 5) * 0.09);
         }
         // Loose leaves over the middle of the vase.
         dome(0, high, 0, 2.0 + (height - 5) * 0.1);
@@ -914,6 +966,28 @@ public final class RegionalTrees {
                 }
             }
             putWood(nx, level, nz, STRIPPED_BIRCH_WOOD);
+            px = nx;
+            py = level;
+            pz = nz;
+        }
+        return new BlockPos(px, py, pz);
+    }
+
+    /**
+     * A pale stem that leaves the stump to the side {@code out} and leans {@code reach} blocks that way by height {@code y},
+     * one step at its foot and another every {@code rise} blocks up, straight between. Where it ends.
+     */
+    private BlockPos leaningStem(Direction out, int reach, int y, int rise) {
+        int px = 0, pz = 0, py = 0, taken = 0;
+        for (int level = 1; level <= y; level++) {
+            int nx = px, nz = pz;
+            if (taken < reach && level >= 1 + taken * rise) {
+                nx += out.getStepX();
+                nz += out.getStepZ();
+            }
+            if (!apart(nx, level, nz)) break;
+            putWood(nx, level, nz, STRIPPED_BIRCH_WOOD);
+            if (nx != px || nz != pz) taken++;
             px = nx;
             py = level;
             pz = nz;
