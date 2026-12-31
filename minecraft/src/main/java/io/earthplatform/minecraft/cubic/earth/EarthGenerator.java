@@ -7326,8 +7326,43 @@ public class EarthGenerator extends SurfaceGenerator {
             if (own != null) s = new Surface(own, s.top(), s.under(), s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
         }
         s = withoutBrownRash(s, code, x, z, y, local);
-        return ownKinds(s, code == WorldCoverSource.TREE_COVER || code == PARKLAND, treeRolls(code, y, x, z), x, z, local);
+        s = ownKinds(s, code == WorldCoverSource.TREE_COVER || code == PARKLAND, treeRolls(code, y, x, z), x, z, local);
+        return code == WorldCoverSource.TREE_COVER && rainforest(s, x, z, local) ? crowns(s, x, z, voxel) : s;
     }
+
+    /** The lowest measured canopy, in metres, under which a rainforest has no crown taller than a small one. */
+    private static final int LOW_CANOPY = 18;
+
+    /**
+     * Whether a wooded column is closed rainforest of the wet tropics, the Amazon's, the Congo's and Borneo's alike: its
+     * canopy is parted into crowns by {@link EarthRainforest}. Countries with woods of their own, mangroves and swamps keep theirs.
+     */
+    private boolean rainforest(Surface s, int x, int z, Local local) {
+        return forestV2 && local.zone() == ClimateZone.RAINFOREST && s.broadleaf() == Tree.JUNGLE && s.trees() >= 50 && s.top() == GRASS
+                && customTrees() && !ModdedBiomes.isWetland(s.biome()) && country(x, z, local) == EarthRegionalWoods.Country.NONE;
+    }
+
+    private Surface crowns(Surface s, int x, int z, int voxel) {
+        EarthRainforest.Cell cell = EarthRainforest.at(seed, x, z, (a, b) -> (int) (mix(a, 0x54524545L, b) & 0xFFFF));
+        int reading = farCanopy(x, z, voxel);
+        return EarthRainforest.column(s, cell, x, z, voxel >= 8 || quick(), reading > 0 && reading < LOW_CANOPY, (int) (mix(x, 0x54524545L, z) & 0xFFFF));
+    }
+
+    /**
+     * In forest v2 a far forest stands as tall as the trees nearer: a rainforest cell's crown as its own tree, and where
+     * the canopy map is read, each stand at the height the trees are planted by, so tall and young stands keep apart.
+     */
+    @Override protected int crownHeight(Surface surface, BlockState leaves, int wx, int wz, int voxel) {
+        if (!forestV2) return super.crownHeight(surface, leaves, wx, wz, voxel);
+        int roll = (int) Math.floorMod(mix(wx, 0x43524F574EL, wz) >>> 20, 100);
+        EarthRainforest.Crown part = EarthRainforest.marked(surface) ? EarthRainforest.part(surface) : null;
+        if (part != null) return EarthRainforest.height(part, roll);
+        int reading = customTrees() ? farCanopy(wx, wz, voxel) : -1;
+        return reading > 0 ? farStandHeight(reading, roll) : super.crownHeight(surface, leaves, wx, wz, voxel);
+    }
+
+    /** A far crown's blocks above its ground under a measured canopy: three quarters of it to the whole, as trees are planted. */
+    static int farStandHeight(int reading, int roll) { return Mth.clamp((int) Math.round(reading * (0.75 + 0.0025 * roll)), 3, 33); }
 
     /**
      * Podzol is conifers' litter: none lies on a mountain's open meadow, nor on open grass in the evergreen countries, whose
@@ -9597,6 +9632,16 @@ public class EarthGenerator extends SurfaceGenerator {
             int openNeighbors = forestEdgeOpen(x, z, 1);
             if (forestV2) {
                 if (EarthRegionalWoods.dwarfPines(eco) && dwarfPines(x, z)) return RegionalTrees.Species.DWARF_PINE;
+                if (EarthRainforest.marked(surface)) {
+                    EarthRainforest.Crown part = EarthRainforest.part(surface);
+                    if (part == null) return (coastal || lowland) && chance < 8 ? RegionalTrees.Species.PALM : RegionalTrees.Species.TROPICAL_UNDER;
+                    return switch (part) {
+                        case GAP -> RegionalTrees.Species.TROPICAL_UNDER;
+                        case SMALL -> RegionalTrees.Species.TROPICAL_SMALL;
+                        case CANOPY -> RegionalTrees.Species.TROPICAL_CROWN;
+                        case EMERGENT -> RegionalTrees.Species.TROPICAL_EMERGENT;
+                    };
+                }
                 var site = new EarthRegionalWoods.Site(local == null ? EarthRegionalWoods.Country.NONE : country(x, z, local), eco, ecoBiome, realm, local,
                         coastal, sandy, lowland, steep, openNeighbors, surface.biome(),
                         kind == Tree.SPRUCE && local != null && EarthRegionalWoods.country(eco, local.rain()).beech() && plantation(eco, x, z, local));
