@@ -761,6 +761,8 @@ public class EarthGenerator extends SurfaceGenerator {
     @Override public boolean barren(int x, int z, int y) { return (cover == null ? temperature(x, z, y) : local(x, z, y).temperature()) < -3; }
     public EarthSettings settings() { return settings; }
     protected boolean cities() { return false; }
+    /** Whether mapped plots pave a town and lay out its gardens, so that built-up land is plain ground here. */
+    protected boolean plainTowns() { return false; }
     public GlobeProjection grid() { return grid; }
 
     /**
@@ -7419,6 +7421,8 @@ public class EarthGenerator extends SurfaceGenerator {
                     BlockState ground = (local.rain() < 300 ? Blocks.SMOOTH_SANDSTONE : Blocks.ANDESITE).defaultBlockState();
                     return new Surface(plains, ground, STONE, 0, 0, 0, 0, 0, false);
                 }
+                if (plainTowns()) return local.rain() < 300 ? new Surface(plains, SAND, SANDSTONE, 0, 0, 0, 0, 0, false)
+                        : new Surface(plains, GRASS, DIRT, 0, 0, 0, 40, 46, false);
                 double green = patches.getValue(x / 38.0, z / 38.0)
                         + .32 * patches.getValue(x / 10.0, z / 10.0);
                 if (green > (local.rain() < 300 ? .25 : -.08)) {

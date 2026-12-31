@@ -155,6 +155,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     }
 
     @Override protected boolean cities() { return true; }
+    /** In streets-v4 the plots say what is green and what is paved in a town. */
+    @Override protected boolean plainTowns() { return streets != null; }
     @Override public String credits() { return super.credits() + ". Cities & Roads: " + CitySource.CREDIT
             + (detailed ? ". Roof data: public domain U.S. Geological Survey 3DEP" : "")
             + (horizonCities() ? ". Country boundaries: Natural Earth (public domain)" : "")
@@ -166,7 +168,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,skyline=" + heights.stamp() + ",streets=v1";
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,skyline=" + heights.stamp() + ",streets=v2";
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -309,6 +311,20 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         Ecoregions map = Ecoregions.get();
         int biome = map == null ? Ecoregions.NONE : map.biome(map.ecoregion(point.latitude(), point.longitude()));
         return biome == Ecoregions.DESERT || biome == Ecoregions.FLOODED_GRASSLAND;
+    }
+
+    /** What trees cover of a square of 64 blocks round a place, from the land cover map. */
+    @Override public double leafy(int x, int z) {
+        if (cityCover == null) return .3;
+        int trees = 0, known = 0;
+        for (int j = -28; j < 32; j += 8) for (int i = -28; i < 32; i += 8) {
+            var point = grid().tryBlockCentre(x + i, z + j);
+            int code = point == null ? WorldCoverSource.NO_DATA : cityCover.code(point.latitude(), point.longitude(), 0);
+            if (code == WorldCoverSource.NO_DATA) continue;
+            known++;
+            if (code == WorldCoverSource.TREE_COVER) trees++;
+        }
+        return known == 0 ? .3 : trees / (double) known;
     }
 
     /** Sparse sea-level probes reach the inland side of a coastal downtown, at most 1.28 km. */

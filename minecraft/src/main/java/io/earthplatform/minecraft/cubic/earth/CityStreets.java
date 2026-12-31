@@ -34,7 +34,7 @@ final class CityStreets {
     private static final int BANK = 6;
     private static final int LOT = 64;
     /** Built share of the ground: a town centre with narrow streets, and one paved throughout. */
-    private static final double TOWN = .28, CENTRE = .40, DENSE = .48;
+    static final double TOWN = .28, CENTRE = .40, DENSE = .48;
     /** Metres between the fronts up to which a street has no room for front gardens. */
     private static final double NARROW = 13;
     /** Blocks past its carriageway over which a street bends the height of one that crosses it, as far as it can be seen. */
@@ -90,10 +90,11 @@ final class CityStreets {
     private final Function<CitySource.Building, CityBuilding> resolve;
     private final RotatingCache<Long, int[]> nodes = new RotatingCache<>(2048);
     private final RotatingCache<Long, Lots> lots = new RotatingCache<>(2048);
-    private final RotatingCache<Long, Double> cores = new RotatingCache<>(2048);
+    private final RotatingCache<Long, double[]> cores = new RotatingCache<>(2048);
     private final RotatingCache<Long, Door[]> doors = new RotatingCache<>(1024);
     private final RotatingCache<Long, End[]> ends = new RotatingCache<>(1024);
     private final RotatingCache<Road, CityRoads> designs = new RotatingCache<>(8192);
+    final CityPlots plots;
 
     /** {@code houses} gives the buildings as they are built, where tall ones can be in parts, and {@code resolve} makes one. */
     CityStreets(CityPlan.Terrain terrain, Query query, Query houses, Function<CitySource.Building, CityBuilding> resolve) {
@@ -101,6 +102,7 @@ final class CityStreets {
         this.query = query;
         this.houses = houses;
         this.resolve = resolve;
+        plots = new CityPlots(terrain, this, query);
     }
 
     void shed() {
@@ -110,6 +112,7 @@ final class CityStreets {
         doors.shed();
         ends.shed();
         designs.shed();
+        plots.shed();
     }
 
     // Height --------------------------------------------------------------------------------------
@@ -402,6 +405,14 @@ final class CityStreets {
         return out;
     }
 
+    /** Whether a point is within some blocks of a doorway that isn't a home's. */
+    boolean doorway(double x, double z, double within) {
+        for (int cz = Math.floorDiv((int) Math.floor(z - within), LOT); cz <= Math.floorDiv((int) Math.floor(z + within), LOT); cz++)
+            for (int cx = Math.floorDiv((int) Math.floor(x - within), LOT); cx <= Math.floorDiv((int) Math.floor(x + within), LOT); cx++)
+                for (Door door : doors(cx, cz)) if (Math.hypot(door.x - x, door.z - z) < within) return true;
+        return false;
+    }
+
     // Bridges -------------------------------------------------------------------------------------
 
     /** Whether the map says how wide a road is. */
@@ -439,7 +450,14 @@ final class CityStreets {
         return raced == null ? made : raced;
     }
 
+    interface Span { void take(int row, int from, int to); }
+
     private static void fill(long[] rows, List<double[]> rings, int x0, int z0) {
+        spans(rings, x0, z0, LOT, (row, from, to) -> rows[row] |= (to - from == LOT ? -1L : (1L << to - from) - 1) << from);
+    }
+
+    /** The blocks of a square whose centre a building covers, a row at a time. */
+    static void spans(List<double[]> rings, int x0, int z0, int wide, Span out) {
         double north = Double.MAX_VALUE, south = -Double.MAX_VALUE;
         double[] outline = rings.getFirst();
         for (int i = 1; i < outline.length; i += 2) {
@@ -447,7 +465,7 @@ final class CityStreets {
             south = Math.max(south, outline[i]);
         }
         double[] cuts = new double[16];
-        for (int row = Math.max(0, (int) Math.ceil(north - z0 - .5)); row < LOT && z0 + row + .5 <= south; row++) {
+        for (int row = Math.max(0, (int) Math.ceil(north - z0 - .5)); row < wide && z0 + row + .5 <= south; row++) {
             double z = z0 + row + .5;
             int n = 0;
             for (double[] p : rings) for (int i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
@@ -457,14 +475,14 @@ final class CityStreets {
             }
             Arrays.sort(cuts, 0, n);
             for (int k = 0; k + 1 < n; k += 2) {
-                int from = Math.max(0, (int) Math.ceil(cuts[k] - x0 - .5)), to = Math.min(LOT, (int) Math.ceil(cuts[k + 1] - x0 - .5));
-                if (from < to) rows[row] |= (to - from == LOT ? -1L : (1L << to - from) - 1) << from;
+                int from = Math.max(0, (int) Math.ceil(cuts[k] - x0 - .5)), to = Math.min(wide, (int) Math.ceil(cuts[k + 1] - x0 - .5));
+                if (from < to) out.take(row, from, to);
             }
         }
     }
 
     /** Looks up what is built on, and keeps the square it looked at last. */
-    private final class Built {
+    final class Built {
         private int cx = Integer.MIN_VALUE, cz;
         private long[] rows;
         boolean at(double x, double z) {
@@ -480,16 +498,16 @@ final class CityStreets {
 
     /**
      * How much of a square is built on, counted in full only in a town: thirty houses in the nine squares round it, or
-     * tall ones. A farm with large sheds has neither.
+     * tall ones. A farm with large sheds has neither. The second number is those houses.
      */
-    private double core(int cx, int cz) {
+    private double[] core(int cx, int cz) {
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
-        Double known = cores.get(key);
+        double[] known = cores.get(key);
         if (known != null) return known;
         Lots here = lots(cx * LOT, cz * LOT);
         double share = here.count / (double) (LOT * LOT);
+        int houses = 0;
         if (share > 0) {
-            int houses = 0;
             double high = 0, count = 0;
             for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
                 Lots there = i == 0 && j == 0 ? here : lots((cx + i) * LOT, (cz + j) * LOT);
@@ -499,8 +517,32 @@ final class CityStreets {
             }
             share *= Math.clamp(Math.max((houses - 15) / 15.0, (high / count - 12) / 6), 0, 1);
         }
-        cores.put(key, share);
-        return share;
+        double[] made = {share, houses};
+        cores.put(key, made);
+        return made;
+    }
+
+    /** What a place is like, without steps: the built share, the houses round it, and the share from which all of the ground is paved. */
+    double[] town(double x, double z) {
+        Cover here = new Cover(x, z, 0);
+        double[] crowd = new double[here.share.length];
+        for (int i = 0; i < crowd.length; i++) crowd[i] = core(here.x0 + i % here.wide, here.z0 + i / here.wide)[1];
+        here.dense(x, z);
+        return new double[] {here.at(x, z), here.at(crowd, x, z), here.at(here.limit, x, z)};
+    }
+
+    String country(int x, int z) { return lots(x, z).country; }
+
+    /** Whether a street or path runs over a point. */
+    boolean covered(double x, double z) {
+        for (Road road : at(x, z)) {
+            double dx = road.endX() - road.x(), dz = road.endZ() - road.z(), length = Math.hypot(dx, dz);
+            if (road.bridge() || length < .01) continue;
+            double t = Math.clamp(((x - road.x()) * dx + (z - road.z()) * dz) / (length * length), 0, 1);
+            if (design(road, CityPlan.rank(road.kind())).contains(Math.hypot(x - road.x() - t * dx, z - road.z() - t * dz),
+                    ((x - road.x()) * dz - (z - road.z()) * dx) / length)) return true;
+        }
+        return false;
     }
 
     /** The share of the ground that is built on in a town, without steps from one square to the next. */
@@ -517,7 +559,7 @@ final class CityStreets {
             z0 = (int) Math.floor(z / LOT - .5);
             wide = Math.max((int) Math.floor((x + width) / LOT - .5) - x0, (int) Math.floor((z + width) / LOT - .5) - z0) + 2;
             share = new double[wide * wide];
-            for (int i = 0; i < share.length; i++) most = Math.max(most, share[i] = core(x0 + i % wide, z0 + i / wide));
+            for (int i = 0; i < share.length; i++) most = Math.max(most, share[i] = core(x0 + i % wide, z0 + i / wide)[0]);
         }
         double at(double x, double z) { return at(share, x, z); }
         /** Whether so much is built on that all of the ground is paved. What it takes also changes without steps. */
@@ -625,7 +667,8 @@ final class CityStreets {
         boolean shared = shared(road, info);
         boolean setts = old && !bricks && (shared || rank <= 3 || rank == 4 && faced && gap <= 12);
         Block pavement = rank == 1 && old && !bricks ? STONE_BRICKS : SMOOTH_STONE;
-        Block surface = rank == 1 ? town ? pavement : null
+        // A path in a town is part of its pavements, which are of one stone.
+        Block surface = rank == 1 ? town ? pavement : info.urban() ? SMOOTH_STONE : null
                 : bricks && info.urban() && rank <= (town ? 4 : 3) ? BRICKS
                 : setts ? TUFF_BRICKS : rank == 2 && town ? GRAY_CONCRETE : null;
         double width = 0;
@@ -706,6 +749,9 @@ final class CityStreets {
         }
     }
 
+    private static final BlockState[] LAWN = {GRASS_BLOCK.defaultBlockState(), DIRT.defaultBlockState()};
+    private static final BlockState[] GRAVELLED = {GRAVEL.defaultBlockState(), DIRT.defaultBlockState()};
+
     /** The lowest a column can be cut without letting out the water beside it. */
     private int held(int x, int z) {
         int most = Integer.MIN_VALUE;
@@ -763,16 +809,21 @@ final class CityStreets {
         }
         Cover share = new Cover(x0, z0, 16 * step);
         boolean centre = share.most >= CENTRE;
-        if (least == null && !centre && entrances == null) return null;
+        boolean plotted = plots.any(x0, z0, 16 * step);
+        if (least == null && !centre && entrances == null && !plotted) return null;
         // What paving replaces in a far column is the ground of its own level.
         CityPlan.Terrain natural = terrain instanceof CityEarthGenerator city ? city.shoreTerrain(step) : terrain;
         for (int i = from; i < to; i++) {
             if (taken.test(i)) continue;
             int x = x0 + (i & 15) * step + (step >> 1), z = z0 + (i >> 4) * step + (step >> 1);
             boolean bank = least != null && least[i] > -1e9;
-            boolean paved = centre && open(map, x, z) && share.dense(x + .5, z + .5);
+            boolean open = open(map, x, z);
+            CityPlots.Ground ground = plotted ? plots.at(x, z, step) : CityPlots.Ground.WILD;
+            // On a mapped lawn a house only has the strip along its walls, which water keeps clear of.
+            if (!open && (ground != CityPlots.Ground.STRIP && ground != CityPlots.Ground.PAVED || step > 1 || !plots.strip(x, z) || map.has(x, z, GREEN & ~CityWaterfront.GRASS))) ground = CityPlots.Ground.WILD;
+            boolean paved = ground == CityPlots.Ground.PAVED || ground == CityPlots.Ground.WILD && centre && open && share.dense(x + .5, z + .5);
             int[] door = entrances == null ? null : entrances[i];
-            if (!bank && !paved && door == null) continue;
+            if (!bank && !paved && door == null && ground == CityPlots.Ground.WILD) continue;
             int land = natural.land(x, z);
             if (natural.water(x, z) > land) continue;
             Pad pad = null;
@@ -789,10 +840,13 @@ final class CityStreets {
                 }
                 if (door != null) height = Math.clamp(height, door[0] - (door[1] + 1 >> 1), door[0] + (door[1] >> 1));
                 if (height < land) height = Math.min(land, Math.max(height, held(x, z)));
-                if (height != land) {
-                    BlockState[] cover = terrain.cover(x, z);
-                    pad = new Pad(land, 2 * height, cover[0], cover[1]);
-                }
+                BlockState[] cover = switch (ground) {
+                    case LAWN -> LAWN;
+                    case GRAVEL -> GRAVELLED;
+                    case STRIP, DRIVE -> new BlockState[] {court(x, z).defaultBlockState(), STONE.defaultBlockState()};
+                    default -> height == land ? null : terrain.cover(x, z);
+                };
+                if (cover != null) pad = new Pad(land, 2 * height, cover[0], cover[1]);
             }
             if (pad == null) continue;
             if (pads == null) pads = new Pad[256];
