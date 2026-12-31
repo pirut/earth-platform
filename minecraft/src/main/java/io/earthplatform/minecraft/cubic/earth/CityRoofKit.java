@@ -54,7 +54,7 @@ record CityRoofKit(double pitch, int houses, int blocks, int tallest, int hips, 
     static final CityRoofKit INDIAN = new CityRoofKit(.5, 12, 0, 7, 10, false, tiles(BRICK, METAL), tiles(BRICK), LIGHT);
     static final CityRoofKit TROPICAL = new CityRoofKit(.5, 90, 10, 10, 40, false, tiles(BRICK, CLAY, RED, METAL), tiles(BRICK, CLAY), LIGHT);
     static final CityRoofKit CHINESE = new CityRoofKit(.5, 55, 5, 7, 5, false, tiles(SHINGLE, SLATE, SHINGLE, BRICK), tiles(SHINGLE), GRAVEL);
-    static final CityRoofKit JAPANESE = new CityRoofKit(.5, 85, 0, 10, 45, false, tiles(SLATE, SHINGLE, SLATE, WOOD), tiles(SLATE), GRAVEL);
+    static final CityRoofKit JAPANESE = new CityRoofKit(.5, 85, 0, 10, 45, false, tiles(SLATE, SHINGLE, SLATE, WOOD), tiles(SLATE), LIGHT);
     static final CityRoofKit AUSTRALIAN = new CityRoofKit(.5, 95, 5, 7, 60, false, tiles(BRICK, SHINGLE, METAL, CLAY, WORN), tiles(METAL), LIGHT);
 
     private static final Map<String, CityRoofKit> COUNTRIES = new HashMap<>();

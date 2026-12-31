@@ -68,6 +68,29 @@ final class CityBuilding {
         new Palette(LIGHT_GRAY_CONCRETE, WHITE_CONCRETE, IRON_BLOCK, BLUE_STAINED_GLASS, STONE_BRICKS, POLISHED_ANDESITE)
     };
 
+    /** Towers in streets-v4: most are pale gray, white or beige, some are blue glass or brick, and one in twelve is dark. */
+    private static final Palette[] PALE_TOWERS = {
+        new Palette(WHITE_CONCRETE, SMOOTH_QUARTZ, POLISHED_DIORITE, LIGHT_BLUE_STAINED_GLASS, SMOOTH_STONE, SMOOTH_STONE),
+        new Palette(LIGHT_GRAY_CONCRETE, POLISHED_DIORITE, SMOOTH_STONE, LIGHT_GRAY_STAINED_GLASS, SMOOTH_STONE, POLISHED_ANDESITE),
+        new Palette(SMOOTH_SANDSTONE, CUT_SANDSTONE, BONE_BLOCK, LIGHT_GRAY_STAINED_GLASS, SMOOTH_STONE, SMOOTH_STONE),
+        new Palette(CALCITE, POLISHED_DIORITE, LIGHT_GRAY_CONCRETE, LIGHT_BLUE_STAINED_GLASS, SMOOTH_STONE, SMOOTH_STONE),
+        new Palette(CLAY, SMOOTH_QUARTZ, LIGHT_GRAY_CONCRETE, LIGHT_BLUE_STAINED_GLASS, SMOOTH_STONE, SMOOTH_STONE),
+        new Palette(WHITE_TERRACOTTA, SMOOTH_SANDSTONE, CALCITE, LIGHT_GRAY_STAINED_GLASS, SMOOTH_STONE, BIRCH_PLANKS),
+        new Palette(POLISHED_DIORITE, WHITE_CONCRETE, SMOOTH_STONE, LIGHT_GRAY_STAINED_GLASS, SMOOTH_STONE, SMOOTH_STONE),
+        new Palette(LIGHT_GRAY_CONCRETE, WHITE_CONCRETE, POLISHED_ANDESITE, CYAN_STAINED_GLASS, SMOOTH_STONE, SMOOTH_STONE),
+        new Palette(SMOOTH_QUARTZ, WHITE_CONCRETE, CALCITE, LIGHT_GRAY_STAINED_GLASS, SMOOTH_STONE, SMOOTH_STONE),
+        new Palette(CUT_SANDSTONE, SMOOTH_SANDSTONE, WHITE_TERRACOTTA, LIGHT_GRAY_STAINED_GLASS, SMOOTH_STONE, SMOOTH_STONE),
+        new Palette(BRICKS, SMOOTH_SANDSTONE, LIGHT_GRAY_CONCRETE, LIGHT_GRAY_STAINED_GLASS, SMOOTH_STONE, OAK_PLANKS),
+        new Palette(GRAY_CONCRETE, POLISHED_ANDESITE, LIGHT_GRAY_CONCRETE, GRAY_STAINED_GLASS, SMOOTH_STONE, SMOOTH_STONE)
+    };
+    /** Belfries, gate towers and the like. */
+    private static final Palette[] OLD_TOWERS = {
+        new Palette(STONE_BRICKS, POLISHED_ANDESITE, STONE_BRICKS, GRAY_STAINED_GLASS, STONE_BRICKS, OAK_PLANKS),
+        new Palette(SMOOTH_SANDSTONE, CUT_SANDSTONE, SANDSTONE, GRAY_STAINED_GLASS, STONE_BRICKS, OAK_PLANKS),
+        new Palette(BRICKS, SMOOTH_SANDSTONE, BRICKS, GRAY_STAINED_GLASS, STONE_BRICKS, OAK_PLANKS),
+        new Palette(CALCITE, POLISHED_ANDESITE, CALCITE, GRAY_STAINED_GLASS, STONE_BRICKS, OAK_PLANKS)
+    };
+
     private static final Palette LIMESTONE = new Palette(SMOOTH_SANDSTONE, CUT_SANDSTONE, BONE_BLOCK,
             GRAY_STAINED_GLASS, POLISHED_ANDESITE, SMOOTH_STONE);
     private static final Palette STEEL = new Palette(LIGHT_GRAY_CONCRETE, SMOOTH_QUARTZ, IRON_BLOCK,
@@ -131,6 +154,10 @@ final class CityBuilding {
     /** The slopes of this building, if it has any and its place has a {@link #kit}, and what covers them. */
     @Nullable private final CityRoof roof;
     @Nullable private final CityRoofKit.Tile tile;
+    /** A slim old tower where pitched roofs are usual: stone with small windows and a pointed roof, not an office block. */
+    private final boolean belfry;
+    /** A church, temple or mosque under a pitched roof: one hall with tall windows, never an office block however high it is. */
+    private final boolean nave;
     private final long look;
     /** 0 unless this is a ruin. */
     private final int ruin;
@@ -369,6 +396,8 @@ final class CityBuilding {
             top = ground + feature.height();
             tower = parent.tower;
             house = parent.house;
+            belfry = parent.belfry;
+            nave = parent.nave;
             coastal = parent.coastal;
             look = parent.look;
             form = parent.form;
@@ -414,7 +443,7 @@ final class CityBuilding {
             palette = desert ? DESERT_RUIN : realm == Ecoregions.INDOMALAYAN ? JUNGLE_RUIN
                     : latitude < 30 && (realm == Ecoregions.NEARCTIC || realm == Ecoregions.NEOTROPIC) ? LAVA_RUIN : RUIN;
             wall = roofMaterial = palette.wall;
-            tower = house = coastal = home = mansard = hipped = parapet = solidRail = terraced = false;
+            belfry = nave = tower = house = coastal = home = mansard = hipped = parapet = solidRail = terraced = false;
             look = hash;
             form = style = rise = 0;
             storey = bay = 3;
@@ -436,6 +465,9 @@ final class CityBuilding {
         CityRoof slopes = null;
         int storeys = 0;
         if (surveyed > 0) h = Math.max(3, surveyed);
+        // As wide one way as the other, so not a narrow house of an old street.
+        belfry = kit != null && !coastal && !guessed && kit.blocks() >= 40 && feature.base() == 0 && area < 170 && h > 16 && h <= 100
+                && Math.max(depth, reach)*scale*5 < h;
         if (kit != null && !coastal) {
             int about = guessed ? area > 75 ? terrain.typicalHeight(x, z) : 0 : h;
             slopes = slopes(feature, hash, area, guessed ? 0 : h, about);
@@ -458,13 +490,15 @@ final class CityBuilding {
         bottom = ground + feature.base();
         height = h - feature.base();
         top = ground + h;
-        tower = h >= 36;
+        nave = use == CityUse.WORSHIP && slopes != null && !belfry && h > 10;
+        tower = h >= 36 && !belfry && !nave;
         house = h <= (slopes != null ? 14 : 12) && area <= 420 && feature.base() == 0;
         // The balconies of warm coast blocks run through their upper rooms.
-        home = streets && feature.base() == 0 && !tower && !(coastal && !house)
+        home = streets && feature.base() == 0 && !tower && !belfry && !(coastal && !house)
                 && CityHome.is(use, CityHome.area(outline) * scale * scale, guessed ? storeys : CityHome.storeys(h), house);
         if (!coastal) {
-            look = 0;
+            // Only the plant on a roof goes by it here.
+            look = kit == null ? 0 : hash;
             form = 0;
             proxy = null;
             deck = null;
@@ -473,10 +507,11 @@ final class CityBuilding {
             // finish governs the whole facade, including mullions, glass and horizontal bands.
             Palette finish = finish(feature.colour());
             style = finish == LIMESTONE ? 3 : finish == STEEL ? 1 : finish == BLUE_GLASS ? 2 : (int)(hash >>> 9) & 7;
-            Palette[] set = tower ? TOWERS : !house ? (stone ? STONE_BLOCKS : BLOCKS) : warm ? WARM : HOMES;
+            Palette[] set = belfry || nave && !house ? OLD_TOWERS : tower ? kit != null ? PALE_TOWERS : TOWERS : !house ? (stone ? STONE_BLOCKS : BLOCKS) : warm ? WARM : HOMES;
             palette = finish != null ? finish : set[Math.floorMod(hash >>> 16, set.length)];
-            wall = colour(feature.colour(), palette.wall);
-            storey = tower || !house && (style & 1) == 0 ? 4 : 3;
+            int mapped = kit == null ? -1 : rgb(feature.colour());
+            wall = colour(feature.colour(), mapped < 0 ? palette.wall : nearest(mapped));
+            storey = nave ? height : tower || !house && (style & 1) == 0 ? 4 : 3;
             bay = tower ? 4 + style % 3 : 3 + (style & 1);
             boolean pitched = house && h >= 5 && (style != 0 || latitude > 45);
             boolean attic = !house && !tower && area < (stone ? 2200 : 1000) && height > 10 && feature.base() == 0 && style < (stone ? 7 : 4);
@@ -575,25 +610,24 @@ final class CityBuilding {
      * @param about  the same, or the height that is usual round it, or 0 if nothing is known
      */
     @Nullable private CityRoof slopes(Building feature, long hash, double area, int mapped, int about) {
-        if (feature.base() != 0 || mapped >= 36 || mapped > 0 && mapped < 4) return null;
+        if (feature.base() != 0 || mapped >= 36 && !belfry && !(use == CityUse.WORSHIP && mapped <= 60) || mapped > 0 && mapped < 4) return null;
         boolean worship = use == CityUse.WORSHIP, small = area <= 420;
-        // A slim tower ends in a pyramid, a belfry as well as a bay of an old town wall.
-        boolean slim = mapped > 14 && Math.min(depth, reach) * 3 < mapped && area < 150;
         int roll = (int) Math.floorMod(hash >>> 24, 100L);
-        if (worship || slim) {
+        if (worship || belfry) {
+            // Where houses are flat a mosque or temple is not under a ridge either.
             if (kit.houses() < 50) return null;
         } else if (use == CityUse.INDUSTRIAL || use == CityUse.RETAIL && !small || area > 2600
                 || roll >= (small ? kit.houses() : kit.blocks()) || small && about > kit.tallest() + 3) return null;
         // The map gives 3.66 m for a storey. The highest one is the one under the roof.
         int most = mapped == 0 ? small ? 7 : 5
-                : worship || slim ? Math.min(12, mapped / 2)
+                : worship || belfry ? Math.min(16, mapped / 2)
                 : Math.min(small ? 7 : 5, mapped - Math.max(3, 3 * (CityHome.storeys(mapped) - 1)));
         if (most < 1) return null;
-        boolean hip = slim || !worship && Math.floorMod(hash >>> 32, 100L) < kit.hips();
-        double pitch = worship || slim ? 1 : kit.pitch();
+        boolean hip = belfry || !worship && Math.floorMod(hash >>> 32, 100L) < kit.hips();
+        double pitch = worship || belfry ? 1 : kit.pitch();
         CityRoof found = CityRoof.of(rings, pitch, most, hip);
         // Too wide for its height, a steep one would be cut off. A low one still has its ridge.
-        if (pitch > .75 && found.flat && !slim) found = CityRoof.of(rings, .5, most, hip);
+        if (pitch > .75 && found.flat && !belfry) found = CityRoof.of(rings, .5, most, hip);
         return found.rise == 0 ? null : found;
     }
 
@@ -863,7 +897,9 @@ final class CityBuilding {
         } else if (!bearing && rise == 0 && !house && depth > 7 && distance > 2 && height > 10) {
             // Keep lifts and ventilation below the surveyed roofline on parapeted roofs.
             if (Math.abs(u) < 3 && Math.abs(v) < 2) roof = top;
-            else if (style >= 3 && Math.abs(v+4) < 1 && Math.floorMod((int)Math.floor(u), 11) < 2)
+            else if (this.kit != null) {
+                if (plant(u, v)) roof = top;
+            } else if (style >= 3 && Math.abs(v+4) < 1 && Math.floorMod((int)Math.floor(u), 11) < 2)
                 roof = top;
         }
         if (terraced) {
@@ -920,7 +956,7 @@ final class CityBuilding {
     }
 
     private boolean roofVent(Slice s) {
-        return parapet && !house && depth > 7 && s.inset > 2 && s.v == -4
+        return kit == null && parapet && !house && depth > 7 && s.inset > 2 && s.v == -4
                 && style >= 3 && Math.floorMod(s.u, 11) < 2;
     }
 
@@ -939,7 +975,9 @@ final class CityBuilding {
             if (s.edge) return palette.trim;
             // Raised service housings and glazed skylights on broad flat roofs.
             if (depth > 6 && Math.abs(s.u) < 3 && Math.abs(s.v) < 2) return POLISHED_ANDESITE;
-            if (!tower && depth > 8 && (kit == null || use == CityUse.INDUSTRIAL || use == CityUse.RETAIL) && Math.floorMod(s.u, 9) < 2 && Math.floorMod(s.v, 15) < 6)
+            // Plant stands a block over the roof. Panes level with it only looked like puddles.
+            if (kit != null && y == top && s.inset > 2) return LIGHT_GRAY_CONCRETE;
+            if (!tower && depth > 8 && kit == null && Math.floorMod(s.u, 9) < 2 && Math.floorMod(s.v, 15) < 6)
                 return LIGHT_BLUE_STAINED_GLASS;
             return roofMaterial;
         }
@@ -953,11 +991,14 @@ final class CityBuilding {
         if (voxel > 1) {
             // Do not turn every distant tower into the same dark slab with white stripes.
             // Retain facade rhythm down to paired windows, with solid proxy glass for the skyline.
-            if (house || voxel >= 8) return wall;
+            if (house || belfry || nave || voxel >= 8) return wall;
             int col = Math.floorMod(s.along, bay);
             if (col < 2 && (style == 3 || voxel <= 2)) return style == 3 ? wall : palette.frame;
             if (Math.floorMod(y-ground, storey*4) < voxel) return palette.trim;
             if (!tower && (voxel > 2 || Math.floorMod(floor,storey) < 2)) return wall;
+            // What stained glass before a lit room comes to; in streets-v4 only dark towers are dark from afar.
+            if (kit != null) return palette.glazing == GRAY_STAINED_GLASS ? tower ? GRAY_CONCRETE : wall
+                    : palette.glazing == LIGHT_GRAY_STAINED_GLASS ? LIGHT_GRAY_CONCRETE : CLAY;
             if (palette.glazing == CYAN_STAINED_GLASS || palette.glazing == BLUE_STAINED_GLASS)
                 return CYAN_TERRACOTTA;
             return palette.glazing == GRAY_STAINED_GLASS ? GRAY_CONCRETE : LIGHT_GRAY_CONCRETE;
@@ -966,12 +1007,15 @@ final class CityBuilding {
         boolean terraceWall = terraceWall(s, y);
         if (!s.edge && !terraceWall) {
             if (floor % storey == 0 || y == s.roof - 1) return palette.floor;
-            if (Math.abs(s.u) <= 1 && Math.abs(s.v) <= 1 && !house) return palette.frame;
+            if (Math.abs(s.u) <= 1 && Math.abs(s.v) <= 1 && !house && !nave) return palette.frame;
             if (tower && Math.floorMod(s.u, 8) == 0 && Math.floorMod(s.v, 8) == 0) return palette.trim;
             return AIR;
         }
         if (s.entry && bottom == ground && floor <= 2) return AIR;
         if (s.entry && floor == 3) return palette.frame;
+        if (nave) return s.corner || y == s.eave - 1 ? palette.trim : Math.floorMod(s.along, 5) == 2 && s.end > 2 && floor > 2 && y < s.eave - 2 ? palette.glazing : wall;
+        if (belfry) return row == 2 && col == bay/2 && s.end > 1.5 || y >= s.eave - 3 && y < s.eave - 1 && s.end > 1.5 && (s.along & 1) == 0 ? palette.glazing
+                : s.corner || y == s.eave - 1 ? palette.trim : wall;
         if (s.corner) return palette.trim;
         if (tower && style == 3 && col < 2) return col == 0 ? palette.frame : wall;
         // Under a kit's slopes a window just below the eaves stays one.
