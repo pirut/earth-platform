@@ -319,7 +319,7 @@ final class CityPlan {
                     c.road = c.better(c.road, s, nodes);
                     if (streets != null) {
                         if (c.grade == null) c.grade = new CityStreets.Grade();
-                        c.grade.add(field, design, rank, dist, signed, px, pz, dx/length, dz/length, true);
+                        c.grade.add(field, design, r, rank, dist, signed, px, pz, dx/length, dz/length, true);
                     }
                 }
             }
@@ -575,6 +575,16 @@ final class CityPlan {
             .thenComparingDouble(Road::x).thenComparingDouble(Road::z)
             .thenComparingDouble(Road::before).thenComparingDouble(Road::after);
 
+    /** The ground at a centre line. A median along it removes isolated bumps without flattening a slope. */
+    static int grade(Terrain terrain, int x, int z, double dx, double dz) {
+        int ox = (int)Math.round(5*dx), oz = (int)Math.round(5*dz);
+        int a = terrain.land(x-ox, z-oz), b = terrain.land(x+ox, z+oz);
+        return Math.clamp(terrain.land(x, z), Math.min(a,b), Math.max(a,b));
+    }
+
+    /** How far a deck lies above the ground this far from the bridge's nearer end. */
+    static int rise(Road bridge, double run) { return Math.min(Math.max(1, bridge.layer()) * 5, 1 + (int)(run/3)); }
+
     private static Node sharedNode(Street a, Street b, double offset, double otherOffset) {
         boolean start = Math.abs(offset) <= NODE_EPSILON;
         boolean end = Math.abs(offset-a.length) <= NODE_EPSILON;
@@ -592,13 +602,7 @@ final class CityPlan {
                           double dx, double dz, double px, double pz, double run, CityRoads design, double phase, double length) {
         int centreX() { return (int)Math.floor(px); }
         int centreZ() { return (int)Math.floor(pz); }
-        // Median along the centre line removes isolated bumps without flattening a slope.
-        int grade(Terrain terrain) {
-            int x = (int)Math.round(5*dx), z = (int)Math.round(5*dz);
-            int centreX = centreX(), centreZ = centreZ();
-            int a = terrain.land(centreX-x, centreZ-z), b = terrain.land(centreX+x, centreZ+z);
-            return Math.clamp(terrain.land(centreX, centreZ), Math.min(a,b), Math.max(a,b));
-        }
+        int grade(Terrain terrain) { return CityPlan.grade(terrain, centreX(), centreZ(), dx, dz); }
         /** An unpaved path for feet alone. Tracks and all that is paved keep their own surface on any ground. */
         boolean footpath() { return rank == 1 && road.dirt() && !road.bridge() && !road.kind().equals("pedestrian"); }
         boolean verge() { return distance > radius; }
@@ -833,12 +837,15 @@ final class CityPlan {
             low = Integer.MAX_VALUE;
             top = ground;
             if (bridge != null) {
-                int lift = Math.max(1, bridge.road.layer()) * 5;
                 int centre = Math.max(t.land(bridge.centreX(), bridge.centreZ()), t.water(bridge.centreX(), bridge.centreZ()));
-                int ramp = Math.min(lift, 1 + (int)(bridge.run/3));
-                deck = Math.max(Math.max(ground, water) + 1, centre + ramp);
-                // The street a deck ends on goes under it, never through it.
-                if (graded && road != null && (wet ? water + 1 : halves + 1 >> 1) >= deck) road = null;
+                deck = Math.max(Math.max(ground, water) + 1, centre + rise(bridge.road, bridge.run));
+                if (graded && road != null && Math.max(halves + 1 >> 1, wet ? water + 1 : Integer.MIN_VALUE) >= deck) {
+                    // One that crosses below stays, as low as the ground lets it. The one a deck ends on goes under it, never through it.
+                    boolean passes = !wet && bridge.run > bridge.design.extent && Math.abs(road.dx*bridge.dz - road.dz*bridge.dx) > .5;
+                    int below = !passes ? deck : Math.clamp(road.grade(t), ground-2, ground+2);
+                    if (below < deck) halves = 2*below;
+                    else road = null;
+                }
             }
             if (road != null) {
                 int centre = graded ? 0 : intersection ? t.land(nodeX, nodeZ) : road.grade(t);

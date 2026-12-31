@@ -172,9 +172,9 @@ public final class CitySource {
         if (width < 1 || width > 512) throw new IllegalArgumentException("City query size");
         Set<Long> seen = new HashSet<>();
         boolean any = read(x, z, width, ROAD_MARGIN, seen, buildings, roads, waterfrontTiles);
-        // A building that only the edition next door has reaches in as far as that tile's overlap.
-        int overlap = uses ? overlap(x + width / 2, z + width / 2) : 0;
-        if (overlap > ROAD_MARGIN) read(x, z, width, overlap, seen, buildings, null, null);
+        // A building that only the edition next door has reaches in as far as that tile's overlap. So does that tile's own copy
+        // of a road, and every chunk along the road has to see the same copies.
+        if (uses) read(x, z, width, overlap(x + width / 2, z + width / 2) + (roads == null ? 0 : ROAD_MARGIN), seen, buildings, roads, null);
         return any;
     }
 
