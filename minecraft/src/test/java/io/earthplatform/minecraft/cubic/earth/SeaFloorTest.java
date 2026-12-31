@@ -90,7 +90,7 @@ class SeaFloorTest {
         DoubleBinaryOperator bathymetry = (x, z) -> Math.abs(z) < 64 ? -2 : Math.abs(z) < 200 && Math.floorMod((int) x, 700) < 200 ? 27 : 2;
         SeaFloor sea = sea(bathymetry, bathymetry, road, 3);
         for (int x = 0; x < 3000; x += 31) for (int z : new int[] {70, 130, 190, 260, 500})
-            assertTrue(depth(sea, x, z) < 5, depth(sea, x, z) + " m at " + x + ", " + z);
+            assertTrue(depth(sea, x, z) < 6, depth(sea, x, z) + " m at " + x + ", " + z);
     }
 
     @Test

@@ -216,7 +216,7 @@ final class SeaFloor {
                 }
                 double most = believable(around, wet);
                 known[at] = ramp(sure, 2, 9);
-                coarse[at] = Math.min(open ? coarse(px, pz) : offshore(px, pz, most), most);
+                coarse[at] = Math.min(offshore(px, pz, most), most);
                 fine[at] = Math.min(fine(px, pz), Math.max(most, 4 + 2 * coarse[at]));
                 real[at] = real(fine[at], coarse[at]);
             }
@@ -246,12 +246,12 @@ final class SeaFloor {
          * their squares lay round every coast. How the floor falls away from the true shore is for {@link #shelf} to say.
          */
         private double offshore(int i, int j, double most) {
-            double own = coarse(i, j), share = clear(i, j) ? 1 - ramp(own, 0.3, 1.3) : 1;
+            double own = coarse(i, j), share = open || clear(i, j) ? 1 - ramp(own, 0.3, 1.3) : 1;
             if (share == 0) return own;
             double sum = 0, weights = 0;
             for (int dj = -4; dj <= 4; dj++) for (int di = -4; di <= 4; di++) {
                 int away = di * di + dj * dj;
-                if (away == 0 || away > 18 || !clear(i + di, j + dj)) continue;
+                if (away == 0 || away > 18 || !open && !clear(i + di, j + dj)) continue;
                 double depth = coarse(i + di, j + dj);
                 if (depth <= 0.5 || depth > most) continue;
                 sum += depth / away;

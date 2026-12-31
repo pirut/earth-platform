@@ -513,7 +513,7 @@ public class EarthGenerator extends SurfaceGenerator {
         standColumns.shed();
         if (shoreV2 != null) shoreV2.shed();
         if (seaFloor != null) seaFloor.shed();
-        if (wideCaps != null) wideCaps.shed();
+        wideCaps.shed();
         LakeLevels lakes = lakeLevels;
         if (lakes != null) lakes.shed();
         SlopeWater slopes = coverSlopes;
@@ -755,7 +755,6 @@ public class EarthGenerator extends SurfaceGenerator {
     /** One floor for the sea at every level ({@link SeaFloor}); a world without land cover knows no shores and stays as it was. */
     public void enableSeaFloor() {
         if (cover == null) return;
-        wideCaps = new HydroCache<>(1 << 12);
         // Never finer than the tiles far terrain of the lattice's width reads, so that nothing more is fetched for the horizon.
         int fine = Math.min(SEA_FLOOR_ZOOM, zoom(6)), coarse = Math.min(GlobalElevation.BATHYMETRY_ZOOM, fine);
         GlobalElevation floor = new GlobalElevation(grid, tiles::composite, coarse), detail = fine == coarse ? floor : new GlobalElevation(grid, tiles::composite, fine);
@@ -2341,7 +2340,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** {@link #wideDepthCap}'s answers in worlds pinned to the sea's floor. */
-    @Nullable private HydroCache<Double> wideCaps;
+    private final HydroCache<Double> wideCaps = new HydroCache<>(1 << 10);
     /** Cells round one that is all water in which {@link #wideDepthCap} looks for land, and the blocks its cap grows by for each. */
     private static final int WIDE_CELLS = 4, WIDE_DEEPER = 7;
 
