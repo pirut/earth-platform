@@ -1155,6 +1155,24 @@ class LakeLevelsTest {
     }
 
     @Test
+    void aScrapOfTheLakesMapOnARiverIsNoDeadEnd() {
+        Wet reach = (x, z) -> x > -90 && x <= 30 && Math.abs(z) < 56, lake = circle(300, 0, 300);
+        for (int kind = 0; kind < 2; kind++) for (int length = 40; length <= 64; length += 8) for (int start : new int[] {-104, -128, -168}) {
+            // Beside a river 3 blocks wide, in the same cells; or in one 8 wide, whose cells' middles it fills.
+            int from = start - length, beside = kind == 0 ? 3 : 0;
+            Wet scrap = (x, z) -> x >= from && x < start && z >= beside && z < 8, stream = kind == 0 ? (x, z) -> x < -90 && x > -700 && z >= 0 && z < 3 : (x, z) -> x < -90 && x > -700 && z >= 0 && z < 8;
+            for (boolean river : new boolean[] {true, false}) {
+                LakeLevels.WaterMap map = new LakeLevels.WaterMap() {
+                    @Override public Water at(int x, int z) { return lake.at(x, z) || reach.at(x, z) || scrap.at(x, z) ? Water.LAKE : Water.NONE; }
+                    @Override public boolean river(int x, int z) { return river && stream.at(x, z) && !scrap.at(x, z); }
+                };
+                LakeLevels.Inlet inlet = new LakeLevels(map, (x, z) -> lake.at(x, z) ? 964 : 966 - 0.3 * Math.min(x, 0)).at(-60, 0).inlet();
+                assertEquals(!river, inlet != null, "kind " + kind + ", " + length + " long from " + start + ", river " + river);
+            }
+        }
+    }
+
+    @Test
     void aRiverThatComesInBesideTheLakesCornerLeadsOn() {
         // All of it that lies by the bay lies as near the lake, and from there it goes away from both.
         Wet reach = (x, z) -> x > -90 && x <= 30 && Math.abs(z) < 56, lake = circle(300, 0, 300);

@@ -190,7 +190,7 @@ final class SlopeWater {
         int cx = Math.floorDiv(x, CELL), cz = Math.floorDiv(z, CELL);
         boolean judged = wet(cx, cz);
         if (judged && !cell(cx, cz)) return false;
-        if (first != null && size <= CELL && !site.wet(x, z)) return false;
+        if (first != null && (size <= CELL ? !site.wet(x, z) : !site.shaded(x, z))) return false;
         if (judged) return true;
         if (first != null && any(cx, cz)) return shadow(cx, cz);
         int reach = Math.max(2, size / 2 / CELL + 1), best = Integer.MAX_VALUE, bx = 0, bz = 0;
@@ -402,7 +402,7 @@ final class SlopeWater {
     }
 
     /** Whether two cells so many apart are followed as one body: those side by side, and any over {@link #PIXEL} metres. The same from either. */
-    private boolean near(long a, long b, int apart) { return apart == 1 || spanned(a, b, apart); }
+    private boolean near(long a, long b, int apart) { return apart > 0 && (apart == 1 || spanned(a, b, apart)); }
 
     /** Whether so many cells, as large as two are on average, are no more than {@link #PIXEL} metres. */
     private boolean spanned(long a, long b, int cells) { return cells * (span(a) + span(b)) / 2 <= PIXEL; }

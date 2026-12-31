@@ -344,6 +344,17 @@ class SlopeWaterTest {
     }
 
     @Test
+    void aFarVoxelInTheSunTakesNoAnswerFromAShadowNearIt() {
+        Country left = left(BESIDE);
+        left.shaded = (x, z) -> z < 72;
+        SlopeWater both = new SlopeWater(left, new Country().cover());
+        for (int size : new int[] {16, 32}) {
+            assertTrue(both.mountainside(300, 71, size));
+            assertFalse(both.mountainside(300, 76, size), "of " + size);
+        }
+    }
+
+    @Test
     void aShadowGoesNoFartherThanItsOwnPartsAre() {
         for (int dry : new int[] {5, 6}) {
             // Cells 4 m across, the wall so many dry ones off.

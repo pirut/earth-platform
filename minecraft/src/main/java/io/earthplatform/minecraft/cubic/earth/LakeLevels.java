@@ -468,7 +468,7 @@ final class LakeLevels {
 
     private double span(int cx, int cz) { return CELL * map.metresPerBlock(middle(cx), middle(cz)); }
 
-    /** Whether a cell with none of the lakes' water has a river's from another map. */
+    /** Whether a cell has a river's water from another map, where the lakes' has none. */
     private boolean river(int cx, int cz) {
         for (int j = CELL / 4; j < CELL; j += CELL / 2) for (int i = CELL / 4; i < CELL; i += CELL / 2) if (map.river(cx * CELL + i, cz * CELL + j)) return true;
         return false;
@@ -1240,8 +1240,8 @@ final class LakeLevels {
                 if (other >= 0) {
                     if (settled[other] != lake && !own.contains(other)) return true;
                 } else if (asked.add(place(cx, cz))) {
-                    if (body.cell(cx, cz) == 0) { if (river(cx, cz)) rivers.add(place(cx, cz)); }
-                    else if (greater(body, cx, cz)) return true;
+                    if (greater(body, cx, cz)) return true;
+                    if (river(cx, cz)) rivers.add(place(cx, cz));
                 }
             }
             int met = rivers.size();
@@ -1263,8 +1263,9 @@ final class LakeLevels {
                     if (other >= 0) {
                         if (settled[other] != lake && !own.contains(other)) return true;
                     } else if (asked.add(place(cx, cz))) {
-                        if (body.cell(cx, cz) == 0) { if (river(cx, cz)) rivers.add(place(cx, cz)); }
-                        else if (greater(body, cx, cz)) return true;
+                        if (greater(body, cx, cz)) return true;
+                        // A scrap on a river may hide it from the other map, and it runs on past it.
+                        if (body.cell(cx, cz) != 0 || river(cx, cz)) rivers.add(place(cx, cz));
                     }
                 }
             }
