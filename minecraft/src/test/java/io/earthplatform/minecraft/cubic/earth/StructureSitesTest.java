@@ -162,6 +162,27 @@ class StructureSitesTest {
         }
     }
 
+    /** The rule goes by one circle round each landmark. Whatever is built of it has to be in there, now and when a new one is drawn. */
+    @Test void everyBlockOfEveryLandmarkIsWithinTheGroundTheRuleKnows() {
+        assertTrue(Landmark.ALL.stream().anyMatch(m -> m.id().equals("great-sphinx")));
+        for (Landmark mark : Landmark.ALL) for (GlobeProjection grid : GRIDS) {
+            double[] at = grid.toBlock(mark.latitude(), mark.longitude());
+            double block = grid.groundMetresPerBlock(at[0], at[1]);
+            if (block > Landmark.COARSEST_GROUND) continue;
+            Landmarks marks = new Landmarks(grid, EarthGenerator.SEA, List.of(mark));
+            int reach = (int) ((mark.reach() + Landmark.SUMMIT_REACH + 60)/block), x = (int) Math.floor(at[0]), z = (int) Math.floor(at[1]), blocks = 0;
+            for (int cz = z-reach >> 4; cz <= z+reach >> 4; cz++) for (int cx = x-reach >> 4; cx <= x+reach >> 4; cx++) {
+                // Higher to one side, so that one on a summit goes as far off as it can.
+                Landmarks.Stamp stamp = marks.stamp(cx << 4, cz << 4, 1, (gx, gz) -> 100 + Math.floorDiv(gx - x, 8));
+                if (stamp != null) for (int i = 0; i < 256; i++) if (stamp.cells[i] != null) {
+                    assertEquals(0, marks.distance(new Rectangle2D.Double((cx << 4) + (i & 15), (cz << 4) + (i >> 4), 1, 1)), mark.id() + " in " + grid.id() + " at " + block);
+                    blocks++;
+                }
+            }
+            assertTrue(blocks > 0, mark.id());
+        }
+    }
+
     @Test void oneBuildingKeepsItsNeighboursOffInMetres() throws Exception {
         for (GlobeProjection grid : GRIDS) {
             Path world = save.resolve("house-" + GRIDS.indexOf(grid));
