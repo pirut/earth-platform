@@ -3,4 +3,8 @@
 Drawings of the study (hillshade and water, not screenshots) for new worlds with Cities & Roads off: before, after, and the change. Red is lower, blue higher, full colour at 6 m; teal is water let through under a bridge. "-close" are enlarged parts. Map lines: OpenFreeMap, (c) OpenMapTiles, (c) OpenStreetMap contributors (ODbL). Land cover: ESA WorldCover 2021 (CC BY 4.0). Heights: the sources listed in CREDITS.md.
 
 
-"causeway-…" are places with land made to carry a road or railway through water. Gone: nasa, bennett, cocoa, titusville (its road; the disused railway stays, the map does not have it), indiankey, longkey, longk, keys7, sanibel, pineisland, miamibeach, haulover, tampa. Kept: afsluitdijk, sluice and kornwerd (its two ends), gsl (Great Salt Lake: the halves differ in level), chesil (only the short road fill at Ferrybridge goes), dam-conowingo. pontchartrain is a trestle bridge that the land cover has as water already.
+"causeway-…" are places with land that carries a road or railway through water. Fill that goes: nasa, bennett, cocoa, titusville (its road; the disused railway is not in the map and stays), indiankey, longkey, longk, sanibel, tampa, and at miamibeach the western end of Julia Tuttle Causeway and Rickenbacker Causeway.
+
+Land that stays: **casey** (Casey Key), **nahant**, **state** (State Beach, Oak Bluffs) and **pea** (Pea Island) are natural. An earlier version of this change cut the first three through; before and after are now alike but for the mapped bridges near them. Also afsluitdijk, sluice and kornwerd (its two ends), gsl (Great Salt Lake), chesil and dam-conowingo.
+
+Fill that stays because it cannot be told from land people live on: pineisland (Matlacha, with houses), most of keys7, and at miamibeach the long middle of Julia Tuttle Causeway (0.42 of it is marsh in the land cover) and MacArthur Causeway (its bridge is not next to it). pontchartrain is a trestle bridge that the land cover has as water already.
