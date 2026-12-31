@@ -281,8 +281,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Override public boolean dry(int x, int z) {
         var point = grid().tryBlockCentre(x, z);
         if (point == null) return false;
-        var climate = cityClimate == null ? null : cityClimate.at(point.latitude(), point.longitude(), 0);
-        if (climate != null) return climate.precipitation() < 350;
+        double rain = cityClimate == null ? Double.NaN : cityClimate.precipitation(point.latitude(), point.longitude());
+        if (!Double.isNaN(rain)) return rain < 350;
         Ecoregions map = Ecoregions.get();
         int biome = map == null ? Ecoregions.NONE : map.biome(map.ecoregion(point.latitude(), point.longitude()));
         return biome == Ecoregions.DESERT || biome == Ecoregions.FLOODED_GRASSLAND;

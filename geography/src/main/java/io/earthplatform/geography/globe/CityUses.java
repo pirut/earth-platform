@@ -115,15 +115,6 @@ final class CityUses {
         }
     }
 
-    /** Whether one footprint stands over the middle of the other, both in the same tile's grid. */
-    static boolean over(List<int[]> a, List<int[]> b) {
-        int[] p = {Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE}, q = p.clone();
-        bounds(a, p);
-        bounds(b, q);
-        if (p[0] > q[2] || q[0] > p[2] || p[1] > q[3] || q[1] > p[3]) return false;
-        return contains(b, (p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0) || contains(a, (q[0] + q[2]) / 2.0, (q[1] + q[3]) / 2.0);
-    }
-
     private static boolean contains(List<int[]> rings, double x, double y) {
         boolean inside = false;
         for (int[] r : rings) for (int i = 0, j = r.length - 2; i < r.length; j = i, i += 2)
