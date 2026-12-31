@@ -712,7 +712,6 @@ final class Trees {
      * a tree, a huge mushroom or a feature of the mod's own that turns out to grow logs or leaves.
      * Biome modifiers (NeoForge's add_features) and data packs both land in the biome's own list.
      */
-    /** Picks and grows a modded biome's own tree feature at (x, h, z), respecting land-cover density, depth and soil. */
     /** The one of a modded biome's trees a roll picks, each by its share. */
     private static Added chosen(Additions here, long r) {
         float pick = RandomSource.create(r).nextFloat() * here.perChunk, at = 0;
@@ -723,6 +722,7 @@ final class Trees {
         return here.trees[here.trees.length - 1];
     }
 
+    /** Picks and grows a modded biome's own tree feature at (x, h, z), respecting land-cover density, depth and soil. */
     @Nullable private Planted nativeTree(Surface surface, int x, int h, int z, int water, long r) {
         Additions here = nativeTrees(surface.biome());
         if (here.trees.length == 0 || here.perChunk <= 0) return null;

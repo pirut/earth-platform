@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.far.Far;
+import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Tree;
 import java.net.URI;
@@ -16,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -147,14 +150,54 @@ class EarthRainforestTest {
         return sum / (double) count;
     }
 
+    /**
+     * The mean, over the wooded 16-block squares of one square of wood 128 blocks a side, of the highest leaf top over
+     * the ground in generated far columns; a conifer's skirt lies lower than the tree stands.
+     */
+    private static double meanTop(EarthGenerator earth, EarthShorelineTest.SyntheticWorld world, int level) {
+        int voxel = 1 << level, per = 1 << 3 - level;
+        int west = Math.floorDiv(world.homeX - 512, 128), north = Math.floorDiv(world.homeZ, 128);
+        Map<Long, Double> tops = new HashMap<>();
+        int[] at = new int[2];
+        for (int cz = north * per; cz < (north + 1) * per; cz++) for (int cx = west * per; cx < (west + 1) * per; cx++) {
+            FarColumn column = new FarColumn();
+            earth.farColumn(level, cx, cz, column);
+            for (int k = 0; k < 256; k++) {
+                int x = k & 15, z = k >> 4, wx = (cx * 16 + x) * voxel, wz = (cz * 16 + z) * voxel;
+                for (int y = column.sections.size() * 16 - 1; y >= 0; y--) {
+                    LevelChunkSection section = column.sections.get(y >> 4);
+                    if (section == null || !(section.getBlockState(x, y & 15, z).getBlock() instanceof LeavesBlock)) continue;
+                    earth.ground(wx + voxel / 2, wz + voxel / 2, at);
+                    double top = (column.bottom * 16 + y + 1) * voxel - column.drops[k] / (double) Far.DROP_UNIT - at[0] - 1;
+                    tops.merge((long) (wx >> 4) << 32 | wz >> 4 & 0xFFFFFFFFL, top, Math::max);
+                    break;
+                }
+            }
+        }
+        assertTrue(tops.size() > 20, "wooded squares " + tops.size());
+        return tops.values().stream().mapToDouble(Double::doubleValue).average().orElseThrow();
+    }
+
+    /** New Zealand's Fiordland, whose closed forest the canopy map may read as bare. */
+    private static final Wood FIORDLAND = new Wood("Fiordland", -44.8, 167.7, 2812, 2862, 40000, ClimateSource.CFB);
+
+    @Test void closedForestReadBareStandsAsTallFarOff() throws Exception {
+        in(FIORDLAND, (earth, world) -> {
+            earth.setCanopyReadings((cx, cz) -> 0);
+            double three = meanCrown(earth, world, 8), four = meanCrown(earth, world, 16);
+            assertTrue(three > 12 && Math.abs(three - four) <= 2, "level 3 " + three + ", level 4 " + four);
+        });
+    }
+
     @Test void farForestsStandAsTallFromLevelTwoAsFromLevelThree() throws Exception {
         List<String> seen = new ArrayList<>(), apart = new ArrayList<>();
         for (Wood wood : List.of(BOREAL, TEMPERATE, MEDITERRANEAN, AMAZON)) for (int height : new int[] {6, 12, 20, 28}) in(wood, (earth, world) -> {
             earth.setCanopyReadings((cx, cz) -> height);
-            double two = meanCrown(earth, world, 4), three = meanCrown(earth, world, 8);
+            double two = meanTop(earth, world, 2), three = meanTop(earth, world, 3);
             String line = String.format("%s %d m: level 2 %.1f, level 3 %.1f", wood.name, height, two, three);
             seen.add(line);
-            if (Math.abs(two - three) > 2) apart.add(line);
+            // Level 2 draws the trees in 4-block voxels, and its conifers come out up to one of those and a block lower.
+            if (Math.abs(two - three) > 5) apart.add(line);
         });
         System.out.println(String.join("\n", seen));
         assertTrue(apart.isEmpty(), apart.toString());
