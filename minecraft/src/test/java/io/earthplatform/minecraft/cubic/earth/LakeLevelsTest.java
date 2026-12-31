@@ -1061,6 +1061,173 @@ class LakeLevelsTest {
 
     // A scrap and the water beside it -----------------------------------------------------------
 
+    /** The lake of Alleghe about the bay under its western bank: level but for the bay, which the survey reads up to 28 m over it. */
+    private static LakeLevels bay(Wet bay, LakeLevels.Ground ground) {
+        Wet lake = circle(300, 0, 300);
+        return Country.of((x, z) -> lake.at(x, z) || bay.at(x, z), (x, z) -> lake.at(x, z) ? 964 + noise(x, z, 0.3) : ground.metres(x, z)).levels();
+    }
+
+    @Test
+    void aBayReadUpItsBankIsTheLakesWhereWaterWasSeen() {
+        Wet bay = (x, z) -> x > -90 && x <= 30 && Math.abs(z) < 56;
+        LakeLevels levels = bay(bay, (x, z) -> 966 - 0.3 * Math.min(x, 0));
+        Answer lake = levels.at(300, 0), found = levels.at(-60, 0);
+        assertTrue(lake.level());
+        assertFalse(found.level() && found.surface() < 965, "the finder alone cannot tell it from a slope: " + found);
+        assertEquals(lake, found.inlet().lake);
+        int[] asked = {0};
+        assertTrue(found.inlet().bay((x, z) -> { asked[0]++; assertTrue(bay.at(x, z)); return z > -30; }));
+        assertTrue(found.inlet().bay((x, z) -> { throw new AssertionError("asked twice"); }));
+        assertEquals(found.inlet().columns.length, asked[0]);
+        assertFalse(bay(bay, (x, z) -> 966 - 0.3 * Math.min(x, 0)).at(-60, 0).inlet().bay((x, z) -> z > 30), "seldom seen wet: a slope in shadow");
+        // Nothing is kept where the record cannot be read.
+        LakeLevels.Inlet again = bay(bay, (x, z) -> 966 - 0.3 * Math.min(x, 0)).at(-60, 0).inlet();
+        assertThrows(IllegalStateException.class, () -> again.bay((x, z) -> { throw new IllegalStateException(); }));
+        assertTrue(again.bay((x, z) -> true));
+    }
+
+    @Test
+    void aSpeckBetweenALakeAndAStripOfItIsTheLakesAndAScrapHighOverItIsNot() {
+        // At Alleghe a cell read 8 m over the lake, between it and a strip that was the lake's too.
+        Wet lake = (x, z) -> x >= 0 && x < 400 && z >= -200 && z < 240, strip = (x, z) -> x >= -16 && x < 0 && z >= 0 && z < 160, speck = (x, z) -> x >= -8 && x < 0 && z >= -8 && z < 0;
+        LakeLevels levels = Country.of((x, z) -> lake.at(x, z) || strip.at(x, z) || speck.at(x, z), (x, z) -> strip.at(x, z) ? 982 : speck.at(x, z) ? 972 : 964).levels();
+        assertEquals(964, levels.at(-12, 80).surface(), 1e-6);
+        assertEquals(964, levels.at(-4, -4).surface(), 1e-6);
+        // Four cells that the cells' own lines cut off, 12 m over it.
+        Wet scrap = (x, z) -> x >= -20 && x < -4 && z >= -16 && z < 16;
+        LakeLevels apart = Country.of((x, z) -> lake.at(x, z) || scrap.at(x, z), (x, z) -> lake.at(x, z) ? 964 : 980).levels();
+        assertEquals(980, apart.at(-12, -4).surface(), 1e-6);
+        assertEquals(null, apart.at(-12, -4).inlet());
+    }
+
+    @Test
+    void aRiverOrASlopeThatLeadsOnOrLowWaterIsNoBay() {
+        Wet river = (x, z) -> x > -700 && x <= 30 && Math.abs(z) < 28;
+        assertEquals(null, bay(river, (x, z) -> 964 - 0.05 * Math.min(x, 0)).at(-300, 0).inlet());
+        Wet upper = (x, z) -> x > -400 && x < -90 && Math.abs(z) < 150, rapids = (x, z) -> x >= -90 && x <= 30 && Math.abs(z) < 56;
+        assertEquals(null, bay((x, z) -> upper.at(x, z) || rapids.at(x, z), (x, z) -> x < -90 ? 991 : 964 - 0.3 * Math.min(x, 0)).at(-50, 0).inlet(), "rapids between two lakes");
+        assertEquals(null, bay(rapids, (x, z) -> 960 + 0.3 * Math.min(x, 0)).at(-50, 0).inlet(), "the valley under a dam");
+    }
+
+    @Test
+    void aReachOfARiverAboveALakeIsNoBay() {
+        Wet reach = (x, z) -> x > -90 && x <= 30 && Math.abs(z) < 56;
+        LakeLevels.Ground up = (x, z) -> 966 - 0.3 * Math.min(x, 0);
+        assertTrue(bay(reach, up).at(-60, 0).inlet() != null, "with nothing beyond");
+        for (int gap : new int[] {8, 16, 24}) {
+            Wet beyond = (x, z) -> x <= -96 - gap && x > -700 && Math.abs(z) < 28;
+            assertEquals(null, bay((x, z) -> reach.at(x, z) || beyond.at(x, z), up).at(-60, 0).inlet(), "cut by a bridge of " + gap);
+            Wet lake = circle(300, 0, 300);
+            LakeLevels.WaterMap map = new LakeLevels.WaterMap() {
+                @Override public Water at(int x, int z) { return lake.at(x, z) || reach.at(x, z) ? Water.LAKE : Water.NONE; }
+                @Override public boolean river(int x, int z) { return beyond.at(x, z); }
+            };
+            assertEquals(null, new LakeLevels(map, (x, z) -> lake.at(x, z) ? 964 : up.metres(x, z)).at(-60, 0).inlet(), "on the other map from " + gap + " on");
+        }
+        Wet narrow = (x, z) -> x > -90 && x <= 30 && Math.abs(z) < 28;
+        assertEquals(null, bay(narrow, up).at(-60, 0).inlet(), "it goes back farther than its mouth is wide");
+        Wet broad = (x, z) -> x > -300 && x <= 60 && Math.abs(z) < 170;
+        assertTrue(bay(broad, (x, z) -> 965 - 0.12 * Math.min(x, 0)).at(-250, 0).inlet() != null, "too steep for a river so broad");
+        Answer gentle = bay(broad, (x, z) -> 965 - 0.08 * Math.min(x, 0)).at(-250, 0);
+        assertFalse(gentle.level());
+        assertEquals(null, gentle.inlet(), "a broad river may climb no more than this");
+        // As at Alleghe: along the back of the bay to the lake, where another river begins.
+        Wet rim = (x, z) -> x <= -96 && x > -140 && z > -56 && z < 88 || x > -140 && x < 90 && z > 64 && z < 88 || x > 0 && x < 24 && z > 64 && z < 700;
+        LakeLevels.WaterMap edged = new LakeLevels.WaterMap() {
+            @Override public Water at(int x, int z) { return circle(300, 0, 300).at(x, z) || reach.at(x, z) ? Water.LAKE : Water.NONE; }
+            @Override public boolean river(int x, int z) { return rim.at(x, z); }
+        };
+        assertTrue(new LakeLevels(edged, (x, z) -> circle(300, 0, 300).at(x, z) ? 964 : up.metres(x, z)).at(-60, 0).inlet() != null, "a rim of the other map leads nowhere");
+    }
+
+    @Test
+    void aRiverOfTheOtherMapThatJoinsMoreWaterToAReachLeadsOn() {
+        Wet reach = (x, z) -> x > -90 && x <= 30 && Math.abs(z) < 56, lake = circle(300, 0, 300);
+        for (int gap : new int[] {24, 40, 56, 80, 96, 160}) for (boolean joined : new boolean[] {true, false}) {
+            Wet beyond = (x, z) -> x <= -96 - gap && x > -700 && Math.abs(z) < 28;
+            LakeLevels.WaterMap map = new LakeLevels.WaterMap() {
+                @Override public Water at(int x, int z) { return lake.at(x, z) || reach.at(x, z) || beyond.at(x, z) ? Water.LAKE : Water.NONE; }
+                @Override public boolean river(int x, int z) { return joined && x <= -90 && x > -110 - gap && Math.abs(z) < 28; }
+            };
+            LakeLevels.Inlet inlet = new LakeLevels(map, (x, z) -> lake.at(x, z) ? 964 : 966 - 0.3 * Math.min(x, 0)).at(-60, 0).inlet();
+            assertEquals(!joined && gap > 24, inlet != null, "a gap of " + gap + ", joined " + joined);
+        }
+    }
+
+    @Test
+    void aScrapOfTheLakesMapOnARiverIsNoDeadEnd() {
+        Wet reach = (x, z) -> x > -90 && x <= 30 && Math.abs(z) < 56, lake = circle(300, 0, 300);
+        for (int kind = 0; kind < 2; kind++) for (int length = 40; length <= 64; length += 8) for (int start : new int[] {-104, -128, -168}) {
+            // Beside a river 3 blocks wide, in the same cells; or in one 8 wide, whose cells' middles it fills.
+            int from = start - length, beside = kind == 0 ? 3 : 0;
+            Wet scrap = (x, z) -> x >= from && x < start && z >= beside && z < 8, stream = kind == 0 ? (x, z) -> x < -90 && x > -700 && z >= 0 && z < 3 : (x, z) -> x < -90 && x > -700 && z >= 0 && z < 8;
+            for (boolean river : new boolean[] {true, false}) {
+                LakeLevels.WaterMap map = new LakeLevels.WaterMap() {
+                    @Override public Water at(int x, int z) { return lake.at(x, z) || reach.at(x, z) || scrap.at(x, z) ? Water.LAKE : Water.NONE; }
+                    @Override public boolean river(int x, int z) { return river && stream.at(x, z) && !scrap.at(x, z); }
+                };
+                LakeLevels.Inlet inlet = new LakeLevels(map, (x, z) -> lake.at(x, z) ? 964 : 966 - 0.3 * Math.min(x, 0)).at(-60, 0).inlet();
+                assertEquals(!river, inlet != null, "kind " + kind + ", " + length + " long from " + start + ", river " + river);
+            }
+        }
+    }
+
+    @Test
+    void aRiverThatComesInBesideTheLakesCornerLeadsOn() {
+        // All of it that lies by the bay lies as near the lake, and from there it goes away from both.
+        Wet reach = (x, z) -> x > -90 && x <= 30 && Math.abs(z) < 56, lake = circle(300, 0, 300);
+        for (int far : new int[] {110, 700}) {
+            LakeLevels.WaterMap map = new LakeLevels.WaterMap() {
+                @Override public Water at(int x, int z) { return lake.at(x, z) || reach.at(x, z) ? Water.LAKE : Water.NONE; }
+                @Override public boolean river(int x, int z) { return x > -32 && x < -8 && z > 56 && z < far; }
+            };
+            LakeLevels.Inlet inlet = new LakeLevels(map, (x, z) -> lake.at(x, z) ? 964 : 966 - 0.3 * Math.min(x, 0)).at(-60, 0).inlet();
+            assertEquals(far == 110, inlet != null, "as far as " + far);
+        }
+    }
+
+    @Test
+    void aRiverAlongALakesShoreIsFollowedOnlySoFar() {
+        // It never gets 100 m off the lake, nor to it. In doubt the water by the shore is no bay.
+        Wet reach = (x, z) -> x > -90 && x <= 30 && Math.abs(z) < 56, lake = (x, z) -> x > 0 && x < 800 && Math.abs(z) < 3000;
+        for (int along : new int[] {400, 2900}) {
+            int[] asked = {0};
+            LakeLevels.WaterMap map = new LakeLevels.WaterMap() {
+                @Override public Water at(int x, int z) { return lake.at(x, z) || reach.at(x, z) ? Water.LAKE : Water.NONE; }
+                @Override public boolean river(int x, int z) {
+                    asked[0]++;
+                    return x > -88 && x < -48 && Math.abs(z) < along;
+                }
+            };
+            assertEquals(along == 400, new LakeLevels(map, (x, z) -> lake.at(x, z) ? 964 : 966 - 0.3 * Math.min(x, 0)).at(-60, 0).inlet() != null, "for " + along);
+            assertTrue(asked[0] < 16_000, "asked " + asked[0]);
+        }
+    }
+
+    @Test
+    void aBaysAnswerIsSharedAndAsksFewColumns() {
+        Wet bay = (x, z) -> x > -90 && x <= 40 && Math.abs(z) < 130;
+        LakeLevels levels = bay(bay, (x, z) -> 966 - 0.3 * Math.min(x, 0));
+        Set<Answer> kinds = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (int[] at : columns(bay, -88, -126, 0, 126, 8)) if (levels.at(at[0], at[1]).inlet() != null) kinds.add(levels.at(at[0], at[1]));
+        assertTrue(kinds.size() == 1 || kinds.size() == 2, "answers: " + kinds.size());
+        assertTrue(kinds.iterator().next().inlet().columns.length <= 200);
+    }
+
+    @Test
+    void stripsAreGivenBackUntilNoneIsLeft() {
+        String[] rows = "335 343 131 4.45 54 543 044 135 0.3 212 21 40 .25 21 0532 .2.143 30 24 14".split(" ");
+        LakeLevels levels = Country.of((x, z) -> {
+            if (x >= 0) return x < 160 && z >= 0 && z < 160;
+            int row = Math.floorDiv((int) Math.floor(z), 8), at = -1 - Math.floorDiv((int) Math.floor(x), 8);
+            return row >= 0 && row < rows.length && at < rows[row].length() && rows[row].charAt(at) != '.';
+        }, (x, z) -> {
+            int row = Math.floorDiv(z, 8), at = -1 - Math.floorDiv(x, 8);
+            return x >= 0 || row < 0 || row >= rows.length || at >= rows[row].length() || rows[row].charAt(at) == '.' ? 100 : 100 + 5 * (rows[row].charAt(at) - '0');
+        }).levels();
+        assertEquals(100, levels.at(-4, 60).surface(), 1e-6);
+    }
+
     @Test
     void aScrapTakesNothingAcrossDryGroundFromWaterItDoesNotTouch() {
         // Water 2.5 or 3 m under a lake it lies 6 or 8 dry blocks from. A thread of water leads it to a pond as low, no nearer.
