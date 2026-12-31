@@ -230,7 +230,7 @@ final class EarthShoreV2 {
         int ix = Mth.floor(gx), iz = Mth.floor(gz), kx = Math.floorDiv(ix, TILE), kz = Math.floorDiv(iz, TILE);
         double tx = gx - ix, tz = gz - iz;
         Last last = this.last.get();
-        if (last.tileX != kx || last.tileZ != kz || last.tileVoxel != v || !EarthGenerator.usable(last.tile)) {
+        if (last.tileX != kx || last.tileZ != kz || last.tileVoxel != v || !earth.usable(last.tile)) {
             last.tile = earth.shared(tiles, tilesInFlight, new Tile(kx, kz, v), () -> compute(kx, kz, v));
             last.tileX = kx; last.tileZ = kz; last.tileVoxel = v;
         }

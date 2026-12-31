@@ -337,6 +337,7 @@ class EngineTogglesTest {
             Map.entry("clouds.layered", "already a setting of its own (layeredClouds), with its own screens: see EarthConfig"),
             Map.entry("earth.offline", "already a setting of its own (offline): see EarthConfig"),
             Map.entry("earth.imagery", "already a setting of its own (satelliteImagery): see EarthConfig"),
+            Map.entry("earth.roadless", "chosen once, when a world without Cities & Roads is created, and saved in it (earth.roads); false on the command line for comparing"),
             Map.entry("earth.copernicus", ELEVATION_LAYER),
             Map.entry("earth.mapterhorn", ELEVATION_LAYER),
             Map.entry("earth.3dep", ELEVATION_LAYER),
