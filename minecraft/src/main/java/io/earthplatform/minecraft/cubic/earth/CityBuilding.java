@@ -165,7 +165,7 @@ final class CityBuilding {
     /** What a town house in a row knows of its neighbours, see {@link #beside}. */
     private volatile CityFront.Beside beside;
     private final double scale;
-    /** The lengths of the sides of a round outline up to each of its points, and in all, or null: its windows go right round it. */
+    /** How far round a round outline each of its points lies from its westernmost one, and the first once more, or null: its windows go right round it. */
     @Nullable private final double[] arcs;
     private final long look;
     /** 0 unless this is a ruin. */
@@ -367,6 +367,11 @@ final class CityBuilding {
             if (length >= 2.8) return null;
             out[i+1] = out[i] + length;
         }
+        // Counted from the corner furthest west, whichever one the map has first.
+        int first = 0;
+        for (int i = 1; i < sides; i++) if (ring[2*i] < ring[2*first] || ring[2*i] == ring[2*first] && ring[2*i+1] < ring[2*first+1]) first = i;
+        double start = out[first+1];
+        for (int i = 0; i <= sides; i++) out[i] -= start;
         return out;
     }
 
@@ -1011,16 +1016,16 @@ final class CityBuilding {
         boolean round = arcs != null && face >= 0;
         int pane = 0;
         if (facade != null && edge) {
-            pane = round ? facade.round(arcs[face/2] + along, arcs[arcs.length-1]) : facade.place(along, width, off, step, reach > depth*1.2 && level);
+            pane = round ? facade.round(arcs[face/2] + along, arcs[arcs.length-1] - arcs[0]) : facade.place(along, width, off, step, reach > depth*1.2 && level);
             // The wall may be one block thick here and two there. Outside is where the outline ends.
-            if (pane >= CityFront.PARTY && voxel == 1) {
+            if (row && voxel == 1 && !CityFront.corner(end)) {
                 double out = Math.sqrt(wallX*wallX + wallZ*wallZ);
                 if (out > 1e-6 && beside().touches(x + wallX/out*(distance + .7), z + wallZ/out*(distance + .7))) pane += CityFront.BLIND;
             }
         }
         return new Slice(this, (int) Math.floor(x), (int) Math.floor(z), roof, eave, (int) Math.floor(along),
                 (int) Math.floor(u), (int) Math.floor(v), towards(wallX, wallZ), edge,
-                door, end < 1 && !round, chimney, dormer, distance, end, kit, face, 0, false, pane, voxel == 1 ? bottom() : base);
+                door, !round && (facade != null ? CityFront.corner(end) : end < 1), chimney, dormer, distance, end, kit, face, 0, false, pane, voxel == 1 ? bottom() : base);
     }
 
     /** What is left of a ruin at a point, or null where that is no more than the ground. */

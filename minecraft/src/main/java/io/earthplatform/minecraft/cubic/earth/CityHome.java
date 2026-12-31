@@ -268,8 +268,7 @@ final class CityHome {
             else {
                 if (!ground.reached(other)) continue;
                 // A part that starts higher up wins the blocks it covers, and would cut beds and doors in two.
-                int x = (int) Math.floor((other.west + other.east) / 2), z = (int) Math.floor((other.north + other.south) / 2);
-                int bottom = Math.max(home.terrain().land(x, z), home.terrain().water(x, z)) + other.building.base();
+                int bottom = other.bottom(home.terrain());
                 // Below the head of a door it can close a gap beside one, but no door can lead out under it.
                 if (bottom <= home.top) other.stand(x0, z0, wide, deep, bottom > home.bottom() + 2 ? over : taken);
                 // Lower steps can lead under what a level way in can't.
@@ -361,6 +360,12 @@ final class CityHome {
             west = w; east = e; north = n; south = s;
         }
 
+        /** The lowest block of a part that starts higher up, see {@link CityHome#clear}. */
+        int bottom(CityPlan.Terrain terrain) {
+            int x = (int) Math.floor((west + east) / 2), z = (int) Math.floor((north + south) / 2);
+            return Math.max(terrain.land(x, z), terrain.water(x, z)) + building.base();
+        }
+
         boolean reaches(int x0, int z0, int wide, int deep) { return west < x0 + wide && east > x0 && north < z0 + deep && south > z0; }
 
         /** Marks the blocks of a box the building stands on; true if it has any. */
@@ -427,6 +432,13 @@ final class CityHome {
     static boolean built(List<Lot> lots, double x, double z) {
         for (Lot b : lots) if (x >= b.west && x <= b.east && z >= b.north && z <= b.south && b.building.base() < 3 && stands(b.building, x, z)) return true;
         return false;
+    }
+
+    /** The lowest part of a building that hangs over a place, far up if there is none. */
+    static int over(List<Lot> lots, CityPlan.Terrain terrain, double x, double z) {
+        int over = Integer.MAX_VALUE;
+        for (Lot b : lots) if (b.building.base() >= 3 && x >= b.west && x <= b.east && z >= b.north && z <= b.south && stands(b.building, x, z)) over = Math.min(over, b.bottom(terrain));
+        return over;
     }
 
     /** Whether houses stand along it, unlike a drive, an alley or a path. */

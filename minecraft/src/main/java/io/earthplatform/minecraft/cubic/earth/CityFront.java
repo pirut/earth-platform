@@ -245,7 +245,8 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
 
     /**
      * Whether steps fit before every block of the wall the front door belongs in, which has to look at a street close by: on
-     * open, nearly level ground clear of the neighbours, of water, of the paving of any road, and with room to stand before them.
+     * open, nearly level ground clear of the neighbours and of what hangs over it, of water, of the paving of any road, and with
+     * room to stand before them.
      */
     private static boolean stoop(CityBuilding home, CitySource.Features around, List<CityHome.Lot> lots, double scale) {
         double[] outline = home.rings.getFirst();
@@ -271,15 +272,22 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
         for (int c = 0; c < columns; c++) {
             double along = 1 + (length - 2) * c / (columns - 1);
             int last = 0;
-            for (int k = 0; k < STOOP + 2; k++) {
+            boolean step = false;
+            for (int k = 0, most = STOOP + 2; k < most; k++) {
                 double x = outline[j] + along*dx + (k + .5)*nx, z = outline[j+1] + along*dz + (k + .5)*nz;
                 if (CityHome.built(lots, x, z)) return false;
                 int footing = home.terrain().footing((int) Math.floor(x), (int) Math.floor(z));
                 if (footing == CityPlan.NO_FOOTING || Math.abs(footing - home.ground) > 1 || k > 0 && Math.abs(footing - last) > 1) return false;
                 last = footing;
+                int tread = home.ground + STOOP - k;
+                if (!CityHome.clear(Math.max(footing, tread), CityHome.over(lots, home.terrain(), x, z))) return false;
+                // Ground that lies a block lower takes one more step.
+                boolean before = step;
+                step = k < STOOP || k == STOOP && footing < tread;
+                if (step && k == STOOP) most++;
                 // The steps keep off the sidewalk too, and people come down on something else than the carriageway.
-                for (int r = 0; r < close.size() && k <= STOOP; r++)
-                    if (away(close.get(r), x, z) < (k < STOOP ? paved.get(r).extent : paved.get(r).radius) + .5) return false;
+                for (int r = 0; r < close.size() && (step || before); r++)
+                    if (away(close.get(r), x, z) < (step ? paved.get(r).extent : paved.get(r).radius) + .5) return false;
             }
         }
         return true;
@@ -318,10 +326,14 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
      * @param side  whether it is a long side of the building
      */
     int place(double along, double length, double off, double step, boolean side) {
-        int place = Math.min(along, length - along) < 1 - NEARLY ? PLAIN : grid(off, (length - 2) / step);
+        boolean corner = corner(Math.min(along, length - along));
+        int place = corner ? PLAIN : grid(off, (length - 2) / step);
         // The corners belong to the street front, whose cornice runs from house to house.
-        return side && kind == Kind.ROW && Math.min(along, length - along) >= 1 ? PARTY + place : place;
+        return side && kind == Kind.ROW && !corner ? PARTY + place : place;
     }
+
+    /** Whether a block of a wall so far from its end is the corner. */
+    static boolean corner(double end) { return end < 1 - NEARLY; }
 
     /**
      * @param off   blocks from the middle of a wall
@@ -340,10 +352,14 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
         return line < .5 - NEARLY && off < inner/2 - .5 - NEARLY ? POST : PLAIN;
     }
 
-    /** The same for a building with a round outline, whose sides are too short for a grid each: it runs right round. */
+    /**
+     * The same for a building with a round outline, whose sides are too short for a grid each: it runs right round.
+     *
+     * @param along from the corner where it starts, either way
+     */
     int round(double along, double length) {
-        double wide = length/Math.max(1, Math.floor(length/bay + NEARLY)), at = along % wide - wide/2;
-        return Math.abs(at) < Math.min(window, wide/2)/2 ? WINDOW : Math.abs(at) > wide/2 - .5 ? POST : PLAIN;
+        double wide = length/Math.max(1, Math.floor(length/bay + NEARLY)), at = Math.abs(along) % wide - wide/2;
+        return Math.abs(at) < Math.min(window, wide/2)/2 - NEARLY ? WINDOW : Math.abs(at) > wide/2 - .5 + NEARLY ? POST : PLAIN;
     }
     /** Block centres often lie just on the edge of a window. */
     private static final double NEARLY = 1e-6;
@@ -359,12 +375,11 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
      * @param ground  whether the wall stands on the ground
      */
     Block wall(int place, boolean corner, int floor, int storey, int storeys, int below, boolean flat, boolean ground) {
+        // A flat roof has a cornice, over a frieze on a town house, but not on its long sides.
+        if (flat && below == 1) return kind == Kind.ROW && (place & PARTY) == 0 ? look.lintel : look.wall;
         // The wall between two houses.
         if (place >= BLIND) return look.wall;
-        boolean party = place >= PARTY;
         place &= PARTY - 1;
-        // A flat roof has a cornice, over a frieze on a town house, but not where the next house stands.
-        if (flat && below == 1) return kind == Kind.ROW && !party ? look.lintel : look.wall;
         if (shop && ground && floor <= storey && below > 2) return floor == storey ? look.cornice : corner || place == POST ? look.wall : glazing;
         if (kind == Kind.HALL) return place == WINDOW && floor > 1 && below <= (flat ? 3 : 2) ? glazing : look.wall;
         int row = floor % storey;
@@ -392,7 +407,7 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
     }
 
     /** The top course of a wall under a flat roof. */
-    Block rim(int place) { return place >= PARTY ? look.wall : look.cornice; }
+    Block rim(int place) { return (place & PARTY) != 0 ? look.wall : look.cornice; }
 
     /** A gable over the eaves. */
     Block gable(int place, boolean corner, int floor, int storey) {
