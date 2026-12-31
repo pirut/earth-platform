@@ -12,7 +12,7 @@ New city saves pin `earth.cityStyle=horizon-v3`; older city saves retain their e
 
 ### Experimental: streets-v4
 
-`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default. Near by, from outside, it differs from `horizon-v3` in its roofs and the colours of its towers ([below](#roofs)), and in its homes: the front door faces the street and windows start over a sill. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
+`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default. Near by, from outside, it differs from `horizon-v3` in its [roofs](#roofs), its [fronts](#fronts) and the colours of its towers, and in its homes: the front door faces the street. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
 
 Homes have rooms: a front door on the street, a hall, kitchen, living room, bedrooms and bathrooms, with doors, stairs, lights and furniture. On a slope the door gets up to four stone steps, or a small cut into the hillside. If no wall can have a way in, the home gets no door. Everything is made of ordinary blocks, and nothing holds loot. A building is a home if the map says so or says nothing, it covers 30 to 240 square metres (up to 420 if it is low), and it has at most six storeys. From three storeys up, a shop or office on the map counts as a tenant downstairs. Homes that are too narrow for stairs and rooms, often old terraces that stand at an angle to the block grid, keep their open floors and get a door and lights. The space under a pitched roof is filled in, so nothing can spawn there. A home with open water running through it stays empty, and so does one with a raised road running through it. Nothing is furnished where another part of the building starts within its walls. The wall between two homes has the finish of the rooms; an outer wall is one block thick, so inside it looks as it does from the street. All other buildings are empty as before. A server keeps up to 64 MB of room plans and works out dropped ones again when needed, with the same result.
 
@@ -57,6 +57,47 @@ Left before and right after, close up and at far level 4: Edam, Rothenburg, Park
 ![Tokyo](images/roofs/tokyo.png)
 
 `RoofBench` in the tests draws these from the real map tiles and counts ridges, bumps, colours and blank walls.
+
+### Fronts
+
+In `streets-v4` the walls and windows of a town go by its part of the world too. The city tiles have a wall colour for a few buildings and a use for some, and nothing of windows, doors, material or style. So this comes from the map:
+
+- the colour of a wall, where the map has one: the closest block is used, under every rule below
+- the use, where the map has one, and the outline and height
+
+All else is a rule:
+
+| Where | Usual walls | One in ten |
+| --- | --- | --- |
+| The Netherlands, Belgium, Britain, Ireland | brick, red to brown | white or cream paint, gray stone |
+| Germany and most of central and eastern Europe | cream, white and gray plaster, some with dark timber under a steep roof | ocher, pink, brick |
+| Denmark | ocher and red plaster, brick, cream | white, orange, gray |
+| Sweden, Norway, Finland | red and white boards, cream, ocher | brown boards, gray |
+| Northern France | limestone and white plaster | timber, brick |
+| The Mediterranean | cream, peach, limestone | ocher, orange, pink |
+| United States, Canada | town houses in rows: brownstone and red brick; other houses white, cream, gray, brick | limestone, pale gray; blue, ocher |
+| Japan | white, cream and pale gray render, pale tiles on larger buildings | brown boards, gray |
+| Australia | red brick, sandstone, cream | white, dark brick, gray |
+| Morocco | red earth | cream, white |
+
+`CityFront` has the whole list. Half of the buildings of a district share its usual look, four in ten have another usual one and one in ten a rare one, so neighbours differ but a street stays calm.
+
+- **Windows** stand in a grid that is centred between the corners of each wall, with a lintel over each. Larger buildings and town houses have a sill of nearly the wall's own colour. Homes have one or two panes to a window, offices more glass, and industrial halls a few wide windows above head height.
+- **Shops** have large panes at street level under a band. A building counts as one if the map says so, and so do two in five of the larger buildings without a use on the map.
+- **Town houses** are narrow homes under flat roofs in the United States and Canada. They have a cornice along the street, and plain walls against the next house. Where the map has a street close by with room before the kerb, and the ground is level, the ground floor lies two blocks up, with steps to the front door.
+- **Rooms** are planned after the front, so none is cut and each front door can be reached from the street.
+
+Towers, churches, old towers and villas on warm coasts keep the walls they had. Far levels 1–3 draw walls of the same block as close up, without windows. From level 4 on, the raised ground of a town takes the usual walls of its country.
+
+Left before and right after, close up, in the street and at far level 1: Park Slope, Copenhagen, Rothenburg and Tokyo. [More places](images/fronts).
+
+![Park Slope, New York](images/fronts/park-slope.png)
+
+![Copenhagen](images/fronts/copenhagen.png)
+
+![Rothenburg ob der Tauber](images/fronts/rothenburg.png)
+
+![Tokyo](images/fronts/tokyo.png)
 
 ## Landmarks
 
