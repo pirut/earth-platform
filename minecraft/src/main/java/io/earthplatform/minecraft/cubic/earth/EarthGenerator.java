@@ -170,8 +170,6 @@ public class EarthGenerator extends SurfaceGenerator {
     @Nullable private SlopeWater coverSlopes;
     /** Finds what of the water of either map is the same shadow as those mountainsides, or null likewise. */
     @Nullable private SlopeWater bothSlopes;
-    /** Finds the rivers of the river map that are only the rim of a lake, up its bank, or null likewise. */
-    @Nullable private SlopeWater lakeRims;
     /** The surface water record {@link #coverSlopes} and {@link #bothSlopes} go by. */
     @Nullable private SurfaceWaterSource waterRecord;
     public static final String ALPINE_FACES = "v1";
@@ -513,8 +511,6 @@ public class EarthGenerator extends SurfaceGenerator {
         if (slopes != null) slopes.shed();
         SlopeWater both = bothSlopes;
         if (both != null) both.shed();
-        SlopeWater rims = lakeRims;
-        if (rims != null) rims.shed();
     }
     /** How tall the trees stand, or null in worlds made before trees followed the canopy height map. */
     @Nullable private CanopySource canopy;
@@ -718,7 +714,6 @@ public class EarthGenerator extends SurfaceGenerator {
         CoverSlopes site = new CoverSlopes();
         coverSlopes = new SlopeWater(site);
         bothSlopes = new SlopeWater(new LeftWater(site, coverSlopes), coverSlopes);
-        lakeRims = SlopeWater.rims(new TracedWater(site));
         java.util.function.IntSupplier land = cover.arrivalCounter(), seen = record == null ? () -> 0 : record.arrivalCounter(),
                 traced = rivers == null ? () -> 0 : rivers.source().arrivalCounter();
         mapArrivals = () -> land.getAsInt() + seen.getAsInt() + traced.getAsInt();
@@ -1298,7 +1293,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private boolean hillsideRiver(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel, double metres, double[] sample) {
         // The hillside is read first: it is a few heights, and the other walks the ground all round the column.
         if (!hydrologyV2 || !(metres > TIDAL)) return false;
-        if (shadedSlope(bothSlopes, x, z, voxel) || shadedSlope(lakeRims, x, z, voxel)) return true;
+        if (leftShadow(x, z, voxel) && !(surveyedRivers && voxel <= RIVER_VOXEL && EstonianRivers.contains(grid, x + 0.5, z + 0.5, voxel))) return true;
         return physicalSlope(x, z, sample[0], sample[1]) > SHADOW_FLAT_GRAD
                 && hillside(dem, x, z, metres, sample[0], sample[1])
                 && shouldStripShadowReach(dem, memo, x, z, voxel, sample[0], sample[1]);
@@ -3615,6 +3610,7 @@ public class EarthGenerator extends SurfaceGenerator {
         @Override public boolean wet(int x, int z) { return isWorldCoverWater(coverMemo.get(), x, z, 1) || worldCoverAt(x, z, 1) == WorldCoverSource.NO_DATA; }
         @Override public boolean joinsSea(int x, int z) { return followsToSea(x, z); }
         @Override public boolean river(int x, int z) { return rivers != null && rawCover(coverMemo.get(), x, z, 1) == RIVER; }
+        @Override public double metresPerBlock(int x, int z) { return grid.groundMetresPerBlock(x + 0.5, z + 0.5); }
     }
 
     /** Share of the time, in percent, from which the record saw water somewhere too often for a shadow, which comes and goes with the season. */
@@ -3683,10 +3679,13 @@ public class EarthGenerator extends SurfaceGenerator {
 
         @Override public boolean stream(int x, int z) { return drainedAt(x, z, 1); }
 
-        /** Whether only the river map has water there. Asked past what the generator remembers, once the land cover is certain. */
+        /**
+         * Whether only the river map has water there. Asked past what the generator remembers, once the land cover is certain and
+         * no file was refused where the rivers were traced: that reads dry, and dry would be kept.
+         */
         boolean river(int x, int z) {
             int code = code(x, z);
-            return code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA && rivers != null && coverAt(x, z, 1) == RIVER;
+            return code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA && certainRivers(x, z) && coverAt(x, z, 1) == RIVER;
         }
 
         @Override public int arrivals() { return mapArrivals.getAsInt(); }
@@ -3714,7 +3713,8 @@ public class EarthGenerator extends SurfaceGenerator {
         }
 
         @Override public boolean wet(int x, int z) {
-            return water(x, z) && !stream(x, z) && !seenWet(x, z) && shaded(x, z)
+            // Most water lies in no shadow, which a few heights tell.
+            return water(x, z) && shaded(x, z) && !stream(x, z) && !seenWet(x, z)
                     && !(land.wet(x, z) && (foundLake(x, z, 1).level() || slopes.mountainside(x, z, 1)));
         }
 
@@ -3725,35 +3725,9 @@ public class EarthGenerator extends SurfaceGenerator {
         @Override public double metresPerBlock(int x, int z) { return land.metresPerBlock(x, z); }
         @Override public boolean shaded(int x, int z) { return land.shaded(x, z); }
         @Override public boolean seenWet(int x, int z) { return land.seenWet(x, z); }
-        @Override public boolean stream(int x, int z) { return land.stream(x, z); }
+        @Override public boolean stream(int x, int z) { return certainRivers(x, z) && land.stream(x, z); }
         @Override public int arrivals() { return land.arrivals(); }
         @Override public boolean reservoir(int x, int z) { return land.wet(x, z) && land.reservoir(x, z); }
-    }
-
-    /** The water only the river map has, and the levels of the lakes beside it. */
-    private final class TracedWater implements SlopeWater.Site {
-        private final CoverSlopes land;
-
-        TracedWater(CoverSlopes land) { this.land = land; }
-
-        @Override public boolean wet(int x, int z) { return land.river(x, z); }
-
-        @Override public boolean sea(int x, int z) { return land.sea(x, z); }
-        @Override public boolean water(int x, int z) { return land.wet(x, z); }
-
-        @Override public double level(int x, int z) {
-            if (!land.wet(x, z)) return Double.NaN;
-            LakeLevels.Answer lake = foundLake(x, z, 1);
-            if (lake.inlet() != null && lake.inlet().bay(EarthGenerator.this::seenOften)) lake = lake.inlet().lake;
-            return lake.level() ? lake.surface() : Double.NaN;
-        }
-
-        @Override public double metres(int x, int z) { return land.metres(x, z); }
-        @Override public double metresPerBlock(int x, int z) { return land.metresPerBlock(x, z); }
-        @Override public boolean shaded(int x, int z) { return land.shaded(x, z); }
-        @Override public boolean seenWet(int x, int z) { return land.seenWet(x, z); }
-        @Override public boolean stream(int x, int z) { return land.stream(x, z); }
-        @Override public int arrivals() { return land.arrivals(); }
     }
 
     /** Whether a stream drained from the elevation runs at a column. */
@@ -3768,12 +3742,15 @@ public class EarthGenerator extends SurfaceGenerator {
      * the data to tell by it is not, for now: the older rules place the water, for the ground cannot wait as long as that
      * may last, and it is made anew once the file has come. Data missing for another reason is waited for, as ever.
      */
-    private boolean shadedSlope(int x, int z, int voxel) { return shadedSlope(coverSlopes, x, z, voxel) || shadedSlope(bothSlopes, x, z, voxel); }
+    private boolean shadedSlope(int x, int z, int voxel) { return shadedSlope(coverSlopes, x, z, voxel) || leftShadow(x, z, voxel); }
 
-    /** As above by one of the two: {@link #coverSlopes}, or {@link #bothSlopes} and {@link #lakeRims} for a river's column. */
+    /** Whether water of either map goes with such a mountainside ({@link #bothSlopes}). Low country has none, and is not asked. */
+    private boolean leftShadow(int x, int z, int voxel) { return bothSlopes != null && voxel <= LAKE_VOXEL && !quick() && relief(x, z) > SlopeWater.CLIMB && shadedSlope(bothSlopes, x, z, voxel); }
+
+    /** As above by one of the two. */
     private boolean shadedSlope(@Nullable SlopeWater slopes, int x, int z, int voxel) {
         if (slopes == null || voxel > LAKE_VOXEL || quick()) return false;
-        Boolean slope = unlessRefused(() -> slopes.mountainside(x, z, voxel) && (slopes == lakeRims || !drainedAt(x, z, voxel) && (slopes == coverSlopes || !seenOften(x, z))));
+        Boolean slope = unlessRefused(() -> slopes.mountainside(x, z, voxel) && !drainedAt(x, z, voxel) && (slopes == coverSlopes || !seenOften(x, z)));
         return slope != null && slope;
     }
 
@@ -3790,6 +3767,13 @@ public class EarthGenerator extends SurfaceGenerator {
             lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
             return null;
         }
+    }
+
+    /** Whether the world has rivers. Throws where a file they are traced from at a column was refused: that reads dry, which must not be kept. */
+    private boolean certainRivers(int x, int z) {
+        GeoPoint point = rivers == null ? null : warpedCoverPoint(x, z, 1);
+        if (point != null && !rivers.certain(point.latitude(), point.longitude())) throw new RefusedDataException("A file the rivers here are traced from was refused");
+        return point != null;
     }
 
     /** How many files of the land cover and the surface water record their servers refused have since been answered for. Holds no generator. */

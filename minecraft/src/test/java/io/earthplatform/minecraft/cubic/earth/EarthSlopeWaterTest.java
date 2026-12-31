@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
@@ -164,6 +165,29 @@ class EarthSlopeWaterTest {
         } finally { server.stop(0); }
     }
 
+    @Test
+    void riversTracedWithoutARefusedFileAreNotKeptAsDry() throws Exception {
+        int[] status = {403};
+        HttpServer server = answering(status);
+        try (SyntheticWorld world = new SyntheticWorld(SHADED, WEST); SurfaceWaterSource source = record(server); SurfaceWaterSource traced = record(server, false); SurfaceWaterSource fresh = record(server)) {
+            Field field = EarthGenerator.class.getDeclaredField("bothSlopes");
+            field.setAccessible(true);
+            RiverMap without = new RiverMap(traced, null, 64);
+            GeoPoint home = world.generator.grid().tryGeographic(world.homeX, world.homeZ);
+            SlopeWater slopes = (SlopeWater) field.get(generator(world, without, source));
+            assertThrows(RefusedDataException.class, () -> slopes.mountainside(world.homeX + 64, world.homeZ, 1));
+            assertEquals(0, slopes.held());
+            assertFalse(without.certain(home.latitude(), home.longitude()));
+            // The server says there is no such file: then there are no rivers, and that is kept.
+            status[0] = 404;
+            RiverMap with = new RiverMap(fresh, null, 64);
+            assertTrue(with.certain(home.latitude(), home.longitude()));
+            SlopeWater kept = (SlopeWater) field.get(generator(world, with, fresh));
+            assertFalse(kept.mountainside(world.homeX + 64, world.homeZ, 1));
+            assertTrue(kept.held() > 0);
+        } finally { server.stop(0); }
+    }
+
     /** A lake at 500 m whose western bay the survey reads up its bank, as far as x = -130. */
     private static final DoubleBinaryOperator BANK = (x, z) -> x > 0 ? 500 : 502 - 0.25 * Math.clamp(x, -400, 0);
     private static final IntBinaryOperator BAY = (x, z) -> Math.hypot(x - 260, z) < 262 || x > -130 && x <= 60 && Math.abs(z) < 70 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
@@ -195,8 +219,8 @@ class EarthSlopeWaterTest {
     }
 
     @Test
-    void aScrapsLevelFoundWithoutTheRecordIsNoted() throws Exception {
-        // Its level is an answer like any other, and only the record can say that it is the lake's.
+    void aBaysLevelFoundWithoutTheRecordIsNoted() throws Exception {
+        // Only the record can say that its level is the lake's.
         int[] status = {403};
         HttpServer server = answering(status);
         try (SyntheticWorld world = new SyntheticWorld((x, z) -> 500, WATER); SurfaceWaterSource refused = record(server)) {
@@ -208,19 +232,19 @@ class EarthSlopeWaterTest {
             lakeLevel.setAccessible(true);
             // Cells fixed in the world, for the country is laid out in them.
             int homeX = Math.floorDiv(world.homeX, 64) * 64, homeZ = Math.floorDiv(world.homeZ, 64) * 64;
-            LakeLevels.WaterMap drawn = (x, z) -> x >= homeX && x < homeX + 400 && Math.abs(z - homeZ) < 200 || x >= homeX - 20 && x < homeX - 4 && z >= homeZ - 16 && z < homeZ + 16
-                    ? LakeLevels.Water.LAKE : LakeLevels.Water.NONE;
-            lakes.set(generator, new LakeLevels(drawn, (x, z) -> x >= homeX ? 500 : 516));
+            LakeLevels.Ground bank = (x, z) -> Math.hypot(x - homeX - 300, z - homeZ) < 300 ? 500 : 502 - 0.3 * Math.min(x - homeX, 0);
+            LakeLevels.WaterMap drawn = (x, z) -> Math.hypot(x - homeX - 300, z - homeZ) < 300 || x > homeX - 90 && x <= homeX + 30 && Math.abs(z - homeZ) < 56 ? LakeLevels.Water.LAKE : LakeLevels.Water.NONE;
+            lakes.set(generator, new LakeLevels(drawn, bank));
             for (int k = 0; k < 2; k++) {
                 long mark = generator.lackMark();
-                assertEquals(EarthGenerator.SEA + 516, lakeLevel.invoke(generator, ((ThreadLocal<?>) memos.get(generator)).get(), homeX - 12, homeZ - 4, 1));
+                assertNotEquals(EarthGenerator.SEA + 500, lakeLevel.invoke(generator, ((ThreadLocal<?>) memos.get(generator)).get(), homeX - 60, homeZ, 1));
                 assertTrue(generator.lackedSince(mark) != null, "asked for the " + (k + 1) + ". time");
             }
             status[0] = 404;
             SurfaceWaterServer.forget(refused);
             SurfaceWaterServer.fetch(refused);
             long mark = generator.lackMark();
-            assertEquals(EarthGenerator.SEA + 516, lakeLevel.invoke(generator, ((ThreadLocal<?>) memos.get(generator)).get(), homeX - 12, homeZ - 4, 1), "never seen wet");
+            assertNotEquals(EarthGenerator.SEA + 500, lakeLevel.invoke(generator, ((ThreadLocal<?>) memos.get(generator)).get(), homeX - 60, homeZ, 1), "never seen wet");
             assertEquals(null, generator.lackedSince(mark));
         } finally { server.stop(0); }
     }

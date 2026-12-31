@@ -35,7 +35,7 @@ class SlopeWaterTest {
         At wet = WALL, sea = NOWHERE, shaded = EVERYWHERE, seen = NOWHERE, stream = NOWHERE, reservoir = NOWHERE;
         At water;
         double scale = 1;
-        Metres metres = STEEP, level = (x, z) -> Double.NaN;
+        Metres metres = STEEP, scaled = null;
         int arrivals;
 
         @Override public boolean wet(int x, int z) { return wet.at(x, z); }
@@ -47,9 +47,8 @@ class SlopeWaterTest {
 
         @Override public boolean reservoir(int x, int z) { return reservoir.at(x, z); }
         @Override public boolean water(int x, int z) { return water == null ? wet(x, z) : water.at(x, z); }
-        @Override public double level(int x, int z) { return level.at(x, z); }
         @Override public int arrivals() { return arrivals; }
-        @Override public double metresPerBlock(int x, int z) { return scale; }
+        @Override public double metresPerBlock(int x, int z) { return scaled == null ? scale : scaled.at(x, z); }
 
         SlopeWater cover() { return new SlopeWater(this); }
     }
@@ -256,7 +255,7 @@ class SlopeWaterTest {
         At all = open.water;
         open.water = (x, z) -> all.at(x, z) || Math.abs(z + 21) < 140 && x > 60 && x < 460;
         assertFalse(land(new SlopeWater(open, new Country().cover()), open.wet, 450), "the shaded middle of water under open sky");
-        At end = (x, z) -> x >= 420 && x < 460 && Math.abs(z + 21) < 12;
+        At end = (x, z) -> x >= 424 && x < 464 && Math.abs(z + 21) < 12;
         for (int kind = 0; kind < 3; kind++) {
             Country left = left(BESIDE);
             At before = left.water;
@@ -297,46 +296,72 @@ class SlopeWaterTest {
         }
     }
 
-    /** Water of the river map up the bank of a lake that lies east of it at 100 m. */
-    private static Country rim(At wet, Metres metres) {
-        Country rim = new Country();
-        rim.wet = wet;
-        rim.metres = metres;
-        rim.shaded = NOWHERE;
-        rim.water = (x, z) -> x >= 0 && x < 500 && Math.abs(z) < 300;
-        rim.level = (x, z) -> rim.water.at(x, z) ? 100 : Double.NaN;
-        return rim;
+    @Test
+    void aLongBodyHasOneAnswerFromEitherEnd() {
+        // Each block is shorter toward the east, so a walk begun there may go on for more cells.
+        for (int cells : new int[] {1000, 1600}) {
+            Country wall = new Country(), left = new Country();
+            wall.scaled = left.scaled = (x, z) -> 1 - 0.12 * Math.clamp(x / (cells * 8.0), 0, 1);
+            wall.wet = (x, z) -> x >= 2000 && x < 2900 && z >= 16 && z < 216;
+            left.wet = (x, z) -> x >= 0 && x < cells * 8 && z >= -8 && z < 16;
+            left.water = (x, z) -> left.wet.at(x, z) || wall.wet.at(x, z);
+            for (int x : new int[] {4, cells * 4, cells * 8 - 4}) {
+                assertTrue(wall.cover().mountainside(2400, 100, 1));
+                assertEquals(cells == 1000, new SlopeWater(left, wall.cover()).mountainside(x, 4, 1), cells + " cells, from " + x);
+            }
+        }
     }
 
     @Test
-    void theRimOfALakeUpItsBankIsLandAndARiverIntoItIsNot() {
-        // Lago di Alleghe: 48 m of the record's pixels on the bank behind a bay, their ground 2 to 24 m over the lake.
-        At bank = (x, z) -> x < 0 && x >= -48 && Math.abs(z) < 40;
-        Metres steep = (x, z) -> 102 - 0.4 * x;
-        assertTrue(land(SlopeWater.rims(rim(bank, steep)), bank, 300));
-        assertFalse(land(SlopeWater.rims(rim(bank, (x, z) -> 101)), bank, 300), "about as low as the lake");
-        At river = (x, z) -> x < 0 && x >= -280 && Math.abs(z) < 12, away = (x, z) -> x < -40 && x >= -88 && Math.abs(z) < 40;
-        assertFalse(land(SlopeWater.rims(rim(river, steep)), river, 300), "a river into it");
-        assertFalse(land(SlopeWater.rims(rim(away, steep)), away, 300), "a pond over it");
-        for (int part : new int[] {-24, 16}) {
-            Country seen = rim(bank, steep);
-            seen.seen = (x, z) -> z < part;
-            assertEquals(part < 0, land(SlopeWater.rims(seen), bank, 300), "seen under water most of the time as far as " + part);
+    void waterBesideAShadowAnswersForItself() {
+        // Water in the sun, seen, drained or level is none that is judged, as near a shadow as it lies.
+        Country left = left(BESIDE);
+        At near = (x, z) -> z >= 80 && z < 108 && x > 100 && x < 400;
+        At before = left.water;
+        left.water = (x, z) -> before.at(x, z) || near.at(x, z);
+        SlopeWater both = new SlopeWater(left, new Country().cover());
+        assertTrue(both.mountainside(300, -21, 1));
+        for (int size = 1; size <= 8; size *= 2) for (int z = 80; z < 108; z++) for (int x = 104; x < 396; x += 3) assertFalse(both.mountainside(x, z, size), "at " + x + ", " + z + " of " + size);
+        // One so narrow that no cell has its middle in it.
+        Country narrow = left(BESIDE);
+        At thin = (x, z) -> Math.floorMod(z, 8) < 3 && z >= 72 && z < 80 && x > 100 && x < 400;
+        narrow.water = (x, z) -> before.at(x, z) || thin.at(x, z);
+        SlopeWater finder = new SlopeWater(narrow, new Country().cover());
+        for (int x = 104; x < 396; x++) assertFalse(finder.mountainside(x, 73, 1));
+    }
+
+    @Test
+    void aStreamAcrossAGapOrACornerRunsThroughWaterInShadow() {
+        for (boolean drained : new boolean[] {true, false}) for (int gap : new int[] {8, 16, 24}) {
+            Country gorge = left((x, z) -> x > 37 && x < 500 && Math.abs(z + 21) < 20);
+            At below = (x, z) -> x >= 500 + gap && x < 900 && Math.abs(z + 21) < 20, before = gorge.water;
+            gorge.water = (x, z) -> before.at(x, z) || below.at(x, z);
+            if (drained) gorge.stream = below; else gorge.seen = below;
+            assertFalse(new SlopeWater(gorge, new Country().cover()).mountainside(300, -20, 1), gap + " m, " + drained);
         }
-        // Dettifoss, Gullfoss: the face of a fall lies along the water under it, and as well along the river over it.
-        for (double upper : new double[] {Double.NaN, 130}) for (int from : new int[] {-48, -64, -100}) {
-            Country fall = rim(bank, steep);
-            At lake = fall.water;
-            Metres level = fall.level;
-            fall.water = (x, z) -> lake.at(x, z) || x < from && x > -400 && Math.abs(z) < 60;
-            fall.level = (x, z) -> x < from && x > -400 && Math.abs(z) < 60 ? upper : level.at(x, z);
-            assertEquals(from == -100, land(SlopeWater.rims(fall), bank, 300), "other water from " + from + " on at " + upper);
+        // A cell wide and aslant, so that its cells meet at their corners only: in shadow as far as x = 480, seen from there on.
+        Country aslant = left(BESIDE);
+        At run = (x, z) -> x >= 416 && x < 640 && Math.floorDiv(x - 416, 8) == Math.floorDiv(z, 8), before = aslant.water;
+        aslant.wet = (x, z) -> !WALL.at(x, z) && (BESIDE.at(x, z) || run.at(x, z) && x < 480);
+        aslant.water = (x, z) -> before.at(x, z) || run.at(x, z);
+        aslant.seen = (x, z) -> run.at(x, z) && x >= 480;
+        SlopeWater both = new SlopeWater(aslant, new Country().cover());
+        assertFalse(both.mountainside(300, -21, 1));
+        assertFalse(both.mountainside(468, 52, 1));
+    }
+
+    @Test
+    void aSmallTarnInShadowStays() {
+        for (int across : new int[] {24, 32}) {
+            Country tarn = new Country();
+            tarn.wet = (x, z) -> x >= 200 && x < 200 + across && z >= -40 && z < 0 && !WALL.at(x, z);
+            tarn.water = (x, z) -> tarn.wet.at(x, z) || WALL.at(x, z);
+            At wet = tarn.wet;
+            assertTrue(columns(wet, 300, 8).size() > 10);
+            assertTrue(new SlopeWater(tarn, new Country().cover()).mountainside(212, -20, 1), "on the slope");
+            tarn.metres = (x, z) -> 1950;
+            assertFalse(new SlopeWater(tarn, new Country().cover()).mountainside(212, -20, 1), across * 40 + " square metres of level ground");
         }
-        Country tidal = rim(bank, steep);
-        tidal.sea = (x, z) -> x < -30 && Math.abs(z) < 8;
-        assertFalse(land(SlopeWater.rims(tidal), bank, 300));
-        At wide = (x, z) -> x < 0 && x >= -200 && Math.abs(z) < 200;
-        assertFalse(land(SlopeWater.rims(rim(wide, steep)), wide, 300), "more than a rim");
     }
 
     @Test
