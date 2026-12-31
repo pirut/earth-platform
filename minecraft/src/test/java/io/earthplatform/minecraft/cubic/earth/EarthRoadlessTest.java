@@ -160,62 +160,6 @@ class EarthRoadlessTest {
         }
     }
 
-    /**
-     * The Willamette at Portland: a river about the sea's level, whose bridges the land cover has as land from bank to bank. Below
-     * the lowest it was the sea's, above it two blocks higher, and with the deck gone the step stood open across the river.
-     */
-    @Test void aTidalRiverHasOneLevelOnBothSidesOfABridgeThatIsGone() throws Exception {
-        for (int kind = 0; kind < 4; kind++) {
-            boolean lakes = kind >= 2, open = kind % 2 == 0;
-            // The sea without data to the south, a river north from it that ends inland, a deck 70 blocks wide across it.
-            try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> z > 1500 ? -20 : Math.abs(x) < 160 && z > -1500 ? 1.9 : 6 + Math.min(20, Math.max(Math.abs(x) - 160, 0) / 8.0),
-                    (x, z) -> z > 1500 ? WorldCoverSource.NO_DATA : Math.abs(x) >= 160 || z <= -1500 ? WorldCoverSource.GRASSLAND : Math.abs(z) < 35 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER)) {
-                // Two decks side by side; or a strip of land with its road under it, in a tunnel, which parts the two waters as before.
-                Object[][] decks = {piece(world, open ? "bridge" : "tunnel", "motorway", -190, 190, -18), piece(world, open ? "bridge" : "tunnel", "motorway", -190, 190, 18)};
-                EarthGenerator plain = earth(world, null), roadless = earth(world, RoadFixture.map(folder.resolve("tide" + kind), decks));
-                for (EarthGenerator earth : new EarthGenerator[] {plain, roadless}) {
-                    earth.enableShoreV1();
-                    earth.enableHydrologyV2();
-                    if (lakes) earth.enableHydrologyV4(null);
-                }
-                int[] was = new int[2], is = new int[2];
-                for (int level = 0; level <= 4; level++) for (int x = -96; x <= 96; x += 32) {
-                    String where = "level " + level + " at " + x + (lakes ? ", hydrology v4" : "");
-                    plain.farGround(level, world.homeX + x, world.homeZ - 200, was);
-                    assertEquals(EarthGenerator.SEA + 2, was[1], "cut off by the deck, " + where);
-                    for (int z = -320; z <= 320; z += 32) {
-                        roadless.farGround(level, world.homeX + x, world.homeZ + z, is);
-                        if (open) assertEquals(EarthGenerator.SEA, is[1], "one river, " + where + ", " + z);
-                        else {
-                            plain.farGround(level, world.homeX + x, world.homeZ + z, was);
-                            assertEquals(was[1], is[1], "still parted, " + where + ", " + z);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /** Far up such a river the water keeps its own level, and rises to it a block at a time. */
-    @Test void aTidalRiverRisesToItsOwnLevelABlockAtATime() throws Exception {
-        try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> z > 1500 ? -20 : Math.abs(x) < 160 && z > -7000 ? 1.9 : 6 + Math.min(20, Math.max(Math.abs(x) - 160, 0) / 8.0),
-                (x, z) -> z > 1500 ? WorldCoverSource.NO_DATA : Math.abs(x) >= 160 || z <= -7000 ? WorldCoverSource.GRASSLAND : Math.abs(z) < 35 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER)) {
-            EarthGenerator roadless = earth(world, RoadFixture.map(folder, piece(world, "bridge", "motorway", -190, 190, -18), piece(world, "bridge", "motorway", -190, 190, 18)));
-            roadless.enableShoreV1();
-            roadless.enableHydrologyV2();
-            int[] at = new int[2];
-            int before = EarthGenerator.SEA;
-            for (int z = 0; z >= -6800; z -= 40) {
-                roadless.ground(world.homeX, world.homeZ + z, at);
-                assertTrue(at[1] == before || at[1] == before + 1, "from " + before + " to " + at[1] + " at " + z);
-                before = at[1];
-                roadless.farGround(3, world.homeX, world.homeZ + z, at);
-                assertEquals(before, at[1], "far off at " + z);
-            }
-            assertEquals(EarthGenerator.SEA + 2, before, "its own level");
-        }
-    }
-
     /** Nahant's like: a natural strip between two seas, whose road lies on a bank of its own and meets no bridge. Whatever becomes of the bank, nothing floods. */
     @Test void aStripThatStaysIsNowhereWaterNorUnderIt() throws Exception {
         try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> Math.abs(x) > 1200 ? 6 : Math.abs(z) >= 60 ? 0 : Math.max(1.5, Math.min(5, 5 - (Math.abs(z) - 8) / 2.0)),

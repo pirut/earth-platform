@@ -183,6 +183,9 @@ class RoadlessGroundTest {
         Place lake = (x, z) -> z < -10 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP;
         for (String brunnel : List.of("bridge", "")) untouched(dam, lake, map(road(brunnel, "secondary", -2000, 0, 2000, 0)));
         assertTrue(found(dam, lake, map(road("bridge", "secondary", -2000, 0, 2000, 0))).dams > 0);
+        // The map has it in pieces, and beside a short one the lake is not to be seen: it is one bridge with those in line with it.
+        Place shoal = (x, z) -> x > 298 && x < 332 ? WorldCoverSource.GRASSLAND : lake.at(x, z);
+        untouched(dam, shoal, map(road("bridge", "secondary", -2000, 0, 300, 0), road("bridge", "secondary", 300, 0, 330, 0), road("bridge", "secondary", 330, 0, 2000, 0)));
     }
 
     /** Reservoirs below the sea's level, as in the Jordan valley or a Dutch polder, are held as any other. */
@@ -304,6 +307,25 @@ class RoadlessGroundTest {
         Place smeared = (x, z) -> Math.abs(z) < 14 ? 14 : z < 0 && z > -90 ? 9 : 1;
         assertTrue(height(ground(smeared, codes, map(all, road)), 14, 100, 0) < 9.5);
         assertEquals(14, height(ground(smeared, codes, map(road)), 14, 100, 0), 0.5);
+    }
+
+    /** Bridges close by each other are judged each by itself: the open one goes, and its going leaves the dam as high as it was. */
+    @Test void aBridgeBesideADamTakesNothingFromIt() throws IOException {
+        Place heights = (x, z) -> Math.abs(z) < 14 ? 5 : Math.abs(z - 45) < 8 ? 6 : 0, codes = (x, z) -> Math.abs(z) < 14 || Math.abs(z - 45) < 8 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER;
+        int far = unit(-3400), near = unit(3400), middle = unit(0);
+        byte[] waters = CityFixture.join(CityFixture.water("ocean", 0, -64, far, 4160, far, 4160, middle, -64, middle), CityFixture.water("lake", 7, -64, middle, 4160, middle, 4160, near, -64, near));
+        for (String brunnel : List.of("bridge", "")) {
+            byte[] dam = road(brunnel, "primary", -900, 0, 900, 0), open = road("bridge", "motorway", -900, 45, 900, 45);
+            for (byte[][] roads : new byte[][][] {{waters, dam, open}, {waters, open, dam}}) for (int zoom = 13; zoom <= 15; zoom++) {
+                RoadlessGround ground = ground(heights, codes, map(roads));
+                String where = (roads[1] == dam ? "dam" : "bridge") + " first, '" + brunnel + "', zoom " + zoom;
+                for (double x = -600; x <= 600; x += 50) {
+                    assertEquals(5, height(ground, zoom, x, 0), 0.01, where + ", the dam at " + x);
+                    if (zoom > 13) assertEquals(5, height(ground, zoom, x, 8), 0.01, where + ", the dam's edge at " + x);
+                    assertTrue(height(ground, zoom, x, 45) < 1.5, where + ", the bridge at " + x + ": " + height(ground, zoom, x, 45));
+                }
+            }
+        }
     }
 
     @Test void tunnelsLanesAndPlacesWithoutRoadsStayToTheBit() throws IOException {

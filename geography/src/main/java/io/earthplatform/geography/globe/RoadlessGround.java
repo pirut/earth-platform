@@ -24,7 +24,8 @@ import java.util.function.IntSupplier;
  * <p>What a road merely follows stays. Land that goes on falling away on both sides past the road's own banks is a ridge, land
  * that goes on rising is a valley ({@link #natural}). A bank with water near it on one side holds it back, as a dyke does, or is
  * the shore; one with water on both sides is a causeway or a dam, and its ground stays too: where it is a causeway
- * {@link BridgeWater} has water in its place. Nor does a dam go whose road the map has as a bridge.
+ * {@link BridgeWater} has water in its place. Nor does a dam go whose road the map has as a bridge. What is taken out beside
+ * such a crest ends half-way to it.
  *
  * <p>A tile is worked out from itself, the pixels up to {@link #REACH} round it and the map, so it is the same whoever asks and
  * when. Each zoom is worked out from its own pixels, with the same measures in metres.
@@ -286,7 +287,9 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
             sum(marked);
             // A dyke does not end where the land cover misses the creek behind it for a few steps: the sides with water are taken together.
             byte[] wet = new byte[n];
-            int[][] shore = new int[4][(side + 1) * (side + 1)];
+            int[][] shore = new int[3][(side + 1) * (side + 1)];
+            boolean[] holds = new boolean[n];
+            List<Integer> bridges = new ArrayList<>();
             for (int i = 0; i < n; i++) {
                 Step s = steps.get(i);
                 if (kind[i] == BANK) {
@@ -294,13 +297,13 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
                     wet[i] = (byte) sides;
                     if (sides != 0) tally(shore[sides == 3 ? 1 : 0], s);
                 } else if (kind[i] == BRIDGE) {
-                    tally(shore[3], s);
-                    if (holds(s, near, without)) tally(shore[2], s);
+                    bridges.add(i);
+                    if (holds[i] = holds(s, near, without)) tally(shore[2], s);
                 }
             }
             for (int[] table : shore) if (table[0] > 0) sum(table);
             boolean[] cut = new boolean[side * side];
-            boolean any = false;
+            List<Step> stay = new ArrayList<>(), banks = new ArrayList<>(), go = new ArrayList<>();
             int reach = Math.max(2, (int) Math.round(ALONG * metre));
             for (int i = 0; i < n; i++) {
                 Step s = steps.get(i);
@@ -316,11 +319,13 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
                     int water = wet[i] != 0 ? wet[i] : count(shore[0], s, reach) > 0 ? 1 : count(shore[1], s, reach) > 0 ? 3 : 0;
                     if (water != 0) {
                         if (found != null && here) { if (water == 3) found.causeways++; else found.shores++; }
+                        banks.add(s);
                         continue;
                     }
                 }
-                if (kind[i] == BRIDGE && 2 * count(shore[2], s, reach) > count(shore[3], s, reach)) {
+                if (kind[i] == BRIDGE && count(shore[2], s, reach) > 0 && dam(s, bridges, holds, reach)) {
                     if (found != null && here) found.dams++;
+                    stay.add(s);
                     continue;
                 }
                 if (found != null && here) switch (kind[i]) {
@@ -330,10 +335,13 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
                     default -> found.bridges++;
                 }
                 disk(cut, s, reach(s, without));
-                any = true;
+                go.add(s);
             }
-            if (!any) return own;
+            if (go.isEmpty()) return own;
             join(cut, (int) Math.round(BETWEEN * metre));
+            // A dam's road need not be mapped as a bridge; a causeway, with one water round it, is no dam.
+            for (Step s : banks) if (holds(s, near, without)) stay.add(s);
+            if (!stay.isEmpty()) spare(cut, stay, go);
             float[] anew = smooth(cut);
             float[] out = own.clone();
             boolean changed = false;
@@ -348,6 +356,45 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
                 changed = true;
             }
             return changed ? out : own;
+        }
+
+        /** Whether most of a bridge's own steps near one hold water back, whatever another bridge beside it does. */
+        private boolean dam(Step s, List<Integer> bridges, boolean[] holds, int reach) {
+            int all = 0, held = 0;
+            for (int k : bridges) {
+                Step t = steps.get(k);
+                double x = t.x - s.x, y = t.y - s.y;
+                if (Math.abs(x) > reach || Math.abs(y) > reach) continue;
+                // The map has a bridge in pieces, which lie in line; no two decks lie closer than half a deck.
+                if (t.road != s.road && (Math.abs(x * s.dy - y * s.dx) > Math.max(1, Math.max(s.half, t.half) * metre) || Math.abs(s.dx * t.dx + s.dy * t.dy) < 0.9)) continue;
+                all++;
+                if (holds[k]) held++;
+            }
+            return 2 * held > all;
+        }
+
+        /** Takes out of a mask the crests that stay, and of the ground between them and the roads that go what is nearer to them. */
+        private void spare(boolean[] cut, List<Step> stay, List<Step> go) {
+            boolean[] crest = new boolean[cut.length];
+            float[] kept = new float[cut.length], gone = new float[cut.length];
+            Arrays.fill(kept, Float.POSITIVE_INFINITY);
+            Arrays.fill(gone, Float.POSITIVE_INFINITY);
+            for (Step s : stay) {
+                disk(crest, s, s.half * metre + 1);
+                nearest(kept, s);
+            }
+            for (Step s : go) nearest(gone, s);
+            for (int k = 0; k < cut.length; k++) if (crest[k] || kept[k] < gone[k]) cut[k] = false;
+        }
+
+        /** Lowers the squares of the distances to a road's line to that of one of its steps, as far as its banks reach. */
+        private void nearest(float[] far, Step s) {
+            double u = s.x - 0.5 + margin, v = s.y - 0.5 + margin, radius = s.half * metre + Math.max(1.5, BANKS * metre);
+            for (int j = Math.max(0, (int) Math.ceil(v - radius)); j <= Math.min(side - 1, (int) Math.floor(v + radius)); j++)
+                for (int i = Math.max(0, (int) Math.ceil(u - radius)); i <= Math.min(side - 1, (int) Math.floor(u + radius)); i++) {
+                    double d = (i - u) * (i - u) + (j - v) * (j - v);
+                    if (d <= radius * radius && d < far[j * side + i]) far[j * side + i] = (float) d;
+                }
         }
 
         private static final byte NONE = 0, BANK = 1, CUT = 2, SHELF = 3, BRIDGE = 4, NATURAL = -1;
