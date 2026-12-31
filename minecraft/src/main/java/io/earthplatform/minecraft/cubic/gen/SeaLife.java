@@ -50,7 +50,7 @@ public final class SeaLife {
     private static final double SPURS_FROM = 0.012, SPURS_FULL = 0.05;
     /** Half a spur's length in steps, and a step in blocks. */
     private static final int SPUR_STEPS = 4;
-    private static final double SPUR_STEP = 7;
+    private static final double SPUR_STEP = 4.5;
     /** How far below {@link #reef} 0 seagrass keeps off: fish that hide in a reef graze the sand round it bare. */
     private static final double GRAZED = 0.14;
 
@@ -80,7 +80,7 @@ public final class SeaLife {
             // Fine noise drawn out along the slope: what is as wide as a spur across it is as long as the way it is averaged over.
             double ex = downX / slope * SPUR_STEP, ez = downZ / slope * SPUR_STEP, sum = 0;
             for (int k = -SPUR_STEPS; k <= SPUR_STEPS; k++) sum += SPURS.at(noise, x + k * ex, z + k * ez);
-            fine += spurs * Math.max(-0.7, Math.min(0.7, 0.24 * sum));
+            fine += spurs * Math.max(-0.7, Math.min(0.7, 0.2 * sum));
         }
         return field + fine;
     }

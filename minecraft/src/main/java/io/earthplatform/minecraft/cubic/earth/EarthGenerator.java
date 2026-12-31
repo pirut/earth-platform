@@ -3385,7 +3385,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (hydrologyV2 && code == WorldCoverSource.BARE && !rivers.drained(lat, lon) && volcanic(Mth.floor(x), Mth.floor(z))) {
                 return code;
             }
-            if (seaFloor != null && spit(riverX - 0.5, riverZ - 0.5, voxel, lat, lon)) return code;
+            if (seaFloor != null && spit(riverX - 0.5, riverZ - 0.5, voxel, lat, lon, code)) return code;
             if (code != WorldCoverSource.BUILT_UP) return RIVER;
             if (point == null) point = new GeoPoint(lat, lon);
             if (narrowRiver(point) && !climbingTownRiver(x, z, point)) return RIVER;
@@ -3623,23 +3623,25 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private static final int SPIT_WATER = 40, SPIT_NEAR = 8, SPIT_WIDE = 6;
     private static final double SPIT_HEIGHT = 1;
-    /** The same where the record saw it wet now and then, up to so many percent: a beach's upper edge, which storms wash over. */
-    private static final double BEACH_HEIGHT = 1.5;
-    private static final int BEACH_WET = 5;
+    /** The same of sand that slopes to the sea, and of ground the record saw wet up to so many percent of the time: what tides and storms wash. */
+    private static final double BEACH_HEIGHT = 1.2;
+    private static final int BEACH_WET = 5, BEACH_TIDES = 30, BEACH_SEA = 80;
+    /** Steps the eight ways round, in turn; those south and north are the same a quarter on. */
+    private static final int[] COMPASS_X = {1, 1, 0, -1, -1, -1, 0, 1};
 
     /**
      * Whether a river the river map draws over land runs down the middle of a spit, a bar or a causeway. The map closes gaps
      * of a few pixels between water in line, so that trees do not cut a river in pieces, and closed the ground between two
      * seas the same way: a channel ran lengthwise down every strip some fifty to a hundred metres wide, as from Lynn to
      * Nahant. Such ground stands clear of the water, lies between wide water on two opposite sides, and is part of a core two
-     * pixels across that the record never saw under water, as no bridge's deck is. A stream's own channel stays.
+     * pixels across that the record never saw under water, as no bridge's deck is, or is a beach. A stream's own channel stays.
      */
-    private boolean spit(double x, double z, int voxel, double lat, double lon) {
+    private boolean spit(double x, double z, int voxel, double lat, double lon, int code) {
         if (waterRecord == null) return false;
         int px = Mth.floor((lon + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE), pz = Mth.floor((SurfaceWaterSource.NORTH - lat) * SurfaceWaterSource.PIXELS_PER_DEGREE);
         int asOf = mapArrivals.getAsInt();
         try {
-            double height = neverWet(px, pz, 0) ? SPIT_HEIGHT : neverWet(px, pz, BEACH_WET) ? BEACH_HEIGHT : Double.NaN;
+            double height = neverWet(px, pz, 0) ? SPIT_HEIGHT : neverWet(px, pz, BEACH_WET) || code == WorldCoverSource.BARE && beach(px, pz) ? BEACH_HEIGHT : Double.NaN;
             return plain[zoom(Math.max(1, Integer.numberOfTrailingZeros(voxel)))].metres(x + 0.5, z + 0.5) >= height && betweenWater(px, pz) && !rivers.drained(lat, lon);
         } catch (RefusedDataException refused) {
             // As shadedSlope: the older rule stands for now, and the ground is made anew once the file has come.
@@ -3654,6 +3656,18 @@ public class EarthGenerator extends SurfaceGenerator {
         for (int k = 0; k < 4; k++)
             if (wideWater(px, pz, RING_STEP_X[k], RING_STEP_Z[k]) && wideWater(px, pz, -RING_STEP_X[k], -RING_STEP_Z[k])) return true;
         return false;
+    }
+
+    /** Whether a pixel is wet much of the time because the tides come up to it: every one from it to the water, over a broad front, is at least as wet. A creek has drier ground beside it. */
+    private boolean beach(int px, int pz) {
+        int own = waterRecord.certainOccurrence(px, pz), front = 0;
+        if (own < BEACH_TIDES) return false;
+        for (int k = 0; k < 10 && front < 3; k++) {
+            int dx = COMPASS_X[k & 7], dz = COMPASS_X[k + 2 & 7], out = 1, wet;
+            while ((wet = waterRecord.certainOccurrence(px + dx * out, pz + dz * out)) >= own && wet < BEACH_SEA && out < SPIT_NEAR) out++;
+            front = wet >= BEACH_SEA ? front + 1 : 0;
+        }
+        return front >= 3;
     }
 
     private boolean wideWater(int px, int pz, int dx, int dz) {
