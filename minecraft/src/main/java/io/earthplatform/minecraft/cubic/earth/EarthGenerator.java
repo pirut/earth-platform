@@ -1288,10 +1288,8 @@ public class EarthGenerator extends SurfaceGenerator {
      * ({@link #hillside}). The record takes the shadow of a mountain's face for water as the land cover does,
      * and such a column is land even where the sea's samples reach it: left to them, the sea climbed the foot
      * of the face in a strip that sloped up it and ended in a straight wall along the samples' edge.
-     * So is one nothing but the river map speaks for, among buildings ({@link FaintRivers}).
      */
     private boolean hillsideRiver(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel, double metres, double[] sample) {
-        if (faintRiver(x, z, voxel)) return true;
         // The hillside is read first: it is a few heights, and the other walks the ground all round the column.
         return hydrologyV2 && metres > TIDAL && physicalSlope(x, z, sample[0], sample[1]) > SHADOW_FLAT_GRAD
                 && hillside(dem, x, z, metres, sample[0], sample[1])
@@ -2586,7 +2584,8 @@ public class EarthGenerator extends SurfaceGenerator {
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
         if (memo.keys[slot] == key) return memo.codes[slot];
         int kind = cellCover(memo, ix, iz, voxel);
-        int code = kind >= 0 ? kind : coverAt(ix, iz, voxel);
+        int unsure = memo.unsure, code = kind >= 0 ? kind : coverAt(ix, iz, voxel);
+        if (memo.unsure != unsure) return code;
         memo.keys[slot] = key;
         memo.codes[slot] = code;
         return code;
@@ -2698,6 +2697,8 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final class CoverMemo {
         final long[] keys = new long[COVER_MEMO_SIZE];
         final int[] codes = new int[COVER_MEMO_SIZE];
+        /** Counts the answers given for now, a server having refused the data to tell by: they are not remembered. */
+        int unsure;
         final long[] wcKeys = new long[COVER_MEMO_SIZE];
         final boolean[] wcWater = new boolean[COVER_MEMO_SIZE];
         /** {@link #shoreWater}'s answers: column, tiles they were read from, and level. */
@@ -2803,7 +2804,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // the year, and the river map traced its sheet flood as a mesh of channels that joined the sea and drowned it.
         if (rivers != null && voxel <= RIVER_VOXEL && code != WorldCoverSource.NO_DATA && code != WorldCoverSource.SNOW_AND_ICE
                 && code != WorldCoverSource.WETLAND
-                && rivers.strength(lat, lon) >= RiverMap.EDGE) {
+                && rivers.strength(lat, lon) >= RiverMap.EDGE && !faintRiver(lat, lon)) {
             // Landsat optical water masks (JRC GSW) falsely classify pitch-black bare volcanic basalt and crater-wall
             // shadows as intermittent water even where 10 m ESA WorldCover sees bare rock and elevation drainage sees
             // no valley stream (e.g. Kilauea caldera). Keep real lakes/rivers mapped as WATER by WorldCover and
@@ -3695,19 +3696,19 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * Whether water of the river map's is ground among buildings ({@link FaintRivers}). Where a server refused the data to tell by
-     * it stays water, for now, as in {@link #shadedSlope}. Surveyed centre lines are none of it.
+     * Whether the river map's water at a point is ground among buildings ({@link FaintRivers}). The cover asks, so that the
+     * banks, the far levels and all else that reads it hold it for ground alike. Where a server refused the data to tell by it
+     * stays water, for now, as in {@link #shadedSlope}.
      */
-    private boolean faintRiver(int x, int z, int voxel) {
-        if (faintRivers == null || surveyedRivers && EstonianRivers.contains(grid, x + 0.5, z + 0.5, voxel)) return false;
-        GeoPoint point = warpedCoverPoint(x, z, voxel);
-        if (point == null) return false;
+    private boolean faintRiver(double latitude, double longitude) {
+        if (faintRivers == null) return false;
         int asOf = mapArrivals.getAsInt();
         try {
-            return faintRivers.ground(point.latitude(), point.longitude());
+            return faintRivers.ground(latitude, longitude);
         } catch (RefusedDataException refused) {
             // An interrupted thread leaves its terrain for later, as with any wait.
             if (Thread.currentThread().isInterrupted()) throw refused;
+            coverMemo.get().unsure++;
             lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
             return false;
         }

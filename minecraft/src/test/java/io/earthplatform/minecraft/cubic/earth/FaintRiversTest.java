@@ -61,13 +61,13 @@ class FaintRiversTest {
 
     @Test
     void whateverSpeaksForItKeepsIt() {
-        Drawn once = pond(), seen = new Drawn("...", "####", "..."), seldom = new Drawn("...", "####", "..."), stream = pond(), lawn = pond();
-        once.seen = 4;
+        Drawn once = pond(), seen = new Drawn("...", "####", "..."), never = new Drawn("...", "####", "..."), stream = pond(), lawn = pond();
+        once.seen = FaintRivers.SEEN;
         assertFalse(once.ground(4, 1), "by a shore, and seen now and then");
-        seldom.seen = FaintRivers.SEEN - 1;
-        assertTrue(seldom.ground(1, 1), "a street in shadow");
+        never.seen = FaintRivers.SEEN - 1;
+        assertTrue(never.ground(1, 1), "a yard between towers");
         seen.seen = FaintRivers.SEEN;
-        assertFalse(seen.ground(1, 1), "a wash that fills once in a few years");
+        assertFalse(seen.ground(1, 1), "a canal between houses, or a shadow: in doubt");
         stream.drainedAt = 6;
         assertFalse(stream.ground(3, 1), "a stream at its far end");
         lawn.land = GRASS;
@@ -84,6 +84,16 @@ class FaintRiversTest {
             drawn.drainedAt = 7 + gap;
             assertEquals(gap >= FaintRivers.LINK, drawn.ground(0, 0), "gap of " + gap);
         }
+    }
+
+    @Test
+    void betweenTwoBodiesOneThatStaysKeepsTheWater() {
+        Drawn drawn = new Drawn("####..####");
+        drawn.drainedAt = 9;
+        double column = drawn.west + 5, row = 1000.5;
+        assertTrue(drawn.ground(1, 0), "the one is ground");
+        assertFalse(drawn.ground(7, 0), "the other a stream");
+        assertFalse(new FaintRivers(drawn).ground(SurfaceWaterSource.NORTH - row / SurfaceWaterSource.PIXELS_PER_DEGREE, column / SurfaceWaterSource.PIXELS_PER_DEGREE - 180));
     }
 
     @Test

@@ -35,9 +35,12 @@ class EarthFaintRiversTest {
         if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
     }
 
-    private static SyntheticWorld town(int cover) throws Exception {
+    private static SyntheticWorld town(int cover) throws Exception { return town(cover, 0); }
+
+    /** Level ground, or with a step in it along the line, which is its bank. */
+    private static SyntheticWorld town(int cover, int step) throws Exception {
         EarthSettings settings = new EarthSettings(36.2, -75.8, 1 / Math.cos(Math.toRadians(36.2)), MercatorGrid.PROJECTION_ID);
-        return new SyntheticWorld(EarthShorelineTest.biomes, settings, (x, z) -> 500, (x, z) -> cover);
+        return new SyntheticWorld(EarthShorelineTest.biomes, settings, (x, z) -> z < 0 ? 500 : 500 + step, (x, z) -> cover);
     }
 
     /** A source and a river map whose memories hold a line of the record's pixels, 12 long and one across, through home. */
@@ -116,7 +119,7 @@ class EarthFaintRiversTest {
 
     @Test
     void aFaintLineAmongBuildingsIsGroundNearAndFarAndStaysInOlderWorlds() throws Exception {
-        try (SyntheticWorld world = town(WorldCoverSource.BUILT_UP); Line line = new Line(world, 2)) {
+        for (int step : new int[] {0, 6}) try (SyntheticWorld world = town(WorldCoverSource.BUILT_UP, step); Line line = new Line(world, 2)) {
             int[] before = columns(world, generator(world, line, 3, null), true);
             int[] now = columns(world, generator(world, line, 4, line.source), true);
             for (int level = 0; level <= 3; level++) {
@@ -124,6 +127,9 @@ class EarthFaintRiversTest {
                 assertEquals(0, wet(now, level), "level " + level);
             }
             assertArrayEquals(now, columns(world, generator(world, line, 4, line.source), false), "one thread or many");
+            EarthGenerator none = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(), world.tiles, world.cover, null, null, null);
+            none.enableHydrologyV4(line.source);
+            assertArrayEquals(columns(world, none, true), now, "nor is a bank or a bed left of it");
         }
     }
 
@@ -140,7 +146,11 @@ class EarthFaintRiversTest {
         try (SyntheticWorld world = town(WorldCoverSource.BUILT_UP); Line line = new Line(world, 2); SurfaceWaterServer server = new SurfaceWaterServer(); SurfaceWaterSource record = server.source(folder, true)) {
             EarthGenerator generator = generator(world, line, 4, record);
             int chunkX = world.homeX >> 4, chunkZ = world.homeZ >> 4;
+            int[] home = new int[2];
             for (int round = 0; round < 2; round++) {
+                // First and last of all, so that what this thread remembers of it is asked for as soon as the record has come.
+                generator.ground(world.homeX, world.homeZ, home);
+                assertEquals(round == 0, home[1] != DRY, "round " + round);
                 for (int level = 1; level <= 3; level++) {
                     FarColumn far = new FarColumn();
                     generator.farColumn(level, chunkX >> level, chunkZ >> level, far);
@@ -153,6 +163,7 @@ class EarthFaintRiversTest {
                 assertEquals(round == 0, generator.lackedSince(mark) != null);
                 if (round > 0) assertArrayEquals(columns(world, generator(world, line, 4, record), true), columns, "as if it had always been there");
                 if (round > 0) break;
+                generator.ground(world.homeX, world.homeZ, home);
                 server.status = 206;
                 SurfaceWaterServer.forget(record);
                 SurfaceWaterServer.fetch(record);
