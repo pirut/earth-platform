@@ -35,8 +35,18 @@ The map has no shape for some famous things. In a new world with Cities & Roads 
 | Statue of Liberty | `/earth goto 40.6880 -74.0435` | The ground at her coordinates, with her granite pedestal and the eleven-pointed Fort Wood round it, in place of the map's blocks. She is 46 m tall, 93 m with them, and faces southeast. |
 | Christ the Redeemer | `/earth goto -22.9510 -43.2090` | The highest ground within 160 m of his coordinates. In the elevation data Corcovado's top lies about 125 m west of the real one and is lower, so that is where he stands. |
 | Sydney Opera House | `/earth goto -33.8590 151.2140` | Sea level, on a podium of its own with the paved broadwalk and forecourt of Bennelong Point round it, in place of the flat block the map gives. |
+| Stonehenge | `/earth goto 51.1785 -1.8270` | The ground at its middle, each stone where OpenStreetMap's outlines have it: the ring with six of its lintels, three whole trilithons, the fallen stones, and the Heel Stone 77 m out. The city tiles have no shape there. |
+| Ahu Tongariki, Easter Island | `/earth goto -27.1257 -109.2776` | Fifteen moai of 5.6 to 8.7 m on their platform, one with a red topknot, looking inland with their backs to the sea. |
+| Mount Rushmore | `/earth goto 43.8778 -103.4565` | The cliff of the elevation data, held at the ridge behind the heads. Four heads 18 m high look southeast; rock that is higher stays. |
+| Hollywood Sign | `/earth goto 34.1320 -118.3214` | Nine white letters 13.7 m high, each on posts on its own piece of the slope. |
+| Tokyo Tower | `/earth goto 35.6575 139.7470` | The ground at its middle: 333 m of orange and white lattice with both decks and the building at its foot, in place of the map's 130 m. |
+| Pyramids of Khufu, Khafre and Menkaure, Giza | `/earth goto 29.9750 31.1345` | Stepped pyramids with the sides and heights they have today, 138.5, 136.4 and 61 m, in place of the map's boxes. Khafre's keeps its smooth casing at the tip. |
 
-The models are original work, shaped from published measures. The heights of the Opera House's shells are estimates but for the highest, and so is the edge of its broadwalk. A landmark is left out where the world's ground is coarser than 2.5 m a block at its place, as heights stay real and it would be a pole there. The choice is saved as `earth.landmarks=v1`; worlds made before it have none, and `-Dearthplatform.earth.landmarks=false` makes a new one without. To add a landmark, write its model and give it a line in `Landmark.ALL`. `LandmarkBench` in the tests draws them.
+The models are original work, shaped from published measures. The heights of the Opera House's shells are estimates but for the highest, and so is the edge of its broadwalk. So are which moai has which height and the space between them, the heights of Stonehenge's smaller stones, and the shapes of the faces of Mount Rushmore. The gaps between Stonehenge's uprights are a little wider than the real ones, which would close up in blocks of a metre. Tokyo Tower's decks are 119 and 219 m over its own ground, as OpenStreetMap has its sections; the 150 and 250 m its operator gives are taken to count from the sea.
+
+Where the ground is higher than a landmark it stays and covers that part, but for the Opera House and Khafre's pyramid. The elevation data still has part of that pyramid, up to 19 m high along its south side, so it stands on the middle height of the ground round it, and what is left over there is cut away.
+
+A landmark is left out where the world's ground is coarser than 2.5 m a block at its place, as heights stay real and it would be a pole there. The choice is saved as `earth.landmarks=v1`; worlds made before it have none, and `-Dearthplatform.earth.landmarks=false` makes a new one without. To add a landmark, write its model and give it a line in `Landmark.ALL`. `LandmarkBench` in the tests draws them.
 
 These drawings are made offline from the generated blocks and far voxels on the real ground. They are not screenshots:
 
@@ -44,9 +54,18 @@ These drawings are made offline from the generated blocks and far voxels on the 
 ![Christ the Redeemer from his front, his right, above and at an angle](images/landmarks/christ-the-redeemer-near.png)
 ![The Sydney Opera House from the north, the east, above and at an angle](images/landmarks/sydney-opera-house-near.png)
 
+![Stonehenge from the northeast, the south, above and at an angle](images/landmarks/stonehenge-near.png)
+![Ahu Tongariki from the land, the sea, above and at an angle](images/landmarks/ahu-tongariki-near.png)
+![Mount Rushmore from its front, the terrace below, above and at an angle](images/landmarks/mount-rushmore-near.png)
+![The Hollywood Sign from the city, above, the southeast and the ridge behind](images/landmarks/hollywood-sign-near.png)
+![Tokyo Tower from its front, over a corner, its legs and from above](images/landmarks/tokyo-tower-near.png)
+![The pyramids of Giza](images/landmarks/pyramids-of-giza-near.png)
+
 ![Fort Wood and the foot of the pedestal from close by](images/landmarks/statue-of-liberty-fort.png)
 
 The [same folder](images/landmarks) has them close up and at far levels 1 to 6.
+
+Measures: [English Heritage](https://www.english-heritage.org.uk/visit/places/stonehenge/) for Stonehenge, the [U.S. National Park Service](https://www.nps.gov/moru/learn/kidsyouth/how-big-are-the-heads.htm) for Mount Rushmore, Wikipedia for the pyramids, Ahu Tongariki, Tokyo Tower and the Hollywood Sign, [cromwell-intl.com](https://cromwell-intl.com/) for the moai's heights, and outlines © OpenStreetMap contributors.
 
 ## Camera stops
 

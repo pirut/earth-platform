@@ -214,6 +214,30 @@ class LandmarksTest {
         assertEquals(wide*.52, half, 4 + 2*near, where);
     }
 
+    /** Directions on the real compass, which do not come from the table. */
+    @Test void theOthersFaceWhereTheyDoOnEarth() {
+        for (GlobeProjection grid : List.of(new MercatorGrid(1), GlobeProjection.of(BteDymaxionProjection.PROJECTION_ID, 1))) {
+            // From the middle of the row the topknot is to the southwest, and the ramp is on the side of the land, in the northwest.
+            List<Spot> row = spots(grid, named("ahu-tongariki"));
+            assertTrue(off(towards(row.stream().filter(s -> s.state.is(Blocks.RED_TERRACOTTA)).toList()), 214) < 4, grid.id());
+            assertTrue(off(towards(row.stream().filter(s -> s.state.is(Blocks.ANDESITE)).toList()), 304) < 8, grid.id());
+            // One leg nearly east, the next nearly south, as mapped.
+            for (Spot foot : spots(grid, named("tokyo-tower"))) if (foot.y == SEA + 8 && foot.state.is(Blocks.ORANGE_CONCRETE))
+                assertTrue(off(foot.bearing()*4 % 360, 78.5*4 % 360)/4 < 5, grid.id() + ": " + foot);
+            // The heads look southeast, from in front of their ridge.
+            assertTrue(off(towards(spots(grid, named("mount-rushmore")).stream().filter(s -> s.state.is(Blocks.SMOOTH_STONE)).toList()), 87) < 15, grid.id());
+            for (Landmark letter : Landmark.ALL) if (letter.id().startsWith("hollywood-sign-")) {
+                List<Spot> white = spots(grid, letter).stream().filter(s -> s.state.is(Blocks.WHITE_CONCRETE)).toList();
+                double wide = white.stream().mapToDouble(Spot::east).max().orElseThrow() - white.stream().mapToDouble(Spot::east).min().orElseThrow();
+                double deep = white.stream().mapToDouble(Spot::north).max().orElseThrow() - white.stream().mapToDouble(Spot::north).min().orElseThrow();
+                assertTrue(wide > 5.5 && deep < 4.5 && wide > 1.5*deep, letter.id() + " in " + grid.id() + ": " + wide + " by " + deep);
+            }
+        }
+    }
+    private static double towards(List<Spot> spots) {
+        return new Spot(spots.stream().mapToDouble(Spot::east).average().orElseThrow(), spots.stream().mapToDouble(Spot::north).average().orElseThrow(), 0, null).bearing();
+    }
+
     /** The nine letters spell it, from the west to the east, each on its own piece of ground. */
     @Test void theSignFollowsItsSlope() throws Exception {
         List<Landmark> sign = Landmark.ALL.stream().filter(mark -> mark.id().startsWith("hollywood-sign-")).toList();
