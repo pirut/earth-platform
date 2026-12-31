@@ -123,7 +123,7 @@ class SeaFloorTest {
         assertTrue(island.deep(100, 100, spot));
         assertFalse(island.deep(8200, 100, spot), "an island in the square");
         assertTrue(island.deep(100, 100, spot), "the thread's last square is not the answer for another");
-        assertFalse(sea((x, z) -> 80, (x, z) -> 80, (x, z) -> Math.hypot(x - 8400, z - 3000) < 60, 8).deep(100, 100, new SeaFloor.Spot()), "an islet past the square whose shore reaches into it");
+        assertFalse(sea((x, z) -> 80, (x, z) -> 80, (x, z) -> Math.hypot(x - 4300, z - 3000) < 60, 8).deep(100, 100, new SeaFloor.Spot()), "an islet past the square whose shore reaches into it");
         assertFalse(sea((x, z) -> 30, (x, z) -> x < 3000 ? 50 : 30, NONE, 8).deep(100, 100, new SeaFloor.Spot()), "a survey near ground takes");
         assertFalse(sea((x, z) -> 80, (x, z) -> x < 3000 ? 0.2 : 80, NONE, 8).deep(100, 100, new SeaFloor.Spot()), "the sea's surface in the finer tiles");
         assertFalse(sea((x, z) -> 9, (x, z) -> 9, NONE, 8).deep(100, 100, new SeaFloor.Spot()), "shallow");

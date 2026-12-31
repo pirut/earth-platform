@@ -85,7 +85,7 @@ final class SeaFloor {
     private final EarthGenerator.HydroCache<Kept<float[]>> sparse = new EarthGenerator.HydroCache<>(1 << 11);
     /** {@link World#deepSea} for squares of {@value #SQUARE} blocks. */
     private final EarthGenerator.HydroCache<Kept<Boolean>> deeps = new EarthGenerator.HydroCache<>(1 << 11);
-    private static final int SQUARE = 8192;
+    private static final int SQUARE = 4096;
     /** How far round a point, in points, anything can change its floor in deep sea: the readings that tell pits, and the bathymetry's own reach. */
     private static final int ROUND = 7;
 
@@ -263,6 +263,8 @@ final class SeaFloor {
         private boolean open = true;
         /** Besides, no point in reach of {@link #ashore} is without a depth. */
         private boolean sounded;
+        /** Besides, no reading is so much deeper than another that {@link #believable} could take anything off it. */
+        private boolean alike;
 
         Maker(int cx, int cz) {
             this.cx = cx;
@@ -311,11 +313,30 @@ final class SeaFloor {
             }
             Arrays.fill(coarse, Float.NaN);
             sounded = open;
-            for (int j = -NEAR; j < SIDE + NEAR && sounded; j++) for (int i = -NEAR; i < SIDE + NEAR && sounded; i++) sounded = coarse(i, j) > 0.5;
+            float least = Float.MAX_VALUE, most = 0;
+            for (int j = -NEAR; j < SIDE + NEAR && sounded; j++) for (int i = -NEAR; i < SIDE + NEAR && sounded; i++) {
+                float depth = coarse(i, j);
+                sounded = depth > 0.5;
+                least = Math.min(least, depth);
+                most = Math.max(most, depth);
+            }
+            // Never less than believable makes of readings of which none is shallower than the least.
+            alike = sounded && least >= 1.3 && most <= 1 + 1.69 * least;
         }
 
         /** Works out a point's depth in the bathymetry and in the finer tiles, and how far the latter is a real one. */
         private void settle(int px, int pz) {
+            if (alike) {
+                double own = coarse(px, pz);
+                float detail = fine(px, pz);
+                if (detail <= 4 + 2 * own) {
+                    settled = own;
+                    finer = detail;
+                    known = 1;
+                    real = real(finer, settled);
+                    return;
+                }
+            }
             int count = 0, sure = 0;
             for (int k = 0; k < 25; k++) {
                 int nx = px + 2 * (k % 5 - 2), nz = pz + 2 * (k / 5 - 2);
@@ -493,7 +514,7 @@ final class SeaFloor {
      * @param pixel blocks from one pixel to the next
      */
     static boolean plain(double depth, double bend, double pixel) {
-        // The spline rounds a floor off by an eighth of the points' distance squared times its bend: less than half a block here.
+        // The spline rounds a floor off by an eighth of the points' distance squared times its bend, which leaves it well within a block.
         // And no depth that bends by so little of itself is a pit.
         return depth > DEEP && bend <= Math.min(depth / 10, 0.4 * 8 * pixel * pixel / (STEP * STEP));
     }
