@@ -426,6 +426,9 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final int STRATA_MEMO_SIZE = 64, STRATA_MEMO_MASK = STRATA_MEMO_SIZE - 1;
 
     private static final class ColumnMemo {
+        /** The column whose surface is being made, and whether it was found to be rainforest. */
+        int atX = Integer.MIN_VALUE, atZ = Integer.MIN_VALUE;
+        boolean rainforest;
         final long[] strataKeys = new long[STRATA_MEMO_SIZE];
         final Object[] strataVals = new Object[STRATA_MEMO_SIZE];
         int frayX = Integer.MIN_VALUE, frayZ = Integer.MIN_VALUE;
@@ -7068,7 +7071,10 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private boolean shaded(int x, int z, double reading, int voxel) {
         if (reading < 0 || reading >= EarthForestV2.OPEN) return false;
-        int zoom = voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM;
+        int far = distantCanopy.get()[2];
+        int zoom = far > 0 || voxel > 8 ? Math.min(WATER_ZOOM, zoom(far > 0 ? far : Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM;
+        // A stand-in reads its own level's tiles, and so is remembered by their zoom.
+        if (quick()) zoom = Math.min(zoom, zoom(previewing.get()[0]));
         ColumnMemo memo = columnMemo.get();
         if (memo.shadeX == x && memo.shadeZ == z && memo.shadeZoom == zoom) return memo.shaded;
         double run = 2 * BROAD * grid.groundMetresPerBlock(x + 0.5, z + 0.5);
@@ -7145,9 +7151,25 @@ public class EarthGenerator extends SurfaceGenerator {
     Surface surface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
         ColumnMemo memo = columnMemo.get();
         memo.floe = false;
-        Surface column = columnSurface(x, z, y, water, slope, voxel, imageryGround);
-        boolean floe = memo.floe;
+        // Asked of this column alone: covered() says whether it is rainforest, and keeps that through any asked within.
+        int atX = memo.atX, atZ = memo.atZ;
+        boolean was = memo.rainforest;
+        memo.atX = x;
+        memo.atZ = z;
+        memo.rainforest = false;
+        Surface column;
+        boolean floe, rainforest;
+        try {
+            column = columnSurface(x, z, y, water, slope, voxel, imageryGround);
+            floe = memo.floe;
+            rainforest = memo.rainforest;
+        } finally {
+            memo.atX = atX;
+            memo.atZ = atZ;
+            memo.rainforest = was;
+        }
         column = withoutCoarseDirt(column);
+        if (rainforest && column.trees() > 0 && column.top() == GRASS) column = crowns(column, x, z, voxel);
         // Last, so that no rule that makes the bed anew can lose the floe.
         return floe ? floe(column) : column;
     }
@@ -7733,7 +7755,132 @@ public class EarthGenerator extends SurfaceGenerator {
             if (own != null) s = new Surface(own, s.top(), s.under(), s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
         }
         s = withoutBrownRash(s, code, x, z, y, local);
-        return ownKinds(s, code == WorldCoverSource.TREE_COVER || code == PARKLAND, treeRolls(code, y, x, z), x, z, local);
+        // Before the countries' own kinds: whether these are a rainforest's crowns is one answer for a whole wood.
+        Surface unmixed = s;
+        s = ownKinds(s, code == WorldCoverSource.TREE_COVER || code == PARKLAND, treeRolls(code, y, x, z), x, z, local);
+        if (code == WorldCoverSource.TREE_COVER && memo.atX == x && memo.atZ == z && rainforest(unmixed, x, z, local)) memo.rainforest = true;
+        return s;
+    }
+
+    /** The lowest measured canopy, in metres, under which a rainforest has no crown taller than a small one. */
+    private static final int LOW_CANOPY = 18;
+
+    /**
+     * Whether a wooded column is closed rainforest of the wet tropics, the Amazon's, the Congo's and Borneo's alike: its
+     * canopy is parted into crowns by {@link EarthRainforest}. Countries with woods of their own, mangroves, swamps and
+     * another mod's rainforests keep theirs, and so do woods on little rain that drop their leaves: where
+     * {@link EarthRegionalWoods#mixed} puts oaks and acacias among the jungle, by a border tens of metres wide.
+     */
+    private boolean rainforest(Surface s, int x, int z, Local local) {
+        if (!forestV2 || local.zone() != ClimateZone.RAINFOREST || s.broadleaf() != Tree.JUNGLE || s.trees() < 50 || s.top() != GRASS
+                || !customTrees() || ModdedBiomes.isModdedBiome(s.biome()) || ModdedBiomes.isWetland(s.biome())
+                || country(x, z, local) != EarthRegionalWoods.Country.NONE) return false;
+        if (local.rain() >= 1475) return true;
+        int eco = ecoregion(x, z);
+        boolean dry = EarthForestRules.isDryWinter(local.koppen()) || eco != 0 && Ecoregions.get().biome(eco) == Ecoregions.TROPICAL_DRY;
+        return !dry || local.rain() + 75 * patches.getValue(x / 90.0 + 4.7, z / 90.0 - 11.3) >= 1400;
+    }
+
+    /** A rainforest column's surface, once every rule over the ground has had its say: imagery thins no crown away. */
+    private Surface crowns(Surface s, int x, int z, int voxel) {
+        EarthRainforest.Cell cell = EarthRainforest.at(seed, x, z);
+        // The cell's own reading, so its every column answers alike.
+        int reading = farCanopy(cell.x(), cell.z(), voxel);
+        // A 4-block voxel is half a cell and shows standing crowns, with no understorey of its own.
+        return EarthRainforest.column(s, cell, x, z, voxel >= 4 || quick(), reading > 0 && reading < LOW_CANOPY);
+    }
+
+    @Override protected boolean certainColumn(int x, int z) { return forestV2 && EarthRainforest.point(seed, x, z); }
+
+    @Override protected boolean certainTree(Surface surface) { return EarthRainforest.whole(surface); }
+
+    /** Set while a crown far off asks the planter its height: no fine data is read, and this is the forest's height. */
+    private final ThreadLocal<int[]> distantCanopy = ThreadLocal.withInitial(() -> new int[] {0, 0, 0});
+
+    /**
+     * In forest v2 a far forest stands as tall as the trees nearer, for it asks the planter: the height of the tree that
+     * a cell's point would grow, one to a rainforest cell, and from 8-block voxels out one to a 16-block square and kind,
+     * rounded to 4 blocks, so neighbours make few faces.
+     */
+    @Override protected int crownHeight(Surface surface, BlockState leaves, int wx, int ground, int wz, int voxel) {
+        if (!forestV2 || !customTrees()) return super.crownHeight(surface, leaves, wx, ground, wz, voxel);
+        boolean crowned = EarthRainforest.marked(surface);
+        int x = wx, z = wz;
+        if (crowned) {
+            EarthRainforest.Cell cell = EarthRainforest.at(seed, wx, wz);
+            x = cell.x();
+            z = cell.z();
+        } else if (voxel >= 8) {
+            x = (wx & ~15) + 8;
+            z = (wz & ~15) + 8;
+        }
+        // Dwarf pine is told by the near column's own ground, which a far one does not know.
+        if (!crowned && ground > SEA + EarthForestV2.DWARF_HEIGHT && EarthRegionalWoods.dwarfPines(ecoregion(x, z)))
+            return super.crownHeight(surface, leaves, wx, ground, wz, voxel);
+        boolean distant = quick() || voxel > 8;
+        int[] asked = distantCanopy.get();
+        int canopy;
+        // Mountain shade as this level's own heights show it: no far crown downloads finer ones.
+        asked[2] = Integer.numberOfTrailingZeros(Math.max(voxel, 1 << previewing.get()[0]));
+        try {
+            // From 8-block voxels out, slope is not asked, for it reads the finest heights.
+            canopy = distant ? distantStand(x, z, ground, voxel) : voxel >= 8 ? modulatedCanopy(x, z, 8, ground) : modulatedCanopy(x, z, 1);
+        } finally {
+            asked[2] = 0;
+        }
+        if (!crowned && canopy < 0) return super.crownHeight(surface, leaves, wx, ground, wz, voxel);
+        long roll = mix(x, 0x54524545L, z);
+        Tree kind = crowned ? surface.broadleaf()
+                : leaves.is(Blocks.SPRUCE_LEAVES) && surface.spruce() > 0 ? Tree.SPRUCE
+                : leaves.is(Blocks.BIRCH_LEAVES) && surface.birch() > 0 ? Tree.BIRCH
+                : leaves.is(Blocks.SNOW_BLOCK) ? surface.tree((int) Math.floorMod(roll >>> 16, 10)) : surface.broadleaf();
+        int height;
+        asked[0] = distant || voxel >= 8 ? 1 : 0;
+        asked[1] = canopy;
+        try {
+            height = plantedHeight(surface, kind, x, ground, z, roll, canopy);
+        } finally {
+            asked[0] = 0;
+        }
+        if (height < 0) return super.crownHeight(surface, leaves, wx, ground, wz, voxel);
+        return voxel >= 8 ? Math.max(1, height + 2 & ~3) : height;
+    }
+
+    /** The planter's forest height far off, from the readings loaded and without the slope and edges near by; -1 for none. */
+    private int distantStand(int x, int z, int ground, int voxel) {
+        double reading, height;
+        Double override = standOverride;
+        if (override != null) reading = height = override;
+        else {
+            if (canopy == null && canopyReadings == null) return -1;
+            // As loadedStand reads them, the middle and then the eight round it, each once.
+            int wide = Math.max(voxel, 1 << previewing.get()[0]);
+            int overview = farCanopyOverview(wide * grid.groundMetresPerBlock(x, z));
+            int middle = farReading(x, z, overview);
+            reading = middle;
+            height = tallestRound(x, z, overview, middle);
+        }
+        if (height < 0) return -1;
+        Local local = local(x, z, ground);
+        boolean closed = (height < EarthForestV2.OPEN || reading >= 0 && reading < EarthForestV2.OPEN) && closedWoodsAt(x, z, voxel, local);
+        if (closed) height = Math.max(height, EarthRegionalWoods.RAINFOREST_STAND);
+        if (height == 0) return 0;
+        return shaped(height, reading, closed, x, z, local, voxel, 0.0, 0);
+    }
+
+    /** {@link #farStand} where there is a canopy map, for a stand-in at its own level's overview. */
+    private double loadedStand(int x, int z, int voxel, boolean tallest) {
+        Double override = standOverride;
+        if (override != null) return override;
+        if (canopy == null && canopyReadings == null) return -1;
+        return farStand(x, z, Math.max(voxel, 1 << previewing.get()[0]), tallest);
+    }
+
+    @Override public void farPreview(int level, int columnX, int columnZ, FarColumn out) {
+        LongArrayList missing = canopyGuessed.get();
+        missing.clear();
+        super.farPreview(level, columnX, columnZ, out);
+        out.provisional |= !missing.isEmpty();
     }
 
     /**
@@ -7961,7 +8108,7 @@ public class EarthGenerator extends SurfaceGenerator {
                         wood = new Surface(taiga, wood.top(), wood.under(), wood.trees(), wood.spruce(), wood.birch(), wood.grass(), wood.flowers(), wood.ferns(), wood.broadleaf(), wood.scrub());
                     if (reading < 0 || reading >= EarthForestV2.FULL) return wood;
                     // Low subpolar birch was made sparse by its height already.
-                    boolean sparse = !own && (zone == ClimateZone.SUBPOLAR_OCEANIC || subpolarOpen(local)) && standHeight(x, z, voxel) <= 6;
+                    boolean sparse = !own && (zone == ClimateZone.SUBPOLAR_OCEANIC || subpolarOpen(local)) && lowHeight(x, z, voxel) <= 6;
                     return sparse ? wood : EarthForestV2.thinned(wood, EarthForestV2.density(reading));
                 }
                 // Duff in patches, grass between, so from afar the slope stays green rather than speckled brown.
@@ -8864,7 +9011,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Whether the canopy map measures the stand here under 4 m: scrub, not trees. Unmeasured ground is not low. */
     private boolean lowStand(int x, int z, int voxel) {
-        double height = standHeight(x, z, voxel);
+        double height = lowHeight(x, z, voxel);
         return height >= 0 && height < 4;
     }
 
@@ -9553,15 +9700,17 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * {@link #blended} for a far voxel, from one reading. With {@code tallest}, where that reading is low, the tallest of
-     * it and the eight 16 blocks round it, as the near stand takes the tallest of its neighbours.
+     * {@link #blended} for a far voxel, from one reading. With {@code tallest}, the tallest of it and the eight 16 blocks
+     * round it, as the near stand takes the tallest of its neighbours.
      */
     private double farStand(int x, int z, int voxel, boolean tallest) {
-        if (quick()) return -1;
         int overview = farCanopyOverview(voxel * grid.groundMetresPerBlock(x, z));
         int metres = farReading(x, z, overview);
-        // No rule asks more of a stand than whether it is under the height of an ordinary tree.
-        if (!tallest || metres >= EarthForestV2.LOW_STAND) return metres;
+        return tallest ? tallestRound(x, z, overview, metres) : metres;
+    }
+
+    /** The tallest of a far reading and the eight 16 blocks round it. */
+    private int tallestRound(int x, int z, int overview, int metres) {
         for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++)
             if (i != 0 || j != 0) metres = Math.max(metres, farReading(x + 16 * i, z + 16 * j, overview));
         return metres;
@@ -9830,7 +9979,9 @@ public class EarthGenerator extends SurfaceGenerator {
      * readings alone, so a clearing among tall trees reads open. -1 where unknown.
      */
     private double openStand(int x, int z, int voxel) {
-        if (quick() || voxel > 8 && !coarse(voxel)) return -1;
+        // A stand-in clears on what is loaded already, and keeps the forest where nothing is.
+        if (quick()) return loadedStand(x, z, voxel, false);
+        if (voxel > 8 && !coarse(voxel)) return -1;
         Double override = standOverride;
         if (override != null) return override;
         return voxel > 8 ? farStand(x, z, voxel, false) : blended(x, z, false);
@@ -9996,19 +10147,31 @@ public class EarthGenerator extends SurfaceGenerator {
         int eco = ecoregion(x, z);
         int ecoBiome = eco == 0 ? Ecoregions.NONE : Ecoregions.get().biome(eco);
         int realm = eco == 0 ? Ecoregions.NO_REALM : Ecoregions.get().realm(eco);
-        boolean coastal = y <= SEA + 16 && seaWithin(x, z, BEACH_REACH, 1);
+        int[] asked = distantCanopy.get();
+        boolean distant = asked[0] != 0;
+        boolean coastal = y <= SEA + 16 && !distant && seaWithin(x, z, BEACH_REACH, 1);
         boolean sandy = surface.top().is(BlockTags.SAND) || ModdedBiomes.isSand(surface.top());
         boolean lowland = y <= SEA + 120;
         int chance = (int) Math.floorMod(roll >>> 36, 100);
+        if (forestV2 && EarthRainforest.marked(surface)) {
+            EarthRainforest.Crown part = EarthRainforest.part(surface);
+            if (part == null) return (coastal || lowland) && chance < 8 ? RegionalTrees.Species.PALM : RegionalTrees.Species.TROPICAL_UNDER;
+            return switch (part) {
+                case GAP -> RegionalTrees.Species.TROPICAL_UNDER;
+                case SMALL -> RegionalTrees.Species.TROPICAL_SMALL;
+                case CANOPY -> RegionalTrees.Species.TROPICAL_CROWN;
+                case EMERGENT -> RegionalTrees.Species.TROPICAL_EMERGENT;
+            };
+        }
         if (forestV1) {
-            double steep = quick() ? 0.0 : broadSteep(x, z);
-            int openNeighbors = forestEdgeOpen(x, z, 1);
+            double steep = quick() || distant ? 0.0 : broadSteep(x, z);
+            int openNeighbors = distant ? 0 : forestEdgeOpen(x, z, 1);
             if (forestV2) {
-                if (EarthRegionalWoods.dwarfPines(eco) && dwarfPines(x, z)) return RegionalTrees.Species.DWARF_PINE;
+                if (!distant && EarthRegionalWoods.dwarfPines(eco) && dwarfPines(x, z)) return RegionalTrees.Species.DWARF_PINE;
                 var site = new EarthRegionalWoods.Site(local == null ? EarthRegionalWoods.Country.NONE : country(x, z, local), eco, ecoBiome, realm, local,
                         coastal, sandy, lowland, steep, openNeighbors, surface.biome(),
                         kind == Tree.SPRUCE && local != null && EarthRegionalWoods.country(eco, local.rain()).beech() && plantation(eco, x, z, local));
-                return EarthRegionalWoods.species(site, kind, chance, modulatedCanopy(x, z, 1));
+                return EarthRegionalWoods.species(site, kind, chance, distant ? asked[1] : modulatedCanopy(x, z, 1));
             }
             return EarthForestRules.chooseRegionalTreeV1(
                     local == null ? null : local.zone(),
@@ -10028,7 +10191,9 @@ public class EarthGenerator extends SurfaceGenerator {
         if (!forestV2 || cover == null || quick()) return false;
         // Asked for every tree planted: rain only tells two countries apart, so the ecoregion alone answers nearly everywhere.
         int eco = ecoregion(x, z);
-        return EarthRegionalWoods.country(eco, 0) != EarthRegionalWoods.Country.NONE || EarthRegionalWoods.dwarfPines(eco) && dwarfPines(x, z);
+        // Dwarf pine is told by the finest heights, which a distant crown asks for none of.
+        return EarthRegionalWoods.country(eco, 0) != EarthRegionalWoods.Country.NONE
+                || distantCanopy.get()[0] == 0 && EarthRegionalWoods.dwarfPines(eco) && dwarfPines(x, z);
     }
 
     /**
@@ -10135,6 +10300,9 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Stand canopy height in metres, or -1 when canopy data is absent, skipped in quick preview / coarse far LOD, or has no reading. */
     private double standHeight(int x, int z) { return standHeight(x, z, 1); }
 
+    /** {@link #standHeight}, which in forest v2's quick stand-ins reads what is loaded, so that low woods are thin there too. */
+    private double lowHeight(int x, int z, int voxel) { return forestV2 && quick() ? loadedStand(x, z, voxel, true) : standHeight(x, z, voxel); }
+
     private double standHeight(int x, int z, int voxel) {
         if (quick() || voxel > 8 && !coarse(voxel)) return -1;
         Double override = standOverride;
@@ -10154,26 +10322,34 @@ public class EarthGenerator extends SurfaceGenerator {
         // Far crowns only use canopy to distinguish treeless columns, so this is the measured height, without the
         // slope, climate and edge rules that shape the trees near by, including at voxel 8. From 16-block voxels out, forest
         // v2 reads it from the map's coarse copy (farStand) and older worlds read none.
-        double height = standHeight(x, z, voxel);
+        // A stand-in reads what is loaded already, so low forest and treeless columns are told in it too.
+        double height = forestV2 && quick() ? loadedStand(x, z, voxel, true) : standHeight(x, z, voxel);
         // The one exception asks the ground's height and climate: closed rainforest stands where the canopy map reads
         // bare, up to the tree line, by the rule the trees near by have.
         if (forestV2 && height >= 0 && height < EarthForestV2.OPEN && closedWoods(x, z, voxel)) return EarthRegionalWoods.RAINFOREST_STAND;
         return height < 0 ? -1 : (int) Math.round(height);
     }
 
-    private int modulatedCanopy(int x, int z, int voxel) {
+    private int modulatedCanopy(int x, int z, int voxel) { return modulatedCanopy(x, z, voxel, Integer.MIN_VALUE); }
+
+    /** {@code ground} is the column's ground where the caller has it, so that a far crown asks for no finer heights. */
+    private int modulatedCanopy(int x, int z, int voxel, int ground) {
         double height = standHeight(x, z, voxel);
         if (height < 0) return -1;
         double reading = forestV2 ? openStand(x, z, voxel) : -1;
         boolean closed = forestV2 && (height < EarthForestV2.OPEN || reading >= 0 && reading < EarthForestV2.OPEN) && closedWoods(x, z, voxel);
         if (closed) height = Math.max(height, EarthRegionalWoods.RAINFOREST_STAND);
         if (!forestV1 || height == 0) return (int) Math.round(height);
-        Local local = local(x, z, surfaceY(x, z));
-        double steep = voxel <= 4 ? broadSteep(x, z) : 0.0;
+        Local local = local(x, z, ground == Integer.MIN_VALUE ? surfaceY(x, z) : ground);
+        return shaped(height, reading, closed, x, z, local, voxel, voxel <= 4 ? broadSteep(x, z) : 0.0,
+                voxel <= 8 ? forestEdgeOpen(x, z, voxel) : 0);
+    }
+
+    /** A stand's height as the trees of a column grow to it: low forest, slope, climate, edges and a grain of its own. */
+    private int shaped(double height, double reading, boolean closed, int x, int z, Local local, int voxel, double steep, int openNeighbors) {
         if (forestV2 && !closed) {
             height = EarthForestV2.height(height, reading, shaded(x, z, reading, voxel), local);
         }
-        int openNeighbors = voxel <= 8 ? forestEdgeOpen(x, z, voxel) : 0;
         double noise = 0.75 * patches.getValue(x / 47.0 + 13.1, z / 47.0 - 29.7)
                 + 0.25 * (((mix(x, 0x43414E50L, z) & 1023) / 511.5) - 1.0);
         return (int) Math.round(EarthForestRules.modulateCanopyHeight(height, local, steep, openNeighbors, noise));
@@ -10342,12 +10518,18 @@ public class EarthGenerator extends SurfaceGenerator {
      * taken at the height the voxel's own surface was made with, or the two could lie on either side of the tree line.
      */
     private boolean closedWoods(int x, int z, int voxel) {
+        if (EarthRegionalWoods.country(ecoregion(x, z), 0) != EarthRegionalWoods.Country.NEW_ZEALAND) return false;
+        int[] ground = {0, 0};
+        if (quick()) previewGround(previewing.get()[0], x, z, ground);
+        else if (voxel == 1) ground[0] = surfaceY(x, z);
+        else farGround(Integer.numberOfTrailingZeros(voxel), x, z, ground);
+        return closedWoodsAt(x, z, voxel, local(x, z, ground[0]));
+    }
+
+    /** The same from the column's climate, where the caller has it. */
+    private boolean closedWoodsAt(int x, int z, int voxel, @Nullable Local local) {
         int eco = ecoregion(x, z);
         if (EarthRegionalWoods.country(eco, 0) != EarthRegionalWoods.Country.NEW_ZEALAND || groundCover(x, z, voxel) != WorldCoverSource.TREE_COVER) return false;
-        int[] ground = {0, 0};
-        if (voxel == 1) ground[0] = surfaceY(x, z);
-        else farGround(Integer.numberOfTrailingZeros(voxel), x, z, ground);
-        Local local = local(x, z, ground[0]);
         return local != null && closedWoods(eco, x, z, local);
     }
 
@@ -10374,7 +10556,7 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         // Subpolar oceanic dwarf birch/scrub with measured low canopy (0..6 m) stays sparse/treeless even when forest types mark broadleaf.
         if (local.zone() == ClimateZone.SUBPOLAR_OCEANIC || subpolarOpen(local)) {
-            double height = standHeight(x, z, voxel);
+            double height = lowHeight(x, z, voxel);
             if (height >= 0 && height <= 6)
                 return new Surface(modded.grassland, GRASS, DIRT, height < 2 ? 0 : 18, 3, 7, 200, 220, true);
         }

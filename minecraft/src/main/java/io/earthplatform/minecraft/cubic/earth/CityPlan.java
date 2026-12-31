@@ -69,6 +69,8 @@ final class CityPlan {
         /** Interiors plug in at {@link CityRooms}; only tests replace this. */
         default CityRooms planRooms(CityBuilding building) { return new CityRooms(building); }
         default boolean warmCoast(int x, int z) { return false; }
+        /** Whether so little rain falls at a place that it is a desert. */
+        default boolean dry(int x, int z) { return false; }
         /** Whether a footpath or track leaves no mark on the ground drawn at a column, or far voxel, as on a glacier. */
         default boolean pathless(int x, int z, int step) { return false; }
         /** What a footpath is worn into at a column, or far voxel, where the ground is drawn as steep bare rock; null where it is laid as mapped. */
@@ -647,7 +649,7 @@ final class CityPlan {
                 Predicate<CityBuilding.Slice> gives = p -> p.closing() && p.building() != way.home();
                 // But only if they stay: a level way in gives in to a road, and any to a bridge or to a building in the way.
                 boolean stays = bridge == null && suspension == null && (way.built() || road == null);
-                for (var p : parts) stays &= gives.test(p) || p.bottom() != p.building().ground && CityHome.clear(tread, p.bottom());
+                for (var p : parts) stays &= gives.test(p) || !p.grounded() && CityHome.clear(tread, p.bottom());
                 if (stays) parts.removeIf(gives);
                 else porch = null;
                 if (parts.isEmpty()) parts = null;
@@ -656,7 +658,7 @@ final class CityPlan {
                 parts.sort(Comparator.comparingInt(CityBuilding.Slice::bottom).reversed()
                         .thenComparing(Comparator.comparingInt(CityBuilding.Slice::roof).reversed())
                         .thenComparingLong(s -> s.building().id));
-                if (parts.getLast().building().ground == parts.getLast().bottom()) road = null;
+                if (parts.getLast().grounded()) road = null;
             }
             if (porch != null) {
                 if (bridge != null || suspension != null) porch = null;
@@ -707,7 +709,7 @@ final class CityPlan {
             }
             if (parts != null) for (var p : parts) {
                 int base = p.bottom();
-                low = Math.min(low, base == p.building().ground ? Math.min(base, ground) : base);
+                low = Math.min(low, p.grounded() ? Math.min(base, ground) : base);
                 top = Math.max(top, p.roof());
             }
             if (suspension != null) {
@@ -757,8 +759,8 @@ final class CityPlan {
             if (parts != null) {
                 for (var p : parts) {
                     if (y >= p.bottom() && y <= p.roof()) return p.state(y, voxel, purpose);
-                    if (p.bottom() == p.building().ground && y < p.bottom() && y >= ground)
-                        return STONE_BRICKS.defaultBlockState();
+                    if (p.grounded() && y < p.bottom() && y >= ground)
+                        return p.building().foundation().defaultBlockState();
                 }
             }
             if (road != null) {

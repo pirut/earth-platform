@@ -94,6 +94,19 @@ public final class CityFixture {
         return new Message().field(26, layer).toByteArray();
     }
 
+    /** One layer of points with a class and a subclass each. */
+    public static byte[] points(String[][] tags, int[][] points) {
+        Message layer = new Message().text(10, "poi");
+        for (int i = 0; i < tags.length; i++) {
+            Message at = new Message().number(points[i].length * 4 | 1);
+            for (int c : points[i]) at.delta(c);
+            layer.field(18, new Message().field(18, new byte[]{0, (byte) (i * 2), 1, (byte) (i * 2 + 1)}).number(24).number(1).field(34, at));
+        }
+        layer.text(26, "class").text(26, "subclass");
+        for (String[] tag : tags) for (String value : tag) layer.field(34, new Message().text(10, value));
+        return new Message().field(26, layer.number(40).number(4096).number(120).number(2)).toByteArray();
+    }
+
     public static byte[] join(byte[]... layers) {
         Message all = new Message();
         for (byte[] layer : layers) all.writeBytes(layer);

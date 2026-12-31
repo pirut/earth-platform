@@ -41,7 +41,7 @@ final class CityTiles {
     private final URI planet;
     private final boolean online;
     /** Whether tiles are read with their building uses. Files on disk are the same either way. */
-    private final boolean uses;
+    private final boolean uses, ruins;
     /** The zoom read, and whether only the {@link RoadLines} of its tiles are wanted. */
     private final int zoom;
     private final boolean roads;
@@ -60,15 +60,17 @@ final class CityTiles {
 
     CityTiles(Path path, URI planet, boolean online) { this(path, planet, online, false); }
 
-    CityTiles(Path path, URI planet, boolean online, boolean uses) { this(path, planet, online, uses, TIMEOUT); }
+    CityTiles(Path path, URI planet, boolean online, boolean uses) { this(path, planet, online, uses, false); }
+    CityTiles(Path path, URI planet, boolean online, boolean uses, Duration timeout) { this(path, planet, online, uses, false, timeout); }
+    CityTiles(Path path, URI planet, boolean online, boolean uses, boolean ruins) { this(path, planet, online, uses, ruins, TIMEOUT); }
 
-    CityTiles(Path path, URI planet, boolean online, boolean uses, Duration timeout) {
-        this(path, planet, online, uses, timeout, ZOOM, false);
+    CityTiles(Path path, URI planet, boolean online, boolean uses, boolean ruins, Duration timeout) {
+        this(path, planet, online, uses, ruins, timeout, ZOOM, false);
     }
 
     /** Only the roads and railways of the tiles of {@link RoadMap#ZOOM}, or the buildings of a finer zoom's. */
     static CityTiles roads(Path path, URI planet, boolean online, int zoom, Duration timeout) {
-        return new CityTiles(path, planet, online, false, timeout, zoom, true);
+        return new CityTiles(path, planet, online, false, false, timeout, zoom, true);
     }
 
     /** As {@link #at}. @param begins told each time a transfer for the tile begins: until then it waits its turn */
@@ -79,7 +81,7 @@ final class CityTiles {
     }
     private final ThreadLocal<Runnable> beginning = new ThreadLocal<>();
 
-    private CityTiles(Path path, URI planet, boolean online, boolean uses, Duration timeout, int zoom, boolean roads) {
+    private CityTiles(Path path, URI planet, boolean online, boolean uses, boolean ruins, Duration timeout, int zoom, boolean roads) {
         this.zoom = zoom;
         this.roads = roads;
         this.what = roads ? "Roads" : "Cities";
@@ -88,6 +90,7 @@ final class CityTiles {
         this.planet = planet;
         this.online = online;
         this.uses = uses;
+        this.ruins = ruins;
     }
 
     Snapshot at(int x, int y) {
@@ -169,7 +172,7 @@ final class CityTiles {
     }
 
     private Snapshot snapshot(String edition, byte[] data) throws IOException {
-        return roads ? new Snapshot(edition, null, zoom == RoadMap.ZOOM ? RoadLines.read(data) : RoadLines.houses(data)) : new Snapshot(edition, CityTile.read(data, uses), null);
+        return roads ? new Snapshot(edition, null, zoom == RoadMap.ZOOM ? RoadLines.read(data) : RoadLines.houses(data)) : new Snapshot(edition, CityTile.read(data, uses, ruins), null);
     }
 
     // Keep the data licence with shared saves. Offline reads never need a writable world.
