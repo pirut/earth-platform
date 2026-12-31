@@ -5736,9 +5736,11 @@ public class EarthGenerator extends SurfaceGenerator {
     /**
      * A water cell's samples as surveyed: each one's height, and whether it is land, open sea,
      * water on real ground, or water on {@link #coarse} ground or at sea level, which may be the
-     * sea; and the range of the cell's ground (middle 80%).
+     * sea; the range of the cell's ground (middle 80%); and whether some of it is open only because a file was refused.
      */
-    private record Survey(float[] metres, byte[] kind, double relief, long[] ice, boolean lacking) {}
+    private record Survey(float[] metres, byte[] kind, double relief, long[] ice, boolean lacking) {
+        Survey(float[] metres, byte[] kind, double relief, long[] ice) { this(metres, kind, relief, ice, false); }
+    }
     private static final byte DRY_LAND = 0, WET = 1, FLAT = 2, OPEN = 3;
     /**
      * Surveys kept for neighbouring cells' floods and the far levels' water: the coarsest levels
@@ -6034,7 +6036,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private Survey coverKinds(int cx, int cz) {
         byte[] kind = new byte[WATER_SAMPLES * WATER_SAMPLES];
         for (int k = 0; k < kind.length; k++) kind[k] = open(cx, cz, k) ? OPEN : DRY_LAND;
-        return new Survey(null, kind, Double.NaN, NO_SEA, false);
+        return new Survey(null, kind, Double.NaN, NO_SEA);
     }
 
     /** Whether a sample's water spans all eight samples around it, so it is no river or creek. */
