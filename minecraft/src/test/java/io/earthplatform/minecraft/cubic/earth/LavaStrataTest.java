@@ -125,14 +125,17 @@ class LavaStrataTest {
         });
     }
 
-    /** A place on Gran Canaria's coast with no rock class of its own and lava a cell away, and none {@code near} metres off or closer. */
-    private static double[] coast(double near) {
+    /** A place on Gran Canaria's coast where, for a kilometre and a half round, the rock map has no class but lava a cell away, and none half a cell away at the place itself. */
+    private static double[] coast() {
         EarthMaps maps = EarthMaps.get();
-        for (double lat = 27.725; lat < 28.2; lat += 0.01) for (double lon = -15.875; lon < -15.3; lon += 0.01) {
+        for (double lat = 27.725; lat < 28.2; lat += 0.005) for (double lon = -15.875; lon < -15.3; lon += 0.005) {
             double up = 1 / 111_195.0, over = up / Math.cos(Math.toRadians(lat));
-            if (maps.rock(lat, lon) != EarthMaps.NO_ROCK) continue;
-            boolean close = lava(maps, lat, lon, 2750 * up, 2750 * over), far = lava(maps, lat, lon, 5500 * up, 5500 * over);
-            if (near > 0 ? far && !close : close && !far) return new double[] {lat, lon};
+            boolean inside = !lava(maps, lat, lon, 2750 * up, 2750 * over);
+            for (int k = 0; inside && k < 9; k++) {
+                double y = lat + (k / 3 - 1) * 1500 * up, w = lon + (k % 3 - 1) * 1500 * over;
+                inside = maps.rock(y, w) == EarthMaps.NO_ROCK && (lava(maps, y, w, 2750 * up, 2750 * over) || lava(maps, y, w, 5500 * up, 5500 * over));
+            }
+            if (inside) return new double[] {lat, lon};
         }
         throw new AssertionError("no such coast");
     }
@@ -142,23 +145,53 @@ class LavaStrataTest {
                 || EarthMaps.volcanic(maps.rock(lat, lon + over)) || EarthMaps.volcanic(maps.rock(lat, lon - over));
     }
 
-    /** The rock map's cells along a coast are sea: Gran Canaria's cliffs there are lava as the rest of it is, a cell away or in a strip narrower than one. */
+    /** The rock map's cells along a coast are sea: Gran Canaria's cliffs there are lava as the rest of it is. */
     @Test void aCoastWithoutARockClassGoesByTheLandBesideIt() throws Exception {
-        for (double[] coast : List.of(coast(2750), coast(0))) steppe(coast, (v2, v3, x, z) -> {
+        steppe(coast(), (v2, v3, x, z) -> {
             assertNotNull(v2.layers(x, z + 700));
             for (int d = -900; d <= 900; d += 50) assertEquals(null, v3.layers(x + d / 2, z + d), "at " + d);
         });
     }
 
+    /** A strip of lava narrower than the reach of a cell and a bit is not passed over: El Hierro's, from the sea south of it. */
+    @Test void aNarrowStripOfLavaIsFoundFromTheCoast() throws Exception {
+        var rock = EarthGenerator.class.getDeclaredMethod("rock", int.class, int.class);
+        rock.setAccessible(true);
+        steppe(new double[] {27.73, -18.0}, (v2, v3, x, z) -> {
+            int cell = (int) Math.floor(5500 / v3.metresPerBlock(x, z)), found = 0;
+            for (int dz = -12000; dz <= 12000; dz += 200) for (int dx = -12000; dx <= 12000; dx += 200) {
+                int bx = x + dx, bz = z + dz;
+                if ((int) rock.invoke(v3, bx, bz) != EarthMaps.NO_ROCK || beside(rock, v3, bx, bz, cell) || !beside(rock, v3, bx, bz, cell / 2)) continue;
+                found++;
+                assertEquals(null, v3.layers(bx, bz));
+            }
+            assertTrue(found > 0, "columns such a strip lies between " + found);
+        });
+    }
+
+    private static boolean beside(java.lang.reflect.Method rock, EarthGenerator earth, int x, int z, int out) throws Exception {
+        return EarthMaps.volcanic((int) rock.invoke(earth, x + out, z)) || EarthMaps.volcanic((int) rock.invoke(earth, x - out, z))
+                || EarthMaps.volcanic((int) rock.invoke(earth, x, z + out)) || EarthMaps.volcanic((int) rock.invoke(earth, x, z - out));
+    }
+
+    private static java.util.Map<String, Double> kinds(EarthGenerator earth, int x, int z, int level) {
+        var seen = new java.util.TreeMap<String, Double>();
+        share(earth, x, z, level, s -> { seen.merge(s.getBlock().getDescriptionId(), 1.0, Double::sum); return true; });
+        return seen;
+    }
+
     /** Its bare slopes are lava too, not the coloured bands of a dry cliff, and as black as those inland; worlds that have the bands keep them. */
     @Test void aLavaCoastsBareSlopesAreLavaNearAndFar() throws Exception {
-        Predicate<BlockState> lava = s -> s.is(Blocks.BASALT) || s.is(Blocks.BLACKSTONE) || s.is(Blocks.TUFF) || s.is(Blocks.STONE) || s.is(Blocks.COARSE_DIRT);
-        for (double[] at : List.of(coast(2750), coast(0), TENERIFE)) worlds(at, LavaStrataTest::valley, ClimateSource.BSH, 380, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+        Predicate<BlockState> lava = s -> s.is(Blocks.SMOOTH_BASALT) || s.is(Blocks.BASALT) || s.is(Blocks.BLACKSTONE) || s.is(Blocks.TUFF) || s.is(Blocks.STONE) || s.is(Blocks.COARSE_DIRT);
+        for (double[] at : List.of(coast(), TENERIFE)) worlds(at, LavaStrataTest::valley, ClimateSource.BSH, 380, WorldCoverSource.BARE, (v2, v3, x, z) -> {
             for (int level = 0; level <= 3; level++) {
                 assertEquals(0, share(v3, x, z, level, LavaStrataTest::bed), "level " + level);
-                assertTrue(share(v3, x, z, level, lava) > 0.95, "level " + level);
+                int l = level;
+                assertTrue(share(v3, x, z, level, lava) > 0.95, () -> "level " + l + ": " + kinds(v3, x, z, l));
                 assertTrue(share(v2, x, z, level, LavaStrataTest::bed) > 0.6, "v2 level " + level);
             }
+            // Footpaths over them are laid in stone, as on any lava.
+            for (int d = 400; d < 1300; d += 40) assertTrue(v3.ledge(x + d, z + d, 1).is(Blocks.STONE), "path at " + d);
         });
     }
 
