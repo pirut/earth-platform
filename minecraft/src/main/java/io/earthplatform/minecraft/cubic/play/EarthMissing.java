@@ -82,6 +82,7 @@ public final class EarthMissing {
             case "Elevation tiles" -> "Elevation data";
             case "Canopy height" -> "Tree height data";
             case "Cities" -> "City data";
+            case "Roads" -> "The road map";
             case "Field shapes" -> "Farm field data";
             default -> what + " data";
         };

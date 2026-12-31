@@ -136,7 +136,7 @@ class EarthSeaFloorTest {
     void onlyThePinnedWorldsStampNamesTheFloor() throws Exception {
         try (SyntheticWorld world = coast()) {
             String older = generator(world, world.tiles, false).farFingerprint(), now = generator(world, world.tiles, true).farFingerprint();
-            assertEquals(older + ",seaFloor=v1", now);
+            assertEquals(older + ",seaFloor=v1.2", now);
         }
     }
 
@@ -475,4 +475,37 @@ class EarthSeaFloorTest {
             assertTrue(before > 40 && left > before * 9 / 10, left + " of " + before + " columns of the creek are still water, and " + beside + " beside it are land");
         }
     }
+
+    /** The year's mean and the warmest quarter as the climate maps have them: the floors of Tampa Bay and Clearwater were reefs. */
+    @Test
+    void coralGrowsOnlyWhereWintersAreWarmAndInNoSquares() throws Exception {
+        try (var world = new SyntheticWorld((x, z) -> -8, (x, z) -> WorldCoverSource.WATER)) {
+            EarthGenerator before = generator(world, world.tiles, false), pinned = generator(world, world.tiles, true);
+            double[][] reefs = {{25.0, 27.9}, {24.6, 27.6}, {24.3, 29.5}, {24.7, 26.9}, {22.8, 25.6}}, none = {{22.3, 27.4}, {22.7, 27.4}, {23.1, 28.4}, {20.4, 27.5}};
+            for (double[] c : reefs) assertTrue(pinned.reefs(climate(c)), "Looe Key, Miami, Hurghada, Cairns, Heron Island: " + c[0]);
+            for (double[] c : none) {
+                assertFalse(pinned.reefs(climate(c)), "Tampa Bay, Sarasota, Laguna Madre, Lake Pontchartrain: " + c[0]);
+                assertTrue(before.reefs(climate(c)), "worlds made before go by the mean alone");
+            }
+            int warm = 0, squares = 0, pairs = 0, old = 0, oldPairs = 0;
+            for (int z = 0; z < 600; z++) for (int x = 0; x < 600; x++) {
+                var cool = pinned.seaSurface(x, z, 7, 22.3, 0, false);
+                assertFalse(coral(cool) || cool.biome().is(net.minecraft.world.level.biome.Biomes.WARM_OCEAN), "no coral, and no biome that plants it, at " + x + ", " + z);
+                var here = pinned.seaSurface(x, z, 7, 25, 0, true);
+                if (coral(here)) warm++;
+                // Between two reef columns side by side, how many changes of kind lie on the lines of the squares of seven.
+                var next = pinned.seaSurface(x + 1, z, 7, 25, 0, true);
+                if (coral(here) && coral(next) && here.top() != next.top()) { pairs++; if (Math.floorMod(x + 1, 7) == 0) squares++; }
+                here = before.seaSurface(x, z, 7, 25, 0, true);
+                next = before.seaSurface(x + 1, z, 7, 25, 0, true);
+                if (coral(here) && coral(next) && here.top() != next.top()) { oldPairs++; if (Math.floorMod(x + 1, 7) == 0) old++; }
+            }
+            assertTrue(warm > 3000, "reefs where they may grow: " + warm);
+            assertEquals(oldPairs, old, "in worlds made before every change lies on such a line");
+            assertEquals(1 / 7.0, squares / (double) pairs, 0.06, "and here no more than anywhere");
+        }
+    }
+
+    private static EarthGenerator.Local climate(double[] c) { return new EarthGenerator.Local(ClimateZone.OCEANIC, c[0], c[1], 1200, 0); }
+    private static boolean coral(io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface surface) { return surface.top().toString().contains("coral"); }
 }
