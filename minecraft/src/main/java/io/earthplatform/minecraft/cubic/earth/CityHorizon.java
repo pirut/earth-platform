@@ -65,6 +65,7 @@ public final class CityHorizon {
         Blocks.POLISHED_ANDESITE.defaultBlockState()
     };
 
+    private BlockState[] tops = ROOF_TOP;
     private final EarthGenerator generator;
     private CityHeightSource heights;
     private final int cx, cz;
@@ -145,6 +146,17 @@ public final class CityHorizon {
     /** Says that this is for a finished column, not a quick stand-in. */
     CityHorizon real() {
         real = true;
+        return this;
+    }
+
+    /** Gives houses and blocks the roofs they have close up. The highest buildings are flat and pale everywhere. */
+    CityHorizon roofs(CityRoofKit kit) {
+        if (kit == null) return this;
+        tops = ROOF_TOP.clone();
+        for (int i = 0; i < 4; i++) {
+            tops[1 + i] = (kit.houses() < 50 ? kit.flats()[i] : kit.tiles()[i * kit.tiles().length / 4].full()).defaultBlockState();
+            tops[5 + i] = (kit.blocks() < 50 ? kit.flats()[i] : kit.blockTiles()[i * kit.blockTiles().length / 4].full()).defaultBlockState();
+        }
         return this;
     }
 
@@ -267,7 +279,7 @@ public final class CityHorizon {
         if (slot < 0) return original;
         int roofId = roofs[slot];
         if (roofId <= 0 || roofId >= ROOF_TOP.length) return original;
-        return new Surface(original.biome(), ROOF_TOP[roofId], ROOF_UNDER[roofId], 0, 0, 0, 0, 0, false);
+        return new Surface(original.biome(), tops[roofId], ROOF_UNDER[roofId], 0, 0, 0, 0, 0, false);
     }
 
     private void ensureScratch() {
