@@ -27,10 +27,11 @@ import static net.minecraft.world.level.block.Blocks.*;
 
 /**
  * The rooms inside one building of a streets-v4 world. <b>Interiors plug in here.</b> Homes, as {@link CityHome} picks them,
- * get the rooms and furniture of the home planner; every other building keeps its bare shell.
+ * get the rooms and furniture of the home planner. Flats, offices, shops and the like get the {@link Storeys} that {@link CityIndoors} finds room for.
  *
  * <p>{@link CityBuilding#rooms()} makes one the first time a near cube asks, and {@link RoomPlans} keeps it for the next, so
- * plan the whole building in the constructor and keep {@link #state} to a lookup. Zoomed and far views never get
+ * plan the whole building in the constructor and keep {@link #state} to a lookup. Only the storeys of a building that is no home are planned when a
+ * cube first looks into them, as a tower has fifty and few people see them all. Zoomed and far views never get
  * here. Several workers can ask at once: a plan must not change after construction, and may depend only on the
  * building and its mapped surroundings, never on which cube asked first.
  *

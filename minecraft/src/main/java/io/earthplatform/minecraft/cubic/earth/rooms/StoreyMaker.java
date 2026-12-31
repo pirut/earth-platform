@@ -61,19 +61,18 @@ final class StoreyMaker {
         if (p.lifts() && !shafts.isEmpty()) lift(shafts.getFirst());
         dropCutOff();
         if (p.uses()[floor] == Premises.Use.FLATS) divide();
-        for (int i = 0; i < size; i++) {
-            if (label[i] == OUTSIDE || label[i] == SHAFT) continue;
-            boolean wall = label[i] == WALLS || label[i] == SOLID || label[i] >= FLATS && walled(i);
-            for (int h = 1; h < layers; h++) if (cells[h * size + i] == 0) cells[h * size + i] = wall ? HomeCell.WALL : HomeCell.AIR;
-            free[i] = label[i] == OPEN;
-        }
+        raise();
+        List<Integer> shared = flats == 0 ? List.of() : share();
         for (int k = 0; k < ways.length; k++) {
             Premises.Way way = p.ways().get(k);
             if (way.up() && label[ways[k]] == OPEN) cells[size + ways[k]] = HomeCell.stair(way.out().opposite());
         }
         clearing();
         switch (p.uses()[floor]) {
-            case FLATS -> corridorPieces();
+            case FLATS -> {
+                for (int i : shared) for (int k = 0; k < 2; k++) near(i, 0, 5, 3, 3, false, StoreyMaker::seats);
+                corridorPieces();
+            }
             case OFFICES -> offices();
             case LOBBY -> lobby();
             case SHOP -> shop();
@@ -84,6 +83,35 @@ final class StoreyMaker {
         }
         lamps();
         return new Storey(p, floor, layers, cells, label, flats, p.seed() ^ CitySeed.mix(plan + 1));
+    }
+
+    /** Puts up the walls. Lift doors are there already. */
+    private void raise() {
+        for (int i = 0; i < size; i++) {
+            if (label[i] == OUTSIDE || label[i] == SHAFT) continue;
+            boolean wall = label[i] == WALLS || label[i] == SOLID || label[i] >= FLATS && walled(i);
+            for (int h = 1; h < layers; h++) if (HomeCell.element(cells[h * size + i]) != Element.FURNITURE) cells[h * size + i] = wall ? HomeCell.WALL : HomeCell.AIR;
+            free[i] = label[i] == OPEN;
+        }
+    }
+
+    /** Turns flats that nobody could live in, for want of a place for their door or a decent room, into a hall for all. Gives a block of each. */
+    private List<Integer> share() {
+        List<Integer> shared = new ArrayList<>();
+        boolean[] known = new boolean[flats + 1];
+        for (int round = 0; round < 4; round++) {
+            Storey trial = new Storey(p, floor, layers, cells, label, flats, 0);
+            List<Integer> bad = new ArrayList<>();
+            for (int flat = 1; flat <= flats; flat++) if (!known[flat] && !HomePlanner.suits(trial.shape(flat))) bad.add(flat);
+            if (bad.isEmpty()) break;
+            for (int i = 0; i < size; i++) if (label[i] > FLATS && bad.contains(label[i] - FLATS)) {
+                if (!known[label[i] - FLATS]) shared.add(i);
+                known[label[i] - FLATS] = true;
+                label[i] = OPEN;
+            }
+            raise();
+        }
+        return shared;
     }
 
     /** Spreads a small number over all bits. */
@@ -604,33 +632,49 @@ final class StoreyMaker {
         return Math.max(access, 0);
     }
 
-    /** Rooms with glass walls at the windows, with a table for four. */
+    /** Rooms with glass walls at the windows, with a table for four. Beside a slanted wall they stand a little way off it, with four walls of their own. */
     private void meetingRooms(int count) {
         int glass = 1 << p.tier()[floor];
-        for (int k = 0, tries = 60; k < count && tries > 0; tries--) {
+        for (int k = 0, tries = 80; k < count && tries > 0; tries--) {
             // From some block to the nearest wall, one way or another.
             int i = anywhere(), s = dice.below(4), far = 0;
             while (free[i + step[s]] && far++ < 200) i += step[s];
-            if (in[i + step[s]] != HomeShape.OUTER_WALL) continue;
+            if (in[i + step[s]] != HomeShape.OUTER_WALL || (p.glass()[i + step[s]] & glass) == 0) continue;
             boolean across = s % 2 == 0;
-            int w = across ? 7 : 6, d = across ? 6 : 7, x = i % width - (s == 1 ? w - 1 : s == 3 ? 0 : w / 2), z = i / width - (s == 2 ? d - 1 : s == 0 ? 0 : d / 2);
-            if (!fits(x, z, w, d)) continue;
-            int light = 0;
-            for (int dz = -1; dz <= d; dz++) for (int dx = -1; dx <= w; dx++) if ((p.glass()[(z + dz) * width + x + dx] & glass) != 0) light++;
-            if (light < 2) continue;
-            meetingRoom(x, z, w, d, Side.of(s));
-            k++;
+            int w = across ? 7 : 6, d = across ? 6 : 7;
+            for (int off = 0; off < 7; off++, i -= step[s]) {
+                int x = i % width - (s == 1 ? w - 1 : s == 3 ? 0 : w / 2), z = i / width - (s == 2 ? d - 1 : s == 0 ? 0 : d / 2);
+                int door = doorway(x, z, w, d, Side.of(s)), before = door - step[s];
+                if (!fits(x, z, w, d) || !free[before] || !free[before - step[s]]) continue;
+                // At the wall only if all of that side is wall.
+                boolean closed = false;
+                for (int c = 0; c < (across ? w : d); c++) {
+                    int at = across ? (s == 0 ? z - 1 : z + d) * width + x + c : (z + c) * width + (s == 3 ? x - 1 : x + w);
+                    closed |= in[at] != HomeShape.OUTER_WALL;
+                }
+                meetingRoom(x, z, w, d, Side.of(s), closed);
+                k++;
+                break;
+            }
         }
     }
 
-    /** @param window the side with the outer wall. The door is opposite */
-    private void meetingRoom(int x, int z, int w, int d, Side window) {
+    /** The block of a meeting room's door. */
+    private int doorway(int x, int z, int w, int d, Side window) {
+        return (window == Side.NORTH ? z + d - 1 : window == Side.SOUTH ? z : z + d / 2) * width + (window == Side.WEST ? x + w - 1 : window == Side.EAST ? x : x + w / 2);
+    }
+
+    /**
+     * @param window the side towards the outer wall. The door is opposite
+     * @param closed whether it has a wall of its own on that side too
+     */
+    private void meetingRoom(int x, int z, int w, int d, Side window, boolean closed) {
         for (int dz = 0; dz < d; dz++) for (int dx = 0; dx < w; dx++) {
             boolean west = dx == 0, east = dx == w - 1, north = dz == 0, south = dz == d - 1;
             int i = (z + dz) * width + x + dx;
             keep[i] = true;
-            boolean open = window == Side.NORTH && north && !west && !east || window == Side.SOUTH && south && !west && !east
-                    || window == Side.WEST && west && !north && !south || window == Side.EAST && east && !north && !south;
+            boolean open = !closed && (window == Side.NORTH && north && !west && !east || window == Side.SOUTH && south && !west && !east
+                    || window == Side.WEST && west && !north && !south || window == Side.EAST && east && !north && !south);
             if (open || !(west || east || north || south)) continue;
             free[i] = false;
             // Glass between posts at the corners.
@@ -638,7 +682,7 @@ final class StoreyMaker {
             for (int h = 1; h < layers; h++) cells[h * size + i] = post || h > 2 ? HomeCell.WALL : HomeCell.GLASS;
         }
         Side in = window;
-        int i = (window == Side.NORTH ? z + d - 1 : window == Side.SOUTH ? z : z + d / 2) * width + (window == Side.WEST ? x + w - 1 : window == Side.EAST ? x : x + w / 2);
+        int i = doorway(x, z, w, d, window);
         for (int h = 1; h <= 2; h++) cells[h * size + i] = HomeCell.door(in, h == 2, false, false);
         free[i] = true;
         // Nothing may stand before the door.

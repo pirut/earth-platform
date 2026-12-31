@@ -197,13 +197,25 @@ class CityRoomsPlanningTest {
         assertNotNull(last.rooms());
     }
 
-    @Test void aBuildingThatIsNoHomeNeverTakesAWorker() {
+    @Test void aBuildingNobodyCanEnterNeverTakesAWorker() {
         Town town = new Town();
-        CityBuilding shed = new CityBuilding(new Building(300, List.of(new double[]{0,0, 4,0, 4,4, 0,4}), 4, 0, ""), 1234, town);
-        assertFalse(shed.home);
+        CityBuilding shed = new CityBuilding(new Building(300, List.of(new double[]{0,0, 4,0, 4,4, 0,4}), 2, 0, ""), 1234, town);
+        assertFalse(shed.home || shed.entered, "too low to stand in");
         assertNull(shed.rooms().plan);
         assertTrue(town.jobs.isEmpty());
         assertEquals(0, town.plans.get());
+    }
+
+    @Test void aBuildingThatIsNoHomeIsPlannedOnceLikeOne() {
+        Town town = new Town();
+        town.arrived.countDown();
+        CityBuilding office = new CityBuilding(new Building(301, List.of(new double[]{0,0, 40,0, 40,30, 0,30}), 60, 0, ""), 1234, town);
+        assertTrue(office.entered && !office.home);
+        for (int tick = 0; tick < 3; tick++) awaits(office);
+        assertEquals(1, town.jobs.size());
+        town.work();
+        assertNotNull(office.rooms().storeys);
+        assertEquals(1, town.plans.get());
     }
 
     /** Rooms of a given size without a plan. */

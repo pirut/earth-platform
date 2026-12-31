@@ -65,6 +65,12 @@ public final class HomePlanner {
     /** Only the front door, see {@link #door()}. */
     public static HomePlan door(HomeShape shape) { return new HomePlanner(shape).door(); }
 
+    /** Whether there is a place for a front door in a shape and room for a home behind it. */
+    static boolean suits(HomeShape shape) {
+        HomePlanner planner = new HomePlanner(shape);
+        return planner.checked == HomePlan.Reason.NONE && planner.entrance >= 0;
+    }
+
     /** Whether a building's box is longer than any home, so there is no use in making a shape of it. */
     public static boolean tooLong(int width, int depth) { return width > MAX_SIDE || depth > MAX_SIDE; }
 

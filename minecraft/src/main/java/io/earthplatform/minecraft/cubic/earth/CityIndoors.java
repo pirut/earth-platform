@@ -98,7 +98,7 @@ final class CityIndoors {
     /** Whether it is one high room: a church, a warehouse or a supermarket. */
     private boolean hall() {
         if (b.base != b.ground || b.room() > HIGHEST_HALL && !b.nave) return false;
-        return b.nave || b.use == CityUse.INDUSTRIAL || b.facade != null && b.facade.kind() == CityFront.Kind.HALL;
+        return b.nave || b.use == CityUse.WORSHIP || b.use == CityUse.INDUSTRIAL || b.facade != null && b.facade.kind() == CityFront.Kind.HALL;
     }
 
     // The space in it -----------------------------------------------------------------------------------------------------------------------

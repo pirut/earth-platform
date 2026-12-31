@@ -3,8 +3,6 @@ package io.earthplatform.minecraft.cubic.earth.rooms;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
 import javax.annotation.Nullable;
 
 /**
@@ -66,6 +64,9 @@ public record Premises(int minX, int minZ, int width, int depth, long seed, byte
         double v(int x, int z) { return ax * (z + .5) - az * (x + .5) - across; }
     }
 
+    /** What it costs a place for stairs to cut a floor in two, more than any that does not. */
+    private static final double CUT = 1000;
+
     /** The storey from which a stairwell's last round leads up to where it ends. */
     int last(int shaft) { return tops[shaft] == 0 ? heights.length - 1 : Math.min(tops[shaft] / 4 - 1, heights.length - 1); }
 
@@ -97,44 +98,45 @@ public record Premises(int minX, int minZ, int width, int depth, long seed, byte
         double line = line(frame);
         Shaft best = null;
         double least = Double.MAX_VALUE;
-        // The best one in each corner of the building, in case the first one parts the stairs from the door.
-        Map<Integer, Place> places = new TreeMap<>();
+        // In case the best one parts the stairs from the door.
+        List<Place> places = new ArrayList<>();
         for (int z = minZ; z < minZ + depth; z++) for (int x = minX; x < minX + width; x++) {
             if (cells[(z - minZ) * width + x - minX] != HomeShape.INSIDE) continue;
             double from = 1.2 * Math.abs(frame.u(x, z)) + 3 * Math.abs(frame.v(x, z) - line);
-            if (from - 12 > least) continue;
+            if (least < CUT && from - 12 > least) continue;
             for (Side into : Side.values()) for (int turn = 0; turn < 2; turn++) {
                 Shaft shaft = new Shaft(x, z, into, turn == 1);
                 double u = (frame.u(shaft.frontX(0), shaft.frontZ(0)) + frame.u(shaft.frontX(1), shaft.frontZ(1))) / 2;
                 double v = (frame.v(shaft.frontX(0), shaft.frontZ(0)) + frame.v(shaft.frontX(1), shaft.frontZ(1))) / 2;
                 double cost = 1.2 * Math.abs(u) + 3 * Math.abs(v - line) + 5 * Math.abs(into.dx * frame.ax + into.dz * frame.az) + (turn == 1 ? .01 : 0) + .001 * into.ordinal();
-                if (cost >= least || !fits(cells, minX, minZ, width, depth, shaft) || ground != cells && !fits(ground, minX, minZ, width, depth, shaft)) continue;
-                for (int k = 0; k < doors.length; k += 2) if (shaft.near(doors[k], doors[k + 1])) cost += 400;
-                cost += 60 * cuts(cells, minX, minZ, width, depth, shaft) + (ground == cells ? 0 : 60 * cuts(ground, minX, minZ, width, depth, shaft));
-                int part = (z - minZ) / 5 * 4096 + (x - minX) / 5 * 8 + into.ordinal() * 2 + turn;
-                Place old = places.get(part);
-                if (old == null || cost < old.cost) places.put(part, new Place(shaft, cost));
+                if (least < CUT && cost >= least || !fits(cells, minX, minZ, width, depth, shaft) || ground != cells && !fits(ground, minX, minZ, width, depth, shaft)) continue;
+                for (int k = 0; k < doors.length; k += 2) if (shaft.near(doors[k], doors[k + 1])) cost += CUT;
+                cost += CUT * cuts(cells, minX, minZ, width, depth, shaft) + (ground == cells ? 0 : CUT * cuts(ground, minX, minZ, width, depth, shaft));
+                places.add(new Place(shaft, cost));
                 if (cost < least) {
                     least = cost;
                     best = shaft;
                 }
             }
         }
-        if (least < 60) return best;
-        List<Place> order = new ArrayList<>(places.values());
-        order.sort(Comparator.comparingDouble(Place::cost));
+        if (least < CUT) return best;
+        places.sort(Comparator.comparingDouble(Place::cost));
+        // Not every one, as that would take long.
+        int looks = Math.clamp(2_000_000 / cells.length, 40, 400), step = Math.max(1, places.size() / looks);
         int all = count(ground) + count(cells), most = -1;
-        for (Place place : order.subList(0, Math.min(order.size(), 40))) {
+        for (int k = 0; k < places.size(); k += step) {
+            Place place = places.get(k);
             int start = entry && doors.length > 0 ? (doors[1] - minZ) * width + doors[0] - minX : -1;
-            int got = reached(ground, minX, minZ, width, place.shaft, start) + (ground == cells ? 0 : reached(cells, minX, minZ, width, place.shaft, -1));
-            if (ground == cells) got *= 2;
+            int got = reached(ground, minX, minZ, width, place.shaft, start);
+            if (got > 0) got += ground == cells ? got : reached(cells, minX, minZ, width, place.shaft, -1);
             if (got <= most) continue;
             most = got;
             best = place.shaft;
             // Forty blocks are the stairwell itself.
             if (got > all * .9 - 80) break;
         }
-        return best;
+        // Stairs nobody can get to are worse than none.
+        return most == 0 ? null : best;
     }
 
     private record Place(Shaft shaft, double cost) { }
@@ -169,7 +171,7 @@ public record Premises(int minX, int minZ, int width, int depth, long seed, byte
         boolean first = false, last = false;
         for (int k = 0; k < 22; k++) {
             // Round a box five blocks long and four wide.
-            int along = k < 6 ? k - 1 : k < 11 ? 5 : k < 17 ? 15 - k : -1, across = k < 6 ? -2 : k < 11 ? k - 8 : k < 17 ? 3 : 19 - k;
+            int along = k < 7 ? k - 1 : k < 12 ? 5 : k < 18 ? 16 - k : -1, across = k < 7 ? -2 : k < 12 ? k - 8 : k < 18 ? 3 : 20 - k;
             boolean free = inside(cells, minX, minZ, width, depth, shaft.x() + along * shaft.into().dx + across * shaft.side().dx, shaft.z() + along * shaft.into().dz + across * shaft.side().dz);
             if (k == 0) first = free;
             else if (free && !last) runs++;
