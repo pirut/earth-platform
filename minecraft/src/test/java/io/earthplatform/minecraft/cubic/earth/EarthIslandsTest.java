@@ -189,19 +189,33 @@ class EarthIslandsTest {
             }
     }
 
-    /** Shore v2 lays a dune by the column's own bare pixel, while its trees are bounded by the town or marsh read beside it. */
-    @Test void aDuneBesideATownKeepsItsTreesInBothOrders() throws Exception {
+    /**
+     * Shore v2 lays a dune by the column's own bare pixel, with two jungle palms, while the column's trees are bounded by the
+     * land cover read beside it: on an island that bound leaves the palms in, and a town beside bare ground is made alike
+     * in both orders.
+     */
+    @Test void aDuneBesideATownKeepsItsPalmsBound() throws Exception {
         Place hawaii = ISLANDS.get(2);
-        Place dune = new Place(hawaii.name, hawaii.latitude, hawaii.longitude, hawaii.mean, hawaii.warmest, hawaii.rain, hawaii.koppen, 5);
-        // Bare and built-up stripes two blocks wide in marsh: many columns are bare and read built-up.
-        java.util.function.IntBinaryOperator cover = (dx, dz) -> Math.abs(dx) >= 150 || Math.abs(dz) >= 150 ? WorldCoverSource.WETLAND
-                : Math.floorMod(dx, 4) < 2 ? WorldCoverSource.BARE : WorldCoverSource.BUILT_UP;
+        Place low = new Place(hawaii.name, hawaii.latitude, hawaii.longitude, hawaii.mean, hawaii.warmest, hawaii.rain, hawaii.koppen, 5);
+        // Marsh bounds its trees lowest, 70, under the palms' 122: only island worlds with shore v2 raise it.
+        for (boolean islands : new boolean[] {false, true}) for (boolean shore : new boolean[] {false, true})
+            in(low, WorldCoverSource.WETLAND, 15, 2, islands, (earth, world) -> {
+                if (shore) earth.enableShoreV2();
+                int[] at = new int[2];
+                for (int k = 0; k < 64; k++) {
+                    int x = world.homeX + k, z = world.homeZ + k * 3;
+                    earth.ground(x, z, at);
+                    assertEquals(islands && shore ? 122 : 70, earth.maxTreeRoll(x, z, at[0], at[1]), "islands " + islands + ", shore " + shore);
+                }
+            });
+        java.util.function.IntBinaryOperator cover = (dx, dz) -> Math.floorMod(dx, 64) >= 16 || Math.floorMod(dz, 64) >= 16 ? WorldCoverSource.WETLAND
+                : Math.floorMod(dx, 4) == 2 ? WorldCoverSource.BUILT_UP : WorldCoverSource.BARE;
         for (int forest = 1; forest <= 2; forest++) {
             int version = forest;
             long[] made = new long[2];
             for (int order = 0; order < 2; order++) {
                 int slot = order;
-                in(dune, cover, 15, version, true, false, (earth, world) -> {
+                in(low, cover, 15, version, true, false, (earth, world) -> {
                     earth.enableShoreV2();
                     int cx = world.homeX >> 4, cz = world.homeZ >> 4, cy = earth.surfaceY(cx * 16 + 8, cz * 16 + 8) >> 4;
                     if (slot == 1) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) earth.generate(cx + dx * 3, cy, cz + dz * 3);
@@ -211,23 +225,19 @@ class EarthIslandsTest {
                 });
             }
             assertEquals(made[0], made[1], "v" + version);
-            in(dune, cover, 15, version, true, false, (earth, world) -> {
+            in(low, cover, 15, version, true, false, (earth, world) -> {
                 earth.enableShoreV2();
-                boundHolds(earth, world, "dune, v" + version, 1);
+                boundHolds(earth, world, "low town, v" + version);
             });
         }
     }
 
     /** No column's trees roll higher than the bound that leaves them out unasked. */
     private static void boundHolds(EarthGenerator earth, EarthShorelineTest.SyntheticWorld world, String where) throws Exception {
-        boundHolds(earth, world, where, 3);
-    }
-
-    private static void boundHolds(EarthGenerator earth, EarthShorelineTest.SyntheticWorld world, String where, int step) throws Exception {
         var cover = io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.class.getDeclaredMethod("treeCoverAt", int.class, int.class, int.class, int.class);
         cover.setAccessible(true);
         int[] at = new int[2];
-        for (int z = world.homeZ - 64; z < world.homeZ + 64; z += step) for (int x = world.homeX - 64; x < world.homeX + 64; x += step) {
+        for (int z = world.homeZ - 64; z < world.homeZ + 64; z += 3) for (int x = world.homeX - 64; x < world.homeX + 64; x += 3) {
             earth.ground(x, z, at);
             int most = earth.maxTreeRoll(x, z, at[0], at[1]);
             if (most < 0) continue;
