@@ -37,13 +37,15 @@ import javax.management.openmbean.CompositeData;
  * burst spends that reserve on what is already in flight instead of starting more. It is not by
  * itself a reason to forget cached map data; a young collection often clears it.
  *
- * <p>The second is {@link #high()}: the long-lived heap staying above {@link #HIGH} after its garbage was
- * looked for ({@link HighSpan}), a collection of the whole heap that still left it above that, or
- * a collection that left less than the reserve free. Then the globe's caches keep
- * a quarter of their entries (see {@link #scaled}) and far terrain makes fewer columns at once, and
- * they are trimmed then rather than whenever they next gain an entry. Memory counts as plentiful
- * again only once the long-lived part is under {@link #LOW} and has not been short for
- * {@link #HOLD_NANOS}.
+ * <p>The second is {@link #high()}, being careful: the caches keep a quarter of their entries (see
+ * {@link #scaled}) and far terrain makes fewer columns at once, and they are trimmed then rather than
+ * whenever they next gain an entry. That costs little, so signs that may be mistaken are enough for it,
+ * and nobody is told. It ends once a look or a collection showed less than {@link #LOW} in use and there
+ * was no further sign for {@link #HOLD_NANOS}.
+ *
+ * <p>The log and the player are told that memory is short only when it is known what is really in use:
+ * by what a collection of the whole heap left, or by what is left once G1 has looked for garbage and
+ * taken it away. See {@link Judge}.
  */
 public final class MemoryPressure {
     /** Share of the most memory, held in the long-lived heap, that counts as running short. */
@@ -56,8 +58,8 @@ public final class MemoryPressure {
     static final long HOLD_NANOS = 30_000_000_000L;
     private static final long LOOK_MS = 500;
     /**
-     * Looks in a row above {@link #HIGH} before memory counts as short, with a collector that does not say when it has
-     * looked for garbage in the long-lived heap: a second, past one late collection.
+     * Looks in a row above {@link #HIGH} that are a reason to be careful where Java does not tell of the collections: a
+     * second, past one late collection.
      */
     static final int LOOKS_HIGH = 2;
     /** Pauses of G1's concurrent collector in one search for garbage in the long-lived heap: remark and cleanup. */
@@ -66,6 +68,10 @@ public final class MemoryPressure {
     static final long CLEAR_NANOS = 10_000_000_000L;
     /** How long the long-lived heap may stay above {@link #HIGH} without a whole search: G1 need not start one. */
     static final long SEARCH_NANOS = 30_000_000_000L;
+    /** Collections without which {@link #SEARCH_NANOS} says nothing: G1 starts a search only at one, and with none nothing is allocated either. */
+    static final int COLLECTIONS_TO_SEARCH = 4;
+    /** Collections without which {@link #CLEAR_NANOS} says nothing. */
+    static final int COLLECTIONS_CLEARING = 3;
     /** Collections G1 spreads the taking away of what it found over (its {@code G1MixedGCCountTarget}). */
     static final int COLLECTIONS_TO_CLEAR = 8;
     /**
@@ -76,12 +82,17 @@ public final class MemoryPressure {
     /** After this, one more heavy piece starts every {@link #DRIP_NANOS} so a stuck reading cannot stall travel. */
     private static final long HEAVY_WAIT_NANOS = 5_000_000_000L;
     private static final long DRIP_NANOS = 200_000_000L;
-    /** How long the heap may stay {@link #tight()} with no collection before that itself counts as short. */
+    /** How long the heap may stay {@link #tight()} with no collection before that itself is a reason to be careful. */
     static final long TIGHT_WITHOUT_GC_NANOS = 2_000_000_000L;
 
     private static volatile boolean high;
-    /** When memory last looked short, by {@link System#nanoTime}. */
+    /** When there was last a sign of too little memory, by {@link System#nanoTime}. */
     private static long lastShort;
+    /** The smallest share in use since then, garbage included: no more than that was really in use. */
+    private static double lowest;
+    /** When there was last a sign that garbage alone can give, taken or not, and when a look soon after it showed that it was one. */
+    private static long lastDoubtful, refuted;
+    private static boolean anyDoubtful, anyRefuted;
     private static final AtomicBoolean everShort = new AtomicBoolean();
     /** Set the first time memory runs short in this game, until {@link #firstShortage} takes it. */
     private static final AtomicBoolean untold = new AtomicBoolean();
@@ -89,6 +100,8 @@ public final class MemoryPressure {
     private static volatile long usedMib, mostMib;
     /** Long-lived heap pools captured when {@link #watch} starts, so {@link #tight()} ignores routine Eden growth. */
     private static volatile List<MemoryPoolMXBean> longLivedPools;
+    /** The most the long-lived heap may grow to, once {@link #watch} looks; until then 0. */
+    private static volatile long longLivedLimit;
     /** Test stand-in for the live heap; negative means the real one. Cleared by {@link #reset}. */
     private static volatile long overrideUsed = -1, overrideMax = -1;
     private static volatile boolean testWatching;
@@ -129,7 +142,7 @@ public final class MemoryPressure {
         return hook;
     }
 
-    /** Whether memory is short now: caches keep a quarter and far terrain slows until it frees up. */
+    /** Whether to be careful with memory now: caches keep a quarter and far terrain slows until it frees up. */
     public static boolean high() { return high; }
 
     /**
@@ -139,15 +152,20 @@ public final class MemoryPressure {
      */
     public static boolean tight() {
         if (!watching()) return false;
-        long max = maxBytes();
-        return max - usedBytes() < reserve(max);
+        long most = maxBytes();
+        return reserveGone(usedBytes(), overrideMax < 0 && longLivedLimit > 0 ? longLivedLimit : most, most);
     }
 
     /** Bytes kept free for work already in flight. At least 512 MiB, and an eighth of the heap when that is more. */
     static long reserve(long max) { return Math.max(512L << 20, max / 8); }
 
-    /** Whether a collection that left {@code used} of {@code max} bytes live counts as short. */
-    static boolean liveSetShort(long used, long max) { return max > 0 && max - used < reserve(max); }
+    /**
+     * Whether {@code used} bytes leave less than the reserve free of the {@code limit} the long-lived heap may grow to, in a
+     * heap of {@code most}. Where the limit is part of the heap, so is the reserve.
+     */
+    static boolean reserveGone(long used, long limit, long most) {
+        return limit > 0 && most > 0 && limit - used < (double) reserve(most) / most * limit;
+    }
 
     /** How many entries a cache that usually keeps {@code most} keeps now: a quarter while memory is short, at least two. */
     public static int scaled(int most) {
@@ -255,27 +273,6 @@ public final class MemoryPressure {
     }
 
     /**
-     * One look, by the watcher thread or after a collection: {@code used} of the {@code limit} bytes the long-lived heap may
-     * grow to ({@link Watcher#limit}), in a heap of {@code most}. Whether it {@code stays} above {@link #HIGH} (see
-     * {@link HighSpan}), whether this is what a collection of the {@code wholeHeap} left, and whether a collection left the
-     * live set short (or the heap has been {@link #tight()} with no collection for a while). What a collection of the whole
-     * heap left is all in use, so above {@link #HIGH} that is short; one a tool or a mod asked for may leave most of it free,
-     * and for some collectors it is routine. Sets {@link #high} and trims caches when it becomes short. Says when it changes,
-     * at most once a {@link #HOLD_NANOS}.
-     */
-    static void looked(long used, long limit, long most, boolean stays, boolean wholeHeap, boolean sustainedTight, long now, Consumer<String> log) {
-        looked(used, limit, most, stays, wholeHeap, false, sustainedTight, now, log);
-    }
-
-    /**
-     * The whole heap was collected because an allocation failed ({@link #allocationFailed}): short at once, however much that
-     * freed, as the game stood still for it and would again.
-     */
-    static void ranOut(long used, long limit, long most, long now, Consumer<String> log) {
-        looked(used, limit, most, false, true, true, false, now, log);
-    }
-
-    /**
      * Whether G1 collected the whole heap because it could not make room for an allocation, by the collection's cause. One a
      * tool, a mod or a heap dump asked for has a cause of its own, as has one for class metadata, and neither says that memory
      * is short. The other collectors collect the whole heap as a matter of course, so for them only what is left counts.
@@ -287,34 +284,135 @@ public final class MemoryPressure {
         };
     }
 
-    private static void looked(long used, long limit, long most, boolean stays, boolean wholeHeap, boolean ranOut, boolean sustainedTight,
-                               long now, Consumer<String> log) {
+    /** What one look or collection says: nothing, to be careful with memory, or that it is short. */
+    enum Sign { NONE, CAREFUL, SHORT }
+
+    /**
+     * Takes in a {@code sign}, seen with {@code used} of {@code limit} bytes in use; {@code why} is for the log. Garbage alone
+     * can give a {@code doubtful} one. Where the heap fills with garbage every few seconds that would never end, so after a
+     * look that showed less than {@link #LOW} in use soon after such a sign, others do not count for {@link #HOLD_NANOS}. The
+     * first one after a calm time always counts: that may be the arrival at a new place.
+     */
+    private static void take(Sign sign, boolean doubtful, String why, long used, long limit, long most, boolean onlyLast, boolean reading, long now, Consumer<String> log) {
         boolean shed = false;
         String notice = null;
         synchronized (MemoryPressure.class) {
             usedMib = used >> 20;
             mostMib = most >> 20;
             double share = limit <= 0 ? 0 : (double) used / limit;
-            boolean leftFull = ranOut || wholeHeap && share > HIGH;
-            boolean shortNow = leftFull || stays || sustainedTight;
-            if (shortNow || (high && share >= LOW)) lastShort = now;
-            if (!high && shortNow) {
+            if (sign != Sign.NONE && doubtful) {
+                if (anyRefuted && now - refuted < HOLD_NANOS) sign = Sign.NONE;
+                anyDoubtful = true;
+                lastDoubtful = now;
+            } else if (reading && share < LOW && anyDoubtful && now - lastDoubtful < HOLD_NANOS) {
+                anyRefuted = true;
+                refuted = now;
+            }
+            if (sign != Sign.NONE) {
+                // Two threads look, and the one that read the clock first may come second.
+                if (!high || now - lastShort > 0) lastShort = now;
+                lowest = share;
+                shed = !high;
                 high = true;
-                shed = true;
-                if (everShort.compareAndSet(false, true)) {
+                if (sign == Sign.SHORT && everShort.compareAndSet(false, true)) {
                     untold.set(true);
-                    boolean liveSet = sustainedTight && !leftFull && !stays;
-                    String why = leftFull ? ", after a whole-heap collection" : liveSet ? ", with little heap free" : "";
-                    String kind = liveSet ? "in use" : "in long-lived use";
-                    notice = String.format(Locale.ROOT, "Memory is short (%d of %d MB %s%s): Earth keeps less in memory and makes far terrain more slowly until it frees up",
-                            usedMib, mostMib, kind, why);
+                    notice = String.format(Locale.ROOT, "Memory is short (%d of %d MB in long-lived use%s): Earth keeps less in memory and makes far terrain more slowly until it frees up", usedMib, mostMib, why);
                 }
-            } else if (high && !shortNow && share < LOW && now - lastShort >= HOLD_NANOS) {
-                high = false;
+            } else if (high) {
+                if (reading) lowest = onlyLast ? share : Math.min(lowest, share);
+                if (lowest < LOW && now - lastShort >= HOLD_NANOS) high = false;
             }
         }
         if (notice != null) log.accept(notice);
         if (shed) scheduleShrink();
+    }
+
+    /**
+     * Tells from the looks at the heap and from its collections whether to be careful with memory, and whether it is short.
+     * How much is in use at some moment says little: that includes garbage, up to two thirds of it. What it takes to know
+     * better depends on the collector.
+     */
+    static final class Judge {
+        enum Kind {
+            /** Looks for garbage beside the game and takes it away over several collections ({@link HighSpan}). */
+            G1,
+            /** Lets the long-lived heap fill and then collects it whole, or in one cycle: only what that left counts. */
+            WHOLE,
+            /** One whose collections nobody tells of. */
+            UNTOLD
+        }
+
+        private final long limit, most;
+        private final Consumer<String> log;
+        private final HighSpan span = new HighSpan();
+        private final TightSpan tight = new TightSpan();
+        private Kind kind;
+        private int looksAbove;
+        private long collections;
+
+        /** For a long-lived heap that may grow to {@code limit}, in a heap of {@code most}. */
+        Judge(Kind kind, long limit, long most, Consumer<String> log) {
+            this.kind = kind;
+            this.limit = limit;
+            this.most = most;
+            this.log = log;
+        }
+
+        synchronized Kind kind() { return kind; }
+
+        synchronized void untold() { kind = Kind.UNTOLD; }
+
+        private boolean above(long used) { return (double) used / limit > HIGH; }
+
+        /**
+         * After a collection that left {@code used} bytes in the long-lived heap. {@code pauses}: those of G1's searches so far,
+         * or a negative number where nobody tells.
+         */
+        synchronized void collected(String collector, String cause, long used, long pauses, long now) {
+            boolean whole = collectsWholeHeap(collector);
+            if (kind == Kind.WHOLE && !whole) return;
+            collections++;
+            Sign found = kind == Kind.G1 ? span.update(above(used), pauses, collections, now) : Sign.NONE;
+            Sign sign = Sign.SHORT;
+            boolean doubtful = false;
+            String why = "";
+            if (whole && above(used)) why = ", after a whole-heap collection";
+            else if (whole && reserveGone(used, limit, most)) why = ", with little heap free";
+            else if (found == Sign.SHORT) why = ", after its garbage was taken away";
+            // What a young collection left is mostly garbage where the game lets go of much: with 2 GB, 640 MB in use could fill the rest.
+            else if (allocationFailed(collector, cause)) sign = Sign.CAREFUL;
+            else {
+                doubtful = true;
+                sign = found == Sign.CAREFUL || reserveGone(used, limit, most) ? Sign.CAREFUL : Sign.NONE;
+            }
+            take(sign, doubtful, why, used, limit, most, kind == Kind.WHOLE, true, now, log);
+        }
+
+        /** Between collections, twice a second: {@code nearlyFull} is {@link #tight()}, {@code ran} the collections so far. */
+        synchronized void look(long used, boolean nearlyFull, long pauses, long ran, long now) {
+            Sign sign = Sign.NONE;
+            boolean sustained = tight.update(nearlyFull, ran, now);
+            if (kind == Kind.G1) {
+                // Without a collection since, this can only be a reason to be careful: a collection tells what it left itself.
+                if (span.update(above(used), pauses, collections, now) != Sign.NONE || sustained) sign = Sign.CAREFUL;
+            } else if (kind == Kind.UNTOLD) {
+                looksAbove = above(used) ? Math.min(LOOKS_HIGH, looksAbove + 1) : 0;
+                if (sustained) sign = tight.collected() ? Sign.SHORT : Sign.CAREFUL;
+                else if (looksAbove == LOOKS_HIGH) sign = Sign.CAREFUL;
+            }
+            take(sign, sign == Sign.CAREFUL, sign == Sign.SHORT ? ", with little heap free" : "", used, limit, most, false, kind != Kind.WHOLE, now, log);
+        }
+    }
+
+    /**
+     * Whether this collector's collections go through all of the long-lived heap: the full collections of G1, Parallel and
+     * Serial, and the cycles of ZGC and Shenandoah.
+     */
+    static boolean collectsWholeHeap(String collector) {
+        return collector != null && switch (collector) {
+            case "G1 Old Generation", "PS MarkSweep", "MarkSweepCompact", "ZGC Cycles", "ZGC Major Cycles", "Shenandoah Cycles" -> true;
+            default -> false;
+        };
     }
 
     /**
@@ -368,6 +466,9 @@ public final class MemoryPressure {
     static synchronized void reset() {
         high = false;
         lastShort = 0;
+        lowest = 0;
+        anyDoubtful = false;
+        anyRefuted = false;
         everShort.set(false);
         untold.set(false);
         overrideUsed = -1;
@@ -417,8 +518,7 @@ public final class MemoryPressure {
         String lower = name.toLowerCase(Locale.ROOT);
         if (lower.contains("zgc")) return lower.contains("cycles");
         return !lower.contains("concurrent") && !lower.contains("pauses")
-                && !lower.contains("remark") && !lower.contains("marking")
-                && !lower.contains("cycles");
+                && !lower.contains("remark") && !lower.contains("marking");
     }
 
     /** Whether a GC notification action represents an actual memory-reclaiming collection. */
@@ -436,41 +536,58 @@ public final class MemoryPressure {
     static final class TightSpan {
         private long collectionsAtStart = -1;
         private long since;
+        private boolean collected;
 
         boolean update(boolean tight, long collections, long now) {
             if (!tight) { collectionsAtStart = -1; return false; }
             if (collectionsAtStart < 0) { collectionsAtStart = collections; since = now; return false; }
-            return collections > collectionsAtStart || now - since >= TIGHT_WITHOUT_GC_NANOS;
+            collected = collections > collectionsAtStart;
+            return collected || now - since >= TIGHT_WITHOUT_GC_NANOS;
         }
+
+        /** Whether it lasted through a collection, rather than only for a while. */
+        boolean collected() { return collected; }
     }
 
     /**
      * Whether the long-lived heap stays above {@link #HIGH} though its garbage was taken away. G1 looks for that garbage
      * beside the game and then takes it away over several collections; until then what the game let go counts as in use, up
-     * to half of it in a session of travel. So the mark alone says nothing: only being above it through one whole search
-     * and the collections after it does. Where nearly all of it is in use G1 may do neither for minutes, so both have an end:
-     * {@link #CLEAR_NANOS} and {@link #SEARCH_NANOS}. Should memory run out before that, {@link #reserve(long)} tells.
+     * to two thirds of it in a session of travel. So the mark alone says nothing: only being above it through one whole
+     * search and the {@link #COLLECTIONS_TO_CLEAR} after it means that memory is short.
+     *
+     * <p>That can take minutes, as G1 begins a search and clears what it found only at young collections. Time is therefore a
+     * reason to be careful, but only together with some collections: in a game that stands still there are none, and the heap
+     * stays as full of garbage as the travel before left it.
      */
     static final class HighSpan {
-        private int looks;
-        private long since, pausesAtStart, collectionsAtFound = -1, foundAt;
+        private boolean above, found;
+        private long since, pausesAtStart, collectionsAtStart, foundAt, collectionsAtFound;
 
         /**
-         * One look: whether the heap is {@code above} the mark, the {@code pauses} of the concurrent collector so far, or a
-         * negative number for a collector without one, and the {@code collections} so far.
+         * One look or collection: whether the heap is {@code above} the mark, the {@code pauses} of the concurrent collector so
+         * far, or a negative number where nobody tells, and the {@code collections} so far.
          */
-        boolean update(boolean above, long pauses, long collections, long now) {
-            if (!above) { looks = 0; collectionsAtFound = -1; return false; }
-            if (looks < LOOKS_HIGH) looks++;
-            if (pauses < 0) return looks >= LOOKS_HIGH;
-            if (looks == 1) { pausesAtStart = pauses; since = now; return false; }
-            if (collectionsAtFound < 0) {
-                if (pauses - pausesAtStart < PAUSES_A_SEARCH) return now - since >= SEARCH_NANOS;
-                collectionsAtFound = collections;
-                foundAt = now;
-                return false;
+        Sign update(boolean above, long pauses, long collections, long now) {
+            boolean before = this.above;
+            this.above = above;
+            if (!above) return Sign.NONE;
+            if (!before) {
+                found = false;
+                since = now;
+                pausesAtStart = pauses;
+                collectionsAtStart = collections;
+                return Sign.NONE;
             }
-            return collections - collectionsAtFound >= COLLECTIONS_TO_CLEAR || now - foundAt >= CLEAR_NANOS;
+            if (!found) {
+                if (pauses < 0 || pauses - pausesAtStart < PAUSES_A_SEARCH)
+                    return now - since >= SEARCH_NANOS && collections - collectionsAtStart >= COLLECTIONS_TO_SEARCH ? Sign.CAREFUL : Sign.NONE;
+                found = true;
+                foundAt = now;
+                collectionsAtFound = collections;
+            }
+            long cleared = collections - collectionsAtFound;
+            if (cleared >= COLLECTIONS_TO_CLEAR) return Sign.SHORT;
+            return now - foundAt >= CLEAR_NANOS && cleared >= COLLECTIONS_CLEARING ? Sign.CAREFUL : Sign.NONE;
         }
     }
 
@@ -487,28 +604,19 @@ public final class MemoryPressure {
             List<GarbageCollectorMXBean> whole = wholeHeap(collectors), searching = searching(collectors);
             long most = Runtime.getRuntime().maxMemory();
             long limit = limit(pools, most);
-            boolean told = listen(evacuating, pools, limit, most, log);
-            // Parallel and Serial let the long-lived heap fill with garbage and then collect it whole: only what is left then says anything.
-            boolean onlyWhole = told && !whole.isEmpty() && whole.stream().noneMatch(collector -> collector.getName().startsWith("G1"));
+            longLivedLimit = limit;
+            Judge judge = new Judge(kind(collectors), limit, most, log);
+            if (!listen(evacuating, pools, searching, judge)) judge.untold();
             Thread watcher = new Thread(() -> {
-                HighSpan high = new HighSpan();
                 long wholeBefore = collections(whole);
-                TightSpan span = new TightSpan();
                 while (!Thread.currentThread().isInterrupted()) {
                     long used = 0;
                     for (MemoryPoolMXBean pool : pools) {
                         try { used += pool.getUsage().getUsed(); } catch (RuntimeException ignored) { /* a pool gone mid-look */ }
                     }
-                    long wholeNow = collections(whole);
-                    long now = System.nanoTime();
-                    boolean stays = high.update(!onlyWhole && (double) used / limit > HIGH, searching.isEmpty() ? -1 : collections(searching), collections(evacuating), now);
-                    boolean sustained = span.update(tight(), collections(evacuating), now);
-                    // Old-gen occupancy for the 80% mark; long-lived/simulated heap once tight persists.
-                    long reportedUsed = sustained ? usedBytes() : used;
-                    long reportedMax = sustained ? maxBytes() : most;
-                    // By now other long-lived data came in, or garbage: what a collection left is better read from its notification.
-                    boolean wholeUntold = !told && wholeNow > wholeBefore;
-                    looked(reportedUsed, sustained ? reportedMax : limit, reportedMax, stays, wholeUntold, sustained, now, log);
+                    long wholeNow = collections(whole), now = System.nanoTime();
+                    if (wholeNow > wholeBefore && judge.kind() == Judge.Kind.UNTOLD) judge.collected(whole.get(0).getName(), null, used, -1, now);
+                    judge.look(used, tight(), pauses(searching), collections(evacuating), now);
                     wholeBefore = wholeNow;
                     try { Thread.sleep(LOOK_MS); } catch (InterruptedException stop) { return; }
                 }
@@ -519,14 +627,13 @@ public final class MemoryPressure {
         }
 
         /**
-         * After each evacuating collection, on a HotSpot JVM, looks at the heap it left. A young collection that
-         * freed the reserve does nothing; one that left the live set inside the reserve counts as short
-         * at once, which a poll every half second can miss by landing in the next eden peak.
+         * After each evacuating collection, on a HotSpot JVM, has the {@link Judge} look at the heap it left. A poll
+         * every half second can miss that by landing in the next peak.
          * Concurrent marking cycles (e.g. {@code G1 Concurrent GC}) do not evacuate Eden and are skipped.
          * The com.sun class is loaded by name so a Java release compile, which cannot see it, still builds.
          */
         @SuppressWarnings("unchecked")
-        private static boolean listen(List<GarbageCollectorMXBean> collectors, List<MemoryPoolMXBean> longLived, long limit, long most, Consumer<String> log) {
+        private static boolean listen(List<GarbageCollectorMXBean> collectors, List<MemoryPoolMXBean> longLived, List<GarbageCollectorMXBean> searching, Judge judge) {
             boolean told = false;
             try {
                 Class<?> type = Class.forName("com.sun.management.GarbageCollectionNotificationInfo");
@@ -538,7 +645,6 @@ public final class MemoryPressure {
                 var getAfter = Class.forName("com.sun.management.GcInfo").getMethod("getMemoryUsageAfterGc");
                 String note = (String) type.getField("GARBAGE_COLLECTION_NOTIFICATION").get(null);
                 for (GarbageCollectorMXBean collector : collectors) {
-                    if (!isEvacuatingCollector(collector.getName())) continue;
                     if (!(collector instanceof NotificationEmitter emitter)) continue;
                     emitter.addNotificationListener((notification, handback) -> {
                         if (!note.equals(notification.getType())) return;
@@ -555,16 +661,13 @@ public final class MemoryPressure {
                                 MemoryUsage usage = after.get(pool.getName());
                                 if (usage != null) used += usage.getUsed();
                             }
-                            long now = System.nanoTime();
-                            if (allocationFailed(gcName, (String) getGcCause.invoke(info))) ranOut(used, limit, most, now, log);
-                            else if (collectsWholeHeap(gcName) || liveSetShort(used, most))
-                                looked(used, limit, most, false, collectsWholeHeap(gcName), liveSetShort(used, most), now, log);
+                            judge.collected(gcName, (String) getGcCause.invoke(info), used, pauses(searching), System.nanoTime());
                         } catch (Throwable ignored) { /* one odd notification; the poll still looks */ }
                     }, null, null);
                     told = true;
                 }
             } catch (Throwable missing) {
-                // No HotSpot notification: the poll's two-second backstop is the whole of this signal.
+                // No HotSpot notification: the poll is all there is.
                 told = false;
             }
             return told;
@@ -611,11 +714,11 @@ public final class MemoryPressure {
             return Math.min(limit, most);
         }
 
-        static boolean collectsWholeHeap(String collector) {
-            return "G1 Old Generation".equals(collector) || "PS MarkSweep".equals(collector) || "MarkSweepCompact".equals(collector);
+        static Judge.Kind kind(List<GarbageCollectorMXBean> all) {
+            for (GarbageCollectorMXBean collector : all) if (collector.getName().startsWith("G1")) return Judge.Kind.G1;
+            return wholeHeap(all).isEmpty() ? Judge.Kind.UNTOLD : Judge.Kind.WHOLE;
         }
 
-        /** The collectors that stop everything to collect the whole heap: G1's and Parallel's and Serial's full collections. */
         static List<GarbageCollectorMXBean> wholeHeap(List<GarbageCollectorMXBean> all) {
             List<GarbageCollectorMXBean> whole = new ArrayList<>();
             for (GarbageCollectorMXBean collector : all) {
@@ -630,6 +733,9 @@ public final class MemoryPressure {
             for (GarbageCollectorMXBean collector : all) if (collector.getName().equals("G1 Concurrent GC")) searching.add(collector);
             return searching;
         }
+
+        /** Pauses of G1's searches so far, or -1 where Java does not tell of them. */
+        private static long pauses(List<GarbageCollectorMXBean> searching) { return searching.isEmpty() ? -1 : collections(searching); }
 
         private static long collections(List<GarbageCollectorMXBean> collectors) {
             long count = 0;
