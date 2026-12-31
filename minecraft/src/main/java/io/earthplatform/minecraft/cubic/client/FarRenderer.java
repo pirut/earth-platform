@@ -51,6 +51,7 @@ import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -1552,8 +1553,7 @@ public final class FarRenderer {
         // A rider's own velocity stays at nothing; its boat's is how fast it goes.
         var motion = player.getRootVehicle().getDeltaMovement();
         double blocksPerSecond = motion.horizontalDistance() * 20.0;
-        double height = player.getY() - ground(player.getBlockX(), player.getBlockZ(), player.getY());
-        finest = finest(height, blocksPerSecond, finest, NEAR_BLOCKS_LOD && FarZoom.finest == Far.FINEST_LEVEL);
+        double height = chooseFinest(player.getX(), player.getY(), player.getZ(), blocksPerSecond, NEAR_BLOCKS_LOD && FarZoom.finest == Far.FINEST_LEVEL);
         if (MESH_QUEUE && FarFlightPace.ENABLED) flight.tick(FarFlightPace.speed(blocksPerSecond, Minecraft.getInstance().isPaused()), pace.smoothed());
         if (FarAtmosphere.CRUISES) cruise(height);
         smoothing.slice(EVICT_NANOS, System::nanoTime, this::smooth);
@@ -2386,15 +2386,47 @@ public final class FarRenderer {
         return finest;
     }
 
+    /** Further in one tick than any flight goes: the player was put there, by a teleport or a respawn. */
+    private static final double PUT_BLOCKS = 256;
+    /** Where the player was when the finest level was last chosen. */
+    private double choseX = Double.NaN, choseY, choseZ;
+    /** The level of the column {@link #ground} last read, past the coarsest when it read none. */
+    private int groundFrom;
+    /** The finest of those the finest level has been chosen from since the player was put where they are. */
+    private int choseFrom;
+
+    /**
+     * Chooses the finest level for where the player is, and returns how high over the ground that is. The margin
+     * that keeps a level from flapping (see {@link #finest(double, double, int, boolean)}) holds along a way
+     * travelled only: held over a teleport it kept the level of the place left, and a view come back to from higher up
+     * stood one level coarser than before for as long as the player stayed there. Ground may load after the teleport,
+     * so the margin is also left out, once, when the ground is read from a column finer than any since then. A coarser
+     * one does not count, and each level counts once, so columns coming and going cannot make the level flap.
+     */
+    double chooseFinest(double x, double y, double z, double blocksPerSecond, boolean blockLevel) {
+        double dx = x - choseX, dy = y - choseY, dz = z - choseZ;
+        boolean put = !(dx * dx + dy * dy + dz * dz < PUT_BLOCKS * PUT_BLOCKS);
+        choseX = x;
+        choseY = y;
+        choseZ = z;
+        double height = y - ground(Mth.floor(x), Mth.floor(z), y);
+        int current = put || groundFrom < choseFrom ? Far.FINEST_LEVEL : finest;
+        choseFrom = put ? groundFrom : Math.min(choseFrom, groundFrom);
+        finest = finest(height, blocksPerSecond, current, blockLevel);
+        return height;
+    }
+
     /** The ground's height under a block position from the finest column held there, or {@code fallback} when none is. */
     private double ground(int bx, int bz, double fallback) {
         for (int level = Far.FINEST_LEVEL; level <= Far.MAX_LEVEL; level++) {
             Column column = held(level, Far.column(bx, level), Far.column(bz, level));
             if (column == null) continue;
+            groundFrom = level;
             int row = column.topRow((bx - column.x0) >> level, (bz - column.z0) >> level);
             if (row >= 0) return column.baseY() + (row + 1) * (double) Far.voxel(level);
             return column.baseY();
         }
+        groundFrom = Far.MAX_LEVEL + 1;
         return fallback;
     }
 
