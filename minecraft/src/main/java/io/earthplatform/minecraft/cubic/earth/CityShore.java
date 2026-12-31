@@ -34,6 +34,8 @@ final class CityShore {
         default boolean harbour(int x,int z) { return harbours(); }
         /** In such worlds, whether the land cover has bare ground: at the water's edge a beach, of sand or of pebbles. */
         default boolean bare(int x,int z) { return false; }
+        /** False only where a square this wide has no {@link #bare} ground at all. */
+        default boolean mayHaveBare(int x0,int z0,int width) { return true; }
         /** {@link Town} for a square of 128 blocks, kept by whoever makes many chunks. */
         default Town town(int x,int z,CitySource.Features central) { return new Town(x,z,central); }
     }
@@ -64,6 +66,8 @@ final class CityShore {
         private final boolean[] basin;
         private final Town town;
         private final boolean harbours;
+        /** Whether the land cover may have bare ground within 48 blocks. */
+        private final boolean bare;
 
         private Input(int x0, int z0, int step, CityPlan.Terrain terrain, CityWaterfront map,
                       CityWaterfront rootMap, int[] flags, boolean[] candidate,
@@ -72,6 +76,7 @@ final class CityShore {
             this.map=map; this.rootMap=rootMap; this.flags=flags; this.candidate=candidate;
             this.developed=developed; this.waterEvidence=waterEvidence;
             this.basin=basin; this.town=town; this.harbours=harbours;
+            bare = basin != null && ((Urban) terrain).mayHaveBare(x0-48,z0-48,16*step+96);
             palms = new Palms(terrain,rootMap,developed);
         }
     }
@@ -416,7 +421,7 @@ final class CityShore {
     private static int beachDistance(Input input,int x,int z) {
         int sand = beachDistance(input.rootMap,x,z);
         Urban urban = (Urban) input.terrain;
-        for (int d=4; d<=48 && d<sand; d+=4) if (bareAt(urban,x,z,d)) return d;
+        if (input.bare) for (int d=4; d<=48 && d<sand; d+=4) if (bareAt(urban,x,z,d)) return d;
         return sand;
     }
 

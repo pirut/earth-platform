@@ -163,7 +163,7 @@ final class EarthDocks {
 
     /** One tile being made: points round it that a way of full length can come from. */
     private final class Reading {
-        private static final byte UNKNOWN = 0, WET = 1, DRY = 2;
+        private static final byte UNKNOWN = 0, WET = 1, DRY = 2, SEA = 3;
         private static final int UNREAD = Integer.MIN_VALUE, WIDE = SPAN * STEP / BLOCK + 2 * TOWN;
 
         final int x0, z0;
@@ -171,6 +171,8 @@ final class EarthDocks {
         final boolean[] sea = new boolean[(SPAN / EVERY + 2) * (SPAN / EVERY + 2)];
         final byte[] wet = new byte[SPAN * SPAN];
         final int[] levels = new int[SPAN * SPAN];
+        /** Whether each point is open to the next one east, in two bits, and south, in two more: not asked yet, open or shut. */
+        final byte[] ways = new byte[SPAN * SPAN];
         /** Land and built-up land north and west of each of the town's points, to count any box of them at once. */
         final int[] land = new int[(WIDE + 1) * (WIDE + 1)], built = new int[land.length];
 
@@ -194,7 +196,7 @@ final class EarthDocks {
                 if (!open) continue;
                 for (int b = 0; b < EVERY; b++) for (int a = 0; a < EVERY; a++) {
                     int k = ((j - 1) * EVERY + b) * SPAN + (i - 1) * EVERY + a;
-                    wet[k] = WET;
+                    wet[k] = SEA;
                     levels[k] = 0;
                 }
             }
@@ -300,13 +302,18 @@ final class EarthDocks {
 
         private boolean wet(int k) {
             if (wet[k] == UNKNOWN) wet[k] = water(world.cover(x(k), z(k))) ? WET : DRY;
-            return wet[k] == WET;
+            return wet[k] != DRY;
         }
 
         private int level(int k) { return levels[k] != UNREAD ? levels[k] : (levels[k] = world.level(x(k), z(k))); }
 
         /** Whether no dry ground lies between two points side by side, as a lock's gates or a thin dam. */
-        private boolean open(int a, int b) { return open(x(a), z(a), x(b), z(b)); }
+        private boolean open(int a, int b) {
+            if (wet[a] == SEA && wet[b] == SEA) return true;
+            int from = Math.min(a, b), shift = Math.abs(a - b) == 1 ? 0 : 2, known = ways[from] >> shift & 3;
+            if (known == 0) ways[from] |= (byte) ((known = open(x(a), z(a), x(b), z(b)) ? 1 : 2) << shift);
+            return known == 1;
+        }
 
         private boolean open(int xa, int za, int xb, int zb) {
             int steps = Math.max(Math.abs(xb - xa), Math.abs(zb - za)) / 2;

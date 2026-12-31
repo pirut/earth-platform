@@ -305,6 +305,11 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Override public boolean harbours() { return shoreV2(); }
     @Override public boolean bare(int x,int z) { return cover(x,z,1) == WorldCoverSource.BARE && strand(x >> 4,z >> 4); }
 
+    @Override public boolean mayHaveBare(int x0,int z0,int width) {
+        for (int j=z0 >> 4; j<=z0+width >> 4; j++) for (int i=x0 >> 4; i<=x0+width >> 4; i++) if (strand(i,j)) return true;
+        return false;
+    }
+
     /** Whether bare ground round a square of 16 blocks is as wide as a beach's: a pixel or two on a quay are a yard or a roof. */
     private boolean strand(int i,int j) {
         long key=((long)i << 32) ^ (j & 0xffffffffL);
@@ -375,6 +380,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         @Override public boolean harbours() { return shoreV2(); }
         @Override public boolean harbour(int x,int z) { return CityEarthGenerator.this.harbour(x,z); }
         @Override public boolean bare(int x,int z) { return CityEarthGenerator.this.bare(x,z); }
+        @Override public boolean mayHaveBare(int x0,int z0,int width) { return CityEarthGenerator.this.mayHaveBare(x0,z0,width); }
         @Override public CityShore.Town town(int x,int z,CitySource.Features central) {
             return CityEarthGenerator.this.town(x,z,central);
         }
