@@ -4684,20 +4684,29 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * Whether water that the survey steps in is a river after all, and no valley from before its dam: at least half of its samples,
-     * given in order, lie within {@value #LEVEL_WATER} m of the middle one, and the middle of its shores stands no more than
-     * {@value #DROP} m above that. A wide lowland river is so, whose islands' and flooded forests' treetops the survey reads as steps
-     * and as shores: taken for a reservoir, its water stood as high as they do, in rectangles as large as a reach's cell. An old
-     * valley climbs from its river to the shores of today, with little of it level. Where the survey is of the lake itself, half
-     * empty, the water keeps the level it was seen at.
+     * How much of the way from the level it was surveyed at up to its shores' water that the survey steps in stands, 0 to 1. At 1
+     * it is a valley from before its dam and stands at its shores; at 0 it is a river after all: most of its samples, given in
+     * order, lie within {@value #LEVEL_WATER} m of the middle one, hardly any lie far below that, and the middle of its shores,
+     * in order too, stands no higher than a metre above it. A wide lowland river is so, whose islands' and flooded forests'
+     * treetops the survey reads as steps and as shores: taken for a reservoir, its water stood as high as they do, in rectangles
+     * as large as a reach's cell. An old valley climbs from its river to the shores of today, and a channel cut into a flat
+     * terrace lies far under the water over it. Where the survey is of the lake itself, half empty, the water keeps the level it
+     * was seen at.
+     *
+     * <p>Each cell asks this of the water in its own window, so the answer goes over from one to the other by degrees: a yes or
+     * a no stood walls between cells where it turned.
      */
-    static boolean flatRiver(double[] sorted, double shores) {
+    static double drownedShare(double[] sorted, double[] shores) {
+        if (shores.length < SHORE_POINTS) return 1;
         double middle = sorted[sorted.length / 2];
-        if (shores - middle > DROP) return false;
         int level = 0;
         for (double metres : sorted) if (Math.abs(metres - middle) <= LEVEL_WATER) level++;
-        return 2 * level >= sorted.length;
+        return Math.max(ramp(shores[shores.length / 2] - middle, 1, 1.5),
+                Math.max(ramp((double) -level / sorted.length, -0.7, -0.5), ramp(middle - sorted[sorted.length / 50], 2, 4)));
     }
+    private static double ramp(double value, double from, double to) { return Mth.clamp((value - from) / (to - from), 0, 1); }
+    /** Water this much of the way from the level it was surveyed at to its shores'. */
+    private static double raised(double share, double surveyed, double shores) { return share >= 1 ? shores : surveyed + share * (shores - surveyed); }
     /** How far, in metres, samples of level water may read from each other's middle. */
     private static final double LEVEL_WATER = 1;
 
@@ -4778,6 +4787,8 @@ public class EarthGenerator extends SurfaceGenerator {
         it.unimi.dsi.fastutil.ints.IntArrayList body = new it.unimi.dsi.fastutil.ints.IntArrayList();
         it.unimi.dsi.fastutil.doubles.DoubleArrayList shores = new it.unimi.dsi.fastutil.doubles.DoubleArrayList();
         it.unimi.dsi.fastutil.floats.FloatArrayList levels = new it.unimi.dsi.fastutil.floats.FloatArrayList();
+        // Of each drowned body: how much of the way it stands from the level it was surveyed at to its shores', and that level.
+        it.unimi.dsi.fastutil.doubles.DoubleArrayList shares = new it.unimi.dsi.fastutil.doubles.DoubleArrayList(), surveyedLevels = new it.unimi.dsi.fastutil.doubles.DoubleArrayList();
         // Phase 1: classify all stepped wide-water bodies into shadow cores, glacial lakes, or drowned reservoirs
         // without running narrow-tail floods mid-scan (eliminating scan-order asymmetry).
         for (int start = 0; start < span * span; start++) {
@@ -4952,15 +4963,19 @@ public class EarthGenerator extends SurfaceGenerator {
                 for (int m = 0; m < body.size(); m++) glacial[body.getInt(m)] = (float) lowWater;
                 continue;
             }
-            if (flatRivers && flatRiver(bodyWater, around[around.length / 2])) continue;
+            double share = flatRivers ? drownedShare(bodyWater, around) : 1, surveyed = bodyWater[bodyWater.length / 4];
+            if (share <= 0) continue;
+            float bodyLevel = (float) raised(share, surveyed, around[around.length / 2]);
             if (sunk == null) {
                 sunk = new float[span * span];
                 java.util.Arrays.fill(sunk, Float.NaN);
                 owner = new int[span * span];
                 java.util.Arrays.fill(owner, -1);
             }
-            for (int m = 0; m < body.size(); m++) { sunk[body.getInt(m)] = (float) around[around.length / 2]; owner[body.getInt(m)] = levels.size(); }
-            levels.add((float) around[around.length / 2]);
+            for (int m = 0; m < body.size(); m++) { sunk[body.getInt(m)] = bodyLevel; owner[body.getInt(m)] = levels.size(); }
+            levels.add(bodyLevel);
+            shares.add(share);
+            surveyedLevels.add(surveyed);
         }
         // Finalize sunk back-up flood before computing fallingWater and Phase 2 narrow shadow tails.
         if (sunk != null) {
@@ -5012,9 +5027,10 @@ public class EarthGenerator extends SurfaceGenerator {
                         int pi = body.getInt(q) % span - i, pj = body.getInt(q) / span - j;
                         if (pi * pi + pj * pj <= SHORE_REACH * SHORE_REACH) near[count++] = shores.getDouble(q);
                     }
-                    if (count < SHORE_POINTS) { sunk[at] = (float) middle; continue; }
+                    if (count < SHORE_POINTS) { sunk[at] = (float) raised(shares.getDouble(b), surveyedLevels.getDouble(b), middle); continue; }
                     java.util.Arrays.sort(near, 0, count);
-                    sunk[at] = (float) (near[count / 2] < middle - FALL && !Double.isNaN(pool) ? pool : Mth.clamp(near[count / 2], middle - BANK, middle + BANK));
+                    double level = near[count / 2] < middle - FALL && !Double.isNaN(pool) ? pool : Mth.clamp(near[count / 2], middle - BANK, middle + BANK);
+                    sunk[at] = (float) raised(shares.getDouble(b), surveyedLevels.getDouble(b), level);
                 }
             }
         }

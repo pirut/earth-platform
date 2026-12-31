@@ -1,7 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -17,6 +16,8 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** A wide flat river with treetops in it is no drowned valley in worlds with {@code earth.hydrology=v4}; a reservoir over its old valley still is. */
 @Timeout(120)
@@ -43,23 +44,49 @@ class EarthFlatRiverTest {
 
     @Test
     void flatWaterUnderLowShoresIsNoDrownedValley() {
-        assertNull(window(3, 12, true).sunk());
-        float[] before = window(3, 12, false).sunk();
+        assertNull(window(2, 9, true).sunk());
+        float[] before = window(2, 9, false).sunk();
         assertNotNull(before, "older worlds keep theirs");
-        assertEquals(12, before[10 * SPAN + 5], "as high as its shores");
+        assertEquals(9, before[10 * SPAN + 5], "as high as its shores");
     }
 
     @Test
-    void waterFarUnderItsShoresOrMostlyNotLevelStaysDrowned() {
-        assertNotNull(window(3, 17, true).sunk(), "a valley floor, filled 9 m deep since");
-        assertNotNull(window(6, 12, true).sunk(), "less than half of it level");
+    void waterUnderItsShoresOrMostlyNotLevelStaysDrowned() {
+        assertEquals(12, window(2, 12, true).sunk()[10 * SPAN + 5], "a valley floor, filled 4 m deep since");
+        assertEquals(9, window(6, 9, true).sunk()[10 * SPAN + 5], "less than half of it level");
     }
 
+    /** The water a flat terrace lies under, with the old river's channel cut 30 m into it, one column wide, and two columns of old hills. */
     @Test
-    void halfOfTheWaterLevelAndShoresAsHighAsADropAreEnough() {
-        assertTrue(EarthGenerator.flatRiver(new double[] {7, 8.2, 8.8, 9, 30, 40}, 17));
-        assertFalse(EarthGenerator.flatRiver(new double[] {7, 8.2, 8.8, 9, 30, 40}, 17.2));
-        assertFalse(EarthGenerator.flatRiver(new double[] {7, 7.9, 8.8, 9, 30, 40}, 9));
+    void aChannelCutIntoAFlatTerraceIsADrownedValley() {
+        float[] water = new float[SPAN * SPAN], ground = new float[SPAN * SPAN];
+        Arrays.fill(water, Float.NaN);
+        Arrays.fill(ground, Float.NaN);
+        for (int j = 0; j < SPAN; j++) for (int i = 0; i < SPAN; i++) {
+            if (j < 5 || j > 18) ground[j * SPAN + i] = 100.8F;
+            else water[j * SPAN + i] = i == 12 ? 70 : i == 3 || i == 20 ? 112 : 100;
+        }
+        float[] sunk = EarthGenerator.drownedGround(SPAN, water, ground, new boolean[SPAN * SPAN], () -> {}, new boolean[SPAN * SPAN],
+                (wi, wj, di, dj) -> ground[dj * SPAN + di], new IntArrayFIFOQueue(), true, 64, true).sunk();
+        assertNotNull(sunk);
+        for (int i = 6; i < 18; i++) assertEquals(100.8F, sunk[10 * SPAN + i], "no trench over the old channel, column " + i);
+    }
+
+    private static double[] metres(int count, java.util.function.IntToDoubleFunction at) { return IntStream.range(0, count).mapToDouble(at).sorted().toArray(); }
+    private static double[] shores(double metres) { return metres(16, k -> metres); }
+
+    @Test
+    void theAnswerGoesOverByDegrees() {
+        double[] flat = metres(100, k -> k < 80 ? 9 : 30);
+        assertEquals(0, EarthGenerator.drownedShare(flat, shores(10)));
+        assertEquals(0.5, EarthGenerator.drownedShare(flat, shores(10.25)), 1e-9);
+        assertEquals(1, EarthGenerator.drownedShare(flat, shores(10.5)));
+        assertEquals(1, EarthGenerator.drownedShare(flat, metres(15, k -> 9)), "too few shores to tell by");
+        assertEquals(0.5, EarthGenerator.drownedShare(metres(100, k -> k < 60 ? 9 : 30), shores(9)), 1e-9, "less of it level");
+        assertEquals(1, EarthGenerator.drownedShare(metres(100, k -> k < 50 ? 9 : k < 75 ? 30 : 5), shores(9)));
+        assertEquals(0.5, EarthGenerator.drownedShare(metres(100, k -> k < 3 ? 6 : k < 90 ? 9 : 30), shores(9)), 1e-9, "some of it far below");
+        assertEquals(1, EarthGenerator.drownedShare(metres(100, k -> k < 3 ? 5 : k < 90 ? 9 : 30), shores(9)));
+        assertEquals(0, EarthGenerator.drownedShare(metres(100, k -> k < 1 ? 5 : k < 90 ? 9 : 30), shores(9)), "a stray sample is no channel");
     }
 
     private static int[] surface(SyntheticWorld world, int hydrology, int half, int step) {
@@ -84,12 +111,55 @@ class EarthFlatRiverTest {
     /** A river 3 km wide from one side of the world to the other, so that it is no lake, with the water as told between its banks. */
     private static final IntBinaryOperator RIVER = (x, z) -> Math.abs(z) < 1500 ? WorldCoverSource.WATER : WorldCoverSource.TREE_COVER;
 
+    /** Hilltops and tree islands 60 m across, 12 m over the floor, every 300 m but for a lane down the middle of the river. */
+    private static double stepped(double x, double z, double floor) { return Math.floorMod((int) Math.floor(x), 300) < 60 && Math.floorMod((int) Math.floor(z), 300) >= 240 && Math.abs(z) < 1300 ? floor + 12 : floor; }
+
+    /** Shores of a height, and the banks that slope down from them under the last 400 blocks of the water to its floor. */
+    private static double banks(double z, double shores, double floor) {
+        double out = Math.max(0, Math.min(1, (Math.abs(z) - 1000) / 400));
+        return floor + (shores - floor) * out;
+    }
+
+    /** The water's levels down the middle of the river over 12 km, every 16 blocks. */
+    private static int[] along(DoubleBinaryOperator metres) throws Exception {
+        try (SyntheticWorld world = new SyntheticWorld(metres, RIVER)) {
+            world.generator.enableHydrologyV4();
+            int[] all = new int[750];
+            IntStream.range(0, all.length).parallel().forEach(k -> {
+                int[] out = new int[2];
+                world.ground(-6000 + 16 * k, 100, out);
+                all[k] = out[1];
+            });
+            return all;
+        }
+    }
+
+    private static void noStepOverOne(int[] levels, String what) {
+        for (int k = 1; k < levels.length; k++) if (levels[k] != DRY && levels[k - 1] != DRY)
+            assertTrue(Math.abs(levels[k] - levels[k - 1]) <= 1, what + ": a step from " + (levels[k - 1] - SEA) + " to " + (levels[k] - SEA) + " at " + (16 * k - 6000));
+    }
+
+    /** The floor falls away under a level reservoir, so somewhere along it the answer turns from river to reservoir. */
+    @ParameterizedTest
+    @CsvSource({"0.1, 1.2", "0.2, 1.2", "0.3, 1.2", "0.1, 8", "0.2, 8", "0.3, 8", "0.3, 4"})
+    void aReservoirHeldLevelOverAFallingFloorHasNoWall(double fall, double deep) throws Exception {
+        int[] levels = along((x, z) -> banks(z, 40.4, stepped(x, z, Math.min(40, 40.4 - deep - fall * x / 1000))));
+        noStepOverOne(levels, "a fall of " + fall + " m a km, " + deep + " m deep");
+        if (deep > 4) for (int level : levels) assertEquals(SEA + 40, level, "as high as its shores");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0.1, 1.2", "0.2, 1.2", "0.3, 1.2", "0.1, 8", "0.2, 8", "0.3, 8"})
+    void shoresThatRiseAlongTheRiverStandNoWall(double rise, double above) throws Exception {
+        noStepOverOne(along((x, z) -> banks(z, Math.max(30.2, 30 + above + rise * x / 1000), stepped(x, z, 30))), "shores rising " + rise + " m a km, " + above + " m up");
+    }
+
     @Test
     void aFloodedForestDoesNotLiftTheRiver() throws Exception {
-        DoubleBinaryOperator metres = (x, z) -> Math.abs(z) >= 1500 ? 34 : Math.floorMod((int) Math.floor(x / 200), 5) == 0 && Math.abs(z) < 900 ? 48 : 30;
+        DoubleBinaryOperator metres = (x, z) -> Math.abs(z) >= 1500 ? 31.8 : Math.floorMod((int) Math.floor(x / 200), 5) == 0 && Math.abs(z) < 900 ? 48 : 30;
         try (SyntheticWorld world = new SyntheticWorld(metres, RIVER)) {
             int[] older = surface(world, 3, 1000, 25);
-            assertTrue(Arrays.stream(older).filter(level -> level > SEA + 30 && level <= SEA + 34).count() * 3 > older.length, "older worlds lift it toward the trees on its banks: " + levels(older));
+            assertTrue(Arrays.stream(older).filter(level -> level > SEA + 30 && level <= SEA + 31).count() * 3 > older.length, "older worlds lift it toward the trees on its banks: " + levels(older));
             int[] now = surface(world, 4, 1000, 25);
             assertEquals(SEA + 30, levels(now).first());
             assertTrue(Arrays.stream(now).filter(level -> level == SEA + 30).count() * 2 > now.length, "the river lies where it was seen: " + levels(now));
