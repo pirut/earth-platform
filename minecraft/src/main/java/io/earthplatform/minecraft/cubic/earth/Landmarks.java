@@ -293,7 +293,8 @@ final class Landmarks {
                     bestZ = mz;
                 }
             }
-            return new Seat(x + bestX*rx + bestZ*fx, z + bestX*rz + bestZ*fz, best+1);
+            // In the middle of a block, so that both sides of a statue come out alike. Its height 0 is level with the top.
+            return new Seat(Math.floor(x + bestX*rx + bestZ*fx) + .5, Math.floor(z + bestX*rz + bestZ*fz) + .5, best + 1 + (int) mark.model().get().floor);
         }
 
         void stamp(Seat seat, Stamp out) {
