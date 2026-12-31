@@ -113,7 +113,10 @@ class SunkStreamsTest {
         }
         ground.seen = (x, y) -> 0;
         ground.drained = (x, y) -> false;
-        assertFalse(ground.ground(new SunkStreams(ground), 50, 8), "no stream it could go with");
+        for (boolean surveyed : new boolean[] {false, true}) {
+            ground.surveyed = surveyed;
+            assertFalse(ground.ground(new SunkStreams(ground), 50, 8), "no stream it could go with");
+        }
     }
 
     @Test
