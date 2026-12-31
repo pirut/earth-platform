@@ -42,6 +42,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private static final int LAST_CITY_LEVEL = 3;
     /** The value of a world's {@code earth.landmarks}. Without one it has none. */
     public static final String LANDMARKS_V1 = Landmarks.ID;
+    /** The value of a world's {@code earth.structures}. Without one Minecraft's structures stand wherever its own rules put them. */
+    public static final String STRUCTURES_CLEAR = StructureSites.ID;
     /** A missing saved style is the original city generator, never today's creation default. */
     public enum Style {
         V1(""), WATERFRONT_V2("waterfront-v2"), HORIZON_V3("horizon-v3"),
@@ -70,6 +72,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Nullable private final ClimateSource cityClimate;
     @Nullable private final WorldCoverSource cityCover;
     @Nullable private final Landmarks landmarks;
+    @Nullable private StructureSites structureSites;
     private final RotatingCache<Long, Boolean> warmCoasts = new RotatingCache<>(2048);
     private final RotatingCache<Long, CitySource.Features> shoreContext = new RotatingCache<>(128);
     private final RotatingCache<Long, CityShore.WaterEvidence> shoreEvidence = new RotatingCache<>(2048);
@@ -142,6 +145,13 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         this.cityCover = cover;
         this.landmarks = landmarks && style.atLeast(Style.HORIZON_V3) ? new Landmarks(grid(), SEA) : null;
     }
+
+    /** Before the world opens: keeps Minecraft's own surface buildings clear of the real ones. Not in styles before horizon-v3. */
+    public void enableClearStructures() {
+        if (horizonCities()) structureSites = new StructureSites(source, landmarks, grid(), this::onTick);
+    }
+    public boolean keepsStructuresClear() { return structureSites != null; }
+    @Override protected java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> structureSites() { return structureSites; }
 
     @Override protected boolean cities() { return true; }
     @Override public String credits() { return super.credits() + ". Cities & Roads: " + CitySource.CREDIT

@@ -1,6 +1,7 @@
 package io.earthplatform.geography.globe;
 
 import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.MissingTerrainException;
 import java.awt.geom.Area;
 import java.awt.geom.Path2D;
 import java.awt.geom.PathIterator;
@@ -191,31 +192,69 @@ public final class CitySource {
         for (int j = 0; j < span + 64; j += 64) for (int i = 0; i < span + 64; i += 64) {
             double bx = x - margin + Math.min(i, span - 1) + .5;
             double bz = z - margin + Math.min(j, span - 1) + .5;
-            GeoPoint p = projection.tryGeographic(bx, bz);
-            if (p == null || Math.abs(p.latitude()) > MercatorGrid.MAX_LATITUDE) continue;
-            int tx = projection instanceof MercatorGrid m ? (int) Math.floor(m.pixelX(bx, 14) / 256)
-                    : (int) Math.floor((p.longitude() + 180) * SIDE / 360);
-            int ty = (int) Math.floor((.5 - Math.log(Math.tan(Math.PI / 4 + Math.toRadians(p.latitude()) / 2)) / (2 * Math.PI)) * SIDE);
-            if (ty < 0 || ty >= SIDE) continue;
-            long key = key(tx, ty);
-            if (!seen.add(key)) continue;
-            Index index = indices.get(key);
-            if (index == null) index = RotatingCache.singleFlight(inflight, key, () -> {
-                Index result = indices.get(key);
-                if (result == null) {
-                    result = new Index(tx, ty);
-                    indices.put(key, result);
-                }
-                return result;
-            });
+            long key = tileAt(bx, bz);
+            if (key == NOWHERE || !seen.add(key)) continue;
+            Index index = index(key);
             index.collect(x, z, width, buildings, roads);
             if (waterfrontTiles != null) {
                 CityWaterfront.TileData data = index.waterfront();
-                waterfrontTiles.add(new CityWaterfront.TileSlice(tx, ty, data));
+                waterfrontTiles.add(new CityWaterfront.TileSlice(index.tx, index.ty, data));
                 if (!data.isEmpty()) anyWaterfront = true;
             }
         }
         return anyWaterfront;
+    }
+
+    /** No tile's {@link #key}: a tile's row is never negative. */
+    private static final long NOWHERE = -1;
+
+    /** The key of the tile a block is in, or {@link #NOWHERE} where the map has none. */
+    private long tileAt(double bx, double bz) {
+        GeoPoint p = projection.tryGeographic(bx, bz);
+        if (p == null || Math.abs(p.latitude()) > MercatorGrid.MAX_LATITUDE) return NOWHERE;
+        int tx = projection instanceof MercatorGrid m ? (int) Math.floor(m.pixelX(bx, 14) / 256)
+                : (int) Math.floor((p.longitude() + 180) * SIDE / 360);
+        int ty = (int) Math.floor((.5 - Math.log(Math.tan(Math.PI / 4 + Math.toRadians(p.latitude()) / 2)) / (2 * Math.PI)) * SIDE);
+        return ty < 0 || ty >= SIDE ? NOWHERE : key(tx, ty);
+    }
+
+    private Index index(long key) {
+        Index index = indices.get(key);
+        return index != null ? index : RotatingCache.singleFlight(inflight, key, () -> {
+            Index result = indices.get(key);
+            if (result == null) {
+                result = new Index((int) (key >> 32), (int) key);
+                indices.put(key, result);
+            }
+            return result;
+        });
+    }
+
+    /**
+     * What the map has on some ground, for asking about it and not for drawing it. Only the tiles the ground lies in are read:
+     * a building over their edges comes as each has it, and one they all have whole comes once.
+     *
+     * @param waits whether to wait for tiles to be read or fetched. If not, one that is not in memory is a
+     *              {@link MissingTerrainException} at once
+     */
+    public Features on(double minX, double minZ, double maxX, double maxZ, boolean waits) {
+        Set<Long> seen = new LinkedHashSet<>();
+        for (double z = minZ; ; z = Math.min(z + 64, maxZ)) {
+            for (double x = minX; ; x = Math.min(x + 64, maxX)) {
+                long key = tileAt(x, z);
+                if (key != NOWHERE) seen.add(key);
+                if (x >= maxX) break;
+            }
+            if (z >= maxZ) break;
+        }
+        Map<Long, Building> buildings = new LinkedHashMap<>();
+        Map<Road, Road> roads = new LinkedHashMap<>();
+        for (long key : seen) {
+            Index index = waits ? index(key) : indices.get(key);
+            if (index == null) throw new MissingTerrainException("City tile " + (key >> 32) + "/" + (int) key + " is not in memory");
+            index.pieces(minX, minZ, maxX, maxZ, buildings, roads);
+        }
+        return new Features(List.copyOf(buildings.values()), List.copyOf(roads.values()));
     }
 
     /** Only the buildings of {@link #query(int, int, int)}, for less work. */
@@ -464,6 +503,16 @@ public final class CitySource {
                     else roads.merge(r.key(), r, (a,b) -> a.distances(Math.min(a.before, b.before),
                             Math.min(a.after, b.after)).withInfo(Road.richer(a.info, b.info)));
                 }
+            }
+        }
+
+        void pieces(double minX, double minZ, double maxX, double maxZ, Map<Long, Building> buildings, Map<Road, Road> roads) {
+            for (int i = cell(minX); i <= cell(maxX); i++) for (int j = cell(minZ); j <= cell(maxZ); j++) {
+                Bin bin = bins.get(key(i, j));
+                if (bin == null) continue;
+                for (Lot lot : bin.lots) if (lot.bounds.getMaxX() >= minX && lot.bounds.getMinX() <= maxX
+                        && lot.bounds.getMaxY() >= minZ && lot.bounds.getMinY() <= maxZ) buildings.putIfAbsent(lot.building.id, lot.building);
+                for (Road r : bin.roads) roads.merge(r.key(), r, (a, b) -> a.info == b.info ? a : a.withInfo(Road.richer(a.info, b.info)));
             }
         }
 

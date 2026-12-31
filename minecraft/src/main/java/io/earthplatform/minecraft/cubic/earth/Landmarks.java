@@ -86,6 +86,12 @@ final class Landmarks {
         return false;
     }
 
+    /** Whether any landmark could have something in a rectangle, wherever on its ground it comes to stand. */
+    boolean near(double minX, double minZ, double maxX, double maxZ) {
+        for (Placed p : placed) if (minX <= p.maxX && maxX >= p.minX && minZ <= p.maxZ && maxZ >= p.minZ) return true;
+        return false;
+    }
+
     /** What stands in one column of cells, or null if no landmark is near it. */
     @Nullable Stamp stamp(int x0, int z0, int step, Ground ground) {
         Stamp out = null;

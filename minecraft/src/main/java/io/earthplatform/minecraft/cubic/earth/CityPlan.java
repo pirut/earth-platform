@@ -418,7 +418,7 @@ final class CityPlan {
         return cells[i];
     }
 
-    private static int rank(String kind) {
+    static int rank(String kind) {
         return switch (kind) {
             case "motorway" -> 8;
             case "trunk" -> 7;

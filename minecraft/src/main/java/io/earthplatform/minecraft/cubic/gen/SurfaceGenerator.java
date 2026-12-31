@@ -1253,6 +1253,12 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return Trees.snowy(surface) && Math.floorMod(r >>> 40, 3) != 0 ? SNOW_BLOCK : Vegetation.leaves(kind);
     }
 
+    /**
+     * Whether vanilla's structures and other mods' may take some ground of the surface, as
+     * {@link VanillaStructures.Host#sites} asks it, or null where any may. The same for as long as the world is open.
+     */
+    @Nullable protected java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> structureSites() { return null; }
+
     // Cubes --------------------------------------------------------------------------------------
 
     @Override public LevelChunkSection generate(int cx, int cy, int cz) { return generate(cx, cy, cz, new ArrayList<>(), new ArrayList<>()); }
@@ -1500,6 +1506,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         @Override public Holder<Biome> biome(int x, int y, int z) { return biomeAt(x, y, z); }
         @Override public int floor(int x, int z) { return below.floor(x, z); }
         @Override public int seaLevel() { return SurfaceGenerator.this.seaLevel() + 1; }
+        @Override public java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> sites() { return structureSites(); }
         @Override public java.util.stream.Stream<Holder<Biome>> possibleBiomes() {
             return biomeRegistry.holders().filter(h -> h.is(BiomeTags.IS_OVERWORLD)).map(h -> (Holder<Biome>) h);
         }
