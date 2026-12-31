@@ -207,11 +207,11 @@ class EarthRainforestTest {
     }
 
     @Test void lowConifersAreConesAndShowOnFewerBlocksOfAFarVoxel() throws Exception {
-        in(BOREAL, (earth, world) -> {
-            int[] at = new int[2];
-            int x = world.homeX - 480, z = world.homeZ;
-            earth.ground(x, z, at);
-            for (int reading : new int[] {8, 30}) {
+        // A world each: readings are kept once a column has asked.
+        for (int reading : new int[] {8, 60}) in(BOREAL, (earth, world) -> {
+                int[] at = new int[2];
+                int x = world.homeX - 480, z = world.homeZ;
+                earth.ground(x, z, at);
                 earth.setCanopyReadings((cx, cz) -> reading);
                 Surface surface = earth.surface(x, z, at[0], at[1], 0, 1, null);
                 int cones = 0;
@@ -220,7 +220,6 @@ class EarthRainforestTest {
                     if (species == RegionalTrees.Species.CONIFER_LOW || species == RegionalTrees.Species.CONIFER) cones++;
                 }
                 assertEquals(reading < 20, cones > 0, reading + " m: " + cones);
-            }
             BlockState spruce = Blocks.SPRUCE_LEAVES.defaultBlockState(), oak = Blocks.OAK_LEAVES.defaultBlockState();
             assertEquals(4, earth.farTreeFill(spruce, 4, 16));
             assertEquals(12, earth.farTreeBaseFill(spruce, 4, 16));
