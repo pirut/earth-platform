@@ -12,6 +12,7 @@ What to look at:
 - **Uluru**: one colour with steep ribs, bare on top near by too.
 - **Monument Valley, Zhangye**: the thin rock lines at level 1 are gone.
 - **Red dunes** (Dune 45 and Big Daddy in the Namib): sand instead of striped rock at levels 1 to 3. The few dark specks are faces steeper than sand can lie. **Kata Tjuta** on the same sheet stays rock, like Uluru; the lake there is a mistake in the land cover data and was there before.
+- **Southern Wadi Rum and the Hisma**: desert sandstone, which the rock map calls loose sand as it does the dunes. It keeps its beds.
 - **Guatavita**: green instead of brown specks. **Seville**: the same as before, block for block.
 
 The grey specks in the wide near views (Canyon, Zion, UluruBig, MonumentValleyBig) come from the drawing: it takes every second to fourth column, so on a steep wall it looks a few blocks into the rock. They are there before and after, and the close views have none.
