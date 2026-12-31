@@ -3,9 +3,11 @@ package io.earthplatform.minecraft.cubic.earth;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.RefusedDataException;
 import io.earthplatform.geography.globe.Drainage;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.RiverMap;
@@ -43,6 +45,12 @@ class EarthFaintRiversTest {
         return new SyntheticWorld(EarthShorelineTest.biomes, settings, (x, z) -> z < 0 ? 500 : 500 + step, (x, z) -> cover);
     }
 
+    private static Object field(Object of, String name) throws Exception {
+        Field field = of.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(of);
+    }
+
     /** A source and a river map whose memories hold a line of the record's pixels, 12 long and one across, through home. */
     private static final class Line implements AutoCloseable {
         private static final int TILE = 256, CELL = 16, SIDE_PIXELS = 10 * SurfaceWaterSource.PIXELS_PER_DEGREE;
@@ -56,8 +64,8 @@ class EarthFaintRiversTest {
             int middle = (int) ((home.longitude() + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE), line = (int) ((SurfaceWaterSource.NORTH - home.latitude()) * SurfaceWaterSource.PIXELS_PER_DEGREE);
             var traced = Class.forName(RiverMap.class.getName() + "$Traced").getDeclaredConstructor(long.class, byte[].class, byte[].class, long[].class);
             traced.setAccessible(true);
-            Map<Long, Object> tiles = (Map<Long, Object>) memory(map);
-            Map<Long, byte[]> seen = (Map<Long, byte[]>) memory(source);
+            Map<Long, Object> tiles = (Map<Long, Object>) field(map, "memory");
+            Map<Long, byte[]> seen = (Map<Long, byte[]>) field(source, "memory");
             int across = Math.ceilDiv(SIDE_PIXELS, TILE);
             for (int cy = line / TILE - 2; cy <= line / TILE + 2; cy++) for (int cx = middle / TILE - 2; cx <= middle / TILE + 2; cx++) {
                 byte[] strength = new byte[TILE * TILE], cells = new byte[(TILE / CELL) * (TILE / CELL)];
@@ -75,12 +83,6 @@ class EarthFaintRiversTest {
                 long key = (long) cy << 32 | cx;
                 tiles.put(key, traced.newInstance(key, strength, cells, null));
             }
-        }
-
-        private static Object memory(Object of) throws Exception {
-            Field field = of.getClass().getDeclaredField("memory");
-            field.setAccessible(true);
-            return field.get(of);
         }
 
         @Override public void close() { source.close(); }
@@ -147,10 +149,14 @@ class EarthFaintRiversTest {
             EarthGenerator generator = generator(world, line, 4, record);
             int chunkX = world.homeX >> 4, chunkZ = world.homeZ >> 4;
             int[] home = new int[2];
+            SlopeWater.Site shadows = (SlopeWater.Site) field(field(generator, "bothSlopes"), "site");
             for (int round = 0; round < 2; round++) {
                 // First and last of all, so that what this thread remembers of it is asked for as soon as the record has come.
                 generator.ground(world.homeX, world.homeZ, home);
                 assertEquals(round == 0, home[1] != DRY, "round " + round);
+                // What judges slopes in shadow keeps its verdicts, so it is told no river that is one only for now.
+                if (round == 0) assertThrows(RefusedDataException.class, () -> shadows.water(world.homeX, world.homeZ));
+                else assertFalse(shadows.water(world.homeX, world.homeZ));
                 for (int level = 1; level <= 3; level++) {
                     FarColumn far = new FarColumn();
                     generator.farColumn(level, chunkX >> level, chunkZ >> level, far);
