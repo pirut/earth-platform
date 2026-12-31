@@ -70,6 +70,7 @@ public final class CityHorizon {
     /** Where the kinds of roofs come from in streets-v4, and those of the column, looked up with its first roof. */
     private CityPlan.Terrain roofed;
     private CityRoofKit kit;
+    private CityFront.Kit fronts;
     private boolean looked;
     private final EarthGenerator generator;
     private CityHeightSource heights;
@@ -168,6 +169,7 @@ public final class CityHorizon {
         if (roofed == null) return null;
         if (!looked) {
             kit = roofed.roofs(x0 + (Far.SIZE << level >> 1), z0 + (Far.SIZE << level >> 1));
+            if (kit != null) fronts = roofed.fronts(x0 + (Far.SIZE << level >> 1), z0 + (Far.SIZE << level >> 1));
             looked = true;
         }
         return kit != null ? kit : roofed.roofs(x, z);
@@ -309,7 +311,7 @@ public final class CityHorizon {
         if (roofId <= 0 || roofId >= ROOF_TOP.length) return original;
         CityRoofKit here = kit(x, z);
         return new Surface(original.biome(), (here == null ? ROOF_TOP : tops(here))[roofId],
-                here != null && roofId == 9 ? Blocks.CLAY.defaultBlockState() : ROOF_UNDER[roofId], 0, 0, 0, 0, 0, false);
+                here != null && roofId == 9 ? Blocks.CLAY.defaultBlockState() : fronts != null && roofId < 9 ? CityFront.unders(fronts)[roofId] : ROOF_UNDER[roofId], 0, 0, 0, 0, 0, false);
     }
 
     private void ensureScratch() {

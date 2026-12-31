@@ -392,6 +392,13 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return p == null ? null : CityRoofKit.of(CityRegions.at(p.latitude(), p.longitude()), p.latitude(), () -> realm(x, z), () -> dry(x, z));
     }
 
+    @Override public CityFront.Kit fronts(int x, int z) {
+        var p = regionalRoofs && streetCities() ? grid().tryBlockCentre(x, z) : null;
+        if (p == null) return null;
+        String country = CityRegions.at(p.latitude(), p.longitude());
+        return CityFront.kit(country, p.latitude(), CityRoofKit.of(country, p.latitude(), () -> realm(x, z), () -> dry(x, z)));
+    }
+
     /** A fixed neighbourhood around the lot, independent of the camera, zoom and request order. */
     @Override public int typicalHeight(int x, int z) {
         int west = x & ~127, north = z & ~127;

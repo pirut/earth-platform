@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.Map;
 import javax.annotation.Nullable;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
 
 import static net.minecraft.world.level.block.Blocks.*;
 
@@ -14,7 +15,7 @@ import static net.minecraft.world.level.block.Blocks.*;
  * carry a height, a use for some and a colour for a few buildings, and nothing of windows, material or style. So the colour is the
  * map's where it has one; all else is a rule, by country, use, size and shape.
  */
-record CityFront(Look look, Kind kind, boolean shop, double bay, double window, Block glazing, Block floor) {
+record CityFront(Look look, Kind kind, boolean shop, double bay, double window, Block glazing, Block floor, Block plinth) {
     /** What a wall looks like. A sill is close to the wall's own colour, so that windows over each other don't join into a stripe. */
     record Look(Block wall, Block lintel, Block sill, Block cornice, @Nullable Block beam) {
         Look(Block wall, Block lintel, Block sill, Block cornice) { this(wall, lintel, sill, cornice, null); }
@@ -27,6 +28,8 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
 
     /** Where a wall column lies in the window grid. A post is on the line between two windows. */
     static final int PLAIN = 0, WINDOW = 1, POST = 2;
+    /** Added to the place of a column in the long side of a town house, which stands against the next one. */
+    static final int PARTY = 4;
 
     private static final Look BRICK = new Look(BRICKS, SMOOTH_SANDSTONE, POLISHED_GRANITE, SMOOTH_QUARTZ);
     private static final Look BRICK_BROWN = new Look(BRICKS, LIGHT_GRAY_TERRACOTTA, POLISHED_GRANITE, BROWN_TERRACOTTA);
@@ -150,8 +153,9 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
     static java.util.Set<String> countries() { return COUNTRIES.keySet(); }
 
     /** @param country as {@link CityRegions#at} names it, or empty: then it goes by the roofs of the place, which know its latitude and realm */
-    static Kit kit(@Nullable String country, CityRoofKit roofs) {
-        Kit known = COUNTRIES.get(country);
+    static Kit kit(@Nullable String country, double latitude, CityRoofKit roofs) {
+        // The Dutch islands of the Caribbean go by the same name.
+        Kit known = "Netherlands".equals(country) && latitude < 30 ? null : COUNTRIES.get(country);
         return known != null ? known : OTHERS.get(roofs);
     }
 
@@ -166,13 +170,14 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
      * @param use      what the map says it is for
      * @param home     whether it has rooms
      * @param row      whether it is a town house in a row under a flat roof
+     * @param pitched  whether it has slopes
      * @param area     of its outline, in square metres
      * @param height   in blocks
      * @param hash     the building's own number
      * @param district one number for all buildings of a district
      * @param own      the building's own number, or that of the few lots round a large one
      */
-    static CityFront of(Kit kit, CityUse use, boolean home, boolean row, double area, int height, @Nullable Block mapped, long hash, long district, long own) {
+    static CityFront of(Kit kit, CityUse use, boolean home, boolean row, boolean pitched, double area, int height, @Nullable Block mapped, long hash, long district, long own) {
         boolean shop = use == CityUse.RETAIL || use == CityUse.FOOD || home && use == CityUse.OFFICE
                 || !home && use == CityUse.UNKNOWN && height >= 11 && area < 2500 && Math.floorMod(hash >>> 40, 5L) < 2;
         Kind kind = row ? Kind.ROW : home || height <= 14 && area <= 420 ? Kind.HOUSE
@@ -180,12 +185,13 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
                 : use == CityUse.OFFICE || use == CityUse.CIVIC || use == CityUse.HEALTH || use == CityUse.EDUCATION || use == CityUse.CULTURE ? Kind.OFFICE : Kind.FLATS;
         Look look = pick(kind == Kind.ROW ? kit.rows : kind == Kind.HOUSE ? kit.homes : kit.blocks, mix(district), own);
         if (mapped != null) look = look.of(mapped);
-        // Beams show on old houses of up to four floors, not on what is as large as a warehouse.
+        // Beams belong under an old pitched roof.
+        if (look.beam != null && (!pitched || height > 16)) look = CREAM;
         long roll = hash >>> 44;
         int size = (int) Math.floorMod(roll, 3L);
         double bay = switch (kind) {
             case ROW -> 2.1;
-            case HOUSE -> look.beam != null || size > 0 ? 3 : 3.8;
+            case HOUSE -> look.beam != null || size == 0 ? 3.8 : 3;
             case FLATS -> use == CityUse.WORSHIP ? 5 : 3 + size * .5;
             case OFFICE -> use == CityUse.OFFICE ? 3 : 4;
             case HALL -> 6;
@@ -198,13 +204,78 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
             case HALL -> 3;
         };
         return new CityFront(look, kind, shop, bay, window, PANES[(int) Math.floorMod(roll >>> 2, 3L)],
-                home || kind == Kind.HOUSE ? BOARDS[(int) Math.floorMod(roll >>> 4, 5L)] : SMOOTH_STONE);
+                home || kind == Kind.HOUSE ? BOARDS[(int) Math.floorMod(roll >>> 4, 5L)] : SMOOTH_STONE,
+                kind == Kind.ROW ? LIGHT_GRAY_TERRACOTTA : kit.plinth);
+    }
+
+    /** How many blocks the lowest floor of a town house lies over the ground where it has a stoop: one for each step up to the door. */
+    static final int STOOP = 2;
+
+    /**
+     * Whether steps fit before every wall that looks at a street close by, by the map's own roads and the lie of the land: a door
+     * can be in any of them. Known from the outline alone, so it is the same whoever asks.
+     */
+    static boolean stoop(CityPlan.Terrain terrain, double[] outline, int ground, double scale) {
+        double west = Double.MAX_VALUE, north = west;
+        for (int i = 0; i < outline.length; i += 2) { west = Math.min(west, outline[i]); north = Math.min(north, outline[i+1]); }
+        var around = terrain.nearby((int) Math.floor(west) - 24, (int) Math.floor(north) - 24, 80);
+        if (around == null) return false;
+        boolean clockwise = CityBuilding.clockwise(outline), found = false;
+        for (int i = 0, j = outline.length - 2; i < outline.length; j = i, i += 2) {
+            double dx = outline[i] - outline[j], dz = outline[i+1] - outline[j+1], length = Math.hypot(dx, dz);
+            if (length < 3) continue;
+            double nx = (clockwise ? dz : -dz) / length, nz = (clockwise ? -dx : dx) / length;
+            double mx = (outline[i] + outline[j]) / 2, mz = (outline[i+1] + outline[j+1]) / 2;
+            for (var road : around.roads()) {
+                if (road.bridge() || road.layer() != 0) continue;
+                double rx = road.endX() - road.x(), rz = road.endZ() - road.z(), square = rx*rx + rz*rz;
+                if (square == 0) continue;
+                double t = Math.clamp(((mx - road.x())*rx + (mz - road.z())*rz) / square, 0, 1);
+                double wx = road.x() + t*rx - mx, wz = road.z() + t*rz - mz, far = Math.hypot(wx, wz);
+                if (far > 22 || wx*nx + wz*nz < .7*far) continue;
+                // The steps, and a block of pavement to stand on before them.
+                if (far - half(road, scale) < STOOP + 2.5) return false;
+                int land = terrain.land((int) Math.floor(mx + nx*3), (int) Math.floor(mz + nz*3));
+                if (Math.abs(land - ground) > 1) return false;
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    /** About half the width of what cars drive on, in blocks, rather too wide than too narrow. */
+    private static double half(io.earthplatform.geography.globe.CitySource.Road road, double scale) {
+        double metres = switch (road.kind()) {
+            case "motorway", "trunk", "primary" -> 9;
+            case "secondary" -> 7;
+            case "tertiary" -> 6;
+            case "minor", "residential", "living_street", "unclassified" -> 4.5;
+            case "service", "track" -> 2.5;
+            default -> 0;
+        };
+        return Math.max(metres, road.info() == null ? 0 : road.info().width() / 2) / Math.max(.25, scale);
+    }
+
+    private static final Map<Kit, BlockState[]> UNDERS = new java.util.concurrent.ConcurrentHashMap<>();
+    /** The walls of the raised ground of a town far away, for each of {@link CityHorizon}'s twelve looks: four low ones, four higher, and downtown. */
+    static BlockState[] unders(Kit kit) {
+        return UNDERS.computeIfAbsent(kit, k -> {
+            Look[][] low = {k.homes[0], k.rows == null ? k.homes[0] : k.rows[0]};
+            BlockState[] out = new BlockState[13];
+            for (int i = 0; i < 4; i++) {
+                out[1 + i] = low[i / 2][i * low[i / 2].length / 4].wall.defaultBlockState();
+                out[5 + i] = k.blocks[0][i * k.blocks[0].length / 4].wall.defaultBlockState();
+            }
+            return out;
+        });
     }
 
     private static long mix(long district) { return CityBuilding.mix(district ^ 0x46726f6e7473L); }
 
     /** The place of a column in the grid of its wall, which starts over at every corner. */
-    int place(double along, double length) {
+    int place(double along, double length, boolean side) { return grid(along, length) + (side && kind == Kind.ROW ? PARTY : 0); }
+
+    private int grid(double along, double length) {
         if (length < 2.8) return PLAIN;
         double wide = length / Math.max(1, Math.floor((length + .5) / bay)), at = along % wide, left = (wide - window) / 2;
         return at >= left && at < left + window ? WINDOW : at < .5 || at >= wide - .5 ? POST : PLAIN;
@@ -220,8 +291,10 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
      * @param ground whether the wall stands on the ground
      */
     Block wall(int place, boolean corner, int floor, int storey, int below, boolean flat, boolean ground) {
-        // A flat roof has a cornice, over a frieze on a town house.
-        if (flat && below == 1) return kind == Kind.ROW ? look.lintel : look.wall;
+        boolean party = place >= PARTY;
+        place &= PARTY - 1;
+        // A flat roof has a cornice, over a frieze on a town house, but not where the next house stands.
+        if (flat && below == 1) return kind == Kind.ROW && !party ? look.lintel : look.wall;
         if (shop && ground && floor <= storey && below > 2) return floor == storey ? look.cornice : corner || place == POST ? look.wall : glazing;
         if (kind == Kind.HALL) return place == WINDOW && floor > 1 && below <= (flat ? 3 : 2) ? glazing : look.wall;
         int row = floor % storey;
@@ -229,8 +302,11 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
         if (place != WINDOW) return look.wall;
         if (row == 0) return look.lintel;
         // Under low eaves the block at the floor is all the window there is.
-        return row == 1 && below > 2 ? look.sill : glazing;
+        return row == 1 && below > 2 ? kind == Kind.HOUSE && storey < 4 ? look.wall : look.sill : glazing;
     }
+
+    /** The top course of a wall under a flat roof. */
+    Block rim(int place) { return place >= PARTY ? look.wall : look.cornice; }
 
     /** A gable over the eaves. */
     Block gable(int place, boolean corner, int floor, int storey) {
