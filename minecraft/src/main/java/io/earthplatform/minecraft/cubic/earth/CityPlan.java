@@ -852,7 +852,7 @@ final class CityPlan {
                 top = roadY + (lamp ? 5 : 0);
             }
             if (bridge != null) {
-                bed = bridge.pier() && road == null && deck-ground <= 48 ? Math.min(ground, deck-1) : deck-1;
+                bed = bridge.pier() && road == null && deck-ground <= 48 ? ground : deck-1;
                 low = Math.min(low, bed);
                 top = Math.max(top, deck + (bridge.post() ? 1 : 0));
             }
