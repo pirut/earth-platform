@@ -2,20 +2,29 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.globe.Drainage;
 import io.earthplatform.geography.globe.ElevationLayer;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.RiverMap;
 import io.earthplatform.geography.globe.SurfaceWaterSource;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
 import io.earthplatform.minecraft.cubic.far.Far;
+import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.io.DataInputStream;
 import java.lang.reflect.Field;
+import java.net.HttpURLConnection;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -27,6 +36,7 @@ import java.util.zip.GZIPInputStream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 /** Worlds with {@code earth.seaFloor=v1}: the floor in columns and far terrain, and the strip of land at Nahant. */
 @Timeout(120)
@@ -127,6 +137,161 @@ class EarthSeaFloorTest {
         try (SyntheticWorld world = coast()) {
             String older = generator(world, world.tiles, false).farFingerprint(), now = generator(world, world.tiles, true).farFingerprint();
             assertEquals(older + ",seaFloor=v1", now);
+        }
+    }
+
+    /** The shelf's depth at places off a beach along x = 0, with a quay north of z = 0 or without one. */
+    private static double[] shelves(boolean quay) throws Exception {
+        try (SyntheticWorld world = new SyntheticWorld((x, z) -> x < 0 || quay && z < 0 ? 3 : -40,
+                (x, z) -> quay && z < 0 ? WorldCoverSource.BUILT_UP : x < 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator generator = generator(world, world.tiles, true);
+            var shelf = EarthGenerator.class.getDeclaredMethod("shelf", int.class, int.class, int.class, double.class);
+            shelf.setAccessible(true);
+            double[] all = new double[10 * 130];
+            for (int k = 0; k < all.length; k++) all[k] = (double) shelf.invoke(generator, world.homeX + 6 + k / 130 * 6, world.homeZ + 20 + k % 130, 1, 40.0);
+            return all;
+        }
+    }
+
+    @Test
+    void aQuayInSightDoesNotDeepenTheShelfOfTheBeach() throws Exception {
+        double[] beach = shelves(false), both = shelves(true);
+        for (int k = 0; k < beach.length; k++)
+            assertTrue(both[k] <= beach[k] + 1e-9, 6 + k / 130 * 6 + " off the beach and " + (20 + k % 130) + " off the quay: " + both[k] + " deep, and " + beach[k] + " without the quay");
+    }
+
+    // Data that a server refuses, or that is not there offline ------------------------------------------------------------------
+
+    /** Beds of some columns at every level, and whether each was noted as made while data was lacking. */
+    private static int[] made(SyntheticWorld world, EarthGenerator generator, Boolean lacking) {
+        List<Integer> beds = new ArrayList<>();
+        for (int level = 0; level <= Far.MAX_LEVEL; level++) for (int dx = -700; dx <= 500; dx += 300) {
+            long mark = generator.lackMark();
+            beds.add(bed(generator, level, world.homeX + dx, world.homeZ + 40));
+            if (lacking == null) continue;
+            var since = generator.lackedSince(mark);
+            if (lacking) {
+                assertNotNull(since, "level " + level + " at " + dx + " says that it lacks something");
+                assertTrue(since.getAsBoolean(), "and may be used until that comes");
+            } else assertNull(since, "level " + level + " at " + dx + " lacks nothing");
+        }
+        return beds.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    private static void call(Object source, String method) throws Exception {
+        var forTests = source.getClass().getDeclaredMethod(method);
+        forTests.setAccessible(true);
+        forTests.invoke(source);
+    }
+
+    /** Asks as the far server does until a column's data is there. */
+    private static void awaitFar(EarthGenerator generator, int level, int cx, int cz) throws Exception {
+        long until = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!generator.farDataReady(level, cx, cz)) {
+            assertTrue(System.nanoTime() < until, "the column's data has come");
+            Thread.sleep(20);
+        }
+    }
+
+    @Test
+    void aFloorMadeWhileTheLandCoverWasRefusedIsNotedAndMadeAnew() throws Exception {
+        int[] status = {403};
+        HttpServer server = LocalServers.create();
+        server.start();
+        try (SyntheticWorld world = coast()) {
+            server.createContext("/", exchange -> {
+                if (status[0] != 200) exchange.sendResponseHeaders(status[0], -1);
+                else {
+                    var from = (HttpURLConnection) world.coverBase.resolve(exchange.getRequestURI().getPath().substring(1)).toURL().openConnection();
+                    from.setRequestProperty("Range", exchange.getRequestHeaders().getFirst("Range"));
+                    int code = from.getResponseCode();
+                    byte[] body = code == 206 ? from.getInputStream().readAllBytes() : new byte[0];
+                    if (code == 206) exchange.getResponseHeaders().set("Content-Range", from.getHeaderField("Content-Range"));
+                    exchange.sendResponseHeaders(code, body.length == 0 ? -1 : body.length);
+                    exchange.getResponseBody().write(body);
+                }
+                exchange.close();
+            });
+            // Worlds from before hydrology v4 keep no count of their own of what was refused.
+            for (boolean v4 : new boolean[] {false, true}) {
+                status[0] = 403;
+                try (WorldCoverSource cover = new WorldCoverSource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(5))) {
+                    EarthGenerator generator = covered(world, world.tiles, cover, v4);
+                    made(world, generator, true);
+                    // From what is kept too, however often it is asked for.
+                    made(world, generator, true);
+                    int cx = Math.floorDiv(world.homeX, 16 << 2), cz = Math.floorDiv(world.homeZ, 16 << 2);
+                    FarColumn far = new FarColumn();
+                    generator.farColumn(2, cx, cz, far);
+                    assertTrue(far.provisional, "a far column of it is sent as one to be made again");
+                    assertFalse(generator.farDataReady(2, cx, cz));
+                    status[0] = 200;
+                    call(cover, "forgetRefusals");
+                    awaitFar(generator, 2, cx, cz);
+                    // What was only just asked for again may still be on its way: other parts of the file.
+                    int[] want = made(world, covered(world, world.tiles, world.cover, v4), false);
+                    assertArrayEquals(want, made(world, generator, null), "as if nothing had ever been refused, v4 " + v4);
+                    made(world, generator, false);
+                    generator.farColumn(2, cx, cz, far = new FarColumn());
+                    assertFalse(far.provisional);
+                }
+            }
+        } finally { server.stop(0); }
+    }
+
+    private static EarthGenerator covered(SyntheticWorld world, TerrariumTileSource tiles, WorldCoverSource cover, boolean v4) {
+        EarthGenerator generator = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(), tiles, cover, null, null, null);
+        if (v4) generator.enableHydrologyV4();
+        else generator.enableHydrologyV2();
+        generator.enableShoreV1();
+        generator.enableSeaFloor();
+        return generator;
+    }
+
+    @Test
+    void groundMadeOfflineWithoutANeighbourTileIsNotedAndMadeAnew(@TempDir Path folder) throws Exception {
+        // A few pixels of exactly 0 m at the west edge of a zoom 11 tile: whether they are sea hangs on the tile beside it.
+        try (SyntheticWorld plain = coast()) {
+            GeoPoint home = new GeoPoint(plain.generator.settings().latitude(), plain.generator.settings().longitude());
+            double pixels = 256.0 * (1 << 11);
+            int tx = (int) Math.floor((home.longitude() + 180) / 360 * pixels / 256);
+            double sin = Math.sin(Math.toRadians(home.latitude()));
+            int ty = (int) Math.floor((0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * pixels / 256);
+            Path raw = folder.resolve("raw");
+            try (TerrariumTileSource online = new TerrariumTileSource(plain.terrariumBase, raw, true, 128, 8, Duration.ofSeconds(10))) {
+                EarthGenerator generator = generator(plain, online, true);
+                made(plain, generator, null);
+                generator.farColumn(2, Math.floorDiv(plain.homeX, 16 << 2), Math.floorDiv(plain.homeZ, 16 << 2), new FarColumn());
+            }
+            Path tile = raw.resolve("11/" + tx + "/" + ty + ".png"), beside = raw.resolve("11/" + (tx - 1) + "/" + ty + ".png");
+            float[] metres;
+            try (TerrariumTileSource read = new TerrariumTileSource(plain.terrariumBase, raw, false, 128, 8, Duration.ofSeconds(10))) { metres = read.composite(11, tx, ty).values().clone(); }
+            for (int y = 100; y < 103; y++) metres[y * 256] = 0;
+            Files.write(tile, TerrariumTileSource.encode(metres));
+            byte[] neighbour = Files.exists(beside) ? Files.readAllBytes(beside) : null;
+            if (neighbour == null) {
+                try (TerrariumTileSource online = new TerrariumTileSource(plain.terrariumBase, raw, true, 128, 8, Duration.ofSeconds(10))) { online.composite(11, tx - 1, ty); }
+                neighbour = Files.readAllBytes(beside);
+            }
+            Files.delete(beside);
+            try (TerrariumTileSource offline = new TerrariumTileSource(plain.terrariumBase, raw, false, 128, 8, Duration.ofSeconds(10))) {
+                assertFalse(offline.composite(11, tx, ty).clean());
+                EarthGenerator generator = generator(plain, offline, true);
+                made(plain, generator, true);
+                made(plain, generator, true);
+                int cx = Math.floorDiv(plain.homeX, 16 << 2), cz = Math.floorDiv(plain.homeZ, 16 << 2);
+                FarColumn far = new FarColumn();
+                generator.farColumn(2, cx, cz, far);
+                assertTrue(far.provisional);
+                assertFalse(generator.farDataReady(2, cx, cz));
+                Files.write(beside, neighbour);
+                call(offline, "forgetUnmended");
+                awaitFar(generator, 2, cx, cz);
+                int[] now = made(plain, generator, false);
+                try (TerrariumTileSource whole = new TerrariumTileSource(plain.terrariumBase, raw, false, 128, 8, Duration.ofSeconds(10))) {
+                    assertArrayEquals(made(plain, generator(plain, whole, true), false), now);
+                }
+            }
         }
     }
 
@@ -264,17 +429,50 @@ class EarthSeaFloorTest {
 
     @Test
     void aCreekDownTheSameStripStays() throws Exception {
-        // The same ground, with water seen along the river map's line, and then with a stream drained along it.
-        for (boolean stream : new boolean[] {false, true}) {
+        // The same ground, with water seen along the river map's line, often or but one year in five, and then with a stream drained along it.
+        for (int seen : new int[] {60, 20, 0}) {
+            boolean stream = seen == 0;
             Strip strip = new Strip();
             for (int k = 0; k < strip.seen.length; k++) if (strip.river[k] != 0) {
                 if (stream) strip.drained[k] = 1;
-                else strip.seen[k] = (byte) Math.max(strip.seen[k], 60);
+                else strip.seen[k] = (byte) Math.max(strip.seen[k], seen);
             }
             try (SyntheticWorld world = strip.world(); Water water = new Water(world, strip)) {
                 int before = drowned(strip, wet(world, water, false, 0)), now = drowned(strip, wet(world, water, true, 0));
-                assertTrue(before > 150 && now > before * 9 / 10, (stream ? "a stream: " : "a creek: ") + now + " of " + before);
+                assertTrue(before > 150 && now > before * 9 / 10, (stream ? "a stream: " : "a creek seen " + seen + " %: ") + now + " of " + before);
             }
+        }
+    }
+
+    @Test
+    void aCreekOfOnePixelSeenWetButOneYearInFiveStays() throws Exception {
+        Strip strip = new Strip();
+        boolean[] creek = new boolean[strip.seen.length];
+        for (int j = 0; j < strip.high; j++) {
+            int first = -1, last = -1;
+            for (int i = 0; i < strip.wide; i++) if (strip.river[j * strip.wide + i] != 0 && strip.seen[j * strip.wide + i] == 0) {
+                if (first < 0) first = i;
+                last = i;
+            }
+            if (first >= 0) creek[j * strip.wide + (first + last) / 2] = true;
+        }
+        for (int k = 0; k < creek.length; k++) if (creek[k]) strip.seen[k] = 20;
+        try (SyntheticWorld world = strip.world(); Water water = new Water(world, strip)) {
+            boolean[] older = wet(world, water, false, 0), now = wet(world, water, true, 0);
+            int before = 0, left = 0, beside = 0;
+            for (int k = 0; k < now.length; k++) {
+                if (!older[k] || !strip.ground(x(k), z(k))) continue;
+                GeoPoint point = world.generator.grid().tryGeographic(world.homeX + x(k) + 0.5, world.homeZ + z(k) + 0.5);
+                int i = (int) ((point.longitude() + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE) - strip.column, j = (int) ((SurfaceWaterSource.NORTH - point.latitude()) * SurfaceWaterSource.PIXELS_PER_DEGREE) - strip.row;
+                if (i < 0 || j < 0 || i >= strip.wide || j >= strip.high) continue;
+                if (!creek[j * strip.wide + i]) {
+                    if (!now[k]) beside++;
+                    continue;
+                }
+                before++;
+                if (now[k]) left++;
+            }
+            assertTrue(before > 40 && left > before * 9 / 10, left + " of " + before + " columns of the creek are still water, and " + beside + " beside it are land");
         }
     }
 }
