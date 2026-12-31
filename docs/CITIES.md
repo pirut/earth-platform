@@ -32,13 +32,13 @@ In `streets-v4` a town has the roofs of its part of the world. The city tiles ca
 
 | Where | Pitched | Covered with |
 | --- | --- | --- |
-| The Netherlands to Romania, Denmark, southern Sweden | nearly all houses and most larger buildings, steep | orange-red and brown-red tile, some slate |
+| The Netherlands to Romania, Denmark, Sweden | nearly all houses and most larger buildings, steep | orange-red and brown-red tile, some slate |
 | Britain, Ireland, northern France | the same | dark slate, some brown |
 | The Mediterranean, southern France | nearly all houses, low | round clay tile |
 | United States, Canada | low houses only; rows and blocks are flat | dark shingle; flat ones are tarred |
 | Japan, China, Korea | low houses | dark tile; flat ones are pale concrete |
 | Towns of the Andes | most | clay tile |
-| The desert from Morocco to Pakistan | hardly any | sand and clay |
+| The desert from Morocco to Afghanistan | hardly any | sand and clay |
 
 `CityRoofKit` has the whole list. On a pitched roof one straight ridge runs along the long side, whatever nooks the walls have, a building with wings gets one for each, and the slopes are stairs or slabs. Its height is part of the height on the map. A flat roof has a rim, and the larger ones a few units of plant. No roof is green, and none has glass in it.
 
