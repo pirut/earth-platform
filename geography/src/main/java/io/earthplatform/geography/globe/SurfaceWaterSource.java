@@ -106,6 +106,9 @@ public final class SurfaceWaterSource implements AutoCloseable {
      */
     public int occurrence(int column, int row) { return occurrence(column, row, false); }
 
+    /** As {@link #certainOccurrence(double, double)}, at a pixel. */
+    public int certainOccurrence(int column, int row) { return occurrence(column, row, true); }
+
     private int occurrence(int column, int row, boolean certain) {
         if (row < 0 || row >= DOWN) return 0;
         column = Math.floorMod(column, ACROSS);
@@ -195,9 +198,6 @@ public final class SurfaceWaterSource implements AutoCloseable {
     public int certainOccurrence(double latitude, double longitude) {
         return occurrence((int) Math.floor((longitude + 180) * PIXELS_PER_DEGREE), (int) Math.floor((NORTH - latitude) * PIXELS_PER_DEGREE), true);
     }
-
-    /** As {@link #certainOccurrence(double, double)}, at a pixel. */
-    public int certainOccurrence(int column, int row) { return occurrence(column, row, true); }
 
     static String name(int squareRow, int squareColumn) {
         int north = NORTH - squareRow * SQUARE, west = squareColumn * SQUARE - 180;

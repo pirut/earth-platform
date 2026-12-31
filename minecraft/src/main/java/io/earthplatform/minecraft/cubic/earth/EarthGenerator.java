@@ -506,14 +506,14 @@ public class EarthGenerator extends SurfaceGenerator {
         levelCells.shed();
         saltPans.shed();
         surveys.shed();
+        if (seaFloor != null) seaFloor.shed();
+        wideCaps.shed();
         cones.shed();
         canopyColumns.shed();
         giantCells.shed();
         groveColumns.shed();
         standColumns.shed();
         if (shoreV2 != null) shoreV2.shed();
-        if (seaFloor != null) seaFloor.shed();
-        wideCaps.shed();
         LakeLevels lakes = lakeLevels;
         if (lakes != null) lakes.shed();
         SlopeWater slopes = coverSlopes;
