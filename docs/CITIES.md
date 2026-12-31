@@ -33,7 +33,7 @@ The map has no shape for some famous things. In a new world with Cities & Roads 
 | Landmark | Travel command | What it stands on |
 | --- | --- | --- |
 | Statue of Liberty | `/earth goto 40.6880 -74.0435` | The ground at her coordinates, with her granite pedestal and the eleven-pointed Fort Wood round it, in place of the map's blocks. She is 46 m tall, 93 m with them, and faces southeast. |
-| Christ the Redeemer | `/earth goto -22.9510 -43.2090` | The highest ground within 160 m of his coordinates. In the elevation data Corcovado's top lies about 125 m west of the real one and is lower, so that is where he stands. |
+| Christ the Redeemer | `/earth goto -22.9510 -43.2090` | The highest ground within 160 m of his coordinates. In the elevation data Corcovado's top lies about 125 m west of the real one and is lower, so that is where he stands, on two small terraces with railings on the summit rock, with stairs between them and down behind. |
 | Sydney Opera House | `/earth goto -33.8590 151.2140` | Sea level, on a podium of its own with the paved broadwalk and forecourt of Bennelong Point round it, in place of the flat block the map gives. |
 | Stonehenge | `/earth goto 51.1785 -1.8270` | The ground at its middle, each stone where OpenStreetMap's outlines have it: the ring with six of its lintels, three whole trilithons, the fallen stones, and the Heel Stone 77 m out. The city tiles have no shape there. |
 | Ahu Tongariki, Easter Island | `/earth goto -27.1257 -109.2776` | Fifteen moai of 5.6 to 8.7 m on their platform, one with a red topknot, looking inland with their backs to the sea. |
@@ -41,8 +41,13 @@ The map has no shape for some famous things. In a new world with Cities & Roads 
 | Hollywood Sign | `/earth goto 34.1320 -118.3214` | Nine white letters 13.7 m high, each on posts on its own piece of the slope. |
 | Tokyo Tower | `/earth goto 35.6575 139.7470` | The ground at its middle: 333 m of orange and white lattice with both decks and the building at its foot, in place of the map's 130 m. |
 | Pyramids of Khufu, Khafre and Menkaure, Giza | `/earth goto 29.9750 31.1345` | Stepped pyramids with the sides and heights they have today, 138.5, 136.4 and 61 m, in place of the map's boxes. Khafre's keeps its smooth casing at the tip. The old way into Khufu's is 17 m up and 7.3 m east of the middle of its north side, and the one visitors use is lower down in the middle. |
+| Six queens' pyramids, Giza | `/earth goto 29.9785 31.1365` | Three east of Khufu's and three south of Menkaure's, 30 to 46 m wide, with the tops they have lost cut off. |
 
 The models are original work, shaped from published measures. The heights of the Opera House's shells are estimates but for the highest, and so is the edge of its broadwalk. So are which moai has which height and the space between them, the heights of Stonehenge's smaller stones, and the shapes of the faces of Mount Rushmore. The gaps between Stonehenge's uprights are a little wider than the real ones, which would close up in blocks of a metre. Tokyo Tower's decks are about 120 and 223.55 m over its own ground, as [Japanese Wikipedia](https://ja.wikipedia.org/wiki/東京タワー) and the structural engineers' paper on its retrofit have them; the 150 and 250 m its operator gives count from sea level. It is orange up to the top of the main deck, with [seven equal bands](https://www.tokyotower.co.jp/plan/towerpedia/) of orange and white over that. Its feet are 88 m apart as published; the piers in OpenStreetMap are about 82.5 m apart.
+
+How much of the queens' pyramids still stands is an estimate too: sources give their first heights, 30 m for Khufu's queens, but only "about two thirds lost" for the northernmost, and nothing for the others that we found. Christ's terraces are an estimate made to fit a steep summit.
+
+No tree takes root close to a landmark, near by or in the far view: within 34 m of Christ the Redeemer, 56 m of the Statue of Liberty, 75 m of the middle of Stonehenge. Each landmark's line in `Landmark.ALL` has its own distance, and those in cities and deserts have none.
 
 Where the ground is higher than a landmark it stays and covers that part, but for the Opera House and Khafre's pyramid. The elevation data still has part of that pyramid, up to 19 m high along its south side, so it stands on the middle height of the ground round it, and what is left over there is cut away, with a slope up to the higher ground on the east side.
 
@@ -66,6 +71,12 @@ These drawings are made offline from the generated blocks and far voxels on the 
 The [same folder](images/landmarks) has them close up and at far levels 1 to 6.
 
 Measures: [English Heritage](https://www.english-heritage.org.uk/visit/places/stonehenge/) for Stonehenge, the [U.S. National Park Service](https://www.nps.gov/moru/learn/kidsyouth/how-big-are-the-heads.htm) for Mount Rushmore, Wikipedia for the pyramids, Ahu Tongariki, Tokyo Tower and the Hollywood Sign, [cromwell-intl.com](https://cromwell-intl.com/) for the moai's heights, and outlines © OpenStreetMap contributors.
+
+### Ruins
+
+In a world with landmarks, buildings that the map has a point for as ruins (`historic=ruins` in OpenStreetMap) are not drawn as houses, wherever they are. In the desert from Morocco to Pakistan a plain solid outline becomes a mastaba, a low block of sandstone with sloping sides, 3 to 5 m high; any other outline becomes broken walls, of sandstone there and of stone bricks and cobblestone elsewhere. They have no windows and nobody lives there. A mapped building over 20 m high still stands, so it keeps its usual look. The city tiles do not say which outlines are tombs or pyramids, so a tomb without a ruins point is still drawn as a house, and other pyramids as the map has them.
+
+![The queens' pyramids of Giza and the tombs round them, from four sides](images/landmarks/tombs-of-giza-near.png)
 
 ## Camera stops
 
