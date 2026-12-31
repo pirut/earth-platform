@@ -74,6 +74,8 @@ public final class MemoryPressure {
     static final int COLLECTIONS_CLEARING = 3;
     /** Collections G1 spreads the taking away of what it found over (its {@code G1MixedGCCountTarget}). */
     static final int COLLECTIONS_TO_CLEAR = 8;
+    /** Share of the heap that a collection must have taken away to show that there is still garbage to take. */
+    static final double STILL_CLEARING = 0.02;
     /**
      * Heavy pieces of work (a far column, a tile decode) that may run at once while {@link #tight()}.
      * Enough for a task and the child task it is waiting on, not for every core at once.
@@ -90,7 +92,12 @@ public final class MemoryPressure {
     private static long lastShort;
     /** The smallest share in use since then, garbage included: no more than that was really in use. */
     private static double lowest;
-    /** When there was last a sign that garbage alone can give, taken or not, and when a look soon after it showed that it was one. */
+    /** When that was seen. */
+    private static long lowestAt;
+    /**
+     * When there was last a sign that garbage alone can give, taken or not, and when the first look soon after it showed that
+     * it was one. That look uses the sign up ({@code anyDoubtful}), so the looks after it do not put the time off further.
+     */
     private static long lastDoubtful, refuted;
     private static boolean anyDoubtful, anyRefuted;
     private static final AtomicBoolean everShort = new AtomicBoolean();
@@ -302,16 +309,22 @@ public final class MemoryPressure {
             double share = limit <= 0 ? 0 : (double) used / limit;
             if (sign != Sign.NONE && doubtful) {
                 if (anyRefuted && now - refuted < HOLD_NANOS) sign = Sign.NONE;
-                anyDoubtful = true;
-                lastDoubtful = now;
-            } else if (reading && share < LOW && anyDoubtful && now - lastDoubtful < HOLD_NANOS) {
+                // Two threads look, and the one that read the clock first may come second: what it saw undoes nothing newer.
+                if ((!anyDoubtful || now - lastDoubtful > 0) && (!anyRefuted || now - refuted > 0)) {
+                    anyDoubtful = true;
+                    lastDoubtful = now;
+                }
+            } else if (reading && share < LOW && anyDoubtful && now - lastDoubtful >= 0 && now - lastDoubtful < HOLD_NANOS) {
                 anyRefuted = true;
                 refuted = now;
+                anyDoubtful = false;
             }
             if (sign != Sign.NONE) {
-                // Two threads look, and the one that read the clock first may come second.
                 if (!high || now - lastShort > 0) lastShort = now;
-                lowest = share;
+                if (!high || now - lowestAt >= 0) {
+                    lowest = share;
+                    lowestAt = now;
+                }
                 shed = !high;
                 high = true;
                 if (sign == Sign.SHORT && everShort.compareAndSet(false, true)) {
@@ -319,7 +332,10 @@ public final class MemoryPressure {
                     notice = String.format(Locale.ROOT, "Memory is short (%d of %d MB in long-lived use%s): Earth keeps less in memory and makes far terrain more slowly until it frees up", usedMib, mostMib, why);
                 }
             } else if (high) {
-                if (reading) lowest = onlyLast ? share : Math.min(lowest, share);
+                if (reading && now - lastShort >= 0 && now - lowestAt >= 0 && (onlyLast || share < lowest)) {
+                    lowest = share;
+                    lowestAt = now;
+                }
                 if (lowest < LOW && now - lastShort >= HOLD_NANOS) high = false;
             }
         }
@@ -349,6 +365,8 @@ public final class MemoryPressure {
         private Kind kind;
         private int looksAbove;
         private long collections;
+        /** The collections there had been at the last sign, or -1. */
+        private long collectionsAtSign = -1;
 
         /** For a long-lived heap that may grow to {@code limit}, in a heap of {@code most}. */
         Judge(Kind kind, long limit, long most, Consumer<String> log) {
@@ -372,19 +390,21 @@ public final class MemoryPressure {
             boolean whole = collectsWholeHeap(collector);
             if (kind == Kind.WHOLE && !whole) return;
             collections++;
-            Sign found = kind == Kind.G1 ? span.update(above(used), pauses, collections, now) : Sign.NONE;
+            Sign found = kind == Kind.G1 ? span.update((double) used / limit, pauses, collections, now) : Sign.NONE;
             Sign sign = Sign.SHORT;
             boolean doubtful = false;
             String why = "";
             if (whole && above(used)) why = ", after a whole-heap collection";
             else if (whole && reserveGone(used, limit, most)) why = ", with little heap free";
-            else if (found == Sign.SHORT) why = ", after its garbage was taken away";
+            // With the reserve gone too, evacuations may have failed and taken nothing away: the whole collection that brings tells.
+            else if (found == Sign.SHORT && !reserveGone(used, limit, most)) why = ", after its garbage was taken away";
             // What a young collection left is mostly garbage where the game lets go of much: with 2 GB, 640 MB in use could fill the rest.
             else if (allocationFailed(collector, cause)) sign = Sign.CAREFUL;
             else {
                 doubtful = true;
-                sign = found == Sign.CAREFUL || reserveGone(used, limit, most) ? Sign.CAREFUL : Sign.NONE;
+                sign = found != Sign.NONE || reserveGone(used, limit, most) ? Sign.CAREFUL : Sign.NONE;
             }
+            if (sign != Sign.NONE) collectionsAtSign = collections;
             take(sign, doubtful, why, used, limit, most, kind == Kind.WHOLE, true, now, log);
         }
 
@@ -394,7 +414,12 @@ public final class MemoryPressure {
             boolean sustained = tight.update(nearlyFull, ran, now);
             if (kind == Kind.G1) {
                 // Without a collection since, this can only be a reason to be careful: a collection tells what it left itself.
-                if (span.update(above(used), pauses, collections, now) != Sign.NONE || sustained) sign = Sign.CAREFUL;
+                boolean found = span.update((double) used / limit, pauses, collections, now) != Sign.NONE || sustained;
+                // Once for each collection: with none since, nothing new is known, and saying it again would only put off the end.
+                if (found && (!high || collections != collectionsAtSign)) {
+                    sign = Sign.CAREFUL;
+                    collectionsAtSign = collections;
+                }
             } else if (kind == Kind.UNTOLD) {
                 looksAbove = above(used) ? Math.min(LOOKS_HIGH, looksAbove + 1) : 0;
                 if (sustained) sign = tight.collected() ? Sign.SHORT : Sign.CAREFUL;
@@ -553,7 +578,8 @@ public final class MemoryPressure {
      * Whether the long-lived heap stays above {@link #HIGH} though its garbage was taken away. G1 looks for that garbage
      * beside the game and then takes it away over several collections; until then what the game let go counts as in use, up
      * to two thirds of it in a session of travel. So the mark alone says nothing: only being above it through one whole
-     * search and the {@link #COLLECTIONS_TO_CLEAR} after it means that memory is short.
+     * search and the {@link #COLLECTIONS_TO_CLEAR} after it means that memory is short. While these still take garbage away,
+     * a {@link #STILL_CLEARING} of the heap or more, they are counted anew.
      *
      * <p>That can take minutes, as G1 begins a search and clears what it found only at young collections. Time is therefore a
      * reason to be careful, but only together with some collections: in a game that stands still there are none, and the heap
@@ -561,15 +587,17 @@ public final class MemoryPressure {
      */
     static final class HighSpan {
         private boolean above, found;
-        private long since, pausesAtStart, collectionsAtStart, foundAt, collectionsAtFound;
+        private long since, pausesAtStart, collectionsAtStart, foundAt, collectionsAtFound, collectionsAtFall;
+        /** The share in use when those collections were last counted anew. */
+        private double left;
 
         /**
-         * One look or collection: whether the heap is {@code above} the mark, the {@code pauses} of the concurrent collector so
+         * One look or collection: the {@code share} of the long-lived heap in use, the {@code pauses} of the concurrent collector so
          * far, or a negative number where nobody tells, and the {@code collections} so far.
          */
-        Sign update(boolean above, long pauses, long collections, long now) {
-            boolean before = this.above;
-            this.above = above;
+        Sign update(double share, long pauses, long collections, long now) {
+            boolean before = above;
+            above = share > HIGH;
             if (!above) return Sign.NONE;
             if (!before) {
                 found = false;
@@ -583,11 +611,14 @@ public final class MemoryPressure {
                     return now - since >= SEARCH_NANOS && collections - collectionsAtStart >= COLLECTIONS_TO_SEARCH ? Sign.CAREFUL : Sign.NONE;
                 found = true;
                 foundAt = now;
-                collectionsAtFound = collections;
+                collectionsAtFound = collectionsAtFall = collections;
+                left = share;
+            } else if (share <= left - STILL_CLEARING) {
+                collectionsAtFall = collections;
+                left = share;
             }
-            long cleared = collections - collectionsAtFound;
-            if (cleared >= COLLECTIONS_TO_CLEAR) return Sign.SHORT;
-            return now - foundAt >= CLEAR_NANOS && cleared >= COLLECTIONS_CLEARING ? Sign.CAREFUL : Sign.NONE;
+            if (collections - collectionsAtFall >= COLLECTIONS_TO_CLEAR) return Sign.SHORT;
+            return now - foundAt >= CLEAR_NANOS && collections - collectionsAtFound >= COLLECTIONS_CLEARING ? Sign.CAREFUL : Sign.NONE;
         }
     }
 
