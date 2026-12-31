@@ -7,7 +7,7 @@ public final class MemoryPressureTestBridge {
     public static void triggerHigh() {
         long max = 4L << 30;
         long highUsed = (long) (max * 0.85);
-        MemoryPressure.looked(highUsed, max, true, false, false, System.nanoTime(), msg -> {});
+        MemoryPressure.looked(highUsed, max, max, true, false, false, System.nanoTime(), msg -> {});
     }
 
     public static void awaitShrinks() {

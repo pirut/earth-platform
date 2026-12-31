@@ -6,9 +6,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -105,6 +110,96 @@ class ThreadTilesTest {
         assertEquals(1000, ThreadTiles.sweep(100, 1500));
         assertSame(shared, other.get(5));
         assertSame(shared, tiles.mine().get(5));
+    }
+
+    /** Readers renew a block's age while the sweep sorts by it. */
+    @Test
+    void threadsAtWorkDoNotUpsetTheSweep() throws Exception {
+        ThreadTiles<byte[]> tiles = new ThreadTiles<>(8);
+        AtomicBoolean stop = new AtomicBoolean();
+        List<Thread> threads = new ArrayList<>();
+        try {
+            for (int i = 0; i < 8; i++) {
+                int seed = i;
+                threads.add(Thread.ofPlatform().daemon().start(() -> {
+                    List<ThreadTiles.Slots<byte[]>> many = new ArrayList<>();
+                    for (int j = 0; j < 1000; j++) many.add(tiles.slots());
+                    Random random = new Random(seed);
+                    while (!stop.get()) {
+                        ThreadTiles.Slots<byte[]> slots = many.get(random.nextInt(1000));
+                        int slot = random.nextInt(8);
+                        if (slots.get(slot, slot) == null) slots.put(slot, slot, new byte[84]);
+                    }
+                }));
+            }
+            for (int i = 0; i < 250; i++) {
+                ThreadTiles.tick();
+                assertTrue(ThreadTiles.sweep(100, 3_000_000) <= 3_000_000);
+            }
+        } finally {
+            stop.set(true);
+            for (Thread thread : threads) thread.join();
+        }
+    }
+
+    @Test
+    void whileMemoryIsShortABlockReadJustBeforeStays() {
+        ThreadTiles<byte[]> tiles = new ThreadTiles<>(8);
+        byte[] here = {1};
+        tiles.mine().put(1, here);
+        MemoryPressureTestBridge.triggerHigh();
+        try {
+            MemoryPressureTestBridge.awaitShrinks();
+            for (int i = 0; i < 3; i++) {
+                ThreadTiles.tick();
+                assertSame(here, tiles.mine().get(1));
+            }
+            ThreadTiles.tick();
+            ThreadTiles.tick();
+            assertNull(tiles.mine().get(1), "not read for a whole tick");
+        } finally { MemoryPressureTestBridge.reset(); }
+    }
+
+    /** A thread keeps its slots of a source after everyone else has forgotten the source. */
+    @Test
+    void aSourceThatIsGoneLeavesNoBlocksInIdleThreads() throws Exception {
+        List<WeakReference<byte[]>> blocks = new CopyOnWriteArrayList<>();
+        CountDownLatch read = new CountDownLatch(8), leave = new CountDownLatch(1);
+        List<Thread> threads = new ArrayList<>();
+        try {
+            WeakReference<ThreadTiles<byte[]>> source = abandoned(blocks, read, leave, threads);
+            read.await();
+            for (int i = 0; i < 50 && source.get() != null; i++) { System.gc(); Thread.sleep(20); }
+            assertNull(source.get(), "the source is gone");
+            for (int i = 0; i <= ThreadTiles.KEEP_TICKS; i++) ThreadTiles.tick();
+            for (int i = 0; i < 50 && blocks.stream().anyMatch(block -> block.get() != null); i++) { System.gc(); Thread.sleep(20); }
+            assertEquals(64, blocks.size());
+            assertEquals(0, blocks.stream().filter(block -> block.get() != null).count());
+        } finally {
+            leave.countDown();
+            for (Thread thread : threads) thread.join();
+        }
+    }
+
+    private static WeakReference<ThreadTiles<byte[]>> abandoned(List<WeakReference<byte[]>> blocks, CountDownLatch read, CountDownLatch leave, List<Thread> threads) {
+        AtomicReference<ThreadTiles<byte[]>> tiles = new AtomicReference<>(new ThreadTiles<>(8));
+        WeakReference<ThreadTiles<byte[]>> source = new WeakReference<>(tiles.get());
+        CountDownLatch filled = new CountDownLatch(8);
+        for (int i = 0; i < 8; i++) threads.add(Thread.ofPlatform().daemon().start(() -> {
+            for (int key = 0; key < 8; key++) {
+                byte[] block = new byte[1000];
+                tiles.get().mine().put(key, block);
+                blocks.add(new WeakReference<>(block));
+            }
+            filled.countDown();
+            try {
+                filled.await();
+                tiles.set(null);
+                read.countDown();
+                leave.await();
+            } catch (InterruptedException stop) { Thread.currentThread().interrupt(); }
+        }));
+        return source;
     }
 
     @Test

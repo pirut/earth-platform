@@ -1001,6 +1001,8 @@ public final class GlobeTest {
                     double lat = 13 - (row + 0.5) / rows, lon = 20 + (rows - 40.5) / rows;
                     near(copernicusGround(lat, lon), dem.metres(lat, lon, overview), 1e-3, "row " + row + " at overview " + overview);
                 }
+                // With 2 GB a region of the collector is 1 MiB, and an array of over half of one takes a whole one.
+                for (float[] rows : CopernicusSource.strips(1024, 1024)) check(ThreadTiles.bytes(rows) < 512 << 10, "a full strip and its header stay an ordinary object");
                 equal(0.0, dem.metres(10.5, 20.5, 0), "sea is 0 m");
                 check(Double.isNaN(dem.metres(30.5, 20.5, 0)), "no file is NaN");
                 check(!dem.covers(30.5, 20.5) && dem.covers(10.5, 20.5), "files cover their squares only");

@@ -24,12 +24,12 @@ class MemoryPressureTest {
     }
 
     private void look(double gb, boolean stays, boolean wholeHeap, boolean sustainedTight, long seconds) {
-        MemoryPressure.looked((long) (gb * GB), 4 * GB, stays, wholeHeap, sustainedTight, seconds * SECOND, said::add);
+        MemoryPressure.looked((long) (gb * GB), 4 * GB, 4 * GB, stays, wholeHeap, sustainedTight, seconds * SECOND, said::add);
     }
 
     @Test
     void aCollectionAfterAFailedAllocationCountsAtOnceHoweverMuchItFreed() {
-        MemoryPressure.ranOut((long) (1.2 * GB), 4 * GB, SECOND, said::add);
+        MemoryPressure.ranOut((long) (1.2 * GB), 4 * GB, 4 * GB, SECOND, said::add);
         assertTrue(MemoryPressure.high());
         assertTrue(MemoryPressure.firstShortage(), "the player is told");
         assertEquals(1, said.size());
@@ -64,8 +64,10 @@ class MemoryPressureTest {
         assertFalse(MemoryPressure.high());
         assertEquals(List.of(), said);
         assertFalse(MemoryPressure.firstShortage(), "the player is not told that the game may crash");
-        look(2.7, false, true, 3);
-        assertTrue(MemoryPressure.high(), "what is left after a whole collection is in use, and that is two thirds");
+        look(3.1, false, true, 3);
+        assertFalse(MemoryPressure.high(), "routine for a collector that lets the long-lived heap fill up before it collects");
+        look(3.3, false, true, 4);
+        assertTrue(MemoryPressure.high(), "what is left after a whole collection is in use, and that is over 80%");
         assertTrue(said.get(0).contains("after a whole-heap collection"));
     }
 
@@ -73,25 +75,60 @@ class MemoryPressureTest {
     void aboveTheMarkCountsOnlyOnceItsGarbageWasTakenAway() {
         MemoryPressure.HighSpan span = new MemoryPressure.HighSpan();
         // The search under way when the mark was passed may end with its cleanup: only a second pause is a whole one.
-        assertFalse(span.update(true, 7, 100));
-        assertFalse(span.update(true, 7, 300), "young collections take no garbage from the long-lived heap by themselves");
-        assertFalse(span.update(true, 8, 310));
-        assertFalse(span.update(true, 9, 320), "found, but not taken away yet");
-        assertFalse(span.update(true, 9, 320 + MemoryPressure.COLLECTIONS_TO_CLEAR - 1));
-        assertTrue(span.update(true, 9, 320 + MemoryPressure.COLLECTIONS_TO_CLEAR), "still above it: all that is in use");
-        assertTrue(span.update(true, 9, 400));
-        assertFalse(span.update(false, 11, 401));
-        assertFalse(span.update(true, 11, 500), "begins anew");
-        assertFalse(span.update(true, 11, 600));
+        assertFalse(span.update(true, 7, 100, 0));
+        assertFalse(span.update(true, 7, 300, 0), "young collections take no garbage from the long-lived heap by themselves");
+        assertFalse(span.update(true, 8, 310, 0));
+        assertFalse(span.update(true, 9, 320, 0), "found, but not taken away yet");
+        assertFalse(span.update(true, 9, 320 + MemoryPressure.COLLECTIONS_TO_CLEAR - 1, 0));
+        assertTrue(span.update(true, 9, 320 + MemoryPressure.COLLECTIONS_TO_CLEAR, 0), "still above it: all that is in use");
+        assertTrue(span.update(true, 9, 400, 0));
+        assertFalse(span.update(false, 11, 401, 0));
+        assertFalse(span.update(true, 11, 500, 0), "begins anew");
+        assertFalse(span.update(true, 11, 600, 0));
+    }
+
+    @Test
+    void aSearchThatIsNotFollowedByCollectionsHasAnEnd() {
+        MemoryPressure.HighSpan span = new MemoryPressure.HighSpan();
+        assertFalse(span.update(true, 7, 100, 0));
+        assertFalse(span.update(true, 9, 100, SECOND), "found");
+        assertFalse(span.update(true, 9, 101, SECOND + MemoryPressure.CLEAR_NANOS - 1));
+        assertTrue(span.update(true, 9, 101, SECOND + MemoryPressure.CLEAR_NANOS), "nearly all in use: G1 hardly collects any more");
+    }
+
+    @Test
+    void withoutAnySearchTheMarkCountsAfterHalfAMinute() {
+        MemoryPressure.HighSpan span = new MemoryPressure.HighSpan();
+        assertFalse(span.update(true, 7, 100, 0));
+        assertFalse(span.update(true, 7, 100, SECOND));
+        assertFalse(span.update(true, 8, 900, MemoryPressure.SEARCH_NANOS - 1), "one search may have been under way");
+        assertTrue(span.update(true, 8, 900, MemoryPressure.SEARCH_NANOS));
+        assertFalse(span.update(false, 8, 900, 40 * SECOND));
+        assertFalse(span.update(true, 8, 900, 41 * SECOND), "begins anew");
+    }
+
+    /** Parallel and Serial: the long-lived heap is at most two thirds of all memory. */
+    @Test
+    void shareIsOfWhatTheLongLivedHeapMayGrowTo() {
+        long old = (long) (1.33 * GB);
+        MemoryPressure.looked((long) (1.0 * GB), old, 2 * GB, false, true, false, 0, said::add);
+        assertFalse(MemoryPressure.high());
+        MemoryPressure.looked((long) (1.2 * GB), old, 2 * GB, false, true, false, SECOND, said::add);
+        assertTrue(MemoryPressure.high(), "nine tenths of it in use, though only six of all memory");
+        assertTrue(said.get(0).contains("1228 of 2048 MB"), said.get(0));
+        MemoryPressure.looked((long) (1.0 * GB), old, 2 * GB, false, false, false, 40 * SECOND, said::add);
+        assertTrue(MemoryPressure.high(), "half of all memory, but three quarters of what it may grow to");
+        MemoryPressure.looked((long) (0.8 * GB), old, 2 * GB, false, false, false, 80 * SECOND, said::add);
+        assertFalse(MemoryPressure.high());
     }
 
     @Test
     void aCollectorThatDoesNotTellOfItsSearchesCountsAfterTwoLooks() {
         MemoryPressure.HighSpan span = new MemoryPressure.HighSpan();
-        assertFalse(span.update(true, -1, 0), "one look above may be a collection running late");
-        assertTrue(span.update(true, -1, 0));
-        assertFalse(span.update(false, -1, 0));
-        assertFalse(span.update(true, -1, 0));
+        assertFalse(span.update(true, -1, 0, 0), "one look above may be a collection running late");
+        assertTrue(span.update(true, -1, 0, 0));
+        assertFalse(span.update(false, -1, 0, 0));
+        assertFalse(span.update(true, -1, 0, 0));
     }
 
     @Test

@@ -2,6 +2,7 @@ package io.earthplatform.geography.globe;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -28,18 +29,21 @@ final class ThreadTiles<T> {
     private static final long TICK_MS = 5000;
     /** Ticks a block is kept after its last use: ten to fifteen seconds. */
     static final int KEEP_TICKS = 2;
-    /** Every source's, held weakly: a source that is gone takes its blocks with it. */
-    private static final Queue<WeakReference<ThreadTiles<?>>> ALL = new ConcurrentLinkedQueue<>();
+    /**
+     * Every thread's slots, of all sources, held weakly. Not found by way of their source: when that is gone, a thread that
+     * goes idle still holds them, and so their blocks, until its own list of such things is next cleaned.
+     */
+    private static final Queue<WeakReference<Slots<?>>> ALL = new ConcurrentLinkedQueue<>();
     /** The time in ticks. Read at every use of a block, written once a tick. */
     private static volatile int tick;
 
     private final int size;
-    private final Queue<WeakReference<Slots<T>>> threads = new ConcurrentLinkedQueue<>();
+    /** Tells this source's slots from others' without holding the source. */
+    private final Object source = new Object();
     private final ThreadLocal<Slots<T>> mine = ThreadLocal.withInitial(this::slots);
 
     ThreadTiles(int size) {
         this.size = size;
-        ALL.add(new WeakReference<>(this));
         Sweeper.start();
     }
 
@@ -52,11 +56,12 @@ final class ThreadTiles<T> {
 
     /** One thread's blocks. Only that thread puts them in; the sweeper takes them out, so each is read once into a local. */
     static final class Slots<T> {
+        private final Object source;
         private final Entry<T>[] entries;
         private int cursor;
 
         @SuppressWarnings("unchecked")
-        private Slots(int size) { entries = new Entry[size]; }
+        private Slots(Object source, int size) { this.source = source; entries = new Entry[size]; }
 
         /** The block, or null where this thread does not have it. */
         T get(long key) {
@@ -99,8 +104,8 @@ final class ThreadTiles<T> {
 
     /** New slots for a thread that keeps them itself. */
     Slots<T> slots() {
-        Slots<T> slots = new Slots<>(size);
-        threads.add(new WeakReference<>(slots));
+        Slots<T> slots = new Slots<>(source, size);
+        ALL.add(new WeakReference<>(slots));
         return slots;
     }
 
@@ -109,10 +114,12 @@ final class ThreadTiles<T> {
      * the time and hold it twice.
      */
     T held(long key) {
-        for (WeakReference<Slots<T>> thread : threads) {
-            Slots<T> slots = thread.get();
-            if (slots == null) continue;
-            for (Entry<T> entry : slots.entries) if (entry != null && entry.key == key) return entry.tile;
+        for (WeakReference<Slots<?>> thread : ALL) {
+            Slots<?> slots = thread.get();
+            if (slots == null || slots.source != source) continue;
+            @SuppressWarnings("unchecked")
+            Entry<T>[] entries = ((Slots<T>) slots).entries;
+            for (Entry<T> entry : entries) if (entry != null && entry.key == key) return entry.tile;
         }
         return null;
     }
@@ -123,8 +130,8 @@ final class ThreadTiles<T> {
         return MemoryPressure.high() ? usual / 4 : usual;
     }
 
-    /** A block in some slot of some thread, for the sweep. */
-    private record Kept(Entry<?>[] entries, int slot, Entry<?> entry) {
+    /** A block in some slot of some thread, for the sweep, and its {@code age} when it was found: readers go on renewing it. */
+    private record Kept(Entry<?>[] entries, int slot, Entry<?> entry, int age) {
         void drop() { if (entries[slot] == entry) entries[slot] = null; }
     }
 
@@ -136,13 +143,13 @@ final class ThreadTiles<T> {
     static synchronized long sweep(int keep, long most) {
         int now = tick;
         List<Kept> kept = new ArrayList<>();
-        for (Iterator<WeakReference<ThreadTiles<?>>> all = ALL.iterator(); all.hasNext(); ) {
-            ThreadTiles<?> tiles = all.next().get();
-            if (tiles == null) all.remove();
-            else tiles.collect(now, keep, kept);
+        for (Iterator<WeakReference<Slots<?>>> all = ALL.iterator(); all.hasNext(); ) {
+            Slots<?> slots = all.next().get();
+            if (slots == null) all.remove();
+            else collect(slots.entries, now, keep, kept);
         }
         // Newest first, so that a block is counted at its latest use.
-        kept.sort((a, b) -> Integer.compare(now - a.entry.used, now - b.entry.used));
+        kept.sort(Comparator.comparingInt(Kept::age));
         Map<Object, Boolean> counted = new IdentityHashMap<>();
         long bytes = 0;
         for (Kept one : kept) {
@@ -158,18 +165,13 @@ final class ThreadTiles<T> {
         return bytes;
     }
 
-    private void collect(int now, int keep, List<Kept> kept) {
-        for (Iterator<WeakReference<Slots<T>>> each = threads.iterator(); each.hasNext(); ) {
-            Slots<T> slots = each.next().get();
-            if (slots == null) { each.remove(); continue; }
-            Entry<T>[] entries = slots.entries;
-            for (int i = 0; i < entries.length; i++) {
-                Entry<T> entry = entries[i];
-                if (entry == null) continue;
-                Kept one = new Kept(entries, i, entry);
-                if (now - entry.used > keep) one.drop();
-                else kept.add(one);
-            }
+    private static void collect(Entry<?>[] entries, int now, int keep, List<Kept> kept) {
+        for (int i = 0; i < entries.length; i++) {
+            Entry<?> entry = entries[i];
+            if (entry == null) continue;
+            Kept one = new Kept(entries, i, entry, now - entry.used);
+            if (one.age > keep) one.drop();
+            else kept.add(one);
         }
     }
 
@@ -183,10 +185,13 @@ final class ThreadTiles<T> {
         };
     }
 
-    /** One tick later: what the sweeper does, and tests in its place. */
+    /**
+     * One tick later: what the sweeper does, and tests in its place. While memory is short a block goes a tick after its last
+     * use, but not before: one read just now would only be fetched again.
+     */
     static long tick() {
         tick++;
-        return sweep(MemoryPressure.high() ? 0 : KEEP_TICKS, most());
+        return sweep(MemoryPressure.high() ? 1 : KEEP_TICKS, most());
     }
 
     /** Started with the first source, for the life of the game. */
@@ -199,7 +204,7 @@ final class ThreadTiles<T> {
             ScheduledThreadPoolExecutor sweeper = new ScheduledThreadPoolExecutor(1, NamedThreads.daemon("earth-tile-sweep", Thread.MIN_PRIORITY));
             sweeper.scheduleWithFixedDelay(() -> {
                 try { tick(); }
-                catch (RuntimeException failure) { /* the next tick tries again */ }
+                catch (Throwable failure) { /* also when memory ran out, or it would never run again: the next tick tries */ }
             }, TICK_MS, TICK_MS, TimeUnit.MILLISECONDS);
         }
 

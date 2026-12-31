@@ -38,7 +38,7 @@ import javax.management.openmbean.CompositeData;
  * itself a reason to forget cached map data; a young collection often clears it.
  *
  * <p>The second is {@link #high()}: the long-lived heap staying above {@link #HIGH} after its garbage was
- * looked for ({@link HighSpan}), a collection of the whole heap that still left it above {@link #LOW}, or
+ * looked for ({@link HighSpan}), a collection of the whole heap that still left it above that, or
  * a collection that left less than the reserve free. Then the globe's caches keep
  * a quarter of their entries (see {@link #scaled}) and far terrain makes fewer columns at once, and
  * they are trimmed then rather than whenever they next gain an entry. Memory counts as plentiful
@@ -62,6 +62,10 @@ public final class MemoryPressure {
     static final int LOOKS_HIGH = 2;
     /** Pauses of G1's concurrent collector in one search for garbage in the long-lived heap: remark and cleanup. */
     static final int PAUSES_A_SEARCH = 2;
+    /** How long after such a search G1 may take to clear what it found; with most of it in use it hardly collects any more. */
+    static final long CLEAR_NANOS = 10_000_000_000L;
+    /** How long the long-lived heap may stay above {@link #HIGH} without a whole search: G1 need not start one. */
+    static final long SEARCH_NANOS = 30_000_000_000L;
     /** Collections G1 spreads the taking away of what it found over (its {@code G1MixedGCCountTarget}). */
     static final int COLLECTIONS_TO_CLEAR = 8;
     /**
@@ -251,23 +255,24 @@ public final class MemoryPressure {
     }
 
     /**
-     * One look by the watcher thread: {@code used} of {@code most} bytes in the long-lived heap, whether it {@code stays}
-     * above {@link #HIGH} (see {@link HighSpan}), whether the whole heap was collected since the last look, and whether a
-     * collection left the live set short (or the heap has been {@link #tight()} with no collection for a while). A
-     * collection of the whole heap is short only if it left the heap above {@link #LOW}: all that is left is in use, and
-     * one a tool or a mod asked for may leave most of it free. Sets {@link #high} and trims caches when it becomes short.
-     * Says when it changes, at most once a {@link #HOLD_NANOS}.
+     * One look, by the watcher thread or after a collection: {@code used} of the {@code limit} bytes the long-lived heap may
+     * grow to ({@link Watcher#limit}), in a heap of {@code most}. Whether it {@code stays} above {@link #HIGH} (see
+     * {@link HighSpan}), whether this is what a collection of the {@code wholeHeap} left, and whether a collection left the
+     * live set short (or the heap has been {@link #tight()} with no collection for a while). What a collection of the whole
+     * heap left is all in use, so above {@link #HIGH} that is short; one a tool or a mod asked for may leave most of it free,
+     * and for some collectors it is routine. Sets {@link #high} and trims caches when it becomes short. Says when it changes,
+     * at most once a {@link #HOLD_NANOS}.
      */
-    static void looked(long used, long most, boolean stays, boolean wholeHeap, boolean sustainedTight, long now, Consumer<String> log) {
-        looked(used, most, stays, wholeHeap, false, sustainedTight, now, log);
+    static void looked(long used, long limit, long most, boolean stays, boolean wholeHeap, boolean sustainedTight, long now, Consumer<String> log) {
+        looked(used, limit, most, stays, wholeHeap, false, sustainedTight, now, log);
     }
 
     /**
      * The whole heap was collected because an allocation failed ({@link #allocationFailed}): short at once, however much that
      * freed, as the game stood still for it and would again.
      */
-    static void ranOut(long used, long most, long now, Consumer<String> log) {
-        looked(used, most, false, true, true, false, now, log);
+    static void ranOut(long used, long limit, long most, long now, Consumer<String> log) {
+        looked(used, limit, most, false, true, true, false, now, log);
     }
 
     /**
@@ -282,15 +287,15 @@ public final class MemoryPressure {
         };
     }
 
-    private static void looked(long used, long most, boolean stays, boolean wholeHeap, boolean ranOut, boolean sustainedTight,
+    private static void looked(long used, long limit, long most, boolean stays, boolean wholeHeap, boolean ranOut, boolean sustainedTight,
                                long now, Consumer<String> log) {
         boolean shed = false;
         String notice = null;
         synchronized (MemoryPressure.class) {
             usedMib = used >> 20;
             mostMib = most >> 20;
-            double share = most <= 0 ? 0 : (double) used / most;
-            boolean leftFull = ranOut || wholeHeap && share >= LOW;
+            double share = limit <= 0 ? 0 : (double) used / limit;
+            boolean leftFull = ranOut || wholeHeap && share > HIGH;
             boolean shortNow = leftFull || stays || sustainedTight;
             if (shortNow || (high && share >= LOW)) lastShort = now;
             if (!high && shortNow) {
@@ -443,26 +448,29 @@ public final class MemoryPressure {
      * Whether the long-lived heap stays above {@link #HIGH} though its garbage was taken away. G1 looks for that garbage
      * beside the game and then takes it away over several collections; until then what the game let go counts as in use, up
      * to half of it in a session of travel. So the mark alone says nothing: only being above it through one whole search
-     * and the collections after it does. Should memory run out before that, {@link #reserve(long)} tells.
+     * and the collections after it does. Where nearly all of it is in use G1 may do neither for minutes, so both have an end:
+     * {@link #CLEAR_NANOS} and {@link #SEARCH_NANOS}. Should memory run out before that, {@link #reserve(long)} tells.
      */
     static final class HighSpan {
         private int looks;
-        private long pausesAtStart, collectionsAtFound = -1;
+        private long since, pausesAtStart, collectionsAtFound = -1, foundAt;
 
         /**
          * One look: whether the heap is {@code above} the mark, the {@code pauses} of the concurrent collector so far, or a
          * negative number for a collector without one, and the {@code collections} so far.
          */
-        boolean update(boolean above, long pauses, long collections) {
+        boolean update(boolean above, long pauses, long collections, long now) {
             if (!above) { looks = 0; collectionsAtFound = -1; return false; }
             if (looks < LOOKS_HIGH) looks++;
             if (pauses < 0) return looks >= LOOKS_HIGH;
-            if (looks == 1) { pausesAtStart = pauses; return false; }
+            if (looks == 1) { pausesAtStart = pauses; since = now; return false; }
             if (collectionsAtFound < 0) {
-                if (pauses - pausesAtStart >= PAUSES_A_SEARCH) collectionsAtFound = collections;
+                if (pauses - pausesAtStart < PAUSES_A_SEARCH) return now - since >= SEARCH_NANOS;
+                collectionsAtFound = collections;
+                foundAt = now;
                 return false;
             }
-            return collections - collectionsAtFound >= COLLECTIONS_TO_CLEAR;
+            return collections - collectionsAtFound >= COLLECTIONS_TO_CLEAR || now - foundAt >= CLEAR_NANOS;
         }
     }
 
@@ -478,7 +486,10 @@ public final class MemoryPressure {
             List<GarbageCollectorMXBean> evacuating = evacuating(collectors);
             List<GarbageCollectorMXBean> whole = wholeHeap(collectors), searching = searching(collectors);
             long most = Runtime.getRuntime().maxMemory();
-            listen(evacuating, pools, most, log);
+            long limit = limit(pools, most);
+            boolean told = listen(evacuating, pools, limit, most, log);
+            // Parallel and Serial let the long-lived heap fill with garbage and then collect it whole: only what is left then says anything.
+            boolean onlyWhole = told && !whole.isEmpty() && whole.stream().noneMatch(collector -> collector.getName().startsWith("G1"));
             Thread watcher = new Thread(() -> {
                 HighSpan high = new HighSpan();
                 long wholeBefore = collections(whole);
@@ -489,13 +500,15 @@ public final class MemoryPressure {
                         try { used += pool.getUsage().getUsed(); } catch (RuntimeException ignored) { /* a pool gone mid-look */ }
                     }
                     long wholeNow = collections(whole);
-                    boolean stays = high.update((double) used / most > HIGH, searching.isEmpty() ? -1 : collections(searching), collections(evacuating));
                     long now = System.nanoTime();
+                    boolean stays = high.update(!onlyWhole && (double) used / limit > HIGH, searching.isEmpty() ? -1 : collections(searching), collections(evacuating), now);
                     boolean sustained = span.update(tight(), collections(evacuating), now);
                     // Old-gen occupancy for the 80% mark; long-lived/simulated heap once tight persists.
                     long reportedUsed = sustained ? usedBytes() : used;
                     long reportedMax = sustained ? maxBytes() : most;
-                    looked(reportedUsed, reportedMax, stays, wholeNow > wholeBefore, sustained, now, log);
+                    // By now other long-lived data came in, or garbage: what a collection left is better read from its notification.
+                    boolean wholeUntold = !told && wholeNow > wholeBefore;
+                    looked(reportedUsed, sustained ? reportedMax : limit, reportedMax, stays, wholeUntold, sustained, now, log);
                     wholeBefore = wholeNow;
                     try { Thread.sleep(LOOK_MS); } catch (InterruptedException stop) { return; }
                 }
@@ -513,7 +526,8 @@ public final class MemoryPressure {
          * The com.sun class is loaded by name so a Java release compile, which cannot see it, still builds.
          */
         @SuppressWarnings("unchecked")
-        private static void listen(List<GarbageCollectorMXBean> collectors, List<MemoryPoolMXBean> longLived, long most, Consumer<String> log) {
+        private static boolean listen(List<GarbageCollectorMXBean> collectors, List<MemoryPoolMXBean> longLived, long limit, long most, Consumer<String> log) {
+            boolean told = false;
             try {
                 Class<?> type = Class.forName("com.sun.management.GarbageCollectionNotificationInfo");
                 var from = type.getMethod("from", CompositeData.class);
@@ -541,14 +555,19 @@ public final class MemoryPressure {
                                 MemoryUsage usage = after.get(pool.getName());
                                 if (usage != null) used += usage.getUsed();
                             }
-                            if (allocationFailed(gcName, (String) getGcCause.invoke(info))) ranOut(used, most, System.nanoTime(), log);
-                            else if (liveSetShort(used, most)) looked(used, most, false, false, true, System.nanoTime(), log);
+                            long now = System.nanoTime();
+                            if (allocationFailed(gcName, (String) getGcCause.invoke(info))) ranOut(used, limit, most, now, log);
+                            else if (collectsWholeHeap(gcName) || liveSetShort(used, most))
+                                looked(used, limit, most, false, collectsWholeHeap(gcName), liveSetShort(used, most), now, log);
                         } catch (Throwable ignored) { /* one odd notification; the poll still looks */ }
                     }, null, null);
+                    told = true;
                 }
             } catch (Throwable missing) {
                 // No HotSpot notification: the poll's two-second backstop is the whole of this signal.
+                told = false;
             }
+            return told;
         }
 
         /** Collectors that evacuate/reclaim heap memory (excluding concurrent marking cycles like {@code G1 Concurrent GC}). */
@@ -581,12 +600,26 @@ public final class MemoryPressure {
             return old.isEmpty() ? heap : old;
         }
 
+        /** The most the long-lived heap may grow to: with Parallel and Serial two thirds of the heap, so all of it is never reached. */
+        static long limit(List<MemoryPoolMXBean> longLived, long most) {
+            long limit = 0;
+            for (MemoryPoolMXBean pool : longLived) {
+                long max = pool.getUsage().getMax();
+                if (max <= 0) return most;
+                limit += max;
+            }
+            return Math.min(limit, most);
+        }
+
+        static boolean collectsWholeHeap(String collector) {
+            return "G1 Old Generation".equals(collector) || "PS MarkSweep".equals(collector) || "MarkSweepCompact".equals(collector);
+        }
+
         /** The collectors that stop everything to collect the whole heap: G1's and Parallel's and Serial's full collections. */
         static List<GarbageCollectorMXBean> wholeHeap(List<GarbageCollectorMXBean> all) {
             List<GarbageCollectorMXBean> whole = new ArrayList<>();
             for (GarbageCollectorMXBean collector : all) {
-                String name = collector.getName();
-                if (name.equals("G1 Old Generation") || name.equals("PS MarkSweep") || name.equals("MarkSweepCompact")) whole.add(collector);
+                if (collectsWholeHeap(collector.getName())) whole.add(collector);
             }
             return whole;
         }

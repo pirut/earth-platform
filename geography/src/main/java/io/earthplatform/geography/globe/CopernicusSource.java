@@ -74,8 +74,11 @@ public final class CopernicusSource implements AutoCloseable {
             return bytes;
         }
     }
-    /** Rows in one array of a block: half a MiB at the usual width, an ordinary object at any size of memory from 2 GB. */
-    static final int STRIP_BITS = 7, STRIP = 1 << STRIP_BITS;
+    /**
+     * Rows in one array of a block: a quarter of a MiB at the usual width. The collector sets memory aside for an array of
+     * over half a region, and with 2 GB a region is 1 MiB: twice the rows would be over it by the array's header.
+     */
+    static final int STRIP_BITS = 6, STRIP = 1 << STRIP_BITS;
 
     /**
      * @param base              URI prefix the files are named under
@@ -358,7 +361,7 @@ public final class CopernicusSource implements AutoCloseable {
     }
 
     /** Arrays for a block, {@link #STRIP} rows in each and the rest in the last. */
-    private static float[][] strips(int width, int height) {
+    static float[][] strips(int width, int height) {
         float[][] strips = new float[Math.ceilDiv(height, STRIP)][];
         for (int i = 0; i < strips.length; i++) strips[i] = new float[width * Math.min(STRIP, height - i * STRIP)];
         return strips;
