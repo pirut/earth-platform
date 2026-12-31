@@ -2,38 +2,44 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.minecraft.cubic.earth.LandmarkModel.Builder;
 import io.earthplatform.minecraft.cubic.earth.LandmarkModel.Matter;
+import io.earthplatform.minecraft.cubic.earth.LandmarkModel.Part;
 import net.minecraft.world.level.block.Blocks;
 
 /** One letter of the Hollywood Sign: 13.7 m high, as wide as it is on the map, on posts that reach the slope. */
 final class HollywoodSignModel {
     private HollywoodSignModel() {}
 
-    private static final double HIGH = 13.7, POSTS = 3, STROKE = 2;
+    private static final double HIGH = 13.7, POSTS = 3, STROKE = 2, DEEP = 1.5;
+    /** From one letter to the next, about. */
+    private static final double APART = 3.2;
 
     static LandmarkModel letter(char letter, double wide) {
-        double half = wide/2, deep = .75;
+        double half = wide/2, deep = DEEP/2;
         Builder b = new Builder(-half-1, half+1, 0, POSTS+HIGH+.3, -3, 2);
-        int white = b.matter(Matter.of(Blocks.WHITE_CONCRETE, Blocks.WHITE_CONCRETE, 40)), steel = b.matter(Blocks.LIGHT_GRAY_CONCRETE);
+        int white = b.matter(Matter.thin(Blocks.WHITE_CONCRETE, Blocks.WHITE_CONCRETE, 40, DEEP)), steel = b.matter(Blocks.LIGHT_GRAY_CONCRETE);
         // Read from the front, whose left is the letter's own right.
         b.add(-half, half, POSTS, POSTS+HIGH+.3, -deep, deep, (x, y, z) -> z > -deep && z < deep && has(letter, half-x, y-POSTS, wide), white);
-        for (double x : posts(letter, half)) b.line(x, .1, 0, x, POSTS + (letter == 'Y' ? .5 : .1), 0, steel, 1, 2);
-        // Every stroke once more as a line down its middle, so that none is lost in coarser voxels.
-        double[][] strokes = strokes(letter, wide);
-        for (double[] s : strokes) b.line(half-s[0], POSTS+s[1], 0, half-s[2], POSTS+s[3], 0, white, 8);
-        // A voxel of 16 m is a whole letter.
-        b.line(0, .1, 0, 0, POSTS+HIGH-.1, 0, white, 16, 16);
+        // From afar a letter is written with a pen one voxel wide. It gets narrower where it has to, so as to stay apart from the next one.
+        b.part(new Part(0, 0, 0, half, STROKE, APART, letter != 'L'));
+        for (double x : posts(letter, half)) b.line(x, .1, 0, x, POSTS + (letter == 'Y' ? .5 : .1), 0, steel, 1, 4);
+        for (boolean fine : new boolean[] {true, false}) for (double[] s : strokes(letter, wide, fine))
+            b.line(half-s[0], POSTS+s[1], 0, half-s[2], POSTS+s[3], 0, white, fine ? LandmarkModel.Line.PAST_A_METRE : 4, fine ? 2 : 16);
         return b.build();
     }
 
-    /** The middles of its strokes: from its left and up from its foot, both ends. */
-    private static double[][] strokes(char letter, double wide) {
+    /** The middles of its strokes: from its left and up from its foot, both ends. Round corners are only drawn in fine voxels. */
+    private static double[][] strokes(char letter, double wide, boolean fine) {
         double l = 1, r = wide-1, foot = 1, top = HIGH-1, mid = wide/2;
         return switch (letter) {
             case 'H' -> new double[][] {{l, .1, l, HIGH-.1}, {r, .1, r, HIGH-.1}, {l, HIGH/2, r, HIGH/2}};
             case 'L' -> new double[][] {{l, .1, l, HIGH-.1}, {l, foot, r, foot}};
             case 'Y' -> new double[][] {{mid, .1, mid, HIGH*.45}, {mid, HIGH*.45, l, HIGH-.1}, {mid, HIGH*.45, r, HIGH-.1}};
             case 'W' -> new double[][] {{w(0, wide), HIGH-.1, w(1, wide), .1}, {w(1, wide), .1, w(2, wide), wv(2)}, {w(2, wide), wv(2), w(3, wide), .1}, {w(3, wide), .1, w(4, wide), HIGH-.1}};
-            default -> new double[][] {{l, 3, l, HIGH-3}, {r, 3, r, HIGH-3}, {3, foot, wide-3, foot}, {3, top, wide-3, top}};
+            default -> {
+                // Across a corner two strokes end less than a voxel apart either way, or a whole voxel could be missing between them.
+                double cut = fine ? 2.2 : .1, aside = fine ? 1.3 : .1, left = letter == 'D' ? .1 : cut, start = letter == 'D' ? l : l+aside;
+                yield new double[][] {{l, left, l, HIGH-left}, {r, cut, r, HIGH-cut}, {start, foot, r-aside, foot}, {start, top, r-aside, top}};
+            }
         };
     }
 

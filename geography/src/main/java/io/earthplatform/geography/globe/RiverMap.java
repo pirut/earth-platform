@@ -367,6 +367,9 @@ public final class RiverMap {
         return new double[]{s * s * s / 6, (4 - 6 * t * t + 3 * t * t * t) / 6, (4 - 6 * s * s + 3 * s * s * s) / 6, t * t * t / 6};
     }
 
+    /** Strength, 0 to 1, of one of the surface water record's own pixels, from which {@link #strength} is drawn. */
+    public double pixelStrength(int column, int row) { return pixel(column, row) / 255.0; }
+
     private int pixel(int column, int row) {
         if (row < 0 || row >= SurfaceWaterSource.DOWN) return 0;
         Traced traced = traced(column, row);

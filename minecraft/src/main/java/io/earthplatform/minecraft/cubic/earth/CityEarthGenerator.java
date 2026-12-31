@@ -38,7 +38,7 @@ import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.material.Fluid;
 
 /** Only an opted-in Earth constructs this generator. Wilderness retains the batched sky-top path. */
-public final class CityEarthGenerator extends EarthGenerator implements CityPlan.Terrain, CityShore.Urban {
+public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terrain, CityShore.Urban {
     private static final int LAST_CITY_LEVEL = 3;
     /** The value of a world's {@code earth.landmarks}. Without one it has none. */
     public static final String LANDMARKS_V1 = Landmarks.ID;
@@ -70,6 +70,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Nullable private final ClimateSource cityClimate;
     @Nullable private final WorldCoverSource cityCover;
     @Nullable private final Landmarks landmarks;
+    /** What a bamboo jungle is where a landmark keeps it clear. Grass has nearly the same green in both. */
+    private final net.minecraft.core.Holder<Biome> lawn;
     private final RotatingCache<Long, Boolean> warmCoasts = new RotatingCache<>(2048);
     private final RotatingCache<Long, CitySource.Features> shoreContext = new RotatingCache<>(128);
     private final RotatingCache<Long, CityShore.WaterEvidence> shoreEvidence = new RotatingCache<>(2048);
@@ -97,7 +99,10 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         towns.shed();
         strands.shed();
         urbanMarkers.shed();
+        shedLandmarks();
     });
+    /** The hook above is made before the landmarks are. */
+    private void shedLandmarks() { if (landmarks != null) landmarks.shed(); }
     private final Set<Long> landingRequests = ConcurrentHashMap.newKeySet();
     private volatile MinecraftServer server;
 
@@ -144,6 +149,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         this.bridges = this.detailed ? new CityBridges(source) : null;
         this.cityClimate = climate;
         this.cityCover = cover;
+        lawn = biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.SPARSE_JUNGLE);
         this.landmarks = landmarks && style.atLeast(Style.HORIZON_V3) ? new Landmarks(grid(), SEA) : null;
     }
 
@@ -185,6 +191,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         @Override public long mark() { return lackMark(); }
         @Override public boolean lacked(long mark) { return lackedSince(mark) != null; }
         @Override public boolean hurried() { return onTick(); }
+        @Override public void lacks(java.util.function.BooleanSupplier good) { CityEarthGenerator.this.lacks(good); }
     };
     @Override @Nullable public Landmarks.Stamp landmarks(int x0, int z0, int step) {
         return landmarks == null ? null : landmarks.stamp(x0, z0, step, footings);
@@ -530,28 +537,32 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     // Preview and coarse canopy sampling use farSurface, which never enters this method.
     @Override protected Surface placementSurface(int x, int z, int y, int water, int slope) {
         Surface s = super.placementSurface(x, z, y, water, slope);
+        // Before all that asks which thread this is: whoever keeps the answer keeps it for all of them.
+        if (landmarks != null && overgrown(s) && landmarks.open(x, z, footings)) return bare(s);
         if (s.trees() == 0) return s;
         // A synchronous column probe must never wait for map downloads.
-        MinecraftServer current = server;
-        if (current != null && current.isSameThread()) return s;
-        if (landmarks != null && landmarks.open(x, z, footings)) return bare(s);
+        if (onTick()) return s;
         CityPlan.Cell cell = placementCell(x, z);
         if (cell == null || cell.keepsVegetation()) return s;
         return new Surface(s.biome(), s.top(), s.under(), 0, 0, 0, 0, 0, false);
     }
 
-    /** The same ground without its trees. */
-    private static Surface bare(Surface s) {
-        return new Surface(s.biome(), s.top(), s.under(), 0, s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
+    /** Bamboo grows by its biome alone, also where no tree does. */
+    private static boolean bamboo(Surface s) { return s.biome().is(net.minecraft.world.level.biome.Biomes.BAMBOO_JUNGLE); }
+    private static boolean overgrown(Surface s) { return s.trees() > 0 || bamboo(s); }
+    /** The same ground without its trees, and without bamboo, which is a plant of its biome and not a tree. */
+    Surface bare(Surface s) {
+        boolean bamboo = bamboo(s);
+        return new Surface(bamboo ? lawn : s.biome(), bamboo && s.top().is(net.minecraft.world.level.block.Blocks.PODZOL) ? net.minecraft.world.level.block.Blocks.GRASS_BLOCK.defaultBlockState() : s.top(), s.under(), 0, s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
     }
 
     /**
-     * Forests are leaves on the ground from 8 m voxels on, and in every quick stand-in. Finer voxels draw the trees themselves,
-     * and those that root beside a landmark can still reach over the edge.
+     * The clearing round a landmark, at every level as {@link #placementSurface} has it. Forests are leaves on the ground from 8 m
+     * voxels on, and in every quick stand-in. Finer voxels draw the trees themselves, by where these root, but show the same ground.
      */
-    private Surface cleared(@Nullable FarJob job, int level, int x, int z, Surface s, boolean preview) {
-        if (landmarks == null || s.trees() == 0 || !preview && level < 3) return s;
-        boolean open = job != null && job.landmarks != null ? job.landmarks.open(x, z) : !preview && level <= LAST_CITY_LEVEL && landmarks.open(x, z, footings);
+    private Surface cleared(FarJob job, int x, int z, Surface s) {
+        if (!job.clearings || !overgrown(s)) return s;
+        boolean open = job.landmarks != null ? job.landmarks.open(x, z) : job.horizon == null && landmarks.open(x, z, footings);
         return open ? bare(s) : s;
     }
 
@@ -801,6 +812,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             job.depth++;
             if (preview || level > LAST_CITY_LEVEL) job.horizon = new CityHorizon(this, level, cx, cz, heights);
             if (!preview && job.horizon != null) job.horizon.real();
+            job.clearings = landmarks != null && landmarks.nearOpen(job.x0, job.z0, 16*job.step);
             if (job.horizon != null && landmarks != null) {
                 // Around the column itself, so the rules that read less for a stand-in have to be told here too.
                 if (preview) previewing(level);
@@ -829,6 +841,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         CityPlan.PlacementInput treeInput;
         CityHorizon horizon;
         Landmarks.Stamp landmarks;
+        /** Whether a landmark can keep some of it free of trees. */
+        boolean clearings;
         int depth, groundCursor, surfaceCursor;
         boolean sampling = true;
 
@@ -929,7 +943,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             Surface original = super.farSurface(level, x, z, ground, water, slope);
             if (!lattice) return original;
             job.surfaceCursor++;
-            return cleared(job, level, x, z, job.horizon == null ? original : job.horizon.surface(x, z, ground, water, slope, original), false);
+            return cleared(job, x, z, job.horizon == null ? original : job.horizon.surface(x, z, ground, water, slope, original));
         } finally { if (job != null) job.depth--; }
     }
 
@@ -947,7 +961,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             Surface original = super.previewSurface(level, x, z, ground, water, slope);
             if (!lattice) return original;
             job.surfaceCursor++;
-            return cleared(job, level, x, z, job.horizon.surface(x, z, ground, water, slope, original), true);
+            return cleared(job, x, z, job.horizon.surface(x, z, ground, water, slope, original));
         } finally { if (job != null) job.depth--; }
     }
 
