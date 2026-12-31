@@ -362,6 +362,7 @@ class LandmarksTest {
                 else if (y > SEA + 4 + 2*step) fail(step + " m voxels show " + state + " at " + (y-SEA-4));
             }
             assertTrue(orange > white, step + " m voxels: " + orange + " m of orange and " + white + " m of white");
+            if (step == 32) assertTrue(white > 0, step + " m voxels show no white at all");
         }
     }
 
