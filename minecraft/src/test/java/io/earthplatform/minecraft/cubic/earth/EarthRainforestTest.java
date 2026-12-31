@@ -213,9 +213,9 @@ class EarthRainforestTest {
                 String line = String.format("%s %d m on ground %d: level 2 %+.1f, %d of %d crowns gone", wood.name, height, at,
                         both == 0 ? 0 : gap / both, vanished, both + vanished);
                 seen.add(line);
-                // As measured: level 2 draws the trees in 4-block voxels, a mean up to 6.8 blocks lower where the thin tips of
-                // conifers fill none, and loses up to 7 crowns in 44.
-                if (Math.abs(gap / Math.max(1, both)) > 7 || vanished * 6 > both + vanished) apart.add(line);
+                // As measured: level 2 draws the trees in 4-block voxels, a mean within 3.4 blocks of level 3's, and loses up
+                // to 7 crowns in 44.
+                if (Math.abs(gap / Math.max(1, both)) > 3.5 || vanished * 6 > both + vanished) apart.add(line);
             });
         }
         System.out.println(String.join("\n", seen));

@@ -9842,7 +9842,8 @@ public class EarthGenerator extends SurfaceGenerator {
                 var site = new EarthRegionalWoods.Site(local == null ? EarthRegionalWoods.Country.NONE : country(x, z, local), eco, ecoBiome, realm, local,
                         coastal, sandy, lowland, steep, openNeighbors, surface.biome(),
                         kind == Tree.SPRUCE && local != null && EarthRegionalWoods.country(eco, local.rain()).beech() && plantation(eco, x, z, local));
-                return EarthRegionalWoods.species(site, kind, chance, distant ? asked[1] : modulatedCanopy(x, z, 1));
+                int reading = distant ? asked[1] : modulatedCanopy(x, z, 1);
+                return cone(EarthRegionalWoods.species(site, kind, chance, reading), kind, reading);
             }
             return EarthForestRules.chooseRegionalTreeV1(
                     local == null ? null : local.zone(),
@@ -9857,6 +9858,39 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     @Override protected boolean regionalLeavesByKind() { return forestV2; }
+
+    /** Canopy readings, in blocks, under which forest v2's spruces and firs are cones of its own in place of vanilla's. */
+    private static final int CONE_UNDER = 20;
+
+    /**
+     * Forest v2's low and middling conifers, where no country's own kind stands: vanilla's shortest spruces are a tuft on
+     * a bare stem or a stack of plates, which is what a low canopy reading picks among them.
+     */
+    @Nullable private RegionalTrees.Species cone(@Nullable RegionalTrees.Species species, Tree kind, int canopy) {
+        if (species != null || kind != Tree.SPRUCE || canopy < 0 || canopy >= CONE_UNDER) return species;
+        return canopy < 9 ? RegionalTrees.Species.CONIFER_LOW : RegionalTrees.Species.CONIFER;
+    }
+
+    /** A conifer's thin head fills few of a 4-block voxel: with forest v2 four blocks of it show there, so no tree vanishes. */
+    @Override protected int farTreeFill(BlockState leaves, int v, int quarter) {
+        return forestV2 && v == 4 && leaves.is(Blocks.SPRUCE_LEAVES) ? quarter / 4 : quarter;
+    }
+
+    /**
+     * Forest v2's far voxels keep two things off what cannot be seen from there: a birch trunk's white side, a pale speck
+     * at a far clearing's edge, is drawn as dark bark, and a rainforest's dark oak and mangrove crowns, the same green as
+     * jungle's, as jungle leaves, so that the far mesh joins their faces.
+     */
+    @Override protected BlockState farTreeBlock(BlockState tree, int x, int z, int v) {
+        if (!forestV2 || v < 2) return tree;
+        if (tree.is(Blocks.BIRCH_LOG) || tree.is(Blocks.BIRCH_WOOD))
+            return Blocks.OAK_WOOD.defaultBlockState();
+        if ((tree.is(Blocks.DARK_OAK_LEAVES) || tree.is(Blocks.MANGROVE_LEAVES)) && Ecoregions.get() != null) {
+            int eco = ecoregion(x, z);
+            if (eco != 0 && Ecoregions.get().biome(eco) == Ecoregions.TROPICAL_MOIST) return Blocks.JUNGLE_LEAVES.defaultBlockState();
+        }
+        return tree;
+    }
 
     @Override protected boolean onlyNamedTrees(int x, int z) {
         if (!forestV2 || cover == null || quick()) return false;

@@ -1244,8 +1244,9 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             int[] touched = scratch.touched;
             for (int k = 0; k < touchedCount; k++) {
                 int i = touched[k];
-                if (leafCount[k] + logCount[k] < quarter && leafCount[k] < loose) continue;
                 int vx = i & 15, vz = i >> 4 & 15, vy = i >> 8;
+                int fill = giantsOnly || leafKind[k] == null ? quarter : farTreeFill(leafKind[k], v, quarter);
+                if (leafCount[k] + logCount[k] < fill && leafCount[k] < loose) continue;
                 // A trunk inside its crown shows as crown: a voxel is log only where the trunk stands nearly bare, or a
                 // thick trunk under a thin top would stand out of the forest as a brown post as wide as the voxel.
                 BlockState state = leafCount[k] >= loose || leafCount[k] * 4 >= logCount[k] ? leafKind[k] : logCount[k] < quarter ? null : giantsOnly ? Vegetation.leaves(Tree.SEQUOIA) : logKind[k];
@@ -1255,12 +1256,18 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 int snow = snowCount[k] + (above >= 0 ? snowCount[above] : 0);
                 boolean covered = above >= 0 && (leafCount[above] >= quarter || logCount[above] >= quarter);
                 if (state == leafKind[k] && !covered && snow > 0 && snow * 4 >= v * v) state = SNOW_BLOCK;
-                if (state != null) writer.place(vx, vy, vz, state);
+                if (state != null) writer.place(vx, vy, vz, farTreeBlock(state, x0 + vx * v, z0 + vz * v, v));
             }
         } finally {
             scratch.clear();
         }
     }
+
+    /** How many of a far voxel's {@code v*v*v} blocks a tree with these leaves must fill for the voxel to show it. */
+    protected int farTreeFill(BlockState leaves, int v, int quarter) { return quarter; }
+
+    /** The block a far voxel of {@code v} blocks shows for a tree's leaves or log at a column. */
+    protected BlockState farTreeBlock(BlockState tree, int x, int z, int v) { return tree; }
 
     /**
      * Leaves for a far cell that trees cover, or null. Uses tree()'s placement odds, since a voxel
@@ -1282,7 +1289,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         int covered = v <= 8 ? attempts * 3 / 4 : (int) (1000 * (1 - Math.exp(-attempts / 25600.0 * 80)));
         if (!certain && Math.floorMod(r, 1000) >= Math.min(950, covered)) return null;
         // Where snow falls it lies on most crowns, as it does on the trees nearer.
-        return Trees.snowy(surface) && Math.floorMod(r >>> 40, 3) != 0 ? SNOW_BLOCK : Vegetation.leaves(kind);
+        return Trees.snowy(surface) && Math.floorMod(r >>> 40, 3) != 0 ? SNOW_BLOCK : farTreeBlock(Vegetation.leaves(kind), wx, wz, v);
     }
 
     // Cubes --------------------------------------------------------------------------------------

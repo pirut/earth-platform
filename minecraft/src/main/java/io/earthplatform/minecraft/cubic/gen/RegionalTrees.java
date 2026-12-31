@@ -51,7 +51,11 @@ public final class RegionalTrees {
         /** A rainforest's lower, main and emergent crowns, in whichever leaves their place has. */
         TROPICAL_SMALL,
         TROPICAL_CROWN,
-        TROPICAL_EMERGENT
+        TROPICAL_EMERGENT,
+        /** A spruce or fir standing low or alone: a narrow pointed cone, wide at the foot, as low as vanilla's spruces grew. */
+        CONIFER_LOW,
+        /** The same where the canopy reads higher, from 8 blocks up. */
+        CONIFER
     }
 
     static final int VARIANTS = 8;
@@ -182,6 +186,8 @@ public final class RegionalTrees {
             case TROPICAL_SMALL -> 12;
             case TROPICAL_CROWN -> 18;
             case TROPICAL_EMERGENT -> 28;
+            case CONIFER_LOW -> 7;
+            case CONIFER -> 8;
             default -> 0;
         };
     }
@@ -197,6 +203,8 @@ public final class RegionalTrees {
             case TROPICAL_SMALL -> 16;
             case TROPICAL_CROWN -> 24;
             case TROPICAL_EMERGENT -> 32;
+            case CONIFER_LOW -> 9;
+            case CONIFER -> 20;
             default -> 0;
         };
     }
@@ -236,6 +244,7 @@ public final class RegionalTrees {
             case TROPICAL_SMALL -> tree.tropical(height, 4.3, 3, tropics);
             case TROPICAL_CROWN -> tree.tropical(height, 5.6, 4, tropics);
             case TROPICAL_EMERGENT -> tree.tropical(height, 6.4, 5, tropics);
+            case CONIFER_LOW, CONIFER -> tree.conifer(height);
         }
         tree.blocks.keySet().removeIf(key ->
                 Math.abs(BlockPos.getX(key)) > Trees.REACH
@@ -252,22 +261,48 @@ public final class RegionalTrees {
 
     /**
      * A rainforest tree: a bare bole under a rounded crown about {@code wide} blocks across from the middle, lumpy with a
-     * smaller clump at the end of each of its {@code limbs}.
+     * smaller clump at the end of each of its {@code limbs}. Every one has its own outline: the dome is deeper or
+     * flatter, and its highest clump stands off the trunk, so that no crown ends in a knob over its middle.
      */
     private void tropical(int height, double wide, int limbs, BlockState leaves) {
-        double high = Math.max(1.6, wide * 0.55);
-        int top = height - 1, middle = Math.max(2, top - (int) Math.round(high));
+        double high = Math.max(1.6, wide * (0.38 + 0.4 * random.nextDouble()));
+        int top = height - 1, lobe = Math.max(1, (int) Math.round(high * 0.6)), middle = Math.max(2, top - lobe - (int) Math.round(high * 0.6));
         for (int y = 0; y <= middle; y++) putWood(0, y, 0, JUNGLE_LOG);
-        pad(0, middle, 0, wide, top - middle, 0.45, leaves);
         double start = random.nextDouble() * Math.PI * 2;
+        pad(0, middle, 0, wide * 0.88, Math.max(1, top - 1 - middle), 0.45, leaves);
         for (int i = 0; i < limbs; i++) {
-            double angle = start + i * Math.PI * 2 / limbs + (random.nextDouble() - 0.5) * 0.6, reach = wide * (0.55 + 0.25 * random.nextDouble());
+            double angle = start + i * Math.PI * 2 / limbs + (random.nextDouble() - 0.5) * 0.9, reach = wide * (0.5 + 0.4 * random.nextDouble());
             int x = (int) Math.round(Math.cos(angle) * reach), z = (int) Math.round(Math.sin(angle) * reach);
-            int y = middle + random.nextInt(2);
+            int y = middle - 1 + random.nextInt(3);
             limb(0, Math.max(1, middle - 2), 0, x, y, z, JUNGLE_WOOD);
-            pad(x, y, z, wide * 0.45, Math.max(1.2, high * 0.6), 0.5, leaves);
+            pad(x, y, z, wide * (0.32 + 0.26 * random.nextDouble()), Math.max(1.2, high * 0.55), 0.5, leaves);
         }
-        crownTop(top, leaves);
+        double over = wide * (0.25 + 0.3 * random.nextDouble()), across = start + Math.PI * random.nextDouble();
+        int x = (int) Math.round(Math.cos(across) * over), z = (int) Math.round(Math.sin(across) * over);
+        limb(0, Math.max(1, middle - 1), 0, x, top - lobe, z, JUNGLE_WOOD);
+        pad(x, top - lobe, z, Math.max(1.4, wide * 0.5), lobe, 0.6, leaves);
+        blocks.keySet().removeIf(key -> BlockPos.getY(key) > top);
+        // The lobe's own head, a few leaves side by side: the crown is exactly its height and no leaf stands alone on it.
+        for (int dz = 0; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) putLeaf(x + dx, top, z + dz, leaves);
+    }
+
+    /**
+     * A young or open-grown spruce or fir, exactly {@code height} blocks tall: needles from just over the ground, widest at
+     * the foot and tapering to one tip, in tiers that draw in every other block.
+     */
+    private void conifer(int height) {
+        int top = height - 1, foot = height >= 9 ? 2 : 1;
+        for (int y = 0; y < top - 1; y++) putWood(0, y, 0, SPRUCE_LOG);
+        double widest = Math.min(3.2, 1.1 + height * 0.14) + 0.3 * random.nextDouble();
+        for (int y = foot; y < top; y++) {
+            double radius = widest * (top - y) / (double) (top - foot) * ((y - foot) % 2 == 0 ? 1 : 0.75);
+            int reach = (int) Math.ceil(radius);
+            for (int dz = -reach; dz <= reach; dz++) for (int dx = -reach; dx <= reach; dx++)
+                if (Math.hypot(dx, dz) <= Math.max(1, radius + 0.25)) putLeaf(dx, y, dz, SPRUCE_LEAVES);
+        }
+        blocks.remove(BlockPos.asLong(0, top, 0));
+        putLeaf(0, top - 1, 0, SPRUCE_LEAVES);
+        putLeaf(0, top, 0, SPRUCE_LEAVES);
     }
 
     /** Curved tropical palm (8-15 blocks) with radiating arched fronds and coconuts under the crown. */
