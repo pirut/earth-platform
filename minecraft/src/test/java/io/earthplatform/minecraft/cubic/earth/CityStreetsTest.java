@@ -490,7 +490,7 @@ class CityStreetsTest {
 
     @Test void streetUnderALowDeckHasNoHalfBlocksInTheWay() {
         // The street climbs slowly, so half of it would be slabs.
-        var town = new Town((x, z) -> 64 + Math.floorDiv(z, 20), "Italy", new Features(List.of(), List.of(road(48, -80, 48, 160, "secondary", false, true, "Italy"),
+        var town = new Town((x, z) -> 64 + Math.floorDiv(z + 6, 20), "Italy", new Features(List.of(), List.of(road(48, -80, 48, 160, "secondary", false, true, "Italy"),
                 road(0, 32, 96, 32, "minor", true, true, "Italy"))));
         var cells = town.area(40, 0, 16, 64);
         int under = 0, slabs = 0;

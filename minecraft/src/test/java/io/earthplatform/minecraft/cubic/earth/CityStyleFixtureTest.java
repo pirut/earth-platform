@@ -336,6 +336,35 @@ class CityStyleFixtureTest {
         }
     }
 
+    /** Near and far, a bridge of streets-v4 is block for block the bridge of horizon-v3, also over uneven ground. */
+    @Test void bridgesDoNotKnowAboutStreets() throws Exception {
+        writeTown(save);
+        CityFixture.write(save, 8192, 8192, CityFixture.join(CityFixture.road("", "primary", 0, 120, 260, 120),
+                CityFixture.road("bridge", "primary", 60, 10, 60, 260)));
+        var make = CityEarthGenerator.class.getDeclaredMethod("make", int.class, int.class, int.class);
+        make.setAccessible(true);
+        Field cells = field(CityPlan.class, "cells"), bridge = field(CityPlan.Cell.class, "bridge"), deck = field(CityPlan.Cell.class, "deck");
+        try (var map = new EarthShorelineTest.SyntheticWorld(biomes, -.2, .2,
+                (x, z) -> 40 + 14 * Math.sin((x + 22264) / 7.0) + 14 * Math.sin((z + 22264) / 9.0), (x, z) -> WorldCoverSource.BUILT_UP)) {
+            CityEarthGenerator streets = city(map, save, CityEarthGenerator.Style.STREETS_V4), old = withoutStreets(city(map, save, CityEarthGenerator.Style.STREETS_V4));
+            for (int level = 0; level <= 3; level++) {
+                int seen = 0;
+                for (int cx = 0; cx <= 4 >> level; cx++) for (int cz = -1; cz <= 10 >> level; cz++) {
+                    CityPlan now = (CityPlan) make.invoke(streets, cx, cz, level), then = (CityPlan) make.invoke(old, cx, cz, level);
+                    for (int i = 0; i < 256; i++) {
+                        Object a = now == null ? null : ((Object[]) cells.get(now))[i], b = then == null ? null : ((Object[]) cells.get(then))[i];
+                        boolean bridged = b != null && bridge.get(b) != null;
+                        assertEquals(bridged, a != null && bridge.get(a) != null, level + ": " + cx + " " + cz + " " + i);
+                        if (!bridged) continue;
+                        seen++;
+                        assertEquals(deck.getInt(b), deck.getInt(a), level + ": " + cx + " " + cz + " " + i);
+                    }
+                }
+                assertTrue(seen > 15, "level " + level + ": " + seen);
+            }
+        }
+    }
+
     /** {@link EarthShoreV2Test} has what shore v2 changes, and that it leaves inland ground alone; this town lies by the sea. */
     @Test void shoreV2HasItsOwnStamp() throws Exception {
         writeTown(save);

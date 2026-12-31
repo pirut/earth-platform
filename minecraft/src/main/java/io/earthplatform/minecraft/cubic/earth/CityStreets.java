@@ -15,7 +15,6 @@ import java.util.TreeMap;
 import java.util.function.Function;
 import javax.annotation.Nullable;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
 import static net.minecraft.world.level.block.Blocks.*;
