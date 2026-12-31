@@ -322,6 +322,12 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return !surface.biome().is(Biomes.FROZEN_OCEAN) && !surface.biome().is(Biomes.DEEP_FROZEN_OCEAN);
     }
 
+    /**
+     * The corals, seagrass and kelp on a column under {@code depth} blocks of water, for generators that shape them ({@link SeaLife}),
+     * or null to strew them evenly: coral in squares of four blocks, seagrass and kelp over every sea bed, as in worlds made so far.
+     */
+    @Nullable protected SeaLife.Growth seaLife(Surface surface, int x, int z, int depth) { return null; }
+
     /** The rock layers a column shows in its cliff faces, or null for plain stone. */
     protected Strata.Layers layers(int x, int z) { return null; }
 

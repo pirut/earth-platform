@@ -69,7 +69,9 @@ final class SeaFloor {
     /** What a thread may remember: nothing made while data was lacking, for its test holds the world, which an idle shared thread outlives. */
     @Nullable private static <T> Kept<T> lasting(Kept<T> made) { return made.good == null ? made : null; }
 
-    private <T> Kept<T> kept(EarthGenerator.HydroCache<Kept<T>> cache, long key, Supplier<T> make) {
+    private <T> Kept<T> kept(EarthGenerator.HydroCache<Kept<T>> cache, long key, Supplier<T> make) { return kept(world, cache, key, make); }
+
+    static <T> Kept<T> kept(World world, EarthGenerator.HydroCache<Kept<T>> cache, long key, Supplier<T> make) {
         Kept<T> known = cache.get(key);
         if (known != null && known.holds()) return known;
         long mark = world.lackMark();

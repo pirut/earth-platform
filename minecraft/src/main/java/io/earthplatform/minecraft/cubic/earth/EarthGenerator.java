@@ -39,6 +39,7 @@ import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
+import io.earthplatform.minecraft.cubic.gen.SeaLife;
 import io.earthplatform.minecraft.cubic.gen.Strata;
 import io.earthplatform.minecraft.cubic.gen.Towers;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
@@ -222,6 +223,8 @@ public class EarthGenerator extends SurfaceGenerator {
     private boolean reliefV3, forestV2;
     /** The sea's floor in worlds pinned to it, or null in every other. */
     @Nullable private SeaFloor seaFloor;
+    /** Where that sea's water is clear enough for reefs. */
+    @Nullable private ReefWaters reefWaters;
 
     /** Keeps hydrology caches registered with {@link MemoryPressure} once all cache fields are initialized. */
     @SuppressWarnings("unused")
@@ -636,7 +639,10 @@ public class EarthGenerator extends SurfaceGenerator {
         levelCells.shed();
         saltPans.shed();
         surveys.shed();
-        if (seaFloor != null) seaFloor.shed();
+        if (seaFloor != null) {
+            seaFloor.shed();
+            reefWaters.shed();
+        }
         wideCaps.shed();
         cones.shed();
         canopyColumns.shed();
@@ -920,7 +926,7 @@ public class EarthGenerator extends SurfaceGenerator {
         GlobalElevation floor = GlobalElevation.certain(grid, composite, coarse), detail = fine == coarse ? floor : GlobalElevation.certain(grid, composite, fine);
         // Worlds whose hydrology is older than v4 wait for no refused file but the land cover's.
         if (coverSlopes == null) mapArrivals = cover.arrivalCounter();
-        seaFloor = new SeaFloor(new SeaFloor.World() {
+        SeaFloor.World sea = new SeaFloor.World() {
             @Override public double coarse(double x, double z) { return floor.metres(x, z); }
             @Override public double fine(double x, double z) { return detail.metres(x, z); }
             @Override public long[] water(int cx, int cz, boolean roads) {
@@ -935,7 +941,9 @@ public class EarthGenerator extends SurfaceGenerator {
             @Override public boolean deepSea(double x, double z, double half) { return EarthGenerator.this.deepSea(composite, coarse, fine, x, z, half); }
             @Override public long lackMark() { return EarthGenerator.this.lackMark(); }
             @Override @Nullable public java.util.function.BooleanSupplier lackedSince(long mark) { return EarthGenerator.this.lackedSince(mark); }
-        });
+        };
+        seaFloor = new SeaFloor(sea);
+        reefWaters = new ReefWaters(sea, grid::groundMetresPerBlock, 40_075_017 / grid.worldWidthBlocks());
     }
 
     /** Adds to a cell's water samples those under the map's bridges and causeways: a bridge that is gone has no shore. */
@@ -7828,13 +7836,20 @@ public class EarthGenerator extends SurfaceGenerator {
             boolean frozen = state == LakeIce.State.ICE;
             Surface lake = lake(x, z, y, water, t, frozen, voxel);
             // Keep the ice and glacial-flour biomes, and the lagoon classifier, exactly as before.
-            if (shoreV1 && !frozen && lake.biome() != glacialLake && lake.biome() != warmOcean) lake = shoreBed(lake, x, z, water - y, t, slope / 2.4, false, false);
-            if (lake.biome() == warmOcean && !reefs(local)) lake = lukewarm(lake);
+            if (shoreV1 && !frozen && lake.biome() != glacialLake && lake.biome() != warmOcean) lake = shoreBed(lake, x, z, water - y, t, slope / 2.4, false, 0, voxel);
+            if (lake.biome() == warmOcean && seaFloor != null) {
+                double reefs = reefShare(x, z);
+                if (!reefs(local) && reefs == 0) lake = lukewarm(lake);
+                // A lagoon at the sea's own level has the sea's reefs and seagrass.
+                if (shoreV1) lake = shoreBed(lake, x, z, water - y, t, slope / 2.4, true, reefs, voxel);
+            }
             columnMemo.get().floe = state == LakeIce.State.FLOE;
             return lake;
         }
         if (water != DRY) {
-            return seaSurface(x, z, water - y, t, slope / 2.4, reefs(local));
+            // Nothing asks how good the water is where no coral grows for the cold or the depth.
+            double reefs = seaFloor == null ? 1 : t > 20 && water - y <= SeaLife.REEF_FOOT ? reefShare(x, z) : 0;
+            return seaSurface(x, z, water - y, t, slope / 2.4, reefs(local), reefs, voxel);
         }
         // Summed block steps over two blocks each way, as a rough rise per run.
         double steep = slope / 2.4;
@@ -7981,47 +7996,100 @@ public class EarthGenerator extends SurfaceGenerator {
         return new Surface(b, floor, floor, 0, 0, 0, 0, 0, false);
     }
 
-    /** The sea's biome and floor at a depth. @param reefs whether coral may grow */
-    Surface seaSurface(int x, int z, int depth, double t, double slope, boolean reefs) {
+    /** The sea's biome and floor at a depth. @param warm whether winters are warm @param reefs {@link #reefShare} */
+    Surface seaSurface(int x, int z, int depth, double t, double slope, boolean warm, double reefs, int voxel) {
         Surface ocean = oceanSurface(x, z, depth, t);
-        if (ocean.biome() == warmOcean && !reefs) ocean = lukewarm(ocean);
-        return shoreV1 && t >= -2 ? shoreBed(ocean, x, z, depth, t, slope, true, reefs) : ocean;
+        if (ocean.biome() == warmOcean && !warm && reefs == 0) ocean = lukewarm(ocean);
+        return shoreV1 && t >= -2 ? shoreBed(ocean, x, z, depth, t, slope, true, reefs, voxel) : ocean;
     }
 
-    /** Mean of the coldest quarter, in degrees, that reef corals need. */
+    /** Mean of the coldest quarter, in degrees, of a warm sea. */
     private static final double REEF_WINTER = 18.2;
 
     /**
-     * Whether winters are mild enough for coral, in worlds pinned to the sea's floor; others go by the year's mean alone. The coldest
+     * Whether winters are mild enough for a warm sea, in worlds pinned to the sea's floor; others go by the year's mean alone. The coldest
      * quarter is estimated as {@link #mangroveClimate} does: 22 degrees off Key West and 19 off Naples, but 17 at Tampa Bay and
-     * Clearwater, whose floor is sand and seagrass and was a reef from shore to shore.
+     * Clearwater. Where corals grow in it is for {@link #reefShare} to say.
      */
     boolean reefs(@Nullable Local local) {
         return seaFloor == null || local == null || 2 * local.temperature() - local.warmest() >= REEF_WINTER;
     }
 
+    private final ThreadLocal<ReefWaters.Spot> reefAt = ThreadLocal.withInitial(ReefWaters.Spot::new);
+
+    /** How good a place's sea is for reefs, 0 to 1: warm the whole year and clear ({@link ReefWaters}). Only in worlds pinned to the sea's floor. */
+    double reefShare(int x, int z) {
+        // The climate at the sea's surface, unfrayed: the floor and what grows on it ask apart, and must hear the same.
+        Local local = local(x, z, SEA, false);
+        double mild = ReefWaters.mild(local.temperature(), local.warmest());
+        return mild == 0 ? 0 : mild * reefWaters.clear(x + 0.5, z + 0.5, local.warmest(), reefAt.get());
+    }
+
+    /** Blocks from the shore within which no coral grows, and from which nothing hinders it: surf and sand, and every harbour and canal. */
+    private static final double SURF = 40, OFF_SHORE = 110;
+    /** Blocks to each side over which the way the sea's floor falls is taken. */
+    private static final int FALLS = 24;
+
+    /** {@link SeaLife#reef} at a column of the sea, by its {@link #reefShare}: over 0 where coral stands. */
+    private double reef(int x, int z, int depth, double share, int voxel) {
+        if (share == 0 || depth < SeaLife.REEF_TOP || depth > SeaLife.REEF_FOOT) return Double.NEGATIVE_INFINITY;
+        double downX = 0, downZ = 0;
+        // Columns wider than a spur show none.
+        if (voxel <= 8) {
+            SeaFloor.Spot at = floorAt.get();
+            seaFloor.at(x + 0.5, z + 0.5, at);
+            share *= SeaFloor.ramp(at.shore, SURF, OFF_SHORE);
+            if (share == 0) return Double.NEGATIVE_INFINITY;
+            seaFloor.at(x + 0.5 + FALLS, z + 0.5, at);
+            downX = at.depth;
+            seaFloor.at(x + 0.5 - FALLS, z + 0.5, at);
+            downX = (downX - at.depth) / (2 * FALLS);
+            seaFloor.at(x + 0.5, z + 0.5 + FALLS, at);
+            downZ = at.depth;
+            seaFloor.at(x + 0.5, z + 0.5 - FALLS, at);
+            downZ = (downZ - at.depth) / (2 * FALLS);
+        }
+        return SeaLife.reef(patches::getValue, x, z, depth, share, downX, downZ);
+    }
+
+    private int coralKind(int x, int z) { return SeaLife.kind(patches::getValue, x, z, mix(x, 0x434F52L, z)); }
+
+    /** Seas warmer than this, in degrees, have no kelp. */
+    private static final double KELP_WARMTH = 19;
+
+    @Override @Nullable protected SeaLife.Growth seaLife(Surface surface, int x, int z, int depth) {
+        Holder<Biome> biome = surface.biome();
+        if (seaFloor == null || !shoreV1 || biome == river || biome == glacialLake || biome == frozenRiver) return null;
+        double t = local(x, z, SEA, false).temperature();
+        double reef = reef(x, z, depth, t > 20 && depth <= SeaLife.REEF_FOOT ? reefShare(x, z) : 0, 1);
+        // The floor says where: coral stands on coral.
+        if (reef > 0 && surface.top().is(SeaLife.coralBlock(coralKind(x, z)).getBlock()))
+            return new SeaLife.Growth(SeaLife.height(patches::getValue, x, z, depth, reef), coralKind(x, z), 0, 0);
+        double meadow = SeaLife.meadow(patches::getValue, x, z, depth, reef);
+        return new SeaLife.Growth(-1, 0, (int) (6 + 760 * meadow), t > KELP_WARMTH ? 0 : (int) (190 * SeaLife.kelp(patches::getValue, x, z, depth) * (1 - meadow)));
+    }
+
     /** Warm sea without reefs: in the warm ocean's biome corals are planted. */
     private Surface lukewarm(Surface sea) { return new Surface(lukewarmOcean, sea.top(), sea.under(), 0, 0, 0, 0, 0, false); }
 
-    /** Which of three corals the floor of a reef has: in patches of any shape, or in the squares of worlds made before. */
-    private int coral(int x, int z) {
-        if (seaFloor == null) return (int) Math.floorMod(mix(Math.floorDiv(x, 7), 101, Math.floorDiv(z, 7)), 3);
-        double kind = patches.getValue(x / 9.0 + 23.7, z / 9.0 - 51.9);
-        return kind < -0.12 ? 0 : kind > 0.12 ? 1 : 2;
-    }
-
     /** Substrate changes only: sea zero, drainage, biome water colours and ice remain authoritative. */
-    private Surface shoreBed(Surface surface, int x, int z, int depth, double t, double slope, boolean salt, boolean reefs) {
+    private Surface shoreBed(Surface surface, int x, int z, int depth, double t, double slope, boolean salt, double reefs, int voxel) {
         double patch = patches.getValue(x / 71.0 + 13.1, z / 71.0 - 7.3);
         ShoreRules.Bed bed = ShoreRules.bed(salt, depth, t, slope, patch);
-        if (bed == ShoreRules.Bed.REEF && !reefs) bed = ShoreRules.Bed.SAND;
+        if (salt && seaFloor != null && (bed == ShoreRules.Bed.REEF || bed == ShoreRules.Bed.SAND)) {
+            double reef = reef(x, z, depth, reefs, voxel);
+            if (reef > 0) return new Surface(surface.biome(), SeaLife.coralBlock(coralKind(x, z)), SAND, 0, 0, 0, 0, 0, false);
+            // Dense seagrass holds mud and shades it: from above, where its blades are not drawn, a meadow is dark all the same.
+            bed = SeaLife.meadow(patches::getValue, x, z, depth, reef) > 0.6 ? ShoreRules.Bed.MUD : ShoreRules.Bed.SAND;
+        }
         BlockState floor = switch (bed) {
             case ROCK -> STONE;
             case GRAVEL -> GRAVEL;
             case MUD -> MUD;
             case CLAY -> CLAY;
             case SAND -> SAND;
-            case REEF -> switch (coral(x, z)) {
+            // Worlds pinned to the sea's floor have had theirs above.
+            case REEF -> switch ((int) Math.floorMod(mix(Math.floorDiv(x, 7), 101, Math.floorDiv(z, 7)), 3)) {
                 case 0 -> Blocks.BRAIN_CORAL_BLOCK.defaultBlockState();
                 case 1 -> Blocks.TUBE_CORAL_BLOCK.defaultBlockState();
                 default -> Blocks.HORN_CORAL_BLOCK.defaultBlockState();
@@ -10777,7 +10845,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
         if (islandPlants) appendStamp(stamp, "islandPlants=" + ISLAND_PLANTS_V1);
         if (lakeLevels != null) appendStamp(stamp, "hydrology=" + HYDROLOGY_V4);
-        if (seaFloor != null) appendStamp(stamp, "seaFloor=" + SEA_FLOOR_V1 + ".2");
+        if (seaFloor != null) appendStamp(stamp, "seaFloor=" + SEA_FLOOR_V1 + ".3");
         if (roads != null) appendStamp(stamp, "roads=" + RoadlessGround.ID);
         if (fields != null) appendStamp(stamp, "farmland=" + FieldRules.PIN);
         return stamp.toString();

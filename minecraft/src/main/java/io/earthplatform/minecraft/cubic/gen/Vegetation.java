@@ -289,29 +289,45 @@ final class Vegetation {
         boolean warm = b.is(Biomes.WARM_OCEAN), lukewarm = b.is(Biomes.LUKEWARM_OCEAN) || b.is(Biomes.DEEP_LUKEWARM_OCEAN);
         boolean sea = warm || lukewarm || b.is(Biomes.OCEAN) || b.is(Biomes.DEEP_OCEAN) || b.is(Biomes.COLD_OCEAN) || b.is(Biomes.DEEP_COLD_OCEAN);
         int y = h + 1 - y0;
+        SeaLife.Growth life = gen.seaLife(s, x, z, depth);
         // Coral reefs in patches on shallow warm sea beds.
-        if (warm && depth >= 3 && depth <= 24 && Math.floorMod(gen.mix(x >> 2, 0x52454546L, z >> 2), 100) < 40 && openWater(x, z, water)) {
+        if (life != null) {
+            if (life.coral() >= 0) {
+                for (int k = 0; k < life.coral(); k++) replaceWater(section, lx, y + k, lz, CORAL_BLOCKS[life.kind()]);
+                if (roll < 700 && depth > life.coral() + 1)
+                    replaceWater(section, lx, y + life.coral(), lz, (r >>> 16 & 1) == 0 ? CORALS[life.kind()] : CORAL_FANS[life.kind()]);
+            } else if (roll < life.kelp() && depth >= 5) kelp(section, lx, y, lz, depth, r);
+            else if (roll < life.kelp() + life.seagrass() && depth >= 2) seagrass(section, lx, y, lz, depth >= 3 && roll % 5 == 0);
+        } else if (warm && depth >= 3 && depth <= 24 && Math.floorMod(gen.mix(x >> 2, 0x52454546L, z >> 2), 100) < 40 && openWater(x, z, water)) {
             int color = (int) Math.floorMod(gen.mix(x >> 3, 0x434F52L, z >> 3), 5);
             int blocks = Math.min(depth - 2, 1 + (int) Math.floorMod(r >>> 12, 3));
             for (int k = 0; k < blocks; k++) replaceWater(section, lx, y + k, lz, CORAL_BLOCKS[color]);
             if (roll < 700) replaceWater(section, lx, y + blocks, lz, (r >>> 16 & 1) == 0 ? CORALS[color] : CORAL_FANS[color]);
         } else if (sea && !warm && depth >= 5 && depth <= 40 && roll < 60) {
-            // Kelp up to just under the surface.
-            int length = Math.min(depth - 1, 2 + (int) Math.floorMod(r >>> 20, depth - 2));
-            for (int k = 0; k < length; k++) replaceWater(section, lx, y + k, lz, k == length - 1 ? KELP : KELP_PLANT);
+            kelp(section, lx, y, lz, depth, r);
         } else if (depth > 60) {
             // No light reaches the deep sea floor: bare sediment, no seagrass.
         } else if ((sea || river || swampy) && depth >= 2 && roll < 360) {
-            if (depth >= 3 && roll % 5 == 0) {
-                BlockState tall = state(Blocks.TALL_SEAGRASS);
-                replaceWater(section, lx, y, lz, tall);
-                replaceWater(section, lx, y + 1, lz, tall.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER));
-            } else replaceWater(section, lx, y, lz, SEAGRASS);
+            seagrass(section, lx, y, lz, depth >= 3 && roll % 5 == 0);
         } else if (warm && depth >= 2 && roll < 440 && Math.floorMod(gen.mix(x >> 4, 0x5049434BL, z >> 4), 16) == 0) {
             // Sea pickles glow, so as in vanilla they grow only in warm seas and in a few clusters: one 16 by 16
             // patch in sixteen. Strewn over every warm and lukewarm bed they lit it in pale blotches.
             replaceWater(section, lx, y, lz, state(Blocks.SEA_PICKLE).setValue(SeaPickleBlock.PICKLES, 1 + (int) (r >>> 20 & 3)));
         }
+    }
+
+    /** Kelp up to just under the surface. */
+    private static void kelp(LevelChunkSection section, int lx, int y, int lz, int depth, long r) {
+        int length = Math.min(depth - 1, 2 + (int) Math.floorMod(r >>> 20, depth - 2));
+        for (int k = 0; k < length; k++) replaceWater(section, lx, y + k, lz, k == length - 1 ? KELP : KELP_PLANT);
+    }
+
+    private static void seagrass(LevelChunkSection section, int lx, int y, int lz, boolean high) {
+        if (high) {
+            BlockState tall = state(Blocks.TALL_SEAGRASS);
+            replaceWater(section, lx, y, lz, tall);
+            replaceWater(section, lx, y + 1, lz, tall.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER));
+        } else replaceWater(section, lx, y, lz, SEAGRASS);
     }
 
     private final java.util.concurrent.ConcurrentHashMap<Long, Boolean> openWater = new java.util.concurrent.ConcurrentHashMap<>();
