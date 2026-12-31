@@ -63,9 +63,15 @@ public final class LocalPipe {
     /**
      * An immutable far-terrain column ready for direct client installation without serialization or decoding.
      * Either {@code packet} (compact vertical runs) or {@code sections} (dense voxel sections) is non-null.
+     * {@code said} is what goes ahead of it on the wire, null for a stand-in.
      */
     public record FarColumn(long key, int bottom, @Nullable LevelChunkSection[] sections, short[] drops,
-                            @Nullable FarSurfacePacket packet, boolean preview, int estimatedBytes) {}
+                            @Nullable FarSurfacePacket packet, boolean preview, int estimatedBytes, @Nullable CubePayloads.FarAsOf said) {
+        public FarColumn(long key, int bottom, @Nullable LevelChunkSection[] sections, short[] drops,
+                         @Nullable FarSurfacePacket packet, boolean preview, int estimatedBytes) {
+            this(key, bottom, sections, drops, packet, preview, estimatedBytes, null);
+        }
+    }
 
     private static final class BoundedQueue<T> {
         final int limit;

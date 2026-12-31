@@ -37,6 +37,8 @@ import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.FenceBlock;
+import net.minecraft.world.level.block.WallBlock;
+import net.minecraft.world.level.block.IronBarsBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -105,8 +107,6 @@ class EucalyptAndDwarfPineTest {
 
     private static boolean leaf(BlockState state) { return state.getBlock() instanceof LeavesBlock; }
     private static boolean log(BlockState state) { return state.getBlock() instanceof RotatedPillarBlock; }
-    /** A log, or a stem as thin as a fence post. */
-    private static boolean stem(BlockState state) { return log(state) || state.getBlock() instanceof FenceBlock; }
 
     @Test void eachShapeIsAsTallAsAsked() {
         everyShape(NEW, (species, height, shape, blocks, label) -> {
@@ -130,13 +130,11 @@ class EucalyptAndDwarfPineTest {
 
     @Test void theyUseOnlyTheirBlocks() {
         Set<Block> gum = Set.of(Blocks.ACACIA_LOG, Blocks.STRIPPED_BIRCH_LOG, Blocks.STRIPPED_BIRCH_WOOD, Blocks.BIRCH_LEAVES);
-        Set<Block> thin = Set.of(Blocks.ACACIA_LOG, Blocks.STRIPPED_BIRCH_LOG, Blocks.STRIPPED_BIRCH_WOOD, Blocks.BIRCH_LEAVES, Blocks.BIRCH_FENCE);
         everyShape(NEW, (species, height, shape, blocks, label) -> {
             Set<Block> allowed = switch (species) {
                 case DWARF_PINE, PODOCARP -> Set.of(Blocks.SPRUCE_LOG, Blocks.SPRUCE_LEAVES);
                 case SOUTHERN_BEECH -> Set.of(Blocks.ACACIA_WOOD, Blocks.DARK_OAK_LOG, Blocks.DARK_OAK_WOOD, Blocks.DARK_OAK_LEAVES);
                 case LENGA -> Set.of(Blocks.OAK_LOG, Blocks.OAK_WOOD, Blocks.OAK_LEAVES);
-                case MALLEE, SNOW_GUM -> thin;
                 default -> gum;
             };
             for (BlockState state : blocks.values()) assertTrue(allowed.contains(state.getBlock()), label + " " + state);
@@ -148,7 +146,7 @@ class EucalyptAndDwarfPineTest {
             int grey = 0;
             while (blocks.containsKey(new BlockPos(0, grey, 0)) && blocks.get(new BlockPos(0, grey, 0)).is(Blocks.ACACIA_LOG)) grey++;
             assertTrue(species == Species.EUCALYPT ? grey >= 1 && grey <= 2 : grey == 1, label + " grey foot " + grey);
-            assertTrue(blocks.get(new BlockPos(0, grey, 0)).is(species == Species.EUCALYPT ? Blocks.STRIPPED_BIRCH_LOG : Blocks.BIRCH_FENCE), label);
+            if (species == Species.EUCALYPT) assertTrue(blocks.get(new BlockPos(0, grey, 0)).is(Blocks.STRIPPED_BIRCH_LOG), label);
             for (var e : blocks.entrySet())
                 assertTrue(!e.getValue().is(Blocks.ACACIA_LOG) || e.getKey().getY() < grey, label + " grey above the foot");
         });
@@ -232,7 +230,7 @@ class EucalyptAndDwarfPineTest {
 
     @Test void malleesHaveSeveralStemsUnderAThinFlatCrown() {
         everyShape(List.of(Species.MALLEE), (species, height, shape, blocks, label) -> {
-            long stems = blocks.entrySet().stream().filter(e -> stem(e.getValue()) && e.getKey().getY() == height - 3).count();
+            long stems = blocks.entrySet().stream().filter(e -> log(e.getValue()) && e.getKey().getY() == height - 3).count();
             assertTrue(stems >= 3, label + " stems " + stems);
             var leafYs = blocks.entrySet().stream().filter(e -> leaf(e.getValue())).mapToInt(e -> e.getKey().getY()).summaryStatistics();
             assertTrue(leafYs.getMax() - leafYs.getMin() <= 2, label + " crown layers " + leafYs);
@@ -248,7 +246,7 @@ class EucalyptAndDwarfPineTest {
     private static double bareFromAbove(Map<BlockPos, BlockState> blocks) {
         Map<BlockPos, BlockPos> tops = new HashMap<>();
         blocks.keySet().forEach(p -> tops.merge(new BlockPos(p.getX(), 0, p.getZ()), p, (a, b) -> a.getY() > b.getY() ? a : b));
-        return 100.0 * tops.values().stream().filter(p -> stem(blocks.get(p))).count() / tops.size();
+        return 100.0 * tops.values().stream().filter(p -> log(blocks.get(p))).count() / tops.size();
     }
 
     /** The same looking down at 45 degrees from the south, which a flight over the woods sees, trunk and all. */
@@ -270,8 +268,8 @@ class EucalyptAndDwarfPineTest {
             });
             System.out.printf("%s wood seen from above: mean %.2f%%, most %.2f%%; looking down at 45 degrees: mean %.1f%%%n", gum, sum[0] / sum[1], sum[2], sum[3] / sum[1]);
             assertTrue(sum[2] < 5, gum + " " + sum[2]);
-            // From the air a snow gum shows its foot and hardly any other block of wood: before, MALLEE's limbs showed 11% of it.
-            if (gum == Species.SNOW_GUM) assertTrue(sum[3] / sum[1] < 3, gum + " " + sum[3] / sum[1]);
+            // Looking down at a slant a snow gum's stems show under its crown, but the crown stays most of the tree.
+            if (gum == Species.SNOW_GUM) assertTrue(sum[3] / sum[1] < 12, gum + " " + sum[3] / sum[1]);
         }
     }
 
@@ -281,21 +279,44 @@ class EucalyptAndDwarfPineTest {
             long wood = blocks.values().stream().filter(EucalyptAndDwarfPineTest::log).count();
             assertTrue(wood <= height * 2.8, label + " wood " + wood);
         });
-        // The low gums have no block of wood but their foot and one at the head of each stem, with leaves on its open sides.
-        everyShape(List.of(Species.MALLEE, Species.SNOW_GUM), (species, height, shape, blocks, label) -> {
-            int heads = 0;
-            for (var e : blocks.entrySet()) {
-                if (!log(e.getValue()) || e.getKey().equals(BlockPos.ZERO)) continue;
-                heads++;
-                for (Direction d : Direction.values()) assertTrue(blocks.containsKey(e.getKey().relative(d)), label + " bare wood at " + e.getKey() + " " + d);
-                assertTrue(leaf(blocks.get(e.getKey().above())) || stem(blocks.get(e.getKey().above())), label);
+    }
+
+    /**
+     * The low gums stand on several pale stems of full logs. Fences joined into rails where stems came side by side, so
+     * no tree has a block that joins, and no log of one lies side by side with another.
+     */
+    @Test void lowGumStemsNeverJoin() {
+        everyShape(NEW, (species, height, shape, blocks, label) -> {
+            for (BlockState state : blocks.values()) {
+                Block block = state.getBlock();
+                assertFalse(block instanceof FenceBlock || block instanceof WallBlock || block instanceof IronBarsBlock || block == Blocks.CHAIN, label + " " + state);
             }
-            assertTrue(heads >= 3 && heads <= 6, label + " heads " + heads);
-            for (var e : blocks.entrySet()) if (e.getValue().getBlock() instanceof FenceBlock) for (Direction d : Direction.Plane.HORIZONTAL) {
+            if (species != Species.MALLEE && species != Species.SNOW_GUM) return;
+            for (var e : blocks.entrySet()) if (log(e.getValue())) for (Direction d : Direction.Plane.HORIZONTAL) {
                 BlockState beside = blocks.get(e.getKey().relative(d));
-                assertEquals(beside != null && stem(beside), e.getValue().getValue(net.minecraft.world.level.block.PipeBlock.PROPERTY_BY_DIRECTION.get(d)), label + " joint at " + e.getKey() + " " + d);
+                assertFalse(beside != null && log(beside), label + " side by side at " + e.getKey() + " " + d);
             }
         });
+    }
+
+    /** Two to four stems spread like a vase from a snow gum's one stump, three or four from a mallee's. */
+    @Test void lowGumStemsSpreadFromOneStump() {
+        everyShape(List.of(Species.MALLEE, Species.SNOW_GUM), (species, height, shape, blocks, label) -> {
+            long first = blocks.entrySet().stream().filter(e -> e.getKey().getY() == 1 && log(e.getValue())).count();
+            assertTrue(first >= (species == Species.MALLEE ? 3 : 2) && first <= 4, label + " stems " + first);
+            assertEquals(1, blocks.entrySet().stream().filter(e -> e.getKey().getY() == 0 && log(e.getValue())).count(), label + " stumps");
+        });
+    }
+
+    /** Old beech forest is open underneath: a grown tree's crown leaves four blocks clear, and the young stay. */
+    @Test void grownSouthernTreesStandClearOfTheFloor() {
+        int[] young = new int[1];
+        everyShape(FAR_SOUTH, (species, height, shape, blocks, label) -> {
+            int lowest = blocks.entrySet().stream().filter(e -> leaf(e.getValue())).mapToInt(e -> e.getKey().getY()).min().orElseThrow();
+            if (height >= 9) assertTrue(lowest >= 4, label + " leaves from " + lowest);
+            else if (lowest < 4) young[0]++;
+        });
+        assertTrue(young[0] > 0, "no young trees left");
     }
 
     /** Snow gums are low and wide with a deep crown, not a flat cap on bare posts. */
@@ -376,15 +397,15 @@ class EucalyptAndDwarfPineTest {
         everyShape(NEW, (species, height, shape, blocks, label) -> {
             // A mat's gaps may part it, but the ground holds it.
             if (species == Species.DWARF_PINE) return;
-            // A eucalypt's thin limbs climb by the edges of their blocks.
+            // A gum's thin limbs and stems climb by the edges of their blocks.
             List<BlockPos> beside = new ArrayList<>();
             for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
                 int off = Math.abs(dx) + Math.abs(dy) + Math.abs(dz);
-                if (off == 1 || off == 2 && species == Species.EUCALYPT) beside.add(new BlockPos(dx, dy, dz));
+                if (off == 1 || off == 2 && (species == Species.EUCALYPT || species == Species.SNOW_GUM || species == Species.MALLEE)) beside.add(new BlockPos(dx, dy, dz));
             }
             for (boolean woodOnly : new boolean[] {true, false}) {
                 Set<BlockPos> left = new HashSet<>();
-                blocks.forEach((p, s) -> { if (!woodOnly || stem(s)) left.add(p); });
+                blocks.forEach((p, s) -> { if (!woodOnly || log(s)) left.add(p); });
                 var queue = new ArrayDeque<BlockPos>();
                 assertTrue(left.remove(root(species)) && log(blocks.get(root(species))), label + " not rooted");
                 queue.add(root(species));

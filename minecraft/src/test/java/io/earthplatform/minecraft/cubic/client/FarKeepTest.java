@@ -928,13 +928,40 @@ class FarKeepTest {
         unsure.answered(a, false, 39, 39, 41);
         assertTrue(unsure.ask(a, false, 0, 0, 41), "nor is it known where the player was until then");
         // Two in one batch, the first of them new land.
+        known = new FarPlanHeld();
+        unsure = known.unsure;
         long d = Far.key(2, 4, 1);
         batch = new FarPlanColumns<>();
         batch.set(d, "x", true);
         batch.answered(d, true, 42, 42, 43);
         batch.answered(d, false, 42, 42, 44);
-        batch.apply(held, meshed, known, new int[] {45, 0, 0}, 45);
+        batch.apply(held, meshed, known, new int[] {41, 0, 0, 45, 0, 0}, 45);
         assertFalse(unsure.marked().contains(d));
+        // Known to have been given at 47 or later, which the next in the same batch does not say of itself.
+        unsure.left(d, 45);
+        assertTrue(unsure.ask(d, true, 0, 0, 46));
+        batch = new FarPlanColumns<>();
+        batch.answered(d, false, NONE, 47, 48, 47);
+        batch.answered(d, false, NONE, 47, 49);
+        batch.apply(held, meshed, known, new int[] {50, 0, 0}, 50);
+        assertFalse(unsure.marked().contains(d));
+    }
+
+    /** With a plan that failed, that a column came and was thrown away is lost too: what the server sends of it later is not new land. */
+    @Test void whatWasThrownAwayBeforeAPlanThatFailedIsNoNewLand() {
+        var known = new FarPlanHeld();
+        var held = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<String>();
+        long key = Far.key(1, 6, 0);
+        // The batch before this one had the word of it.
+        var batch = new FarPlanColumns<String>();
+        batch.whole();
+        batch.apply(held, new LongOpenHashSet(), known, new int[] {10, 0, 0}, 10);
+        // Built on just before the player left, sent then, and here once the player is back and has asked.
+        batch = new FarPlanColumns<>();
+        batch.set(key, "x", true);
+        batch.answered(key, true, 1412, 1412, 1467);
+        batch.apply(held, new LongOpenHashSet(), known, new int[] {1385, 20_000, 0, 1411, 0, 0, 1470, 0, 0}, 1470);
+        assertTrue(known.unsure.marked().contains(key));
     }
 
     @Test void columnsHoldTheSameOnlyWhenEverythingInThemIs() {

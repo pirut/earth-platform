@@ -143,8 +143,9 @@ class ZoomProtocolTest {
         assertFalse(reqS2C.contains(CubePayloads.FarRefused.TYPE));
         assertFalse(reqC2S.contains(CubePayloads.FarForget.TYPE));
 
-        assertEquals(List.of(CubePayloads.ZoomCaps.TYPE, CubePayloads.ZoomPlan.TYPE, CubePayloads.ZoomTile.TYPE, CubePayloads.FarRefused.TYPE), optS2C);
-        assertEquals(List.of(CubePayloads.ZoomAim.TYPE, CubePayloads.ZoomRetry.TYPE, CubePayloads.FarForget.TYPE), optC2S);
+        assertEquals(List.of(CubePayloads.ZoomCaps.TYPE, CubePayloads.ZoomPlan.TYPE, CubePayloads.ZoomTile.TYPE, CubePayloads.FarRefused.TYPE,
+                CubePayloads.FarAsOf.TYPE, CubePayloads.FarSame.TYPE), optS2C);
+        assertEquals(List.of(CubePayloads.ZoomAim.TYPE, CubePayloads.ZoomRetry.TYPE, CubePayloads.FarForget.TYPE, CubePayloads.FarCheck.TYPE), optC2S);
     }
 
     @Test void zoomCapsAimRetryAndPlanRoundTripAndValidateBounds() {

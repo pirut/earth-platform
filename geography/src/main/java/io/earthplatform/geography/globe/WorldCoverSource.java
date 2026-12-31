@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.*;
 import java.util.zip.DataFormatException;
+import java.util.function.IntSupplier;
 
 import static io.earthplatform.geography.globe.ClassicTiff.array;
 import static io.earthplatform.geography.globe.ClassicTiff.scalar;
@@ -52,11 +53,13 @@ public final class WorldCoverSource implements AutoCloseable {
     private final boolean allowNetwork;
     private final int maxBlocksInMemory;
     private final RangeFiles files;
-    private final Map<Integer, CompletableFuture<Header>> headers = new ConcurrentHashMap<>();
-    private final LruMap<Long, byte[]> memory = new LruMap<>(64);
-    private final Map<Long, CompletableFuture<byte[]>> inFlight = new ConcurrentHashMap<>();
+    /** See {@link #patient()}. */
+    private final boolean patient;
+    private final Map<Integer, CompletableFuture<Header>> headers;
+    private final LruMap<Long, byte[]> memory;
+    private final Map<Long, CompletableFuture<byte[]>> inFlight;
     /** Each thread's last block, so reads that stay in one block skip the shared cache. */
-    private final ThreadLocal<Last> recent = ThreadLocal.withInitial(Last::new);
+    private final ThreadLocal<Last> recent;
 
     /**
      * The sixteen blocks a thread read last, by four bits of their key: the rules that look round a column
@@ -88,7 +91,34 @@ public final class WorldCoverSource implements AutoCloseable {
         this.allowNetwork = allowNetwork;
         this.maxBlocksInMemory = maxBlocksInMemory;
         this.files = new RangeFiles("Land cover", DATASET_ID, "earth-worldcover-io", maxConcurrentTransfers, timeout);
+        headers = new ConcurrentHashMap<>();
+        memory = new LruMap<>(64);
+        inFlight = new ConcurrentHashMap<>();
+        recent = ThreadLocal.withInitial(Last::new);
+        refusals = new Refusals();
+        patient = false;
     }
+
+    private WorldCoverSource(WorldCoverSource same) {
+        base = same.base;
+        cacheRoot = same.cacheRoot;
+        allowNetwork = same.allowNetwork;
+        maxBlocksInMemory = same.maxBlocksInMemory;
+        files = same.files;
+        headers = same.headers;
+        memory = same.memory;
+        inFlight = same.inFlight;
+        recent = same.recent;
+        refusals = same.refusals;
+        patient = true;
+    }
+
+    /**
+     * This same source, sharing all it holds, for a world that makes its ground without a refused file for as long as nothing
+     * else is known of it: also while the server fails to answer when asked for it again. Through this source itself such a
+     * failure is waited for, as any other.
+     */
+    public WorldCoverSource patient() { return new WorldCoverSource(this); }
 
     /**
      * The class code at a latitude and longitude, read at an overview (0 for full resolution,
@@ -126,11 +156,10 @@ public final class WorldCoverSource implements AutoCloseable {
         long key = blockKey(square, overview, (int) (py >> 10), (int) (px >> 10));
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> 60);
         if (cached.keys[slot] != key) {
-            byte[] read = block(square, overview, (int) (py >> 10), (int) (px >> 10));
+            byte[] read = block(square, overview, (int) (py >> 10), (int) (px >> 10), certain);
             if (read == REFUSED_BLOCK) {
                 // Not remembered: the file may be there when the server is asked again.
-                if (certain) throw HostBackoff.missing(base.resolve(name(south, west)), 0, HEADER_BYTES, "Land cover", 403, HostBackoff.clock(),
-                        "Land cover " + name(south, west) + " was refused");
+                if (certain) throw HostBackoff.refused(base.resolve(name(south, west)), 0, HEADER_BYTES, "Land cover");
                 return NO_DATA;
             }
             cached.blocks[slot] = read;
@@ -267,8 +296,7 @@ public final class WorldCoverSource implements AutoCloseable {
     }
     /** What every block of a refused file is. */
     private static final byte[] REFUSED_BLOCK = new byte[0];
-    /** When a refused file is asked for again, by its square. */
-    private final Map<Integer, Long> refusedUntil = new ConcurrentHashMap<>();
+    private final Refusals refusals;
 
     private static int square(int south, int west) { return (south + 90) * 1000 + (west + 180); }
     private static int south(int square) { return square / 1000 - 90; }
@@ -282,7 +310,10 @@ public final class WorldCoverSource implements AutoCloseable {
                 south < 0 ? "S" : "N", Math.abs(south), west < 0 ? "W" : "E", Math.abs(west));
     }
 
-    private byte[] block(int square, int overview, int row, int column) {
+    private byte[] block(int square, int overview, int row, int column) { return block(square, overview, row, column, false); }
+
+    /** @param patient whether a file that was refused is left alone until its wait is over */
+    private byte[] block(int square, int overview, int row, int column, boolean patient) {
         Header header = header(square);
         if (header == Header.REFUSED) return REFUSED_BLOCK;
         if (header.levels.length == 0) return new byte[0];
@@ -295,10 +326,14 @@ public final class WorldCoverSource implements AutoCloseable {
             byte[] hit = memory.get(key);
             if (hit != null) return hit;
         }
-        byte[] decoded = files.singleFlight(inFlight, key, () -> readBlock(square, overview, index, header, level), "land cover block");
+        byte[] decoded = files.singleFlight(inFlight, key, () -> {
+            try { return readBlock(square, overview, index, header, level, patient); }
+            catch (MissingTerrainException missing) { throw refusals.failed(square, key, missing); }
+        }, "land cover block");
         synchronized (memory) {
             memory.putAndTrim(key, decoded, maxBlocksInMemory);
         }
+        refusals.answered(square, key);
         return decoded;
     }
 
@@ -309,14 +344,21 @@ public final class WorldCoverSource implements AutoCloseable {
             Header header = have.join();
             if (header != Header.REFUSED) return header;
             // Kept until its wait is over, so all who ask meanwhile get the same answer.
-            Long until = refusedUntil.get(square);
-            if (until != null && System.nanoTime() - until < 0) return header;
+            if (refusals.waits(square)) return header;
             headers.remove(square, have);
         }
+        // Asked for in vain since it was refused: that is all that is known of it until the next question. It was not on disk
+        // when it was refused, and one that comes ends the wait. Not kept, for those who do wait.
+        if (patient && refusals.waits(square)) return Header.REFUSED;
         CompletableFuture<Header> mine = new CompletableFuture<>(), shared = headers.putIfAbsent(square, mine);
         if (shared == null) {
-            try { mine.complete(readHeader(square)); }
-            catch (Throwable failure) {
+            try {
+                Header read = readHeader(square);
+                mine.complete(read);
+                if (read != Header.REFUSED) refusals.answered(square, Refusals.HEAD);
+            }
+            catch (Throwable thrown) {
+                Throwable failure = thrown instanceof MissingTerrainException missing ? refusals.failed(square, Refusals.HEAD, missing) : thrown;
                 files.failures.incrementAndGet();
                 mine.completeExceptionally(failure);
                 // A failed header is retried by the next caller.
@@ -353,7 +395,7 @@ public final class WorldCoverSource implements AutoCloseable {
             if (!answer.isOk()) {
                 // Those who cannot do without it (see certainCode) wait for as long as it is refused.
                 files.without(file, HostBackoff.Why.REFUSED);
-                refusedUntil.put(square, System.nanoTime() + RangeFiles.FORBIDDEN_TTL_NANOS);
+                refusals.refused(square, Refusals.HEAD);
                 return Header.REFUSED;
             }
             byte[] bytes = answer.bytes();
@@ -371,7 +413,7 @@ public final class WorldCoverSource implements AutoCloseable {
         }
     }
 
-    private byte[] readBlock(int square, int overview, int index, Header header, Level level) throws IOException, InterruptedException {
+    private byte[] readBlock(int square, int overview, int index, Header header, Level level, boolean patient) throws IOException, InterruptedException {
         String name = name(south(square), west(square));
         Path cached = cacheRoot == null ? null : cacheRoot.resolve(name.replace(".tif", "") + "/" + overview + "/" + index + ".z");
         byte[] raw = null;
@@ -391,6 +433,7 @@ public final class WorldCoverSource implements AutoCloseable {
         if (offset == 0 || count == 0) return new byte[level.tileWidth * level.tileHeight];
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized land cover block in " + name);
         if (!allowNetwork) throw new MissingTerrainException("Land cover block of " + name + " not cached and network access is disabled");
+        if (patient && refusals.waits(square)) throw HostBackoff.refused(base.resolve(name), offset, count, "Land cover");
         String message = "Land cover block of " + name + " is missing";
         raw = files.fetchNeeded(base.resolve(name), offset, (int) count, message);
         byte[] decoded = files.accept(base.resolve(name), offset, count, message, raw, bytes -> decode(bytes, header, level));
@@ -472,10 +515,21 @@ public final class WorldCoverSource implements AutoCloseable {
 
     public record Stats(long downloads, long diskHits, long failures, int residentBlocks) {}
 
+    /** Tells how many files the server refused have since been answered for: what was made without one is made anew when this moves. */
+    public IntSupplier arrivalCounter() { return refusals.arrivalCounter(); }
+
+    /** Asks again, in the background, for every refused file whose wait is over. */
+    public void askRefused() {
+        refusals.ask((square, piece) -> {
+            if (piece == Refusals.HEAD) header(square);
+            else block(square, (int) (piece >> 28) & 15, (int) (piece >> 14) & 0x3FFF, (int) piece & 0x3FFF);
+        });
+    }
+
     /** For tests: as when the wait after every refusal is over. */
     void forgetRefusals() {
         files.forgetRefusals();
-        refusedUntil.clear();
+        refusals.pass(RangeFiles.FORBIDDEN_TTL_NANOS);
     }
 
     @Override public void close() { files.close(); }

@@ -75,9 +75,9 @@ class FarServerEditsTest {
         var make = FarServer.class.getDeclaredMethod("make", long.class, boolean.class);
         make.setAccessible(true);
         var entry = make.invoke(server, key, false);
-        var local = entry.getClass().getDeclaredMethod("toLocal");
+        var local = entry.getClass().getDeclaredMethod("toLocal", io.earthplatform.minecraft.cubic.net.CubePayloads.FarAsOf.class);
         local.setAccessible(true);
-        return (LocalPipe.FarColumn) local.invoke(entry);
+        return (LocalPipe.FarColumn) local.invoke(entry, (Object) null);
     }
 
     private static void settle(FarServer server) throws Exception {
