@@ -2869,13 +2869,13 @@ public class EarthGenerator extends SurfaceGenerator {
             Arrays.fill(wcKeys, -1L);
         }
     }
-    private final ThreadLocal<CoverMemo> coverMemo = new ThreadLocal<>();
+    private final ThreadLocal<CoverMemo> coverMemo = ThreadLocal.withInitial(() -> new CoverMemo(this.cachesAsOf));
 
     /** This thread's memo, a new one once the caches were begun anew. */
     private CoverMemo coverMemo() {
         CoverMemo memo = coverMemo.get();
         int asOf = cachesAsOf;
-        if (memo == null || memo.asOf != asOf) coverMemo.set(memo = new CoverMemo(asOf));
+        if (memo.asOf != asOf) coverMemo.set(memo = new CoverMemo(asOf));
         return memo;
     }
 
