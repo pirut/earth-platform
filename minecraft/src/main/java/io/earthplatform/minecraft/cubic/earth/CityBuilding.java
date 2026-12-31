@@ -641,8 +641,9 @@ final class CityBuilding {
             // A block or two less of roof can leave the storey under it whole, which is worth a floor of rooms.
             int less = found.rise - Math.floorMod(found.rise - mapped, 3);
             if (less >= 2 && less < found.rise) {
-                found = CityRoof.of(rings, pitch, less, hip);
-                if (pitch > .75 && found.flat) found = CityRoof.of(rings, .5, less, hip);
+                // Three in four is still steep, and has its ridge where the steepest one would be cut off.
+                found = CityRoof.of(rings, Math.min(pitch, .75), less, hip);
+                if (pitch > .5 && found.flat) found = CityRoof.of(rings, .5, less, hip);
             }
         }
         return found.rise == 0 ? null : found;
