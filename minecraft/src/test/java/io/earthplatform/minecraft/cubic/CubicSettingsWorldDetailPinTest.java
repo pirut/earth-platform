@@ -48,6 +48,7 @@ class CubicSettingsWorldDetailPinTest {
             "earthplatform.earth.forest"
     };
     private static final String CITY_STYLE = "earthplatform.earth.cityStyle";
+    private static final String ROADLESS = "earthplatform.earth.roadless";
     private static Registry<Biome> biomes;
 
     @BeforeAll
@@ -195,6 +196,48 @@ class CubicSettingsWorldDetailPinTest {
         else System.setProperty(CITY_STYLE, prevCityStyle);
         if (prevOffline == null) System.clearProperty("earthplatform.earth.offline");
         else System.setProperty("earthplatform.earth.offline", prevOffline);
+    }
+
+    @Test
+    void roadsAreTakenOutOfTheGroundOnlyInNewWorldsWithoutCities() throws Exception {
+        Path world = tempDir.resolve("no-roads");
+        CubicSettings.pinEarth(world, EarthSettings.defaults(), "");
+        assertEquals("roadless-v1", loadProps(world).getProperty("earth.roads"));
+        EarthGenerator earth = open(world);
+        assertTrue(earth.roadless());
+        assertTrue(earth.farFingerprint().contains("roads=roadless-v1"));
+
+        Path city = tempDir.resolve("with-cities");
+        CubicSettings.pinEarth(city, EarthSettings.defaults(), "", true);
+        assertNull(loadProps(city).getProperty("earth.roads"));
+        assertFalse(open(city).roadless());
+        assertFalse(open(city).farFingerprint().contains("roads="));
+        // Even with the line written in by hand, a world with cities keeps the ground its streets lie on.
+        Path file = city.resolve("generator.properties");
+        Files.writeString(file, Files.readString(file) + "\nearth.roads=roadless-v1\n");
+        assertFalse(open(city).roadless());
+
+        Path old = tempDir.resolve("from-before");
+        writeEarthProperties(old, Map.of());
+        byte[] saved = Files.readAllBytes(old.resolve("generator.properties"));
+        assertFalse(open(old).roadless());
+        assertFalse(open(old).farFingerprint().contains("roads="));
+        CubicSettings.pinEarth(old, EarthSettings.defaults(), "");
+        assertArrayEquals(saved, Files.readAllBytes(old.resolve("generator.properties")), "a saved world is not pinned anew");
+        assertFalse(Files.exists(old.resolve("roads")));
+
+        Path later = tempDir.resolve("from-later");
+        writeEarthProperties(later, Map.of("earth.roads", "roadless-v2"));
+        assertTrue(assertThrows(IllegalStateException.class, () -> open(later)).getMessage().contains("roadless-v2"));
+
+        System.setProperty(ROADLESS, "false");
+        try {
+            Path off = tempDir.resolve("switched-off");
+            CubicSettings.pinEarth(off, EarthSettings.defaults(), "");
+            assertNull(loadProps(off).getProperty("earth.roads"));
+        } finally {
+            System.clearProperty(ROADLESS);
+        }
     }
 
     @Test
@@ -573,6 +616,7 @@ class CubicSettingsWorldDetailPinTest {
         if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + (shore.equals("v2") ? "v2.5" : shore);
         if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + forest;
         if (earth.levelLakes()) stamp += (stamp.isEmpty() ? "" : ",") + "hydrology=v4";
+        if (earth.roadless()) stamp += (stamp.isEmpty() ? "" : ",") + "roads=roadless-v1";
         earth.customTrees(true);
         assertEquals(stamp, earth.farFingerprint());
         earth.customTrees(false);
