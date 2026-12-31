@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.earth;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CitySource.RoadInfo;
+import io.earthplatform.geography.globe.CityUse;
 import io.earthplatform.geography.globe.CityWaterfront;
 import io.earthplatform.geography.globe.RotatingCache;
 import java.util.ArrayList;
@@ -360,8 +361,8 @@ final class CityStreets {
         for (var building : houses.at(cx * LOT, cz * LOT, LOT).buildings()) {
             if (building.base() != 0) continue;
             CityBuilding made = resolve.apply(building);
-            // A home finds a place for its own door once the streets are laid, with steps where it needs them.
-            if (made.home) continue;
+            // A home finds a place for its own door once the streets are laid, with steps where it needs them. A ruin has none.
+            if (made.home || made.use == CityUse.RUINS) continue;
             double[] outline = made.rings.getFirst();
             int to = made.front, from = to == 0 ? outline.length - 2 : to - 2;
             double x = (outline[from] + outline[to]) / 2, z = (outline[from + 1] + outline[to + 1]) / 2;
