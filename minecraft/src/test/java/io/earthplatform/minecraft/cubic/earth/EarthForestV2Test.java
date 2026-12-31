@@ -539,6 +539,148 @@ class EarthForestV2Test {
         }
     }
 
+    // Canopy and fields lacking at once ----------------------------------------------------------
+
+    /** Woods and cropland in turns, four blocks each, so that every column reads both the canopy map and the fields. */
+    private static Forest farmedWood() throws Exception {
+        return new Forest(50.3, 9.3, 10, 18, 2200, ClimateSource.CFB,
+                (dx, dz) -> Math.floorMod(dx, 8) < 4 ? WorldCoverSource.TREE_COVER : WorldCoverSource.CROPLAND,
+                (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes);
+    }
+
+    /** A world with fields whose canopy map and field host can each be here or not. */
+    private static final class Farmed {
+        final AtomicInteger reading = new AtomicInteger(20), arrivals = new AtomicInteger();
+        final AtomicBoolean fields = new AtomicBoolean(true);
+        final AtomicLong now = new AtomicLong(1_000_000);
+        final EarthGenerator earth;
+
+        Farmed(Forest at) {
+            earth = at.generator(2, (cx, cz) -> reading.get());
+            earth.setCanopyArrivals(arrivals::get);
+            earth.enableFields((south, west, north, east) -> {
+                if (!fields.get()) throw new MissingTerrainException("field host is down");
+                return (lat, lon) -> FieldShapes.Hit.NONE;
+            }, true);
+            earth.enableGreenFarmland();
+            earth.rules().clock = now::get;
+        }
+
+        void lack(boolean canopy, boolean field) {
+            if (canopy) reading.set(CanopySource.NOT_LOADED);
+            fields.set(!field);
+        }
+
+        void canopyComes() {
+            reading.set(20);
+            arrivals.incrementAndGet();
+        }
+
+        /** The field host answers for a square far off, with no time passing. */
+        void fieldsAnswer(Forest at) throws Exception {
+            fields.set(true);
+            for (int i = 0; i < 2000 && !earth.rules().ready(at.x + 20_000, at.z, 16); i++) Thread.sleep(5);
+            assertTrue(earth.rules().ready(at.x + 20_000, at.z, 16));
+        }
+
+        /** The column once its ground is made: while the field host may only have hiccuped, it waits. */
+        Object settled(int cx, int cz) throws Exception {
+            for (int tries = 0; tries < 20; tries++) {
+                try { return column(earth, cx, cz); }
+                catch (java.lang.reflect.InvocationTargetException waiting) {
+                    if (!(waiting.getCause() instanceof MissingTerrainException)) throw waiting;
+                    now.addAndGet(FieldRules.SHORT_PAUSE);
+                }
+            }
+            throw new AssertionError("never made without its fields");
+        }
+    }
+
+    private static final String[] LACKS = {"both, canopy first", "both, fields first", "canopy", "fields"};
+
+    @Test void groundThatLacksCanopyAndFieldsIsMadeAnewWhenEitherComes() throws Exception {
+        try (Forest at = farmedWood()) {
+            int cx = at.x >> 4, cz = at.z >> 4;
+            Farmed whole = new Farmed(at);
+            for (String lacks : LACKS) {
+                Farmed farm = new Farmed(at);
+                boolean canopy = !lacks.equals("fields"), fields = !lacks.equals("canopy");
+                farm.lack(canopy, fields);
+                Object made = farm.settled(cx, cz);
+                assertSame(made, column(farm.earth, cx, cz), lacks + ": kept while nothing has come");
+                Runnable canopyComes = farm::canopyComes;
+                if (canopy && !lacks.endsWith("fields first")) {
+                    canopyComes.run();
+                    Object next = column(farm.earth, cx, cz);
+                    assertNotSame(made, next, lacks + ": the canopy came");
+                    assertSame(next, column(farm.earth, cx, cz), lacks);
+                    made = next;
+                }
+                if (fields) {
+                    farm.fieldsAnswer(at);
+                    Object next = column(farm.earth, cx, cz);
+                    assertNotSame(made, next, lacks + ": the fields came");
+                    assertSame(next, column(farm.earth, cx, cz), lacks);
+                    made = next;
+                }
+                if (lacks.endsWith("fields first")) {
+                    canopyComes.run();
+                    assertNotSame(made, column(farm.earth, cx, cz), lacks + ": the canopy came");
+                }
+                int cy = whole.earth.surfaceY(at.x, at.z) >> 4;
+                for (int y = cy; y <= cy + 1; y++) assertEquals(states(whole.earth.generate(cx, y, cz)), states(farm.earth.generate(cx, y, cz)), lacks);
+            }
+        }
+    }
+
+    private static List<BlockState> states(LevelChunkSection section) {
+        List<BlockState> all = new ArrayList<>(4096);
+        for (int i = 0; i < 4096; i++) all.add(section.getBlockState(i & 15, i >> 8, i >> 4 & 15));
+        return all;
+    }
+
+    /** A far column that lacks both waits for both, as {@link #aGuessWaitsForWhatItsColumnLacked} has it further out. */
+    @Test void aFarColumnThatLacksCanopyAndFieldsWaitsForBothAndKeepsNeitherLack() throws Exception {
+        try (Forest at = farmedWood()) {
+            int x = at.x >> 5, z = at.z >> 5;
+            Farmed whole = new Farmed(at);
+            var expected = blocks(farColumn(whole.earth, 1, x, z));
+            for (String lacks : LACKS) {
+                Farmed farm = new Farmed(at);
+                boolean canopy = !lacks.equals("fields"), fields = !lacks.equals("canopy");
+                farm.lack(canopy, fields);
+                assertTrue(farColumn(farm.earth, 1, x, z).provisional, lacks);
+                assertFalse(farm.earth.farDataReady(1, x, z), lacks + ": nothing has come");
+                Runnable fieldsCome = () -> {
+                    farm.fields.set(true);
+                    farm.now.addAndGet(FieldRules.LONGEST_PAUSE);
+                };
+                if (canopy && fields) {
+                    boolean canopyFirst = lacks.endsWith("canopy first");
+                    if (canopyFirst) farm.canopyComes(); else fieldsCome.run();
+                    for (int i = 0; i < 100; i++) {
+                        assertFalse(farm.earth.farDataReady(1, x, z), lacks + ": only one is here");
+                        Thread.sleep(5);
+                    }
+                    // Made again all the same, it is still a guess.
+                    assertTrue(farColumn(farm.earth, 1, x, z).provisional, lacks);
+                    assertFalse(farm.earth.farDataReady(1, x, z), lacks);
+                    if (canopyFirst) fieldsCome.run(); else farm.canopyComes();
+                } else if (canopy) farm.canopyComes();
+                else fieldsCome.run();
+                ready(farm.earth, 1, x, z);
+                FarColumn made = farColumn(farm.earth, 1, x, z);
+                assertFalse(made.provisional, lacks);
+                assertEquals(expected, blocks(made), lacks);
+            }
+        }
+    }
+
+    private static void ready(EarthGenerator earth, int level, int x, int z) throws Exception {
+        for (int i = 0; i < 2000 && !earth.farDataReady(level, x, z); i++) Thread.sleep(5);
+        assertTrue(earth.farDataReady(level, x, z));
+    }
+
     @Test void birchesAreAsNarrowAsConifersAndGumsAreNot() {
         Surface birch = new Surface(null, null, null, 80, 0, 10, 0, 0, false), oak = new Surface(null, null, null, 80, 0, 0, 0, 0, false);
         assertEquals(EarthForestV2.farCrowns(oak, 16, false).trees(), EarthForestV2.farCrowns(birch, 16, true).trees(), "gums");
@@ -1119,6 +1261,57 @@ class EarthForestV2Test {
         }
     }
 
+    /** Dwarf pine is told by the finest heights, which a far crown of the Alps must not ask for. */
+    @Test void aColdFarColumnOfTheAlpsReadsNoFinerElevationThanItsLevel() throws Exception {
+        for (int level : new int[] {4, 6, 8}) {
+            Set<String> v1 = alpsRead(1, level), more = alpsRead(2, level);
+            assertFalse(v1.isEmpty());
+            more.removeAll(v1);
+            assertEquals(Set.of(), more, "far level " + level);
+        }
+    }
+
+    private static Set<String> alpsRead(int version, int level) throws Exception {
+        try (Forest at = new Forest(47.0, 11.5, 1, 10, 1400, ClimateSource.DFC, WorldCoverSource.TREE_COVER,
+                (dx, dz) -> 600, EarthShorelineTest.biomes)) {
+            EarthGenerator earth = at.generator(version, (cx, cz) -> 20);
+            earth.farColumn(level, Math.floorDiv(at.x, 16 << level), Math.floorDiv(at.z, 16 << level), new FarColumn());
+            return new TreeSet<>(at.world.pngCache.keySet());
+        }
+    }
+
+    @Test void aStandInClearsWhereTheLoadedMapReadsBare() throws Exception {
+        try (Forest at = temperate()) {
+            for (int metres : new int[] {0, 20, CanopySource.NOT_LOADED}) {
+                EarthGenerator earth = at.generator(2, (cx, cz) -> metres);
+                int[] ground = new int[2];
+                earth.previewing(4);
+                earth.previewGround(4, at.x, at.z, ground);
+                Surface surface = earth.farSurface(4, at.x, at.z, ground[0], ground[1], 0);
+                earth.previewing(0);
+                // Nothing loaded leaves the forest.
+                assertEquals(metres == 0, surface.trees() == 0, metres + " m: " + surface);
+            }
+        }
+    }
+
+    @Test void aStandInThinsLowSubpolarWoodsAsTheRealColumnDoes() throws Exception {
+        try (Forest at = new Forest(64, 9.3, 4, 10, 1200, ClimateSource.DFC)) {
+            for (int metres : new int[] {1, 5, 20}) {
+                EarthGenerator earth = at.generator(2, (cx, cz) -> metres);
+                int[] ground = new int[2];
+                earth.ground(at.x, at.z, ground);
+                int real = earth.surface(at.x, at.z, ground[0], ground[1], 0, 1, null).trees();
+                earth.previewing(4);
+                earth.previewGround(4, at.x, at.z, ground);
+                int standIn = earth.farSurface(4, at.x, at.z, ground[0], ground[1], 0).trees();
+                earth.previewing(0);
+                assertEquals(real == 0, standIn == 0, metres + " m: " + real + " near, " + standIn + " in the stand-in");
+                assertEquals(metres == 1, standIn == 0, metres + " m");
+            }
+        }
+    }
+
     @Test void theShadeRuleDownloadsNoElevationV1DoesNot() throws Exception {
         for (double latitude : new double[]{45, 62}) for (int level = 0; level <= 3; level++) for (boolean relief : new boolean[]{false, true}) {
             Set<String> v1 = tilesRead(latitude, 1, level, relief), more = tilesRead(latitude, 2, level, relief);
@@ -1162,6 +1355,10 @@ class EarthForestV2Test {
                     Surface old = made[1].surface(x, z, y, water, slope, 1, null), now = made[2].surface(x, z, y, water, slope, 1, null);
                     // A crag is bare rock under either, whether it stands in woods or over them.
                     if (old.trees() == 0 && old.top().is(Blocks.STONE) && now.top().is(Blocks.STONE)) continue;
+                    // In forest v2's open mountain ground rock follows the slope over a few blocks, not each column's step, so
+                    // where nothing stood a stone and grass may have changed places.
+                    if (old.trees() == 0 && now.trees() == 0 && (old.top().is(Blocks.STONE) && now.top().is(Blocks.GRASS_BLOCK)
+                            || old.top().is(Blocks.GRASS_BLOCK) && now.top().is(Blocks.STONE))) continue;
                     // Brown ground turned to grass is no clearing where nothing stood before.
                     boolean greened = old.trees() == 0 && (old.top().is(Blocks.PODZOL) || old.top().is(Blocks.COARSE_DIRT)) && now.top().is(Blocks.GRASS_BLOCK) && now.biome() == old.biome();
                     boolean clearing = now.trees() == 0 && !now.equals(old) && !greened;

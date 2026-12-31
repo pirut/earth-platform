@@ -2,7 +2,7 @@ package io.earthplatform.minecraft.cubic.far;
 
 import io.earthplatform.geography.globe.DiskCache;
 import io.earthplatform.geography.globe.NamedThreads;
-import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -105,39 +105,43 @@ public final class FarStore implements AutoCloseable {
     /** Writer-thread running total of bytes on disk and bytes appended since the last live trim. */
     private long storedBytes, writtenSinceTrim;
 
-    private record PendingOp(long key, int epoch, boolean remove, boolean preFramed, @Nullable byte[] bytes, @Nullable Supplier<byte[]> supplier) {}
+    private record PendingOp(long key, long epoch, boolean remove, boolean preFramed, @Nullable byte[] bytes, @Nullable Supplier<byte[]> supplier) {}
 
     /**
-     * How often the ground under each key changed this session. Whoever makes a column reads its key's epoch before
-     * reading the ground, and the column is kept only while that is still the key's epoch. Bounded, with a monotonic
-     * floor, so long sessions cannot leak entries.
+     * When the ground under each key last changed this session, by a count of all such changes. Whoever makes a column
+     * reads its key's epoch before reading the ground, and the column is kept only while that is still the key's epoch.
+     * Bounded, with a monotonic floor, so long sessions cannot leak entries.
      */
     static final class Epochs {
-        private final Long2IntOpenHashMap changed = new Long2IntOpenHashMap();
+        private final Long2LongOpenHashMap changed = new Long2LongOpenHashMap();
         /** The epoch of every key not in {@link #changed}; higher than any given out before it was last raised. */
-        private int floor = 0;
-        private int highest = 0;
+        private long floor;
+        /** The changes so far, set once the last of them shows in {@link #of}. */
+        private volatile long highest;
 
         Epochs() { changed.defaultReturnValue(-1); }
 
-        synchronized int of(long key) { return Math.max(floor, changed.get(key)); }
+        /** Every change up to this count shows in what {@link #of} says from now on, and none after it is counted yet. */
+        long now() { return highest; }
+
+        synchronized long of(long key) { return Math.max(floor, changed.get(key)); }
 
         synchronized void bump(long key) {
-            int next = of(key) + 1;
-            if (next < 0) next = 1;
-            if (next > highest) highest = next;
             if (changed.size() >= MAX_EPOCHS && !changed.containsKey(key)) {
+                // That counts as a change of every key, this one too.
                 reset();
-                next = floor;
+                return;
             }
+            long next = highest + 1;
             changed.put(key, next);
+            highest = next;
         }
 
         /** Every key's ground may have changed. */
         synchronized void reset() {
-            int advanced = highest + 1;
-            if (advanced < 0) advanced = 1;
-            floor = highest = advanced;
+            long next = highest + 1;
+            floor = next;
+            highest = next;
             changed.clear();
             changed.trim();
         }
@@ -349,7 +353,7 @@ public final class FarStore implements AutoCloseable {
     }
 
     /** How often a key has been taken out so far; given to {@link #put} with a column made from the ground as it is now. */
-    public int epoch(long key) {
+    public long epoch(long key) {
         if (Far.level(key) < Far.MIN_LEVEL) return 0;
         return epochs.of(key);
     }
@@ -386,7 +390,7 @@ public final class FarStore implements AutoCloseable {
      * Any thread. Compresses and frames {@code column} on the calling worker thread before enqueuing
      * into the single writer thread, unless its key was taken out since {@code epoch} was read.
      */
-    public void put(long key, int epoch, byte[] column) {
+    public void put(long key, long epoch, byte[] column) {
         if (!ready || closed || Far.level(key) < Far.MIN_LEVEL || epoch(key) != epoch) return;
         byte[] record = frameRecord(key, column);
         if (!ready || closed || epoch(key) != epoch) return;
@@ -397,7 +401,7 @@ public final class FarStore implements AutoCloseable {
      * Any thread. Lazily serializes and keeps a column on the background writer thread when the caller
      * does not pre-encode on a worker thread.
      */
-    public void put(long key, int epoch, Supplier<byte[]> columnSupplier) {
+    public void put(long key, long epoch, Supplier<byte[]> columnSupplier) {
         if (!ready || closed || Far.level(key) < Far.MIN_LEVEL) return;
         enqueuePut(new PendingOp(key, epoch, false, false, null, columnSupplier));
     }

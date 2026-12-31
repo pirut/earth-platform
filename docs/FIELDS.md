@@ -1,6 +1,12 @@
 # Real fields: crops and colours
 
-Worlds with `earth.farmland=fields-ftw2e-2024` draw each mapped field with one look (`FieldRules`).
+New worlds made with **Cities & Roads** on draw each mapped farm field with one look (`FieldRules`); with it off, farmland is green. The one switch is Cities & Roads: the Customize screen, or `cities` in the server config. It is chosen when the world is made.
+
+The save records two things. `earth.farmland=fields-ftw2e-2024` names the data the fields are drawn from, and every new world has it. `earth.cities` says whether the world has cities, and so fields. Worlds made by releases before this have `earth.farmland=green`, or no line, and stay exactly as they were, with cities too.
+
+Fields are loaded in the background, and ground waits two seconds for them at most. When a load fails, or is still on its way, the cube is tried again a little later, so a hiccup of the field host leaves no mark. Ground is made as green farmland only when nothing at all has come from the host for a minute of asking, or when one square has failed for a minute (at least three tries) while others may load. The first square that comes from the host ends the first (one read from the disk cache does not); loading the failing square ends the second, and it is asked for less and less often. Cubes made afterwards have their fields. Offline with nothing downloaded, and where the file stays unreadable, the ground is green at once. A far column made without its fields is made again.
+
+Cubes saved during a long outage, or over a square that kept failing, stay green.
 
 ## Which crops
 
@@ -42,3 +48,11 @@ No plants are drawn from far off, so a field is one block there. It is the block
 ![Near and far colours](images/real-fields-near-far-colours.png)
 
 The picture is computed from the textures, not taken in the game.
+
+## Seen in the game
+
+Without a shader, near Caen (December 2026), ripe wheat measured RGB 165,146,75 up close, as computed, and 160,129,79 far off, which is oak planks' own colour: ΔE about 12, a visible curve where real blocks end. No ordinary block matches. The nearest vanilla top texture is stripped bamboo block (ΔE 8.4 to the measured near colour), and the far renderer counts it as a log, so it would draw wheat fields as trees. A match needs the far renderer to colour a voxel apart from its block (a per-look tint), which is an engine change.
+
+A one-block step inside a field shows as a brown line: it is the side of the higher row's farmland. Crops stand only on farmland, so covering the side would leave a row without crops.
+
+A field follows the slope of its hillside: none where the ground rises more than one block per block, along x and z summed, over 12 blocks each way.

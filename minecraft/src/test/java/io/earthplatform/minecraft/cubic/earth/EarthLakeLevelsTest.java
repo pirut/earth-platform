@@ -319,7 +319,7 @@ class EarthLakeLevelsTest {
 
     /** Has the generator take both waters for drowned, and the land between them for land under the reservoir. */
     @SuppressWarnings("unchecked")
-    private static void drown(EarthGenerator generator, SyntheticWorld world, IntBinaryOperator water, DoubleBinaryOperator ground) throws Exception {
+    static void drown(EarthGenerator generator, SyntheticWorld world, IntBinaryOperator water, DoubleBinaryOperator ground) throws Exception {
         var field = EarthGenerator.class.getDeclaredField("surveys");
         field.setAccessible(true);
         var surveys = (EarthGenerator.HydroCache<Object>) field.get(generator);

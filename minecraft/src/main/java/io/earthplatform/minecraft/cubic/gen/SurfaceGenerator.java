@@ -70,9 +70,12 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      * generator marks with it a column of a lake or river that has a floe on it.
      */
     public record Surface(Holder<Biome> biome, BlockState top, BlockState under, int trees, int spruce, int birch,
-                          int grass, int flowers, boolean ferns, Tree broadleaf, boolean scrub) {
+                          int grass, int flowers, boolean ferns, Tree broadleaf, boolean scrub, int stand) {
         public Surface(Holder<Biome> biome, BlockState top, BlockState under, int trees, int spruce, int birch, int grass, int flowers, boolean ferns) {
             this(biome, top, under, trees, spruce, birch, grass, flowers, ferns, Tree.OAK, false);
+        }
+        public Surface(Holder<Biome> biome, BlockState top, BlockState under, int trees, int spruce, int birch, int grass, int flowers, boolean ferns, Tree broadleaf, boolean scrub) {
+            this(biome, top, under, trees, spruce, birch, grass, flowers, ferns, broadleaf, scrub, 0);
         }
         public Surface(Holder<Biome> biome, BlockState top, BlockState under, int trees, int spruce, int birch, int grass, int flowers, boolean ferns, Tree broadleaf) {
             this(biome, top, under, trees, spruce, birch, grass, flowers, ferns, broadleaf, false);
@@ -257,6 +260,31 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     /** Whether palms that other mods add to a biome may grow at a column; true unless the generator knows it is too cold. */
     protected boolean palmsGrow(int x, int z, int y) { return true; }
 
+    /**
+     * Whether a generator has set one tree at this column itself, rather than leaving it to the trees' chances.
+     * Only such a column is asked {@link #certainTree}; answering true skips the early tests of its roll.
+     */
+    protected boolean certainColumn(int x, int z) { return false; }
+
+    /**
+     * Whether a surface carries a tree that always stands: on a {@link #certainColumn} it is planted whatever its
+     * cover and the forest's height say, and far terrain draws every voxel of it as crown. A surface's {@code stand}
+     * is the generator's own mark for telling such surfaces. Soil, water and footing are checked as for any tree.
+     */
+    protected boolean certainTree(Surface surface) { return false; }
+
+    /** A kind's planting attempts in a chunk at full cover, as tree placement and far crowns count them. */
+    public static int attempts(Tree kind) { return Trees.full(kind); }
+
+    /**
+     * How many blocks above its ground the tree planted at a column would stand, were the forest there {@code canopy}
+     * blocks tall (-1 for unknown): the shape tree placement would choose for this kind and {@code roll}, without the
+     * tests of where trees may stand. -1 where no tree of the kind grows. For {@link #crownHeight}.
+     */
+    protected final int plantedHeight(Surface surface, Tree kind, int x, int ground, int z, long roll, int canopy) {
+        return vegetation.treeHeight(surface, kind, x, ground, z, roll, canopy);
+    }
+
     /** Whether custom regional tree shapes are grown where the world chooses them, rather than vanilla shapes alone. */
     protected boolean customTrees() { return false; }
 
@@ -344,7 +372,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         final Surface[] surface;
         final Strata.Layers[] layers;
         final int min, max, maxWater;
-        /** Null, or the test of {@link SurfaceGenerator#lackedSince} for a column whose cover lacks data. */
+        /** Null, or the test of {@link SurfaceGenerator#lackedSince} for a column that lacks data. */
         @Nullable final java.util.function.BooleanSupplier passing;
         @Nullable volatile CaveInfo caveInfo;
 
@@ -359,6 +387,11 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             this.max = max;
             this.maxWater = maxWater;
         }
+
+        long groundAndWater(int x, int z) {
+            int gi = ((z & 15) + 1) * 18 + (x & 15) + 1;
+            return (long) height[gi] << 32 | (water[gi] & 0xFFFFFFFFL);
+        }
     }
 
     /**
@@ -369,7 +402,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
 
     final boolean hasColumnCached(int cx, int cz) { return columns.containsKey(columnKey(cx, cz)); }
 
-    /** A cached column whose cover may be used; its heights may be read either way. */
+    /** A cached column that may be used: its heights and its water as much as its cover, as what is lacking may be the ground's data. */
     private @Nullable Column kept(long key) {
         Column column = columns.get(key);
         return column == null || column.passing == null || column.passing.getAsBoolean() ? column : null;
@@ -430,7 +463,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         }
         Column made = new Column(h, w, surface, layers, min, max, maxWater, lackedSince(mark));
         columns.put(key, made);
-        maxGrounds.putIfAbsent(key, max);
+        keepMaxGround(key, max, made.passing);
         return made;
     }
 
@@ -480,7 +513,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     }
 
     @Override public final int surfaceY(int x, int z) {
-        Column cached = columns.get(columnKey(x >> 4, z >> 4));
+        Column cached = kept(columnKey(x >> 4, z >> 4));
         if (cached != null) return cached.height[((z & 15) + 1) * 18 + (x & 15) + 1];
         return (int) (groundOf(x, z) >> 32);
     }
@@ -488,12 +521,18 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     /** Any thread; never reads map data, so it never waits on a download. */
     @Override public final int surfaceYIfKnown(int x, int z) {
         long key = columnKey(x >> 4, z >> 4);
-        Column cached = columns.get(key);
+        Column cached = kept(key);
         if (cached != null) return cached.height[((z & 15) + 1) * 18 + (x & 15) + 1];
+        int i = (z & 15) << 4 | x & 15;
         java.util.concurrent.atomic.AtomicLongArray known = grounds.get(key);
-        if (known == null) return UNKNOWN_Y;
-        long packed = known.get((z & 15) << 4 | x & 15);
-        return packed == UNKNOWN ? UNKNOWN_Y : (int) (packed >> 32);
+        long packed = known == null ? UNKNOWN : known.get(i);
+        if (packed == UNKNOWN) {
+            LackingGrounds lacking = lackingGrounds.get(key);
+            if (lacking == null) return UNKNOWN_Y;
+            packed = lacking.get(i);
+            if (packed == UNKNOWN || !lacking.passing.getAsBoolean()) return UNKNOWN_Y;
+        }
+        return (int) (packed >> 32);
     }
 
     /** Ground and water of columns asked about before their cube column is made, packed as ground << 32 | water. */
@@ -501,23 +540,73 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     /** Exact maximum ground height per chunk, used as a cheap neighbour bound for sky cubes. */
     private final RotatingCache<Long, Integer> maxGrounds = new RotatingCache<>(32768);
 
+    /**
+     * What stands in for the two above where it was made without some data ({@link #lackedSince}), used until its test
+     * says the data has come. Apart from them, so that nothing in them needs a test and a look at them costs no more.
+     */
+    private final ConcurrentHashMap<Long, LackingGrounds> lackingGrounds = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, Highest> lackingMaxGrounds = new ConcurrentHashMap<>();
+
+    /**
+     * A chunk's ground and water made without some data, {@link #UNKNOWN} where not asked yet or complete. One test
+     * stands for all of it. A height goes in after the test that covers it, and is read before that test.
+     */
+    private static final class LackingGrounds extends java.util.concurrent.atomic.AtomicLongArray {
+        private static final long serialVersionUID = 1;
+        transient volatile java.util.function.BooleanSupplier passing;
+
+        LackingGrounds(java.util.function.BooleanSupplier passing) {
+            super(256);
+            for (int i = 0; i < 256; i++) setPlain(i, UNKNOWN);
+            this.passing = passing;
+        }
+
+        /** Puts {@code next}, which covers what {@code seen} did, in its place, unless another thread changed it meanwhile. */
+        synchronized boolean cover(java.util.function.BooleanSupplier seen, java.util.function.BooleanSupplier next) {
+            if (passing != seen) return false;
+            passing = next;
+            return true;
+        }
+    }
+
+    private record Highest(int y, java.util.function.BooleanSupplier passing) {}
+
     /** Exact maximum ground height in chunk (cx, cz), scanning all 256 columns without generating surface cover. */
     final int maxGround(int cx, int cz) {
         long key = columnKey(cx, cz);
-        Column col = columns.get(key);
+        Column col = kept(key);
         if (col != null) return col.max;
         Integer known = maxGrounds.get(key);
         if (known != null) return known;
+        return workOutMaxGround(cx, cz, key);
+    }
+
+    private int workOutMaxGround(int cx, int cz, long key) {
+        Highest lacking = lackingMaxGrounds.get(key);
+        if (lacking != null) {
+            if (lacking.passing.getAsBoolean()) return lacking.y;
+            lackingMaxGrounds.remove(key, lacking);
+        }
         // Worked out outside the map: inside computeIfAbsent the map's bin stayed locked across the terrain reads
         // (a download, at worst), holding up other workers and the thread that sheds caches when memory is short.
+        long mark = lackMark();
         int x0 = cx << 4, z0 = cz << 4, max = Integer.MIN_VALUE;
         int[] sample = new int[2];
         for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
             ground(x0 + dx, z0 + dz, sample);
             max = Math.max(max, sample[0]);
         }
-        maxGrounds.putIfAbsent(key, max);
+        keepMaxGround(key, max, lackedSince(mark));
         return max;
+    }
+
+    private void keepMaxGround(long key, int max, @Nullable java.util.function.BooleanSupplier passing) {
+        if (passing == null) {
+            maxGrounds.putIfAbsent(key, max);
+        } else {
+            if (lackingMaxGrounds.size() > MemoryPressure.scaled(32768)) lackingMaxGrounds.clear();
+            lackingMaxGrounds.put(key, new Highest(max, passing));
+        }
     }
 
     /** Drops column caches that are over the short cap. Called when memory runs short, from the watcher thread. */
@@ -526,6 +615,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         columns.shed();
         grounds.shed();
         maxGrounds.shed();
+        if (lackingGrounds.size() > MemoryPressure.scaled(8192)) lackingGrounds.clear();
+        if (lackingMaxGrounds.size() > MemoryPressure.scaled(32768)) lackingMaxGrounds.clear();
         if (bases.size() > MemoryPressure.scaled(4096)) bases.clear();
         vegetation.shedCaches();
     }
@@ -541,20 +632,60 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     private long groundOf(int x, int z) {
         long key = columnKey(x >> 4, z >> 4);
         java.util.concurrent.atomic.AtomicLongArray known = grounds.get(key);
-        if (known == null) {
-            java.util.concurrent.atomic.AtomicLongArray fresh = new java.util.concurrent.atomic.AtomicLongArray(256);
-            for (int i = 0; i < 256; i++) fresh.set(i, UNKNOWN);
-            known = grounds.putIfAbsent(key, fresh);
-            if (known == null) known = fresh;
-        }
         int i = (z & 15) << 4 | x & 15;
-        long packed = known.get(i);
+        if (known != null) {
+            long packed = known.get(i);
+            if (packed != UNKNOWN) return packed;
+        }
+        LackingGrounds lacking = lackingGrounds.get(key);
+        if (lacking != null) return groundOf(x, z, key, i, lacking);
+        int[] sample = new int[2];
+        long mark = lackMark();
+        ground(x, z, sample);
+        long packed = (long) sample[0] << 32 | sample[1] & 0xFFFFFFFFL;
+        if (lackMark() == mark) keepGround(key, i, packed);
+        else keepLacking(key, i, packed, lackedSince(mark));
+        return packed;
+    }
+
+    /** {@link #groundOf(int, int)} in a chunk some of whose heights lack data. */
+    private long groundOf(int x, int z, long key, int i, LackingGrounds lacking) {
+        long mark = lackMark(), packed = lacking.get(i);
+        java.util.function.BooleanSupplier passing = lacking.passing;
+        if (!passing.getAsBoolean()) {
+            lackingGrounds.remove(key, lacking);
+            return groundOf(x, z);
+        }
         if (packed != UNKNOWN) return packed;
+        long before = lackMark();
         int[] sample = new int[2];
         ground(x, z, sample);
         packed = (long) sample[0] << 32 | sample[1] & 0xFFFFFFFFL;
-        known.set(i, packed);
+        // The test above noted what the chunk lacks, so the one since the first mark covers that too. Where another
+        // thread changed it meanwhile, the height is left out and read again when next asked.
+        if (lackMark() == before) keepGround(key, i, packed);
+        else if (lacking.cover(passing, lackedSince(mark))) lacking.set(i, packed);
         return packed;
+    }
+
+    /** Keeps a complete height. Its array is made only now, so that a read that fails leaves no empty one. */
+    private void keepGround(long key, int i, long packed) {
+        java.util.concurrent.atomic.AtomicLongArray known = grounds.get(key);
+        if (known == null) {
+            java.util.concurrent.atomic.AtomicLongArray fresh = new java.util.concurrent.atomic.AtomicLongArray(256);
+            for (int k = 0; k < 256; k++) fresh.set(k, UNKNOWN);
+            known = grounds.putIfAbsent(key, fresh);
+            if (known == null) known = fresh;
+        }
+        known.set(i, packed);
+    }
+
+    /** Keeps a chunk's first height that lacks data, unless another thread was first. */
+    private void keepLacking(long key, int i, long packed, java.util.function.BooleanSupplier passing) {
+        LackingGrounds fresh = new LackingGrounds(passing);
+        fresh.set(i, packed);
+        if (lackingGrounds.size() > MemoryPressure.scaled(8192)) lackingGrounds.clear();
+        lackingGrounds.putIfAbsent(key, fresh);
     }
 
     /** A column's cover, from the cube column cache when it holds the column. */
@@ -575,25 +706,23 @@ public abstract class SurfaceGenerator implements CubeGenerator {
 
     /** Whether trees grow in a column (the same rule tree placement uses), for callers outside generation. */
     public final boolean wooded(int x, int z) {
-        int ground = surfaceY(x, z), water = waterY(x, z);
-        if (water >= ground) return false;
+        // All from one column, or none of it: one that comes in between may stand on other ground.
         Column cached = kept(columnKey(x >> 4, z >> 4));
+        long both = cached != null ? cached.groundAndWater(x, z) : groundOf(x, z);
+        int ground = (int) (both >> 32), water = (int) both;
+        if (water >= ground) return false;
         Surface surface = woodedSurface(x, z, ground, water, cached == null ? null : cached.surface[(z & 15) * 16 + (x & 15)]);
         return surface.trees() > 0 && (surface.top() == GRASS || surface.top() == MUD || surface.top().is(Blocks.PODZOL) || surface.top().is(Blocks.MOSS_BLOCK));
     }
 
     /** Ground and water packed as {@code (long) ground << 32 | (water & 0xFFFFFFFFL)} in a single lookup. */
     final long groundAndWater(int x, int z) {
-        Column cached = columns.get(columnKey(x >> 4, z >> 4));
-        if (cached != null) {
-            int gi = ((z & 15) + 1) * 18 + (x & 15) + 1;
-            return (long) cached.height[gi] << 32 | (cached.water[gi] & 0xFFFFFFFFL);
-        }
-        return groundOf(x, z);
+        Column cached = kept(columnKey(x >> 4, z >> 4));
+        return cached != null ? cached.groundAndWater(x, z) : groundOf(x, z);
     }
 
     @Override public final int waterY(int x, int z) {
-        Column cached = columns.get(columnKey(x >> 4, z >> 4));
+        Column cached = kept(columnKey(x >> 4, z >> 4));
         if (cached != null) return cached.water[((z & 15) + 1) * 18 + (x & 15) + 1];
         return (int) groundOf(x, z);
     }
@@ -642,8 +771,11 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     /** A column's surface for a quick stand-in, as {@link #farSurface} gives it. */
     protected Surface previewSurface(int level, int x, int z, int ground, int water, int slope) { return farSurface(level, x, z, ground, water, slope); }
 
-    /** Blocks a far forest's top stands above its ground at one voxel: about the height of that kind of tree, varied from voxel to voxel. */
-    private int crownHeight(BlockState leaves, int wx, int wz) {
+    /**
+     * Blocks a far forest's top stands above its ground at one voxel: about the height of that kind of tree, varied from
+     * voxel to voxel. A generator that plants trees of its own heights on a surface answers with those, so near and far join.
+     */
+    protected int crownHeight(Surface surface, BlockState leaves, int wx, int ground, int wz, int voxel) {
         int roll = (int) Math.floorMod(mix(wx, 0x43524F574EL, wz) >>> 20, 100);
         Block block = leaves.getBlock();
         if (block == Blocks.JUNGLE_LEAVES) return 7 + roll % 8;
@@ -795,7 +927,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 BlockState leaves = water[g] > h ? null : canopy(surface, wx, wz, v);
                 if (leaves != null) {
                     top[cell] = leaves;
-                    lift[cell] = crownHeight(leaves, wx, wz);
+                    lift[cell] = crownHeight(surface, leaves, wx, h, wz, v);
                 }
             } else if (preview && water[g] <= h) {
                 // A quick stand-in rasterises no trees: forests stand as the crowns the 8-block level draws, one to
@@ -803,7 +935,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 int sx = (wx & ~7) + 4, sz = (wz & ~7) + 4;
                 crown[cell] = canopy(surface, sx, sz, 8);
                 if (crown[cell] != null) {
-                    tall[cell] = crownHeight(crown[cell], sx, sz);
+                    tall[cell] = crownHeight(surface, crown[cell], sx, h, sz, 8);
                     max = Math.max(max, h + Math.max(v, tall[cell]));
                 }
             }
@@ -1136,7 +1268,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     private BlockState canopy(Surface surface, int wx, int wz, int v) {
         if (surface.top() != GRASS && surface.top() != MUD && !surface.top().is(Blocks.PODZOL) || surface.trees() <= 0) return null;
-        int trees = Trees.effectiveTrees(surface.trees(), farCanopy(wx, wz, v));
+        boolean certain = certainTree(surface);
+        int trees = certain ? surface.trees() : Trees.effectiveTrees(surface.trees(), farCanopy(wx, wz, v));
         if (trees <= 0) return null;
         long r = mix(wx, v, wz);
         Tree kind = surface.tree((int) Math.floorMod(r >>> 24, 10));
@@ -1147,7 +1280,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         // forests turn paler and browner past the last standing crowns.
         int attempts = trees * Trees.full(kind);
         int covered = v <= 8 ? attempts * 3 / 4 : (int) (1000 * (1 - Math.exp(-attempts / 25600.0 * 80)));
-        if (Math.floorMod(r, 1000) >= Math.min(950, covered)) return null;
+        if (!certain && Math.floorMod(r, 1000) >= Math.min(950, covered)) return null;
         // Where snow falls it lies on most crowns, as it does on the trees nearer.
         return Trees.snowy(surface) && Math.floorMod(r >>> 40, 3) != 0 ? SNOW_BLOCK : Vegetation.leaves(kind);
     }

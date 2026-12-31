@@ -247,7 +247,8 @@ class FarDecodeQueueTest {
             for (int i = 0; i < ahead; i++) queue.offer(i, i, false);
             List<Integer> installed = new ArrayList<>();
             int[] clock = {0};
-            queue.drainReady(0, 0, 0, Integer.MAX_VALUE, () -> clock[0]++, job -> true, job -> { installed.add(job); return 1; });
+            // Its time was up before it began, but its budget is not spent: only the clock can stop it.
+            queue.drainReady(-10, 1, 0, Integer.MAX_VALUE, () -> clock[0]++, job -> true, job -> { installed.add(job); return 1; });
             assertEquals(ahead < FarDecodeQueue.LATE_SKIPS ? List.of(ahead) : List.of(), installed);
             assertTrue(clock[0] <= FarDecodeQueue.LATE_SKIPS + 2, "looked " + clock[0] + " times");
         }

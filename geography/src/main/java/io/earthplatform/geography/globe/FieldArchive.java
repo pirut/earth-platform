@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -64,6 +65,8 @@ final class FieldArchive implements AutoCloseable {
     private final ConcurrentHashMap<Boolean, CompletableFuture<Edition>> opening = new ConcurrentHashMap<>();
     /** Versions the server was seen to have replaced, never read from disk again. */
     private final Set<Version> replaced = ConcurrentHashMap.newKeySet();
+    /** Good replies from the server so far; what the cache answers is not one. */
+    private final AtomicLong replies = new AtomicLong();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
         Edition edition = current.get();
         if (edition != null) {
@@ -79,6 +82,8 @@ final class FieldArchive implements AutoCloseable {
         this.online = online;
         this.files = new RangeFiles("Field shapes", "ftw-fields-v1", "earth-fields-io", 4, timeout);
     }
+
+    long replies() { return replies.get(); }
 
     /** The version of the file this session reads: the one last cached, or the one on the server. */
     Edition edition() {
@@ -138,7 +143,8 @@ final class FieldArchive implements AutoCloseable {
                 DiskCache.save(folder.resolve("edition"), (seen[0].etag() + "\n" + seen[0].length() + "\n").getBytes(StandardCharsets.UTF_8));
             return edition;
         } catch (IOException damaged) {
-            throw files.wrong(archive, 0, PmTiles.FIRST_BYTES, "Field shapes file cannot be read: " + damaged.getMessage());
+            MissingTerrainException why = files.wrong(archive, 0, PmTiles.FIRST_BYTES, "Field shapes file cannot be read: " + damaged.getMessage());
+            throw new FieldShapes.Unreadable(why.getMessage(), why.trouble());
         }
     }
 
@@ -150,7 +156,7 @@ final class FieldArchive implements AutoCloseable {
 
     /** The tile, or {@link FieldTile#EMPTY} when the file's directory has none there. */
     FieldTile tile(Edition edition, int z, int x, int y) {
-        if (!edition.holds(z)) throw new MissingTerrainException("Field shapes have no zoom " + z);
+        if (!edition.holds(z)) throw new FieldShapes.Unreadable("Field shapes have no zoom " + z);
         long id = PmTiles.tileId(z, x, y);
         FieldTile ready = edition.tiles.get(id);
         if (ready != null) return ready;
@@ -177,7 +183,7 @@ final class FieldArchive implements AutoCloseable {
             within(offset, length, header.leafLength(), PmTiles.MAX_DIRECTORY);
             directory = leaf(edition, offset, length);
         }
-        throw new MissingTerrainException("Field shapes index is deeper than any real file's");
+        throw new FieldShapes.Unreadable("Field shapes index is deeper than any real file's");
     }
 
     private PmTiles.Directory leaf(Edition edition, long offset, int length) {
@@ -192,7 +198,7 @@ final class FieldArchive implements AutoCloseable {
     }
 
     private static void within(long offset, int length, long section, int max) {
-        if (length > max || offset > section - length) throw new MissingTerrainException("Field shapes index points outside the file");
+        if (length > max || offset > section - length) throw new FieldShapes.Unreadable("Field shapes index points outside the file");
     }
 
     /** One piece of the file from the cache, or downloaded and, once it reads, saved. A damaged copy is fetched again. */
@@ -224,7 +230,8 @@ final class FieldArchive implements AutoCloseable {
             if (file != null) DiskCache.save(file, stored);
             return read;
         } catch (IOException damaged) {
-            throw files.wrong(archive, offset, length, "Field shapes file cannot be read: " + damaged.getMessage());
+            MissingTerrainException why = files.wrong(archive, offset, length, "Field shapes file cannot be read: " + damaged.getMessage());
+            throw new FieldShapes.Unreadable(why.getMessage(), why.trouble());
         }
     }
 
@@ -235,6 +242,7 @@ final class FieldArchive implements AutoCloseable {
             if (!result.isOk()) throw files.missing(archive, offset, length, result, "Field shapes file is " + (result.isNotFound() ? "missing" : "refused") + ": " + archive);
             // The first read may reach past the end of a small file; every other length is exact.
             if (offset > 0 && result.bytes().length != length) throw files.wrong(archive, offset, length, "Field shapes download came up short: " + archive);
+            replies.incrementAndGet();
             return result.bytes();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();

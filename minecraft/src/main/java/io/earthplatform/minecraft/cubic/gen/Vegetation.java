@@ -75,6 +75,11 @@ final class Vegetation {
         this.trees = new Trees(gen);
     }
 
+    /** See {@link SurfaceGenerator#plantedHeight}. */
+    int treeHeight(SurfaceGenerator.Surface surface, Tree kind, int x, int ground, int z, long roll, int canopy) {
+        return trees.height(surface, kind, x, ground, z, roll, canopy);
+    }
+
     /** Plants, water life and trees for the cube at (x0, y0, z0), from its column's heights, water and cover (with a one-block border). */
     void decorate(LevelChunkSection section, int x0, int y0, int z0, int[] height, int[] water, Surface[] surface) {
         for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
@@ -328,7 +333,8 @@ final class Vegetation {
             for (int k = 0; k < 8; k++) {
                 double a = k * Math.PI / 4;
                 int px = cx + (int) Math.round(Math.cos(a) * radius), pz = cz + (int) Math.round(Math.sin(a) * radius);
-                if (gen.waterY(px, pz) == water && gen.surfaceY(px, pz) < water) same++;
+                long gw = gen.groundAndWater(px, pz);
+                if ((int) gw == water && (int) (gw >> 32) < water) same++;
             }
             open = same >= 6;
         }

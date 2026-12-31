@@ -4,7 +4,7 @@
 
 ## Start a filming world
 
-1. In Minecraft 1.21.1 choose **Create New World → Earth → Customize**. Switch **Cities & Roads** on. Pick Creative, allow commands and use seed `1234` for the shots below. On a dedicated server set `cities = true` in `config/earthplatform-common.toml` before creating the world. The choice stays with the save. Existing worlds keep their settings.
+1. In Minecraft 1.21.1 choose **Create New World → Earth → Customize**. Switch **Cities & Roads** on. Pick Creative, allow commands and use seed `1234` for the shots below. On a dedicated server set `cities = true` in `config/earthplatform-common.toml` before creating the world. The choice stays with the save. Existing worlds keep their settings. A new world with cities on also draws real [farm fields](FIELDS.md).
 2. For a trip across continents, choose **BTE Dymaxion**. For identical before and after shots, make two Web Mercator worlds with the same home latitude, longitude and seed. Change only **Cities & Roads**. Web Mercator is true to scale at the home latitude.
 3. Use stock Photon with Iris and Sodium, or play without shaders. Give the game at least 6 GB with shaders. Start at 12 chunks and low far detail. Fly the route once and let nearby buildings and the distant skyline finish loading before recording. Press **F1** to hide the HUD.
 
@@ -35,6 +35,74 @@ Its streets are level across, climb in half blocks and are as wide as their clas
 ![Edam with the old and the new streets](images/streets-edam.jpg)
 
 `CityStreetsBench` in the tests draws these and measures the streets.
+
+## Landmarks
+
+The map has no shape for some famous things. In a new world with Cities & Roads on, Earth Platform draws its own, at their real coordinates, in real size and turned the real way, near by and at every distance they are tall enough for:
+
+| Landmark | Travel command | What it stands on |
+| --- | --- | --- |
+| Statue of Liberty | `/earth goto 40.6880 -74.0435` | The ground at her coordinates, with her granite pedestal and the eleven-pointed Fort Wood round it, in place of the map's blocks. She is 46 m tall, 93 m with them, and faces southeast. |
+| Christ the Redeemer | `/earth goto -22.9510 -43.2090` | The highest ground within 160 m of his coordinates. In the elevation data Corcovado's top lies about 125 m west of the real one and is lower, so that is where he stands, on two small terraces with railings on the summit rock, with stairs between them and down behind. |
+| Sydney Opera House | `/earth goto -33.8590 151.2140` | Sea level, on a podium of its own with the paved broadwalk and forecourt of Bennelong Point round it, in place of the flat block the map gives. |
+| Stonehenge | `/earth goto 51.1785 -1.8270` | The ground at its middle, each stone where OpenStreetMap's outlines have it: the ring with six of its lintels, three whole trilithons, the fallen stones, and the Heel Stone 77 m out. The city tiles have no shape there. |
+| Ahu Tongariki, Easter Island | `/earth goto -27.1257 -109.2776` | Fifteen moai of 5.6 to 8.7 m on their platform, one with a red topknot, looking inland with their backs to the sea. |
+| Mount Rushmore | `/earth goto 43.8778 -103.4565` | The cliff of the elevation data, held at the ridge behind the heads. Four heads 18 m high look southeast; rock that is higher stays. |
+| Hollywood Sign | `/earth goto 34.1320 -118.3214` | Nine white letters 13.7 m high, each on posts on its own piece of the slope. |
+| Tokyo Tower | `/earth goto 35.6575 139.7470` | The ground at its middle: 333 m of orange and white lattice with both decks and the building at its foot, in place of the map's 130 m. |
+| Pyramids of Khufu, Khafre and Menkaure, Giza | `/earth goto 29.9750 31.1345` | Stepped pyramids with the sides and heights they have today, 138.5, 136.4 and 61 m, in place of the map's boxes. Khafre's keeps its smooth casing at the tip. The old way into Khufu's is 17 m up and 7.3 m east of the middle of its north side, and the one visitors use is lower down in the middle. |
+| Six queens' pyramids, Giza | `/earth goto 29.9785 31.1365` | Three east of Khufu's and three south of Menkaure's, 30 to 46 m wide, with the tops they have lost cut off. |
+
+The models are original work, shaped from published measures. The heights of the Opera House's shells are estimates but for the highest, and so is the edge of its broadwalk. So are which moai has which height and the space between them, the heights of Stonehenge's smaller stones, and the shapes of the faces of Mount Rushmore. The gaps between Stonehenge's uprights are a little wider than the real ones, which would close up in blocks of a metre. Tokyo Tower's decks are about 120 and 223.55 m over its own ground, as [Japanese Wikipedia](https://ja.wikipedia.org/wiki/東京タワー) and the structural engineers' paper on its retrofit have them; the 150 and 250 m its operator gives count from sea level. It is orange up to the top of the main deck, with [seven equal bands](https://www.tokyotower.co.jp/plan/towerpedia/) of orange and white over that. Its feet are 88 m apart as published; the piers in OpenStreetMap are about 82.5 m apart.
+
+How much of the queens' pyramids still stands is an estimate too: sources give their first heights, 30 m for Khufu's queens, but only "about two thirds lost" for the northernmost, and nothing for the others that we found. Christ's terraces are an estimate made to fit a steep summit.
+
+No tree takes root close to a landmark, near by or in the far view: within 34 m of Christ the Redeemer, 56 m of the Statue of Liberty, 75 m of the middle of Stonehenge. Each landmark's line in `Landmark.ALL` has its own distance, and those in cities and deserts have none.
+
+Where the ground is higher than a landmark it stays and covers that part, but for the Opera House and Khafre's pyramid. The elevation data still has part of that pyramid, up to 19 m high along its south side, so it stands on the middle height of the ground round it, and what is left over there is cut away, with a slope up to the higher ground on the east side.
+
+A landmark is left out where the world's ground is coarser than 2.5 m a block at its place, as heights stay real and it would be a pole there. The choice is saved as `earth.landmarks=v1`; worlds made before it have none, and `-Dearthplatform.earth.landmarks=false` makes a new one without. To add a landmark, write its model and give it a line in `Landmark.ALL`. `LandmarkBench` in the tests draws them.
+
+These drawings are made offline from the generated blocks and far voxels on the real ground. They are not screenshots:
+
+![The Statue of Liberty from its front, its right, above and at an angle](images/landmarks/statue-of-liberty-near.png)
+![Christ the Redeemer from his front, his right, above and at an angle](images/landmarks/christ-the-redeemer-near.png)
+![The Sydney Opera House from the north, the east, above and at an angle](images/landmarks/sydney-opera-house-near.png)
+
+![Stonehenge from the northeast, the south, above and at an angle](images/landmarks/stonehenge-near.png)
+![Ahu Tongariki from the land, the sea, above and at an angle](images/landmarks/ahu-tongariki-near.png)
+![Mount Rushmore from its front, the terrace below, above and at an angle](images/landmarks/mount-rushmore-near.png)
+![The Hollywood Sign from the city, above, the southeast and the ridge behind](images/landmarks/hollywood-sign-near.png)
+![Tokyo Tower from its front, over a corner, its legs and from above](images/landmarks/tokyo-tower-near.png)
+![The pyramids of Giza](images/landmarks/pyramids-of-giza-near.png)
+
+![Fort Wood and the foot of the pedestal from close by](images/landmarks/statue-of-liberty-fort.png)
+
+The [same folder](images/landmarks) has them close up and at far levels 1 to 6.
+
+Measures: [English Heritage](https://www.english-heritage.org.uk/visit/places/stonehenge/) for Stonehenge, the [U.S. National Park Service](https://www.nps.gov/moru/learn/kidsyouth/how-big-are-the-heads.htm) for Mount Rushmore, Wikipedia for the pyramids, Ahu Tongariki, Tokyo Tower and the Hollywood Sign, [cromwell-intl.com](https://cromwell-intl.com/) for the moai's heights, and outlines © OpenStreetMap contributors.
+
+### Ruins
+
+In a world with landmarks and the city style `streets-v4`, a building that the map has a point for as ruins (`historic=ruins` in OpenStreetMap) is not drawn as a house, wherever it is. Older styles do not read such points, so in the default `horizon-v3` the tombs of Giza are ordinary buildings; the pyramids and the queens' pyramids are landmarks and stand in both.
+
+- **A tomb** in the desert from Morocco to Pakistan, where under 350 mm of rain falls a year: a plain solid outline becomes a mastaba, a low block of sandstone with sloping sides, 3 to 5 m high.
+- **A platform**: an outline of over 2,000 m², its courtyards not counted, becomes solid steps of 4 to 8 m. The map has no height for these, so the Pyramid of the Moon is a low mound and not 43 m high. A very large abbey becomes one too.
+- **Broken walls**: any other outline. They follow the ground, so on a hillside each piece stands on its own spot.
+
+They are of sandstone in the desert, mossy stone bricks in south and south-east Asia, andesite in Mexico and the rest of the warm Americas, and stone bricks elsewhere. They have no windows and nobody lives there.
+
+What stands wins over a ruins point: a building over 20 m high, a part that starts above the ground, what has a part mapped over it, as a temple with its roof, and one that also holds a shop, a church, a castle, a museum, a station, a palace, a fort or a monument. The city tiles do not say which outlines are tombs or pyramids, so a tomb without a ruins point is still drawn as a house, and so is the temple in the middle of the Bayon.
+
+These drawings are of `streets-v4`:
+
+![The queens' pyramids of Giza and the tombs round them, from four sides](images/landmarks/tombs-of-giza-near.png)
+
+![The Pyramid of the Moon at Teotihuacan](images/landmarks/pyramid-of-the-moon-near.png)
+
+![The Bayon at Angkor](images/landmarks/bayon-near.png)
+
+![Walls on the slope of Delphi](images/landmarks/delphi-near.png)
 
 ## Camera stops
 

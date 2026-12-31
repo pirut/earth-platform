@@ -11,7 +11,7 @@ import static io.earthplatform.geography.globe.CityTile.EXTENT;
 
 /** The points of interest and land use of one city tile, in its own integer grid, and the rule that reads a building's use from them. */
 final class CityUses {
-    /** {@code whole} marks a use that names the whole building, see {@link CityUse#whole}. */
+    /** {@code whole} marks a use that names the whole building, see {@link CityUse#whole}. An unknown use only says that something stands, see {@link CityUse#stands}. */
     record Poi(int x, int y, CityUse use, boolean whole) {}
     record Zone(List<int[]> rings, CityUse use) {}
     /** A footprint as one tile maps it. A building on a tile edge has a piece in each tile it reaches. */
@@ -57,14 +57,16 @@ final class CityUses {
      * a point repeated in two tiles' overlap counts once, so the answer doesn't depend on which piece was found first.
      * Points inside the footprint decide by count, then the land it stands on, then its size; ties take the
      * earlier {@link CityUse}. Points that name the whole building are counted alone if there are any, so a hotel stays a
-     * hotel however many bars it holds.
+     * hotel however many bars it holds. A point of ruins counts only if the building can be one ({@code fallen}), and
+     * nothing in it says that it stands.
      */
-    static CityUse of(List<Piece> found, long squareMetres, int height, int base) {
+    static CityUse of(List<Piece> found, long squareMetres, int height, int base, boolean fallen) {
         List<Piece> pieces = found.stream().filter(Piece::owns).toList();
         if (pieces.isEmpty()) pieces = found;
         record Seen(long x, long y, CityUse use, boolean whole) {}
         Set<Seen> seen = new HashSet<>();
         int[] votes = new int[CityUse.values().length], wholeVotes = votes.clone();
+        boolean ruins = false, stands = false;
         double west = Double.MAX_VALUE, north = west, east = -west, south = -west;
         for (Piece shape : pieces) {
             int[] b = {Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
@@ -79,13 +81,17 @@ final class CityUses {
                 for (int i = b[0] + dx >> BIN; i <= b[2] + dx >> BIN; i++) for (int j = b[1] + dy >> BIN; j <= b[3] + dy >> BIN; j++)
                     for (Poi p : source.uses.pois.getOrDefault(bin(i, j), List.of()))
                         if (contains(shape.rings, p.x - dx, p.y - dy)
-                                && seen.add(new Seen(world(source.tx, p.x), world(source.ty, p.y), p.use, p.whole)))
-                            (p.whole ? wholeVotes : votes)[p.use.ordinal()]++;
+                                && seen.add(new Seen(world(source.tx, p.x), world(source.ty, p.y), p.use, p.whole))) {
+                            if (p.use == CityUse.RUINS) ruins = true;
+                            else if (p.use == CityUse.UNKNOWN) stands = true;
+                            else (p.whole ? wholeVotes : votes)[p.use.ordinal()]++;
+                        }
             }
         }
         CityUse best = most(wholeVotes);
         if (best == CityUse.UNKNOWN) best = most(votes);
         if (best != CityUse.UNKNOWN) return best;
+        if (ruins && fallen && !stands) return CityUse.RUINS;
         double x = (west + east) / 2, y = (north + south) / 2;
         for (Piece source : pieces) best = source.uses.land(x - world(source.tx, 0), y - world(source.ty, 0), best);
         return best != CityUse.UNKNOWN ? best : CityUse.fallback(squareMetres, height, base);

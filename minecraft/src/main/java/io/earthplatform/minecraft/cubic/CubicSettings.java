@@ -89,7 +89,8 @@ public final class CubicSettings {
     private static final String DGM5_SUFFIX = "+" + Dgm5Elevation.ID;
     private static final Map<String, BareEarth> ground = new HashMap<>();
     private static ClimateSource climate;
-    private static SurfaceWaterSource surfaceWater;
+    /** The second asks again for files the server refused, to tell shadows from lakes by in worlds with hydrology v4. Rivers are traced from the first in every world. */
+    private static SurfaceWaterSource surfaceWater, surfaceWaterAskingAgain;
     private static final Map<String, Drainage> drainages = new HashMap<>();
     private static RiverMap rivers, riversV2;
     private static final Map<String, RiverMap> riversAndStreamsByKey = new HashMap<>();
@@ -164,8 +165,11 @@ public final class CubicSettings {
                 catch (IllegalArgumentException failure) {
                     throw new IllegalStateException("Unsupported city style '" + cityStyle + "' in " + file, failure);
                 }
+                // City worlds made before landmarks keep what the map alone gives them.
+                String landmarks = landmarksVersion(properties.getProperty("earth.landmarks", ""), file);
                 TerrariumTileSource elevation = tiles(elevationId);
-                WorldCoverSource land = coverId.isEmpty() ? null : cover();
+                // Older worlds read land cover through the source itself, which waits for a failing server as ever.
+                WorldCoverSource land = coverId.isEmpty() ? null : EarthGenerator.HYDROLOGY_V4.equals(hydrologyId) ? cover().patient() : cover();
                 ClimateSource weather = land == null ? null : climate();
                 ImagerySource colour = land == null || imageryId.isEmpty() ? null : imagery();
                 RiverMap channels = land == null || riversId.isEmpty() ? null
@@ -175,14 +179,14 @@ public final class CubicSettings {
                         ? new EarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground)
                         : new CityEarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground,
                                 folder, !Boolean.getBoolean("earthplatform.earth.offline"), style,
-                                style.atLeast(CityEarthGenerator.Style.STREETS_V4) ? buildingHeights() : null);
+                                style.atLeast(CityEarthGenerator.Style.STREETS_V4) ? buildingHeights() : null, !landmarks.isEmpty());
                 if (cavesId.isEmpty()) earth.legacyCaves();
                 String faces = properties.getProperty("earth.alpineFaces", "");
                 if (!faces.isEmpty()) {
                     if (!EarthGenerator.ALPINE_FACES.equals(faces)) throw new IllegalStateException("Unsupported alpine faces '" + faces + "' in " + file);
                     earth.enableAlpineFaces();
                 }
-                if (EarthGenerator.HYDROLOGY_V4.equals(hydrologyId)) earth.enableHydrologyV4();
+                if (EarthGenerator.HYDROLOGY_V4.equals(hydrologyId)) earth.enableHydrologyV4(channels == null ? null : surfaceWater(true));
                 else if (EarthGenerator.HYDROLOGY_V3.equals(hydrologyId)) earth.enableHydrologyV3();
                 else if (hydrologyV2) earth.enableHydrologyV2();
                 String surveysId = properties.getProperty("earth.riverSurveys", "");
@@ -217,7 +221,9 @@ public final class CubicSettings {
                 // Worlds made with real fields (#343) keep their farmland green and draw each field on it.
                 String farmland = farmlandVersion(properties.getProperty("earth.farmland", ""), file);
                 if (!farmland.isEmpty()) earth.enableGreenFarmland();
-                if (FARMLAND_FIELDS.equals(farmland) && land != null) earth.enableFields(fields(), !Boolean.getBoolean("earthplatform.earth.offline"));
+                // Fields come with Cities & Roads: the pin says which data they are drawn from, the cities whether they are.
+                if (FARMLAND_FIELDS.equals(farmland) && !cities.isEmpty() && land != null)
+                    earth.enableFields(fields(), !Boolean.getBoolean("earthplatform.earth.offline"));
                 // Worlds made before build 91 keep rainforest wherever Köppen has it (#369).
                 if (TROPICS_SEASONAL.equals(properties.getProperty("earth.tropics"))) earth.enableSeasonalTropics();
                 // Worlds made before the green tree line keep snow under their last trees.
@@ -256,6 +262,8 @@ public final class CubicSettings {
         if (cities) {
             properties.setProperty("earth.cities", CitySource.ID);
             properties.setProperty("earth.cityStyle", cityStyleSetting().pin());
+            String landmarks = landmarksSetting();
+            if (!landmarks.isEmpty()) properties.setProperty("earth.landmarks", landmarks);
         }
         try { store(folder, properties); }
         catch (IOException failure) { throw new UncheckedIOException("Could not pin the Earth's home in " + folder, failure); }
@@ -295,7 +303,7 @@ public final class CubicSettings {
         // Pinned only when off, so a world made without the setting, or with it on, has no such line and keeps coarse dirt.
         pinCoarseDirt(properties, coarseDirtOn());
         pinCaveLavaDepth(properties, caveLavaDepthSetting());
-        properties.setProperty("earth.farmland", FARMLAND_GREEN);
+        properties.setProperty("earth.farmland", FARMLAND_FIELDS);
         properties.setProperty("earth.tropics", TROPICS_SEASONAL);
         properties.setProperty("earth.treeLine", TREE_LINE_GREEN);
         // New worlds pin current detail versions; existing worlds keep their saved choices.
@@ -306,9 +314,12 @@ public final class CubicSettings {
         if (!name.isEmpty()) properties.setProperty("earth.homeName", name);
     }
 
-    /** The farmland pin of worlds made since build 89: all green, with no fallow patches of coarse dirt (#342). */
+    /** The farmland pin of worlds made from build 89 until real fields: all green, with no fallow patches of coarse dirt (#342). */
     static final String FARMLAND_GREEN = "green";
-    /** Green farmland with the real fields drawn on it (#343), and the data they are drawn from; set by hand so far. */
+    /**
+     * Green farmland with the real fields drawn on it (#343), and the data they are drawn from. New worlds pin it; its
+     * fields are drawn only with Cities & Roads on.
+     */
     static final String FARMLAND_FIELDS = EarthGenerator.FARMLAND_FIELDS;
 
     static String farmlandVersion(String value) {
@@ -367,6 +378,8 @@ public final class CubicSettings {
         if (CityEarthGenerator.Style.STREETS_V4.pin().equals(value)) return CityEarthGenerator.Style.STREETS_V4;
         throw new IllegalStateException("Unsupported earth.cityStyle '" + value + "' in -Dearthplatform.earth.cityStyle");
     }
+    /** New city worlds have landmarks unless they are turned off. A world without cities has none, and no pin. */
+    static String landmarksSetting() { return landmarksVersion(newWorldDetailSetting("earthplatform.earth.landmarks", CityEarthGenerator.LANDMARKS_V1)); }
     /** New worlds use forest v1 unless explicitly set to the unreleased v2, or off. */
     static String forestSetting() { return forestVersion(newWorldDetailSetting("earthplatform.earth.forest", EarthGenerator.FOREST_V1)); }
 
@@ -408,6 +421,12 @@ public final class CubicSettings {
         throw new IllegalStateException("Unsupported earth.forest '" + value + "'");
     }
 
+    static String landmarksVersion(String value) {
+        if (value == null || value.isEmpty()) return "";
+        if (CityEarthGenerator.LANDMARKS_V1.equals(value)) return value;
+        throw new IllegalStateException("Unsupported earth.landmarks '" + value + "'");
+    }
+
     static boolean isReliefV1(String value) { return EarthGenerator.RELIEF_V1.equals(reliefVersion(value)); }
     static boolean isShoreV1(String value) { return EarthGenerator.SHORE_V1.equals(shoreVersion(value)); }
     static boolean isForestV1(String value) { return EarthGenerator.FOREST_V1.equals(forestVersion(value)); }
@@ -427,6 +446,11 @@ public final class CubicSettings {
     private static String forestVersion(String value, Path file) {
         try { return forestVersion(value); }
         catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.forest '" + value + "' in " + file, failure); }
+    }
+
+    private static String landmarksVersion(String value, Path file) {
+        try { return landmarksVersion(value); }
+        catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.landmarks '" + value + "' in " + file, failure); }
     }
 
     private static void store(Path folder, Properties properties) throws IOException {
@@ -795,6 +819,7 @@ public final class CubicSettings {
         if (cover != null) { cover.close(); cover = null; }
         if (climate != null) { climate.close(); climate = null; }
         if (surfaceWater != null) { surfaceWater.close(); surfaceWater = null; }
+        if (surfaceWaterAskingAgain != null) { surfaceWaterAskingAgain.close(); surfaceWaterAskingAgain = null; }
         if (canopy != null) { canopy.close(); canopy = null; }
         if (fields != null) { fields.close(); fields = null; }
         if (imagery != null) { imagery.close(); imagery = null; }
@@ -965,13 +990,13 @@ public final class CubicSettings {
         if (globalJoin) {
             if (riversV2 == null) {
                 String key = RiverMap.V2_ID + "|no-streams";
-                riversV2 = new RiverMap(surfaceWater(), null, 256, true, processedCache("rivers", key), key);
+                riversV2 = new RiverMap(surfaceWater(false), null, 256, true, processedCache("rivers", key), key);
             }
             return riversV2;
         }
         if (rivers == null) {
             String key = SurfaceWaterSource.DATASET_ID + "|no-streams";
-            rivers = new RiverMap(surfaceWater(), null, 256, false, processedCache("rivers", key), key);
+            rivers = new RiverMap(surfaceWater(false), null, 256, false, processedCache("rivers", key), key);
         }
         return rivers;
     }
@@ -992,7 +1017,7 @@ public final class CubicSettings {
         String basePin = baseElevationPin(elevationPin);
         String key = (globalJoin ? RiverMap.V2_ID : SurfaceWaterSource.DATASET_ID) + "|" + Drainage.ID + "|" + basePin;
         return riversAndStreamsByKey.computeIfAbsent(key, k -> new RiverMap(
-                surfaceWater(), drainage(basePin), 256, globalJoin, processedCache("rivers", k), k));
+                surfaceWater(false), drainage(basePin), 256, globalJoin, processedCache("rivers", k), k));
     }
 
     private static synchronized Drainage drainage(String elevationPin) {
@@ -1005,18 +1030,20 @@ public final class CubicSettings {
     }
 
     /** Surface water occurrence, cached on disk beside the elevation tiles. */
-    private static synchronized SurfaceWaterSource surfaceWater() {
-        if (surfaceWater == null) {
+    private static synchronized SurfaceWaterSource surfaceWater(boolean asksAgain) {
+        SurfaceWaterSource source = asksAgain ? surfaceWaterAskingAgain : surfaceWater;
+        if (source == null) {
             Path cache = cacheFolder().resolve(SurfaceWaterSource.DATASET_ID);
             try {
                 // Blocks are 64 KiB decoded and cover 7 km.
-                surfaceWater = new SurfaceWaterSource(SurfaceWaterSource.JRC_GSW, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
-                        96, 16, Duration.ofSeconds(30));
+                source = new SurfaceWaterSource(SurfaceWaterSource.JRC_GSW, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
+                        96, 16, Duration.ofSeconds(30), asksAgain);
             } catch (IOException failure) {
                 throw new UncheckedIOException("Could not open the surface water cache at " + cache, failure);
             }
+            if (asksAgain) surfaceWaterAskingAgain = source; else surfaceWater = source;
         }
-        return surfaceWater;
+        return source;
     }
 
     /** Climate shared by every Earth world in this game, cached on disk beside the elevation tiles. */

@@ -131,12 +131,13 @@ final class FarMesher {
     /**
      * The column's opaque faces, 4 ints each, grouped as {@link #GROUPS} with {@code counts}
      * faces per group in order, the points of its smooth ground (see {@link FarSmoothGround}) or null, and
-     * its water, drawn see-through after everything opaque.
+     * its water, drawn see-through after everything opaque, and in {@code foot} how far in blocks its
+     * faces reach under its base, as a negative number, or 0.
      */
     record Built(long key, int version, int[] quads, int[] counts, @Nullable int[] grid, @Nullable int[] colours, @Nullable Part water,
-                 @Nullable Part[] waterWalls) {
+                 @Nullable Part[] waterWalls, float foot) {
         Built(long key, int version, int[] quads, int[] counts, @Nullable int[] grid, @Nullable Part water, @Nullable Part[] waterWalls) {
-            this(key, version, quads, counts, grid, null, water, waterWalls);
+            this(key, version, quads, counts, grid, null, water, waterWalls, 0.0F);
         }
         /** What is uploaded after the faces: smooth ground's points, or a blocky column's top colours (see {@link FarColumnMesh#colours}), or null. */
         @Nullable int[] points() { return grid != null ? grid : colours; }
@@ -451,7 +452,8 @@ final class FarMesher {
      * takes part (see {@link #natural}): what a player built, a path or a marker of wool a voxel
      * wide, keeps its own block there and does not lend it to its neighbours, so does any other
      * block the generator lays that is not natural ground. From level 2 up every ground block
-     * takes part, built or not, as it always has.
+     * takes part, built or not, as it always has, but what is built only heeds ground about as high
+     * as itself: the fort round a statue and the street round a tower are not what their tops show.
      */
     @Nullable static BlockState[] evenCover(Job job, int[] groundRows) {
         CoverScratch scratch = COVER_SCRATCH.get();
@@ -474,14 +476,14 @@ final class FarMesher {
         if (first == null) return null;
         if (!mixed) return cover;
         BlockState[] next = scratch.temp;
-        if (!evenCoverPass(cover, next, scratch.seen, scratch.counts)) return cover;
-        evenCoverPass(next, cover, scratch.seen, scratch.counts);
+        if (!evenCoverPass(cover, cover, next, groundRows, job.drops(), job.level(), naturalTable(), scratch.seen, scratch.counts)) return cover;
+        evenCoverPass(cover, next, cover, groundRows, job.drops(), job.level(), naturalTable(), scratch.seen, scratch.counts);
         return cover;
     }
 
     /** Zero-allocation ping-pong {@link #evenCover} from pre-scanned ground states and foliage flags. */
     @Nullable static BlockState[] evenCoverFromGround(BlockState[] groundStates, boolean[] groundAboveFoliage,
-                                                      int[] groundRows, int level, @Nullable byte[] naturalTbl,
+                                                      int[] groundRows, char[] drops, int level, byte[] naturalTbl,
                                                       BlockState[] coverA, BlockState[] coverB,
                                                       BlockState[] seen, int[] counts) {
         BlockState first = null;
@@ -503,13 +505,20 @@ final class FarMesher {
         }
         if (first == null) return null;
         if (!mixed) return coverA;
-        if (!evenCoverPass(coverA, coverB, seen, counts)) return coverA;
-        evenCoverPass(coverB, coverA, seen, counts);
+        if (!evenCoverPass(coverA, coverA, coverB, groundRows, drops, level, naturalTbl, seen, counts)) return coverA;
+        evenCoverPass(coverA, coverB, coverA, groundRows, drops, level, naturalTbl, seen, counts);
         return coverA;
     }
 
-    private static boolean evenCoverPass(BlockState[] src, BlockState[] dst, BlockState[] seen, int[] counts) {
+    /**
+     * One pass from {@code src} to {@code dst}. {@code made} is the ground before any pass, which says what is built. It may be
+     * {@code dst} itself, as each cell of it is read before it is written.
+     */
+    private static boolean evenCoverPass(BlockState[] made, BlockState[] src, BlockState[] dst, int[] groundRows, char[] drops, int level, byte[] naturalTbl,
+                                         BlockState[] seen, int[] counts) {
         boolean changed = false;
+        // Three quarters of a voxel: more than a road climbs from one to the next, less than anything that stands out.
+        int voxel = Far.DROP_UNIT << level, apart = voxel * 3 / 4;
         for (int cell = 0; cell < 256; cell++) {
             BlockState own = src[cell];
             if (own == null) {
@@ -517,6 +526,8 @@ final class FarMesher {
                 continue;
             }
             int x = cell & 15, z = cell >> 4, same = 0;
+            boolean built = !natural(naturalTbl, made[cell]);
+            int height = !built ? 0 : groundRows[cell] * voxel - drops[cell];
             BlockState best = null;
             int bestCount = 0;
             int kinds = 0;
@@ -528,6 +539,7 @@ final class FarMesher {
                     if (nx == x && nz == z) continue;
                     BlockState other = src[rowBase | nx];
                     if (other == null) continue;
+                    if (built && Math.abs(groundRows[rowBase | nx] * voxel - drops[rowBase | nx] - height) > apart) continue;
                     if (other == own) { same++; continue; }
                     int k = 0;
                     while (k < kinds && seen[k] != other) k++;

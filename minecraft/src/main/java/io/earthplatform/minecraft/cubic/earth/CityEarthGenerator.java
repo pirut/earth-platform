@@ -40,6 +40,8 @@ import net.minecraft.world.level.material.Fluid;
 /** Only an opted-in Earth constructs this generator. Wilderness retains the batched sky-top path. */
 public final class CityEarthGenerator extends EarthGenerator implements CityPlan.Terrain, CityShore.Urban {
     private static final int LAST_CITY_LEVEL = 3;
+    /** The value of a world's {@code earth.landmarks}. Without one it has none. */
+    public static final String LANDMARKS_V1 = Landmarks.ID;
     /** A missing saved style is the original city generator, never today's creation default. */
     public enum Style {
         V1(""), WATERFRONT_V2("waterfront-v2"), HORIZON_V3("horizon-v3"),
@@ -68,6 +70,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Nullable private final ClimateSource cityClimate;
     @Nullable private final WorldCoverSource cityCover;
     @Nullable private final CityStreets streets;
+    @Nullable private final Landmarks landmarks;
     private final RotatingCache<Long, Boolean> warmCoasts = new RotatingCache<>(2048);
     private final RotatingCache<Long, CitySource.Features> shoreContext = new RotatingCache<>(128);
     private final RotatingCache<Long, CityShore.WaterEvidence> shoreEvidence = new RotatingCache<>(2048);
@@ -122,10 +125,18 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
                               @Nullable WorldCoverSource cover, @Nullable ClimateSource climate, @Nullable ImagerySource imagery,
                               @Nullable RiverMap rivers, @Nullable BareEarth bareEarth, Path world, boolean online, Style style,
                               @Nullable BuildingHeightMap skyline) {
+        this(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth, world, online, style, skyline, false);
+    }
+
+    /** @param landmarks whether famous landmarks the map has no shape for are drawn; styles before horizon-v3 have none */
+    public CityEarthGenerator(long seed, Registry<Biome> biomes, EarthSettings settings, TerrariumTileSource tiles,
+                              @Nullable WorldCoverSource cover, @Nullable ClimateSource climate, @Nullable ImagerySource imagery,
+                              @Nullable RiverMap rivers, @Nullable BareEarth bareEarth, Path world, boolean online, Style style,
+                              @Nullable BuildingHeightMap skyline, boolean landmarks) {
         super(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth);
         this.style = java.util.Objects.requireNonNull(style);
         source = style.atLeast(Style.HORIZON_V3)
-                ? new CitySource(world, grid(), online, CityRegions::at, style.atLeast(Style.STREETS_V4))
+                ? new CitySource(world, grid(), online, CityRegions::at, streetCities(), landmarks)
                 : new CitySource(world, grid(), online);
         this.skyline = style.atLeast(Style.STREETS_V4) ? skyline : null;
         this.heights = this.skyline == null ? CityHeightSource.INFERRED : new CitySkyline(grid(), skyline, this::onTick);
@@ -134,6 +145,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         this.streets = style.atLeast(Style.STREETS_V4) ? new CityStreets(this, source::query, (x, z, width) -> refine(source.query(x, z, width)), this::building) : null;
         this.cityClimate = climate;
         this.cityCover = cover;
+        this.landmarks = landmarks && style.atLeast(Style.HORIZON_V3) ? new Landmarks(grid(), SEA) : null;
     }
 
     @Override protected boolean cities() { return true; }
@@ -143,7 +155,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             + (skyline != null ? ". Distant building heights: " + BuildingHeightSource.ATTRIBUTION + " (heights modified)" : ""); }
     @Override public String farFingerprint() {
         String legacy = super.farFingerprint() + ",cities=" + CitySource.ID + ",cityLod=2";
-        return legacy + switch (style) {
+        return legacy + (landmarks == null ? "" : ",landmarks=" + Landmarks.ID) + switch (style) {
             case V1 -> "";
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
@@ -166,6 +178,42 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Override public void attach(ServerLevel level) {
         server = level.getServer();
         super.attach(level);
+    }
+
+    /** What landmarks stand on. This can wait for a tile. */
+    private final Landmarks.Ground footings = new Landmarks.Ground() {
+        @Override public int land(int x, int z) { return surfaceY(x, z); }
+        @Override public long mark() { return lackMark(); }
+        @Override public boolean lacked(long mark) { return lackedSince(mark) != null; }
+        @Override public boolean hurried() { return onTick(); }
+    };
+    @Override @Nullable public Landmarks.Stamp landmarks(int x0, int z0, int step) {
+        return landmarks == null ? null : landmarks.stamp(x0, z0, step, footings);
+    }
+    /** The landmarks of a column the map's buildings are not drawn in: a coarse one, or any quick stand-in, which can't wait. */
+    @Nullable private Landmarks.Stamp distantLandmarks(int level, int x0, int z0, boolean preview) {
+        return landmarks == null ? null : landmarks.distant(x0, z0, 1 << level, preview ? null : footings, new Landmarks.Ground() {
+            @Override public int land(int x, int z) { return drawn(level, x, z, preview); }
+            @Override public long mark() { return lackMark(); }
+            @Override public boolean lacked(long mark) { return lackedSince(mark) != null; }
+        });
+    }
+    /** The bare ground of a far level, without what the horizon raises on it: the column's own where it has it. */
+    private int drawn(int level, int x, int z, boolean preview) {
+        FarJob job = farJob.get();
+        int[] own = job == null || job.preview != preview || job.level != level ? null : job.ground != null ? job.ground : job.naturalGround;
+        int index = own == null ? -1 : job.sampleIndex(x, z);
+        if (index >= 0) return own[index];
+        int[] out = new int[2];
+        if (job != null) job.depth++;
+        try {
+            if (preview) previewGround(level, x, z, out);
+            else farGround(level, x, z, out);
+        } finally { if (job != null) job.depth--; }
+        return out[0];
+    }
+    @Override public int drawnLand(int x, int z, int step) {
+        return step == 1 ? land(x, z) : drawn(Integer.numberOfTrailingZeros(step), x, z, false);
     }
 
     @Override public boolean detailedCities() { return detailed; }
@@ -243,6 +291,17 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         }
         warmCoasts.put(key, warm);
         return warm;
+    }
+
+    /** Under 350 mm a year, or without a climate map the ecoregions of deserts and of the rivers that run through them. */
+    @Override public boolean dry(int x, int z) {
+        var point = grid().tryBlockCentre(x, z);
+        if (point == null) return false;
+        double rain = cityClimate == null ? Double.NaN : cityClimate.precipitation(point.latitude(), point.longitude());
+        if (!Double.isNaN(rain)) return rain < 350;
+        Ecoregions map = Ecoregions.get();
+        int biome = map == null ? Ecoregions.NONE : map.biome(map.ecoregion(point.latitude(), point.longitude()));
+        return biome == Ecoregions.DESERT || biome == Ecoregions.FLOODED_GRASSLAND;
     }
 
     /** Sparse sea-level probes reach the inland side of a coastal downtown, at most 1.28 km. */
@@ -410,7 +469,10 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return raced == null ? made : raced;
     }
     @Override public RoomPlans roomPlans() { return roomPlans; }
-    @Override public int footing(int x, int z) { return ground(x >> 4, z >> 4).footing(this, x, z); }
+    /** Nobody walks through a landmark, so no way in leads there. */
+    @Override public int footing(int x, int z) {
+        return landmarks != null && landmarks.fills(x, z, footings) ? CityPlan.NO_FOOTING : ground(x >> 4, z >> 4).footing(this, x, z);
+    }
     @Override public boolean carriageway(int x, int z) { return ground(x >> 4, z >> 4).carriageway(x, z); }
     @Override public int standingWater(int x, int z) { return Math.max(water(x, z), ground(x >> 4, z >> 4).mappedWater(x, z)); }
     @Override public boolean cleared(int x, int z, int roof) {
@@ -458,9 +520,25 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         // A synchronous column probe must never wait for map downloads.
         MinecraftServer current = server;
         if (current != null && current.isSameThread()) return s;
+        if (landmarks != null && landmarks.open(x, z, footings)) return bare(s);
         CityPlan.Cell cell = placementCell(x, z);
         if (cell == null || cell.keepsVegetation()) return s;
         return new Surface(s.biome(), s.top(), s.under(), 0, 0, 0, 0, 0, false);
+    }
+
+    /** The same ground without its trees. */
+    private static Surface bare(Surface s) {
+        return new Surface(s.biome(), s.top(), s.under(), 0, s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
+    }
+
+    /**
+     * Forests are leaves on the ground from 8 m voxels on, and in every quick stand-in. Finer voxels draw the trees themselves,
+     * and those that root beside a landmark can still reach over the edge.
+     */
+    private Surface cleared(@Nullable FarJob job, int level, int x, int z, Surface s, boolean preview) {
+        if (landmarks == null || s.trees() == 0 || !preview && level < 3) return s;
+        boolean open = job != null && job.landmarks != null ? job.landmarks.open(x, z) : !preview && level <= LAST_CITY_LEVEL && landmarks.open(x, z, footings);
+        return open ? bare(s) : s;
     }
 
     private CityPlan.Cell placementCell(int x, int z) {
@@ -687,13 +765,18 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             return;
         }
         FarJob job = beginFarJob(level, cx, cz, true);
-        try { super.farPreview(level, cx, cz, out); }
-        finally { restoreFarJob(job.previous); }
+        try {
+            super.farPreview(level, cx, cz, out);
+            job.sampling = false;
+            stampDistant(job, cx, cz, out);
+        } finally { restoreFarJob(job.previous); }
     }
 
     /** The skyline's heights can be missing from a column that was made, besides what the terrain itself guessed. */
     @Override public boolean farDataReady(int level, int x, int z) {
-        return super.farDataReady(level, x, z) && (level <= LAST_CITY_LEVEL || heights.ready(level, x, z));
+        int width = 16 << level;
+        return super.farDataReady(level, x, z) && (level <= LAST_CITY_LEVEL || heights.ready(level, x, z)
+                && (landmarks == null || landmarks.ready(x*width, z*width, 1 << level, footings, net.minecraft.Util.ioPool())));
     }
 
     private FarJob beginFarJob(int level, int cx, int cz, boolean preview) {
@@ -704,6 +787,12 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             job.depth++;
             if (preview || level > LAST_CITY_LEVEL) job.horizon = new CityHorizon(this, level, cx, cz, heights);
             if (!preview && job.horizon != null) job.horizon.real();
+            if (job.horizon != null && landmarks != null) {
+                // Around the column itself, so the rules that read less for a stand-in have to be told here too.
+                if (preview) previewing(level);
+                try { job.landmarks = distantLandmarks(level, job.x0, job.z0, preview); }
+                finally { if (preview) previewing(0); }
+            }
             return job;
         } catch (RuntimeException | Error failure) {
             restoreFarJob(job.previous);
@@ -725,6 +814,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         Map<Long, CitySource.Features> treeFeatures;
         CityPlan.PlacementInput treeInput;
         CityHorizon horizon;
+        Landmarks.Stamp landmarks;
         int depth, groundCursor, surfaceCursor;
         boolean sampling = true;
 
@@ -769,6 +859,10 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             return (Math.abs(naturalGround[index + 1] - naturalGround[index - 1])
                     + Math.abs(naturalGround[index + 18] - naturalGround[index - 18])) / step;
         }
+        /** Whether a landmark takes or clears a cell of the lattice, whose first row and column are its neighbours'. */
+        boolean landmark(int index) {
+            return landmarks != null && landmarks.clears(index%18 - 1, index/18 - 1);
+        }
         void sampled(int x, int z, int[] sample) {
             if (ground != null) {
                 ground[groundCursor] = sample[0];
@@ -780,7 +874,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
                 naturalGround[groundCursor] = Math.max(sample[0], floor);
             }
             groundCursor++;
-            if (horizon != null) horizon.raise(x, z, sample);
+            // No made-up district in the place of a landmark.
+            if (horizon != null && !landmark(groundCursor-1)) horizon.raise(x, z, sample);
         }
     }
 
@@ -820,7 +915,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             Surface original = super.farSurface(level, x, z, ground, water, slope);
             if (!lattice) return original;
             job.surfaceCursor++;
-            return job.horizon == null ? original : job.horizon.surface(x, z, ground, water, slope, original);
+            return cleared(job, level, x, z, job.horizon == null ? original : job.horizon.surface(x, z, ground, water, slope, original), false);
         } finally { if (job != null) job.depth--; }
     }
 
@@ -838,7 +933,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             Surface original = super.previewSurface(level, x, z, ground, water, slope);
             if (!lattice) return original;
             job.surfaceCursor++;
-            return job.horizon.surface(x, z, ground, water, slope, original);
+            return cleared(job, level, x, z, job.horizon.surface(x, z, ground, water, slope, original), true);
         } finally { if (job != null) job.depth--; }
     }
 
@@ -854,8 +949,24 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     /** Mapped geometry is confined to the fine rings; the horizon uses only coarse data. */
     private void overlay(int level, int cx, int cz, FarColumn out) {
-        if (level > LAST_CITY_LEVEL) return;
-        CityPlan layout = level == 0 ? plan(cx, cz) : make(cx, cz, level);
+        if (level > LAST_CITY_LEVEL) {
+            FarJob job = horizonCities() ? farJob.get() : null;
+            if (job != null) stampDistant(job, cx, cz, out);
+            return;
+        }
+        overlay(level, level == 0 ? plan(cx, cz) : make(cx, cz, level), out);
+    }
+
+    /** Landmarks stand on every horizon they are tall enough for. */
+    private void stampDistant(FarJob job, int cx, int cz, FarColumn out) {
+        if (job.landmarks == null) return;
+        if (job.preview) previewing(job.level);
+        try { overlay(job.level, CityPlan.landmarks(job.landmarks, job.x0, job.z0, job.step, (x, z) -> drawn(job.level, x, z, job.preview)), out); }
+        finally { if (job.preview) previewing(0); }
+        out.provisional |= !job.preview && job.landmarks.guessed;
+    }
+
+    private void overlay(int level, CityPlan layout, FarColumn out) {
         if (layout == CityPlan.EMPTY) return;
         if (horizonCities() && level >= 1 && out.packet != null && out.sections.isEmpty()
                 && CityFarOverlay.apply(level, layout, out)) return;

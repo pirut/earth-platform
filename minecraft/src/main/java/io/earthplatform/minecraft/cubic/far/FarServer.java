@@ -49,8 +49,11 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.AzaleaBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.BushBlock;
+import net.minecraft.world.level.block.SugarCaneBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
@@ -173,7 +176,7 @@ public final class FarServer {
          */
         boolean provisional;
         long guessPrint;
-        int epoch;
+        long epoch;
 
         /** Whether {@code than} is a newer picture of the same place than this: of later ground, or real where this is guessed. */
         boolean older(Entry than) { return epoch < than.epoch || epoch == than.epoch && provisional && !than.provisional; }
@@ -228,8 +231,8 @@ public final class FarServer {
 
         boolean hasDirect() { return packet != null || sections != null; }
 
-        LocalPipe.FarColumn toLocal() {
-            return new LocalPipe.FarColumn(key, bottom, sections, drops, packet, preview, size());
+        LocalPipe.FarColumn toLocal(@Nullable CubePayloads.FarAsOf said) {
+            return new LocalPipe.FarColumn(key, bottom, sections, drops, packet, preview, size(), said);
         }
 
         /** Its fingerprint (see {@link FarPrints}), worked out once. */
@@ -291,7 +294,7 @@ public final class FarServer {
 
             synchronized Entry get(long key) { return columns.get(key); }
 
-            synchronized void put(long key, Entry column, int epoch) {
+            synchronized void put(long key, Entry column, long epoch) {
                 if (epochs.of(key) != epoch) return;
                 Entry old = columns.put(key, column);
                 if (old != null) charge(old, 0);
@@ -351,9 +354,11 @@ public final class FarServer {
 
         Entry get(long key) { return stripe(key).get(key); }
         /** To be read before the ground a column is made from, or the disk it is read from, and given to {@link #put}. */
-        int epoch(long key) { return epochs.of(key); }
+        long epoch(long key) { return epochs.of(key); }
+        /** The changes counted so far: a key whose {@link #epoch} is no higher has not changed since. */
+        long now() { return epochs.now(); }
         /** Keeps a column, unless its key was taken out since {@code epoch} was read: its ground has changed since. */
-        void put(long key, Entry column, int epoch) { stripe(key).put(key, column, epoch); }
+        void put(long key, Entry column, long epoch) { stripe(key).put(key, column, epoch); }
         /** Counts a column by its size as it is now, if it is held. */
         void recharge(Entry column) { stripe(column.key).recharge(column); }
         /** Drops columns at once when memory runs short, rather than on the next one stored. */
@@ -757,7 +762,7 @@ public final class FarServer {
         }
 
         @Override public boolean awaited(long key) {
-            int epoch = cache.epoch(key);
+            long epoch = cache.epoch(key);
             boolean held = false;
             for (Session session : sessions.values()) {
                 if (!session.held.containsKey(key)) continue;
@@ -792,7 +797,7 @@ public final class FarServer {
      * A finished column for one player's request, or for everyone holding it when {@code session} is null.
      * {@code epoch} is from before its ground was read (see {@link Recent#epoch}).
      */
-    private record Made(@Nullable Session session, long request, Entry column, int epoch, boolean remake) {}
+    private record Made(@Nullable Session session, long request, Entry column, long epoch, boolean remake) {}
 
     /**
      * Whether the far workers make each player's waiting columns best first by that player's latest plan (see
@@ -838,6 +843,9 @@ public final class FarServer {
         final LongOpenHashSet sent = new LongOpenHashSet();
         /** What was last sent of each column sent with a guess and not yet replaced, while the player may hold it. */
         final Long2ObjectOpenHashMap<Held> held = new Long2ObjectOpenHashMap<>();
+        /** The number of the last {@link CubePayloads.FarCheck} read, and what was last said of the columns sent since, this tick. */
+        int heard;
+        @Nullable CubePayloads.FarAsOf said;
         /** Provisional columns made again, sent once nothing asked for and no edit waits. */
         final Long2ObjectLinkedOpenHashMap<Entry> later = new Long2ObjectLinkedOpenHashMap<>();
         /** Where the player stood when the ready remakes were last put in order. */
@@ -968,7 +976,11 @@ public final class FarServer {
             keysLeft -= allowed;
             return allowed;
         }
-        void tick() { keysLeft = Math.min(KEYS_AT_ONCE, keysLeft + KEYS_PER_TICK); }
+        void tick() {
+            keysLeft = Math.min(KEYS_AT_ONCE, keysLeft + KEYS_PER_TICK);
+            // The client may have begun its world anew over the same connection, as on respawning: said again each tick.
+            said = null;
+        }
         /** Stand-ins that may still go this tick. */
         int standInsLeft;
         /** Where the stand-ins' data was last fetched round. */
@@ -1106,6 +1118,10 @@ public final class FarServer {
      * and turning, sends under 3,000 a tick; at once allows for a second or so of a busy client's after a stall.
      */
     static final int KEYS_PER_TICK = 4096, KEYS_AT_ONCE = 16 * KEYS_PER_TICK;
+    /** What each question about held columns counts for besides its keys, as it may be answered with a packet of its own. A client asks a few a tick, of up to 512. */
+    static final int KEYS_PER_CHECK = 64;
+    /** Columns counted as a player's past which none is named without being sent: far more than a client holds, or it may name any place there is. */
+    static final int MOST_NAMED = 1 << 18;
 
     /** Queues the columns a player asked for; ones outside that player's squares are ignored, but for a zoomed view's few. */
     public void request(ServerPlayer player, long[] keys) {
@@ -1119,8 +1135,13 @@ public final class FarServer {
             if (SCHEDULE) synchronized (session.waiting) { session.waiting.again(); }
             return;
         }
-        int allowed = session.allowed(keys.length);
-        for (int i = 0; i < keys.length; i++) {
+        request(session, keys, keys.length, session.allowed(keys.length));
+    }
+
+    /** Queues the first {@code count} of the columns asked for; those past the first {@code allowed} are refused. */
+    private void request(Session session, long[] keys, int count, int allowed) {
+        int bx = session.bx, bz = session.bz;
+        for (int i = 0; i < count; i++) {
             long key = keys[i];
             if (!Far.valid(key)) continue;
             if (i >= allowed) { session.refuse(key); continue; }
@@ -1172,6 +1193,61 @@ public final class FarServer {
             }
             else workers.execute(() -> make(session, key, zoomed, request));
         }
+    }
+
+    /** Tells one run of a world's far server from the next, whose count of changes begins anew. */
+    private final int stamp = java.util.concurrent.ThreadLocalRandom.current().nextInt();
+    private int same;
+
+    /**
+     * Columns a player holds and asks for again, with what was said of them when they were sent: those whose ground has
+     * not changed since are named at once, with nothing read or made, and count as sent now; the others are asked for.
+     */
+    public void check(ServerPlayer player, CubePayloads.FarCheck check) {
+        if (closed || check.keys().length == 0) return;
+        Session session = session(player);
+        session.at(player.getBlockX(), player.getBlockZ());
+        session.heard = check.serial();
+        long[] keys = check.keys(), others = new long[keys.length];
+        long[] named = new long[keys.length + 63 >> 6];
+        boolean told = check.stamp() == stamp && Platform.INSTANCE.canSendToPlayer(player, CubePayloads.FarSame.TYPE), any = false;
+        int allowed = Math.max(0, session.allowed(KEYS_PER_CHECK + keys.length) - KEYS_PER_CHECK), count = 0;
+        for (int i = 0; i < allowed; i++) {
+            if (told && stillSame(session, keys[i], check.asOf()[i])) {
+                named[i >> 6] |= 1L << i;
+                any = true;
+                same++;
+            } else others[count++] = keys[i];
+        }
+        int past = keys.length - allowed;
+        System.arraycopy(keys, allowed, others, count, past);
+        if (any) Platform.INSTANCE.sendToPlayer(player, new CubePayloads.FarSame(check.serial(), named));
+        request(session, others, count + past, count);
+    }
+
+    /** Whether a real column sent {@code asOf} then is still what this player would be sent, which it then counts as. */
+    private boolean stillSame(Session session, long key, int asOf) {
+        // A count not reached yet was never said, and nothing would show what changes until it is.
+        if (asOf <= 0 || asOf > cache.now() + 1 || session.sent.size() >= MOST_NAMED) return false;
+        if (!Far.valid(key) || cache.epoch(key) >= asOf || Far.level(key) < Far.MIN_LEVEL && !blocks) return false;
+        if (!Far.near(key, session.bx, session.bz) && !Far.inReach(key, session.bx, session.bz)) return false;
+        // A build summarized and not taken in yet: the next tick notes the change.
+        if (Far.level(key) > Far.EDIT_LEVELS && !rebuilt.isEmpty()) return false;
+        // Something of it is still to be sent, or a guess was the last that was.
+        if (session.held.containsKey(key) || session.outbox.contains(key) || session.waits(key) != null) return false;
+        session.refused.remove(key);
+        session.sent.add(key);
+        return true;
+    }
+
+    /** What to say of a real column about to be sent (see {@link CubePayloads.FarAsOf}): 0 if it is guessed, or its ground has changed since it was made. */
+    private CubePayloads.FarAsOf said(Session session, Entry entry) {
+        // In this order: a change counted by now shows in the epoch, and a later one is found by its count.
+        long now = cache.now();
+        // A count too high to be said names nothing any more.
+        int asOf = !entry.provisional && cache.epoch(entry.key) == entry.epoch && now < Integer.MAX_VALUE ? (int) now + 1 : 0;
+        CubePayloads.FarAsOf last = session.said;
+        return last != null && last.asOf() == asOf && last.heard() == session.heard ? last : new CubePayloads.FarAsOf(stamp, asOf, session.heard);
     }
 
     /** Whether a player may queue one more column, once one that only an older plan asked for has made way if it must. */
@@ -1306,7 +1382,7 @@ public final class FarServer {
             }
             long start = System.nanoTime();
             try {
-                int epoch = cache.epoch(key);
+                long epoch = cache.epoch(key);
                 Entry column = make(key, session != null, session != null ? session.remote : anyRemote());
                 // Most saved edits (grass spreading, a placed torch) change nothing at a voxel's size.
                 // One with a guess in it is always sent: noted as what players have, it would be taken for the real one later.
@@ -1415,7 +1491,7 @@ public final class FarServer {
         int level = Far.level(key);
         boolean disk = store != null && level >= Far.MIN_LEVEL;
         // Read before the ground is: a column whose ground changes while it is made is then not kept.
-        int epoch = disk ? store.epoch(key) : 0, cacheEpoch = cache.epoch(key);
+        long epoch = disk ? store.epoch(key) : 0, cacheEpoch = cache.epoch(key);
         FarColumn column = new FarColumn();
         if (PACKETS) generator.farColumnCompact(level, Far.x(key), Far.z(key), column);
         else generator.farColumn(level, Far.x(key), Far.z(key), column);
@@ -1500,7 +1576,7 @@ public final class FarServer {
     /** The column kept on disk for a key, or null; one that can't be read back is made again. */
     @Nullable private Entry kept(long key, boolean remote) {
         if (store == null || Far.level(key) < Far.MIN_LEVEL) return null;
-        int cacheEpoch = cache.epoch(key);
+        long cacheEpoch = cache.epoch(key);
         byte[] bytes = store.get(key);
         if (bytes == null) return null;
         CubePayloads.FarColumnData wire;
@@ -1593,7 +1669,28 @@ public final class FarServer {
      * falling water (level 8) as half full and left gaps down every waterfall. Waterlogged blocks stay as they are.
      */
     static BlockState blockVoxel(BlockState saved) {
+        if (saved.isAir()) return saved;
+        if (smallPlant(saved)) return AIR;
         return saved.getBlock() == net.minecraft.world.level.block.Blocks.WATER ? net.minecraft.world.level.block.Blocks.WATER.defaultBlockState() : saved;
+    }
+
+    /**
+     * A flower, grass tuft, sapling, crop, sugar cane, vine, moss carpet or other growth one can walk through and that
+     * holds no water. A far
+     * voxel is drawn as a whole cube, so each would stand as a block of its own colour: meadows seen from above were
+     * grids of cubes wherever saved cubes had been folded in. Shrubs with a body, such as azaleas, are not among them.
+     */
+    static boolean smallPlant(BlockState state) {
+        if (state.isAir()) return false;
+        Block block = state.getBlock();
+        // Moss carpet and bamboo shoots are no plants by their classes, and both are thin.
+        if (block == net.minecraft.world.level.block.Blocks.MOSS_CARPET || block == net.minecraft.world.level.block.Blocks.BAMBOO_SAPLING) return true;
+        return (block instanceof BushBlock && !(block instanceof AzaleaBlock) || block instanceof SugarCaneBlock
+                || block instanceof net.minecraft.world.level.block.VineBlock || block instanceof net.minecraft.world.level.block.GlowLichenBlock
+                // Cave vines and the Nether's weeping and twisting vines.
+                || block instanceof net.minecraft.world.level.block.GrowingPlantBlock
+                || block instanceof net.minecraft.world.level.block.HangingRootsBlock)
+                && !state.blocksMotion() && state.getFluidState().isEmpty();
     }
 
     /**
@@ -1746,7 +1843,7 @@ public final class FarServer {
      * above once a quarter of the box is unsubmerged solid ground/builds, else water up to the
      * highest water in it, else air. Solid seabed blocks sitting beneath water in the same box
      * never count toward the dry solid threshold, so shallow water (1..11 blocks deep) downsamples
-     * to water instead of turning into dry sand/stone land.
+     * to water instead of turning into dry sand/stone land. Small plants are left out (see {@link #smallPlant}).
      */
     static BlockState downsample(LevelChunkSection cube, int x0, int y0, int z0, int size) {
         int drySolid = 0, water = -1;
@@ -1755,7 +1852,7 @@ public final class FarServer {
             boolean topDry = true, submerged = false;
             for (int y = y0 + size - 1; y >= y0; y--) {
                 BlockState state = cube.getBlockState(x, y, z);
-                if (state.isAir()) continue;
+                if (state.isAir() || smallPlant(state)) continue;
                 // Plants and waterlogged blocks under water read as water from afar.
                 var fluid = state.getFluidState();
                 boolean isWater = !fluid.isEmpty() && (fluid.is(net.minecraft.world.level.material.Fluids.WATER)
@@ -1961,7 +2058,7 @@ public final class FarServer {
                 guesses.follow(entry.key);
             }
         }
-        return sendEntry(player, dimension, local, entry);
+        return sendEntry(player, session, dimension, local, entry);
     }
 
     private void unhold(long key) {
@@ -2160,11 +2257,17 @@ public final class FarServer {
         return out;
     }
 
-    private int sendEntry(ServerPlayer player, ResourceKey<Level> dimension, boolean local, Entry entry) {
-        if (local && entry.hasDirect() && LocalPipe.sendFar(dimension, entry.toLocal())) return 0;
+    private int sendEntry(ServerPlayer player, Session session, ResourceKey<Level> dimension, boolean local, Entry entry) {
+        CubePayloads.FarAsOf said = entry.preview ? null : said(session, entry);
+        if (local && entry.hasDirect() && LocalPipe.sendFar(dimension, entry.toLocal(said))) return 0;
         CubePayloads.FarColumnData wire = wire(entry);
+        int size = wire.size();
+        if (said != null && said != session.said && Platform.INSTANCE.canSendToPlayer(player, CubePayloads.FarAsOf.TYPE)) {
+            Platform.INSTANCE.sendToPlayer(player, session.said = said);
+            size += CubePayloads.FarAsOf.SIZE;
+        }
         Platform.INSTANCE.sendToPlayer(player, wire);
-        return wire.size();
+        return size;
     }
 
     public int cached() { return cache.size(); }
@@ -2185,6 +2288,8 @@ public final class FarServer {
     }
     /** Columns skipped because their player had moved far away before their turn came. */
     public int skipped() { return skipped.get(); }
+    /** Columns asked for again and only said to be the same. */
+    public int same() { return same; }
     /** Edited columns remade the same as before, so not sent again. */
     public int unchanged() { return unchanged.get(); }
 

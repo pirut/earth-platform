@@ -68,27 +68,47 @@ class CubicSettingsWorldDetailPinTest {
     }
 
     @Test
-    void realFieldsAreSetByHandAndOtherWorldsStayAsTheyWere() throws Exception {
-        Path world = tempDir.resolve("new-world");
-        CubicSettings.pinEarth(world, EarthSettings.defaults(), "");
-        assertEquals("green", loadProps(world).getProperty("earth.farmland"), "new worlds keep green");
-        String green = open(world).farFingerprint();
-        assertFalse(open(world).fields());
-        assertFalse(green.contains("farmland"), "the far tiles of green worlds are still theirs");
+    void realFieldsAreOnExactlyWithCitiesAndRoadsInNewWorlds() throws Exception {
+        Path off = tempDir.resolve("cities-off"), on = tempDir.resolve("cities-on");
+        CubicSettings.pinEarth(off, EarthSettings.defaults(), "");
+        CubicSettings.pinEarth(on, EarthSettings.defaults(), "", true);
+        assertEquals("fields-ftw2e-2024", loadProps(off).getProperty("earth.farmland"), "the data's version, whatever the cities");
+        assertEquals("fields-ftw2e-2024", loadProps(on).getProperty("earth.farmland"));
+        EarthGenerator wild = open(off);
+        assertFalse(wild.fields());
+        assertTrue(wild.greenFarmland());
+        assertFalse(wild.farFingerprint().contains("farmland"), "drawn as green farmland is, so its far tiles match");
+        assertTrue(open(on).fields());
+        assertTrue(open(on).farFingerprint().contains("farmland=fields-ftw2e-2024"));
 
-        Path file = world.resolve("generator.properties");
+        // The choice is read from the save each time it is opened: fields go with it, each way.
+        Path file = off.resolve("generator.properties");
         String saved = Files.readString(file);
-        Files.writeString(file, saved.replace("earth.farmland=green", "earth.farmland=fields-ftw2e-2024"));
-        EarthGenerator fields = open(world);
-        assertTrue(fields.fields() && fields.greenFarmland());
-        assertEquals(green + ",farmland=fields-ftw2e-2024", fields.farFingerprint());
+        Files.writeString(file, saved + "earth.cities=openfreemap-v1\nearth.cityStyle=horizon-v3\n");
+        assertTrue(open(off).fields());
+        Files.writeString(file, saved);
+        assertFalse(open(off).fields());
+    }
 
-        Files.writeString(file, saved.replace("earth.farmland=green\n", "").replace("earth.farmland=green\r\n", ""));
-        assertNull(loadProps(world).getProperty("earth.farmland"));
-        assertFalse(open(world).fields());
-        assertFalse(open(world).greenFarmland(), "a world from before build 89 keeps its fallow patches");
-
-        Files.writeString(file, saved.replace("earth.farmland=green", "earth.farmland=fields-ftw9"));
+    @Test
+    void worldsWithoutTheFieldsPinNeverGetFieldsEvenWithCities() throws Exception {
+        // As every released build saved them: green farmland, or from before build 89 no farmland line at all.
+        for (boolean cities : new boolean[] {false, true}) {
+            for (String line : new String[] {"earth.farmland=green", ""}) {
+                Path world = tempDir.resolve("old-" + cities + "-" + line.length());
+                CubicSettings.pinEarth(world, EarthSettings.defaults(), "", cities);
+                Path file = world.resolve("generator.properties");
+                Files.writeString(file, Files.readString(file).replace("earth.farmland=fields-ftw2e-2024", line));
+                EarthGenerator old = open(world);
+                assertFalse(old.fields(), world.toString());
+                assertEquals(!line.isEmpty(), old.greenFarmland());
+                assertFalse(old.farFingerprint().contains("farmland"));
+            }
+        }
+        Path world = tempDir.resolve("unknown");
+        CubicSettings.pinEarth(world, EarthSettings.defaults(), "");
+        Path file = world.resolve("generator.properties");
+        Files.writeString(file, Files.readString(file).replace("earth.farmland=fields-ftw2e-2024", "earth.farmland=fields-ftw9"));
         IllegalStateException refused = assertThrows(IllegalStateException.class, () -> open(world));
         assertTrue(refused.getMessage().contains("earth.farmland"), refused.getMessage());
     }
@@ -288,6 +308,41 @@ class CubicSettingsWorldDetailPinTest {
             byte[] kept = Files.readAllBytes(world.resolve("generator.properties"));
             assertThrows(IllegalStateException.class, () -> open(world), bad[0] + "=" + bad[1]);
             assertArrayEquals(kept, Files.readAllBytes(world.resolve("generator.properties")));
+        }
+    }
+
+    @Test
+    void onlyNewCityWorldsGetLandmarksAndKeepTheirChoice() throws Exception {
+        String flag = "earthplatform.earth.landmarks", before = System.clearProperty(flag);
+        try {
+            Path wild = tempDir.resolve("wild-landmarks"), city = tempDir.resolve("city-landmarks"), off = tempDir.resolve("no-landmarks");
+            CubicSettings.pinEarth(wild, EarthSettings.defaults(), "", false);
+            assertNull(loadProps(wild).getProperty("earth.landmarks"));
+            CubicSettings.pinEarth(city, EarthSettings.defaults(), "", true);
+            assertEquals("v1", loadProps(city).getProperty("earth.landmarks"));
+            System.setProperty(flag, "false");
+            CubicSettings.pinEarth(off, EarthSettings.defaults(), "", true);
+            assertNull(loadProps(off).getProperty("earth.landmarks"));
+            // The save decides, not today's setting. A city world from before landmarks has no pin and stays as it is.
+            assertTrue(open(city).farFingerprint().contains(",landmarks=v1"));
+            System.setProperty(flag, "v1");
+            byte[] saved = Files.readAllBytes(off.resolve("generator.properties"));
+            assertFalse(open(off).farFingerprint().contains("landmarks"));
+            assertArrayEquals(saved, Files.readAllBytes(off.resolve("generator.properties")));
+            assertEquals(open(city).farFingerprint(), open(off).farFingerprint().replace(",cityStyle=", ",landmarks=v1,cityStyle="));
+            // A pin without cities means nothing.
+            Path stray = tempDir.resolve("stray-landmarks");
+            writeEarthProperties(stray, Map.of("earth.landmarks", "v1"));
+            assertEquals(EarthGenerator.class, open(stray).getClass());
+            System.setProperty(flag, "v2");
+            Path bad = tempDir.resolve("bad-landmarks");
+            assertThrows(IllegalStateException.class, () -> CubicSettings.pinEarth(bad, EarthSettings.defaults(), "", true));
+            assertFalse(Files.exists(bad.resolve("generator.properties")));
+            writeEarthProperties(bad, Map.of("earth.cities", "openfreemap-v1", "earth.cityStyle", "horizon-v3", "earth.landmarks", "v2"));
+            assertThrows(IllegalStateException.class, () -> open(bad));
+        } finally {
+            if (before == null) System.clearProperty(flag);
+            else System.setProperty(flag, before);
         }
     }
 
