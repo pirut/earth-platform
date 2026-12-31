@@ -331,7 +331,7 @@ public final class Strata {
             if (loose || ground != null && top.is(Blocks.SAND)) {
                 BlockState sand = ground.defaultBlockState();
                 return new Surface(surface.biome(), sand, sand, surface.trees(), surface.spruce(), surface.birch(),
-                        surface.grass(), surface.flowers(), surface.ferns(), surface.broadleaf());
+                        surface.grass(), surface.flowers(), surface.ferns(), surface.broadleaf(), false, surface.stand());
             }
             return surface;
         }

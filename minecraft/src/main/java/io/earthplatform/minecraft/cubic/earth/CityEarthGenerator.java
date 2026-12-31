@@ -136,7 +136,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         super(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth);
         this.style = java.util.Objects.requireNonNull(style);
         source = style.atLeast(Style.HORIZON_V3)
-                ? new CitySource(world, grid(), online, CityRegions::at, style.atLeast(Style.STREETS_V4))
+                ? new CitySource(world, grid(), online, CityRegions::at, streetCities(), landmarks)
                 : new CitySource(world, grid(), online);
         this.skyline = style.atLeast(Style.STREETS_V4) ? skyline : null;
         this.heights = this.skyline == null ? CityHeightSource.INFERRED : new CitySkyline(grid(), skyline, this::onTick);
@@ -279,6 +279,17 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         }
         warmCoasts.put(key, warm);
         return warm;
+    }
+
+    /** Under 350 mm a year, or without a climate map the ecoregions of deserts and of the rivers that run through them. */
+    @Override public boolean dry(int x, int z) {
+        var point = grid().tryBlockCentre(x, z);
+        if (point == null) return false;
+        double rain = cityClimate == null ? Double.NaN : cityClimate.precipitation(point.latitude(), point.longitude());
+        if (!Double.isNaN(rain)) return rain < 350;
+        Ecoregions map = Ecoregions.get();
+        int biome = map == null ? Ecoregions.NONE : map.biome(map.ecoregion(point.latitude(), point.longitude()));
+        return biome == Ecoregions.DESERT || biome == Ecoregions.FLOODED_GRASSLAND;
     }
 
     /** Sparse sea-level probes reach the inland side of a coastal downtown, at most 1.28 km. */
@@ -523,9 +534,25 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         // A synchronous column probe must never wait for map downloads.
         MinecraftServer current = server;
         if (current != null && current.isSameThread()) return s;
+        if (landmarks != null && landmarks.open(x, z, footings)) return bare(s);
         CityPlan.Cell cell = placementCell(x, z);
         if (cell == null || cell.keepsVegetation()) return s;
         return new Surface(s.biome(), s.top(), s.under(), 0, 0, 0, 0, 0, false);
+    }
+
+    /** The same ground without its trees. */
+    private static Surface bare(Surface s) {
+        return new Surface(s.biome(), s.top(), s.under(), 0, s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
+    }
+
+    /**
+     * Forests are leaves on the ground from 8 m voxels on, and in every quick stand-in. Finer voxels draw the trees themselves,
+     * and those that root beside a landmark can still reach over the edge.
+     */
+    private Surface cleared(@Nullable FarJob job, int level, int x, int z, Surface s, boolean preview) {
+        if (landmarks == null || s.trees() == 0 || !preview && level < 3) return s;
+        boolean open = job != null && job.landmarks != null ? job.landmarks.open(x, z) : !preview && level <= LAST_CITY_LEVEL && landmarks.open(x, z, footings);
+        return open ? bare(s) : s;
     }
 
     private CityPlan.Cell placementCell(int x, int z) {
@@ -902,7 +929,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             Surface original = super.farSurface(level, x, z, ground, water, slope);
             if (!lattice) return original;
             job.surfaceCursor++;
-            return job.horizon == null ? original : job.horizon.surface(x, z, ground, water, slope, original);
+            return cleared(job, level, x, z, job.horizon == null ? original : job.horizon.surface(x, z, ground, water, slope, original), false);
         } finally { if (job != null) job.depth--; }
     }
 
@@ -920,7 +947,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             Surface original = super.previewSurface(level, x, z, ground, water, slope);
             if (!lattice) return original;
             job.surfaceCursor++;
-            return job.horizon.surface(x, z, ground, water, slope, original);
+            return cleared(job, level, x, z, job.horizon.surface(x, z, ground, water, slope, original), true);
         } finally { if (job != null) job.depth--; }
     }
 

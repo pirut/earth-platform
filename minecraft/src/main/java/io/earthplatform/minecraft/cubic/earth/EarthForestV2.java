@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -154,12 +155,9 @@ final class EarthForestV2 {
      * voxels) as three quarters of the attempts, which is far under it in a thick forest.
      */
     static Surface farCrowns(Surface s, int voxel, boolean gums) {
-        if (s.trees() <= 0) return s;
-        int full = switch (s.broadleaf()) {
-            case JUNGLE -> 24;
-            case DARK_OAK, MANGROVE -> 12;
-            default -> 9;
-        };
+        // A crown of its own is drawn whole.
+        if (s.trees() <= 0 || s.stand() != 0) return s;
+        int full = SurfaceGenerator.attempts(s.broadleaf());
         // Birches and aspens are as narrow as conifers. Gums have birch leaves and are not.
         int narrow = Math.min(10, s.spruce() + (gums ? 0 : s.birch()));
         double share = 1 - CONIFER_GAP * narrow / 10.0, attempts = s.trees() * (double) full;

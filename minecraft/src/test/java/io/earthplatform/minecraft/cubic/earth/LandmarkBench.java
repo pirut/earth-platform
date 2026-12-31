@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.earth;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.minecraft.cubic.CubicSettings;
+import io.earthplatform.minecraft.cubic.client.FarCoverShown;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.awt.Color;
@@ -21,6 +22,7 @@ import javax.imageio.ImageIO;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.TransparentBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.junit.jupiter.api.Test;
@@ -48,7 +50,10 @@ class LandmarkBench {
         for (Group group : GROUPS) if (group.id.contains(only)) {
             Landmark mark = named(group.anchor);
             Path world = Files.createTempDirectory(CACHE, "landmark-world");
-            CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true);
+            // Only this style knows the tombs round the pyramids from houses.
+            if (group.id.endsWith("giza")) System.setProperty("earthplatform.earth.cityStyle", "streets-v4");
+            try { CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true); }
+            finally { System.clearProperty("earthplatform.earth.cityStyle"); }
             sheets(group, real((CityEarthGenerator) CubicSettings.open(world, 1234L, biomes)));
         }
         for (Landmark mark : Landmark.ALL.subList(0, 3)) if (mark.id().contains(only)) {
@@ -56,6 +61,49 @@ class LandmarkBench {
             CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true);
             sheets(mark, (CityEarthGenerator) CubicSettings.open(world, 1234L, biomes));
         }
+    }
+
+    /** Ruins of the map's own, in the style that draws them: where, how far round, and how close to look. */
+    record Ruin(String id, double latitude, double longitude, int reach, double zoom, double above) {}
+    static final List<Ruin> RUINS = List.of(new Ruin("pyramid-of-the-moon", 19.69958, -98.84397, 170, 2, 18),
+            new Ruin("bayon", 13.44122, 103.85892, 120, 3, 18), new Ruin("delphi", 38.4824, 22.5010, 130, 2.8, 25));
+
+    /** {@code EARTH_LANDMARK_RUIN} adds one as {@code id,latitude,longitude,reach,zoom,above}. */
+    @Test void ruins() throws Exception {
+        if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
+        var folder = CubicSettings.class.getDeclaredField("cacheFolderOverride");
+        folder.setAccessible(true);
+        folder.set(null, CACHE);
+        Files.createDirectories(OUT);
+        String only = System.getenv().getOrDefault("EARTH_LANDMARK_ONLY", ""), more = System.getenv().getOrDefault("EARTH_LANDMARK_RUIN", "");
+        List<Ruin> all = new ArrayList<>(RUINS);
+        for (String line : more.split(";")) if (!line.isBlank()) {
+            String[] w = line.split(",");
+            all.add(new Ruin(w[0], Double.parseDouble(w[1]), Double.parseDouble(w[2]), Integer.parseInt(w[3]), Double.parseDouble(w[4]), Double.parseDouble(w[5])));
+        }
+        System.setProperty("earthplatform.earth.cityStyle", "streets-v4");
+        try {
+            for (Ruin ruin : all) if (ruin.id.contains(only)) {
+                Path world = Files.createTempDirectory(CACHE, "landmark-world");
+                CubicSettings.pinEarth(world, EarthSettings.at(ruin.latitude, ruin.longitude), "", true);
+                CityEarthGenerator city = (CityEarthGenerator) CubicSettings.open(world, 1234L, EarthShorelineTest.biomes);
+                double[] at = city.grid().toBlock(ruin.latitude, ruin.longitude);
+                int x = (int) Math.floor(at[0]), z = (int) Math.floor(at[1]), low = Integer.MAX_VALUE, high = Integer.MIN_VALUE;
+                for (int j = -ruin.reach; j <= ruin.reach; j += 6) for (int i = -ruin.reach; i <= ruin.reach; i += 6) {
+                    int bx = x+i, bz = z+j;
+                    low = Math.min(low, patiently(() -> city.surfaceY(bx, bz)));
+                    high = Math.max(high, patiently(() -> city.skyTopY(bx, bz)));
+                }
+                int y = patiently(() -> city.surfaceY(x, z));
+                Volume near = near(city, x-ruin.reach, z-ruin.reach, 2*ruin.reach, low-4, high+6);
+                sheet(ruin.id, "near", List.of(shot(near, x, y+4, z, 150, ruin.above, ruin.zoom, 720, "From the southeast"), shot(near, x, y+4, z, 330, ruin.above, ruin.zoom, 720, "From the northwest"),
+                        shot(near, x, y+4, z, 0, 89.9, ruin.zoom*.8, 720, "From above"), shot(near, x, y+4, z, 150, 12, ruin.zoom*2.4, 720, "Closer")), 2);
+                List<BufferedImage> far = new ArrayList<>();
+                for (int level = 1; level <= 3; level++)
+                    far.add(shot(far(city, level, x-ruin.reach, z-ruin.reach, 2*ruin.reach, low-20, high+20), x, y+4, z, 150, ruin.above, ruin.zoom*.7, 480, "Level " + level + ", " + (1 << level) + " m voxels"));
+                sheet(ruin.id, "far", far, 3);
+            }
+        } finally { System.clearProperty("earthplatform.earth.cityStyle"); }
     }
 
     /** What landmarks cost a place that has none, and one that has. */
@@ -158,7 +206,13 @@ class LandmarkBench {
                     new Shot("Khafre's, from the south, high", "pyramid-of-khafre", 185, 30, 2.1, 0, 40, -20), new Shot("Menkaure's, from the northeast", "pyramid-of-menkaure", 25, 10, 4.6, 0, 25, 0)), List.of(
                     new Shot("The casing on the tip of Khafre's", "pyramid-of-khafre", 150, 8, 9, 0, 108, 0), new Shot("The ways into Khufu's, on the north side", "pyramid-of-khufu", 5, 10, 16, -6, 16, 100),
                     new Shot("The flat top of Khufu's", "pyramid-of-khufu", 140, 25, 14, 0, 128, 0), new Shot("Khafre's south side", "pyramid-of-khafre", 215, 14, 4, 0, 20, -100)),
-                    new Shot("", "pyramid-of-khafre", 150, 9, .56, -30, 50, 0), 520));
+                    new Shot("", "pyramid-of-khafre", 150, 9, .56, -30, 50, 0), 520),
+            new Group("tombs-of-giza", "pyramid-g1b", 200, List.of(
+                    new Shot("The queens' pyramids and the tombs behind them, from the southeast", "pyramid-g1b", 130, 14, 2.2, 40, 6, 0), new Shot("The tombs east of Khufu's, from the northeast", "pyramid-g1b", 40, 20, 2.6, 60, 4, 0),
+                    new Shot("From above", "pyramid-g1b", 0, 89.9, 1.9, 0, 0, 0), new Shot("From the east", "pyramid-g1b", 90, 5, 3, 0, 8, 0)), List.of(
+                    new Shot("The southern queen's", "pyramid-g1c", 130, 10, 9, 0, 8, 0), new Shot("Tombs up close", "pyramid-g1b", 60, 25, 9, 90, 2, 0),
+                    new Shot("Menkaure's queens", "pyramid-g3b", 160, 12, 4, 0, 10, 0), new Shot("Broken walls", "pyramid-g1b", 200, 30, 9, 40, 2, 60)),
+                    new Shot("", "pyramid-g1b", 130, 14, 1.4, 40, 6, 0), 200));
 
     static Landmark named(String id) { return Landmark.ALL.stream().filter(mark -> mark.id().equals(id)).findFirst().orElseThrow(); }
 
@@ -293,8 +347,12 @@ class LandmarkBench {
         sheet(mark, "far", far, 3);
     }
 
-    /** Voxels of one size, each column of which can hang a little lower, as the engine draws them. */
-    record Volume(int x0, int y0, int z0, int step, int wide, int rows, int[] colours, double[] drops) {
+    /**
+     * Voxels of one size, each column of which can hang a little lower, as the engine draws them. The highest voxel of a column
+     * can show another colour than its own: caps has that by column, and capRows where it is, or -1.
+     */
+    record Volume(int x0, int y0, int z0, int step, int wide, int rows, int[] colours, double[] drops, int[] caps, int[] capRows) {
+        Volume(int x0, int y0, int z0, int step, int wide, int rows, int[] colours, double[] drops) { this(x0, y0, z0, step, wide, rows, colours, drops, null, null); }
         double shift(int column) { return drops[column]; }
     }
 
@@ -321,6 +379,8 @@ class LandmarkBench {
         int bottom = Math.floorDiv(low, width), h = Math.floorDiv(high, width) - bottom + 1;
         int[] colours = new int[n*16*n*16*h*16];
         double[] drops = new double[n*16*n*16];
+        int[] caps = new int[n*16*n*16], capRows = new int[n*16*n*16];
+        java.util.Arrays.fill(capRows, -1);
         for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
             int cx = cx0+i, cz = cz0+j;
             FarColumn column = patiently(() -> {
@@ -334,14 +394,23 @@ class LandmarkBench {
                 int k = column.bottom + s - bottom;
                 if (sections.get(s) != null && k >= 0 && k < h) put(colours, n*16, h*16, sections.get(s), i*16, k*16, j*16);
             }
+            // The game's far view evens out what the ground shows, and that reaches the tops of landmarks.
+            int[] rows = new int[256];
+            BlockState[] cover = FarCoverShown.of(level, sections, column.drops, rows);
+            if (cover != null) for (int c = 0; c < 256; c++) if (cover[c] != null) {
+                int at = (j*16 + (c >> 4))*n*16 + i*16 + (c & 15);
+                caps[at] = 0xFF000000 | colour(cover[c]);
+                capRows[at] = (column.bottom - bottom)*16 + rows[c];
+            }
         }
-        return new Volume(cx0*width, bottom*width, cz0*width, step, n*16, h*16, colours, drops);
+        return new Volume(cx0*width, bottom*width, cz0*width, step, n*16, h*16, colours, drops, caps, capRows);
     }
 
     private static void put(int[] colours, int wide, int rows, LevelChunkSection section, int x, int y, int z) {
         for (int c = 0; c < 4096; c++) {
             BlockState state = section.getBlockState(c & 15, c >> 8, c >> 4 & 15);
-            if (!state.isAir()) colours[((z + (c >> 4 & 15))*wide + x + (c & 15))*rows + y + (c >> 8)] = 0xFF000000 | colour(state);
+            // Glass lets half of what is behind it through.
+            if (!state.isAir()) colours[((z + (c >> 4 & 15))*wide + x + (c & 15))*rows + y + (c >> 8)] = (state.getBlock() instanceof TransparentBlock ? 0x80000000 : 0xFF000000) | colour(state);
         }
     }
 
@@ -383,7 +452,7 @@ class LandmarkBench {
             in = Math.max(in, Math.min(a, b));
             out = Math.min(out, Math.max(a, b));
         }
-        int face = 0;
+        int face = 0, pane = 0, from = -1;
         for (double t = in + 1e-6; t < out; ) {
             int i = Math.clamp((int) Math.floor((ox+t*dx)/v.step), 0, v.wide-1), j = Math.clamp((int) Math.floor((oz+t*dz)/v.step), 0, v.wide-1);
             double tx = dx > 0 ? ((i+1)*v.step-ox)/dx : dx < 0 ? (i*v.step-ox)/dx : 1e18, tz = dz > 0 ? ((j+1)*v.step-oz)/dz : dz < 0 ? (j*v.step-oz)/dz : 1e18;
@@ -403,17 +472,30 @@ class LandmarkBench {
                 }
                 if (row >= 0 && row < v.rows) {
                     int c = v.colours[column*v.rows + row];
-                    if (c != 0) return shade(c, side, dx, dz, at-in, ox+at*dx, oy+at*dy, oz+at*dz);
-                } else if (row < 0) return 0x7C8A94;
+                    if (c != 0 && v.caps != null && v.capRows[column] == row && (side == 1 || rise(v, column, from) <= Math.max(2, v.step*.75))) c = v.caps[column];
+                    if (c != 0 && c >>> 24 != 0xFF) {
+                        // Only the first of several panes one behind the other.
+                        if (pane == 0) pane = shade(c, side, dx, dz, at-in, ox+at*dx, oy+at*dy, oz+at*dz) | 0xFF000000;
+                    } else if (c != 0) return mixed(pane, shade(c, side, dx, dz, at-in, ox+at*dx, oy+at*dy, oz+at*dz));
+                } else if (row < 0) return mixed(pane, 0x7C8A94);
                 if (Math.abs(dy) < 1e-9) break;
                 at = (base + (dy < 0 ? row : row+1)*(double) v.step - oy)/dy + 1e-7;
                 side = 1;
             }
             face = tx < tz ? 2 : 3;
+            from = column;
             t = leave + 1e-7;
         }
-        return SKY;
+        return mixed(pane, SKY);
     }
+    /** How much of the side of a column's highest voxel shows beside the column a ray comes from. */
+    private static double rise(Volume v, int column, int from) {
+        if (from < 0) return v.step;
+        int row = v.rows-1;
+        while (row >= 0 && v.colours[from*v.rows + row] == 0) row--;
+        return Math.min(v.step, (v.capRows[column]+1 - row-1)*v.step - v.drops[column] + v.drops[from]);
+    }
+    private static int mixed(int pane, int behind) { return pane == 0 ? behind : (pane & 0xFEFEFE)/2 + (behind & 0xFEFEFE)/2; }
 
     private static int shade(int c, int side, double dx, double dz, double t, double x, double y, double z) {
         // As the game does: tops bright, two sides darker, the others darker still.

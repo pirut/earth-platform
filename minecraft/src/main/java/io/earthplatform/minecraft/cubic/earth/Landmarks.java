@@ -46,6 +46,8 @@ final class Landmarks {
     private static final double EDGE = 30_000_000;
 
     private final List<Placed> placed = new ArrayList<>();
+    /** Those of them that keep trees away. */
+    private final List<Placed> open;
     private final int sea;
     /** Only a test has another one. */
     LongSupplier clock = System::nanoTime;
@@ -73,6 +75,7 @@ final class Landmarks {
             int first = grid.wrapsEastWest() ? (int) Math.ceil((-EDGE - at[0])/around) : 0, last = grid.wrapsEastWest() ? (int) Math.floor((EDGE - at[0])/around) : 0;
             for (int k = first; k <= last; k++) placed.add(new Placed(mark, at[0] + k*around, at[1], rx, rz, fx, fz));
         }
+        open = placed.stream().filter(p -> p.mark.open() > 0).toList();
     }
 
     private static double[] unit(double x, double z, double length) {
@@ -99,6 +102,12 @@ final class Landmarks {
     /** Whether a landmark fills one block's column. */
     boolean fills(int x, int z, Ground ground) {
         for (Placed p : placed) if (p.near(x, z, 1) && p.shape(p.settled(ground), x, z, 1) != Shape.NONE) return true;
+        return false;
+    }
+
+    /** Whether a place is kept free of trees for a landmark. */
+    boolean open(int x, int z, Ground ground) {
+        for (Placed p : open) if (p.near(x, z, 1) && p.open(p.settled(ground), x, z)) return true;
         return false;
     }
 
@@ -293,7 +302,8 @@ final class Landmarks {
                     bestZ = mz;
                 }
             }
-            return new Seat(x + bestX*rx + bestZ*fx, z + bestX*rz + bestZ*fz, best+1);
+            // In the middle of a block, so that both sides of a statue come out alike. Its height 0 is level with the top.
+            return new Seat(Math.floor(x + bestX*rx + bestZ*fx) + .5, Math.floor(z + bestX*rz + bestZ*fz) + .5, best + 1 + (int) mark.model().get().floor);
         }
 
         void stamp(Seat seat, Stamp out) {
@@ -309,6 +319,11 @@ final class Landmarks {
                 // Two that overlap: the higher one, whatever the order of the table.
                 if (out.cells[i] == null || made.top > out.cells[i].top) out.cells[i] = made;
             }
+        }
+
+        boolean open(Seat seat, int bx, int bz) {
+            double dx = bx+.5 - seat.x, dz = bz+.5 - seat.z;
+            return Math.hypot(dx*ix + dz*iz, dx*jx + dz*jz) < mark.open();
         }
 
         Shape shape(Seat seat, int cellX, int cellZ, int step) { return layout(seat, step).at(Math.floorDiv(cellX, step), Math.floorDiv(cellZ, step)); }
@@ -569,6 +584,12 @@ final class Landmarks {
             for (int k = 0; k < places.size(); k++) if (places.get(k).keepsQuay(step))
                 for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++)
                     if (places.get(k).shape(seats.get(k), x0 + (i+di)*step, z0 + (j+dj)*step, step) != Shape.NONE) return true;
+            return false;
+        }
+
+        /** Whether a place is kept free of trees. */
+        boolean open(int x, int z) {
+            for (int i = 0; i < places.size(); i++) if (places.get(i).open(seats.get(i), x, z)) return true;
             return false;
         }
 
