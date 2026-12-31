@@ -8,6 +8,22 @@ Fields are loaded in the background, and ground waits two seconds for them at mo
 
 Cubes saved during a long outage, or over a square that kept failing, stay green.
 
+## Lines, patches and steps
+
+Near ground draws each field's lines along x or z, as its number says:
+
+| Field | Lines |
+| --- | --- |
+| Wheat, rape, flax, beet, potatoes | pairs of wheel tracks (dirt path) every 20 blocks, and a ring of track 3 blocks in from the edge |
+| Stubble | a swath of straw (stripped oak wood) every 7 blocks, and the same ring |
+| Ploughed | furrows of coarse dirt, 2 blocks in 6 |
+| Grass, fallow | mown stripes of moss, 3 blocks in 10 |
+| Maize | none |
+
+Ploughed fields also have broad patches of another tone (coarse dirt), the same at every level. The lines are only one block wide, so only near ground and the first far level draw them: a wider voxel would sample them into dashes. Ripe wheat has no patches: a younger crop would go on growing.
+
+Where a field's column stands above a neighbour, its ground is a block whose sides match its top, because the dirt sides of farmland, paths and grass drew a dark line along every step: stripped oak wood for wheat (wheat stands on farmland only, so the step is a row without it), oak planks for stubble and tracks, moss for everything else, with short grass on the root crops. Stripped oak wood is the nearest to ripe wheat of the blocks that look alike on all six faces (ΔE 9 against dirt's 28), so the step shows as a faint line, not none. The sides are still shaded as any block's are.
+
 ## Which crops
 
 The shares for four regions come from public crop areas. The other regions are estimates.
@@ -52,7 +68,5 @@ The picture is computed from the textures, not taken in the game.
 ## Seen in the game
 
 Without a shader, near Caen (December 2026), ripe wheat measured RGB 165,146,75 up close, as computed, and 160,129,79 far off, which is oak planks' own colour: ΔE about 12, a visible curve where real blocks end. No ordinary block matches. The nearest vanilla top texture is stripped bamboo block (ΔE 8.4 to the measured near colour), and the far renderer counts it as a log, so it would draw wheat fields as trees. A match needs the far renderer to colour a voxel apart from its block (a per-look tint), which is an engine change.
-
-A one-block step inside a field shows as a brown line: it is the side of the higher row's farmland. Crops stand only on farmland, so covering the side would leave a row without crops.
 
 A field follows the slope of its hillside: none where the ground rises more than one block per block, along x and z summed, over 12 blocks each way.

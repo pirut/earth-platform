@@ -65,7 +65,10 @@ class FieldSlopeTest {
             int x = (cx0 << 4) + dx, z = (cz0 << 4) + dz, y = world.generator.surfaceY(x, z);
             var at = new net.minecraft.core.Vec3i(x >> 4, y >> 4, z >> 4);
             var cube = cubes.computeIfAbsent(at, c -> world.generator.generate(c.getX(), c.getY(), c.getZ()));
-            field[dz][dx] = cube.getBlockState(x & 15, y & 15, z & 15).is(Blocks.FARMLAND);
+            // A field's tracks, and the straw along its steps, are its ground as much as its farmland.
+            var ground = cube.getBlockState(x & 15, y & 15, z & 15);
+            field[dz][dx] = ground.is(Blocks.FARMLAND) || ground.is(Blocks.DIRT_PATH) || ground.is(Blocks.STRIPPED_OAK_WOOD)
+                    || ground.is(Blocks.OAK_PLANKS);
         }
         return field;
     }
@@ -137,7 +140,9 @@ class FieldSlopeTest {
                         for (int dx = 0; dx < 24; dx++) {
                             int x = world.homeX + dx, z = world.homeZ, y = world.generator.surfaceY(x, z);
                             var top = world.generator.farSurface(level, x, z, y, io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.DRY, slope).top();
-                            if (top.is(Blocks.OAK_PLANKS) != farmed) {
+                            // Up close a wheat field also has its wheel tracks, and straw along its steps.
+                            boolean field = top.is(Blocks.OAK_PLANKS) || level == 0 && (top.is(Blocks.DIRT_PATH) || top.is(Blocks.STRIPPED_OAK_WOOD));
+                            if (field != farmed) {
                                 assertTrue(false, (farmed ? "hillside" : "face") + " level " + level + " slope " + slope + " x " + dx + ": " + top);
                             }
                         }

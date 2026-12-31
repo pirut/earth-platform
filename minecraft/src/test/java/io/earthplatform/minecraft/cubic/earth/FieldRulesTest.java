@@ -120,11 +120,17 @@ class FieldRulesTest {
         assertEquals(FieldRules.Crop.values().length, looks.size());
         for (FieldRules.Crop crop : FieldRules.Crop.values()) {
             FieldRules rules = everywhere(NORMANDY, id(crop), 40);
-            Surface near = plot(rules, 1);
-            assertEquals(looks.get(crop).get(0), near.top().getBlock(), crop.name());
-            assertEquals(0, near.trees(), "no crop under trees");
+            // The ground of most of the field: its lines and patches are the lesser part.
+            var tops = new java.util.HashMap<Block, Integer>();
+            for (int x = 100; x < 140; x++) for (int z = 200; z < 240; z++) tops.merge(crops(rules, x, z, 11, 700, 0, 1).top().getBlock(), 1, Integer::sum);
+            Block ground = java.util.Collections.max(tops.entrySet(), java.util.Map.Entry.comparingByValue()).getKey();
+            assertEquals(looks.get(crop).get(0), ground, crop.name());
+            // A column between the lines.
+            int at = 100;
+            while (crops(rules, at, 200, 11, 700, 0, 1).top().getBlock() != ground) at++;
+            assertEquals(0, crops(rules, at, 200, 11, 700, 0, 1).trees(), "no crop under trees");
             for (int level = 0; level <= FieldRules.LAST_FIELD_LEVEL; level++) {
-                Surface far = rules.far(plot(rules, 1 << level), decided(rules, 100, 200), level);
+                Surface far = rules.far(crops(rules, at, 200, 11, 700, 0, 1 << level), decided(rules, at, 200), level);
                 assertEquals(looks.get(crop).get(1), far.top().getBlock(), crop + " at level " + level);
             }
         }
@@ -274,10 +280,11 @@ class FieldRulesTest {
             assertTrue(lat >= south && lat <= north && lon >= west && lon <= east, "asked outside its square");
             return new FieldShapes.Hit(id(FieldRules.Crop.POTATOES), NORMANDY, 40);
         }, true, GRID);
-        Surface first = plot(rules, 1);
+        // At two blocks to a voxel, where no lines are drawn: up close a field's tracks differ from the rest of it.
+        Surface first = plot(rules, 2);
         try (var pool = Executors.newFixedThreadPool(8)) {
             var answers = java.util.stream.IntStream.range(0, 400)
-                    .mapToObj(i -> pool.submit(() -> crops(rules, (i * 7919 % 400 - 200) * 613, (i % 20 - 10) * 9001, 11, 700, 0, 1)))
+                    .mapToObj(i -> pool.submit(() -> crops(rules, (i * 7919 % 400 - 200) * 613, (i % 20 - 10) * 9001, 11, 700, 0, 2)))
                     .toList();
             for (var answer : answers) assertEquals(first, answer.get());
         }
@@ -534,6 +541,58 @@ class FieldRulesTest {
         var iowa = new io.earthplatform.geography.GeoPoint(42.1, -93.8);
         FieldRules elsewhere = new FieldRules((south, west, north, east) -> { throw new AssertionError("read"); }, true, GRID);
         assertEquals(meadow, pasture(elsewhere, meadow, (int) GRID.blockX(iowa), (int) GRID.blockZ(iowa)));
+    }
+
+    /** A field's column as near ground draws it, above a lower neighbour or not. */
+    private static FieldRules.Decided stepped(FieldRules rules, int x, int z, boolean lower) {
+        return rules.decided(x, z, () -> rules.edged(rules.cropland(x, z, 11, 700, 0, false, 1, false, plains, () -> 0), x, z, () -> lower));
+    }
+
+    private static Surface top(FieldRules rules, int x, int z, boolean lower, int voxel) {
+        return rules.reading(() -> {
+            Surface made = rules.cropland(x, z, 11, 700, 0, false, voxel, false, plains, () -> 0);
+            return voxel == 1 ? rules.edged(made, x, z, () -> lower) : made;
+        });
+    }
+
+    @Test void aStepInAFieldShowsNoDirtSide() {
+        // Blocks whose sides are not the dirt of farmland, paths and grass.
+        var matching = java.util.Set.of(Blocks.STRIPPED_OAK_WOOD, Blocks.OAK_PLANKS, Blocks.MOSS_BLOCK, Blocks.ROOTED_DIRT, Blocks.COARSE_DIRT);
+        for (FieldRules.Crop crop : FieldRules.Crop.values()) {
+            FieldRules rules = everywhere(NORMANDY, id(crop), 40);
+            for (int x = 100; x < 140; x++) for (int z = 200; z < 240; z++) {
+                Block made = top(rules, x, z, true, 1).top().getBlock();
+                assertTrue(matching.contains(made), crop + " shows " + made + " at " + x + " " + z);
+            }
+        }
+        // Wheat stands on farmland only, so its step is a row of straw; a root crop keeps a tuft of green.
+        FieldRules wheat = everywhere(NORMANDY, id(FieldRules.Crop.RIPE), 40);
+        assertNull(stepped(wheat, 100, 200, true).plot().plant());
+        FieldRules.Plot beet = stepped(everywhere(NORMANDY, id(FieldRules.Crop.BEET), 40), 101, 201, true).plot();
+        assertTrue(beet.plant() == null || beet.plant().is(Blocks.SHORT_GRASS));
+        // Level ground keeps what it had, and so does ground in no field.
+        assertEquals(plot(wheat, 1).top(), top(wheat, 100, 200, false, 1).top());
+        Surface meadow = new Surface(plains, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 2, 0, 0, 340, 360, false);
+        assertEquals(meadow, wheat.reading(() -> wheat.edged(meadow, 100, 200, () -> { throw new AssertionError("asked"); })));
+    }
+
+    @Test void aFieldHasTracksAndToneNearAndKeepsItsColourFarOff() {
+        for (FieldRules.Crop crop : FieldRules.Crop.values()) {
+            if (crop == FieldRules.Crop.MAIZE) continue;
+            FieldRules rules = everywhere(NORMANDY, id(crop), 40);
+            var near = new java.util.HashMap<Block, Integer>();
+            var wide = new java.util.HashMap<Block, Integer>();
+            for (int x = 0; x < 160; x++) for (int z = 0; z < 160; z++) {
+                near.merge(top(rules, x, z, false, 1).top().getBlock(), 1, Integer::sum);
+                wide.merge(top(rules, x, z, false, 2).top().getBlock(), 1, Integer::sum);
+            }
+            assertTrue(near.size() > 1, crop + " is one flat colour: " + near);
+            // Lines are a small part of a field, so that it stays calm.
+            int most = near.values().stream().mapToInt(Integer::intValue).max().orElseThrow();
+            assertTrue(most > 160 * 160 / 2, crop + " " + near);
+            // A wider voxel would draw a one-block line as dashes: it has the patches alone.
+            assertTrue(wide.size() <= 2, crop + " " + wide);
+        }
     }
 
     private static Surface pasture(FieldRules rules, Surface made, int x, int z) {
@@ -1039,7 +1098,10 @@ class FieldRulesTest {
                 if (y < 15) saved.setBlockState(i & 15, y + 1, i >> 4, Blocks.WHEAT.defaultBlockState(), false);
             }
             world.generator.savedForFar(saved, world.homeX >> 4, cy, world.homeZ >> 4, () -> { throw new AssertionError("the fields are there"); });
+            LevelChunkSection made = world.generator.generate(world.homeX >> 4, cy, world.homeZ >> 4);
             for (int i = 0; i < 256; i++) {
+                // Where the field has a wheel track, farmland is a player's own and stays.
+                if (made.getBlockState(i & 15, y, i >> 4).is(Blocks.DIRT_PATH)) continue;
                 assertTrue(saved.getBlockState(i & 15, y, i >> 4).is(Blocks.OAK_PLANKS));
                 if (y < 15) assertTrue(saved.getBlockState(i & 15, y + 1, i >> 4).isAir());
             }
@@ -1107,14 +1169,18 @@ class FieldRulesTest {
 
     @Test void noPathIsLeftUnderALowCrownAndFallowFieldsFlower() {
         FieldRules rules = everywhere(NORMANDY, id(FieldRules.Crop.STUBBLE), 40);
-        FieldRules.Plot stubble = decided(rules, 100, 200);
+        // A column between two swaths of straw.
+        int between = 100;
+        while (decided(rules, between, 200).soil() != Blocks.DIRT_PATH) between++;
+        FieldRules.Plot stubble = decided(rules, between, 200);
         LevelChunkSection section = section();
         for (int i = 0; i < 256; i++) section.setBlockState(i & 15, 4, i >> 4, Blocks.DIRT_PATH.defaultBlockState(), false);
         section.setBlockState(3, 5, 3, Blocks.OAK_LEAVES.defaultBlockState(), false);
         rules.plant(section, 0, 0, 0, (x, z) -> 4, (i, y) -> stubble);
         assertTrue(section.getBlockState(3, 4, 3).is(Blocks.GRASS_BLOCK));
         assertTrue(section.getBlockState(4, 4, 3).is(Blocks.DIRT_PATH));
-        Surface fallow = plot(everywhere(NORMANDY, id(FieldRules.Crop.FALLOW), 40), 1);
+        // Two blocks to a voxel draws no mown stripes, so this is the grass between them.
+        Surface fallow = plot(everywhere(NORMANDY, id(FieldRules.Crop.FALLOW), 40), 2);
         assertTrue(fallow.flowers() > fallow.grass(), "flowers are what is left of the roll past the grass");
     }
 
@@ -1727,7 +1793,8 @@ class FieldRulesTest {
             if (code != 40 && code != 30) assertEquals(was, now, "only cropland has crops: " + code);
             else if (code == 30) assertEquals(was.top(), now.top(), "pasture keeps its ground");
             else if (!java.util.Objects.equals(was, now)) {
-                assertEquals(Blocks.FARMLAND, now.top().getBlock());
+                // Farmland, or one of the field's wheel tracks.
+                if (!now.top().is(Blocks.DIRT_PATH)) assertEquals(Blocks.FARMLAND, now.top().getBlock());
                 changed++;
             }
         }

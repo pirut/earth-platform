@@ -7472,6 +7472,12 @@ public class EarthGenerator extends SurfaceGenerator {
         return (Math.abs(dx) + Math.abs(dz)) / reach / 2.4;
     }
 
+    /** Whether a column beside this one has lower ground, so that a side of this one's ground is seen. */
+    private boolean stepsDown(int x, int z) {
+        int y = surfaceY(x, z);
+        return surfaceY(x - 1, z) < y || surfaceY(x + 1, z) < y || surfaceY(x, z - 1) < y || surfaceY(x, z + 1) < y;
+    }
+
     /**
      * How the hillside round a column rises over two blocks, in blocks, along x and z summed, {@link #BROAD} blocks each
      * way: what a real field's slope is judged by. From the zoom 12 tiles, which other rules read, at every level, so
@@ -8709,7 +8715,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 FieldRules rules = fields;
                 if (rules != null) {
                     Surface plot = rules.cropland(x, z, t, local.rain(), slope, rocky != null, voxel, quick(), plains, () -> hillside(x, z));
-                    if (plot != null) return plot;
+                    if (plot != null) return voxel == 1 ? rules.edged(plot, x, z, () -> stepsDown(x, z)) : plot;
                 }
                 if (cliff) return rock(x, z, y, voxel);
                 // Farmland in a dry climate is watered, as along the Nile, the Indus and in the Imperial Valley: lush and green.
@@ -8741,7 +8747,9 @@ public class EarthGenerator extends SurfaceGenerator {
                         : dry && top == GRASS && (patch > 0.35 || roll < 60) ? sagebrush(scrubGround(x, z), 0, modded)
                         : grassland(top, x, z, y, local, patch, moor, roll, rocky, voxel, modded);
                 FieldRules rules = fields;
-                return rules == null ? made : rules.pasture(made, x, z, t, local.rain(), voxel, quick(), () -> hillside(x, z));
+                if (rules == null) return made;
+                Surface meadow = rules.pasture(made, x, z, t, local.rain(), voxel, quick(), () -> hillside(x, z));
+                return voxel == 1 ? rules.edged(meadow, x, z, () -> stepsDown(x, z)) : meadow;
             }
             case WorldCoverSource.BARE -> {
                 // Bare ground low by the sea is beach and dune, as Whitehaven's silica sand, not rock: the beach rule

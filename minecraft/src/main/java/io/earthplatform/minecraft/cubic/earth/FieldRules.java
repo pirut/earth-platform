@@ -70,6 +70,8 @@ final class FieldRules {
     private static final double STRIP = 1.5, HEDGE = 0.9;
     /** A voxel this many blocks across or wider draws no strips or hedges. */
     private static final int NO_EDGES = 4;
+    /** How far into a field the machines turn, in blocks, and the blocks across a patch of another tone. */
+    private static final double HEADLAND = 3, PATCH = 28;
     /** How far round a column a field's edge is looked for, in blocks: past the strip, and past where bales may lie. */
     private static final double EDGE_BLOCKS = 4;
     /** The most ground between samples when asking whether a square of blocks has its fields, and squares round the Earth. */
@@ -309,7 +311,7 @@ final class FieldRules {
     /** What a thread is making: what each of the calls below sets for its own length and then puts back. */
     private record Loading(CompletableFuture<Lookup> lookup, long started) {}
 
-    record Scope(boolean reading, boolean far, boolean column, boolean missed, Plot plot, long wanted, long onGrass) {}
+    record Scope(boolean reading, boolean far, boolean column, boolean missed, Plot plot, long wanted, long onGrass, long inField) {}
 
     /** What a thread is making, and its last answers. */
     private static final class Work {
@@ -326,6 +328,8 @@ final class FieldRules {
         Plot plot = Plot.NONE;
         /** The column of the surface being made, where it was decided to have something standing on grass. */
         long onGrass = NOWHERE;
+        /** The column last drawn from a field, whose step faces {@link #edged} may dress. */
+        long inField = NOWHERE;
         final long[] columns = new long[1 << 10];
         final FieldShapes.Hit[] hits = new FieldShapes.Hit[1 << 10];
         final boolean[] edged = new boolean[1 << 10];
@@ -333,7 +337,7 @@ final class FieldRules {
         long chunk;
         @Nullable Plot[] chunkPlots;
 
-        Scope enter() { return new Scope(reading, far, column, missed, plot, wanted, onGrass); }
+        Scope enter() { return new Scope(reading, far, column, missed, plot, wanted, onGrass, inField); }
 
         void leave(Scope was) {
             reading = was.reading;
@@ -343,6 +347,7 @@ final class FieldRules {
             plot = was.plot;
             wanted = was.wanted;
             onGrass = was.onGrass;
+            inField = was.inField;
         }
 
         void want(int x, int z) {
@@ -415,6 +420,7 @@ final class FieldRules {
         Work now = work.get();
         boolean was = now.reading;
         now.reading = true;
+        now.inField = NOWHERE;
         try { return make.get(); }
         finally { now.reading = was; }
     }
@@ -562,6 +568,7 @@ final class FieldRules {
             return null;
         }
         if (!hit.inField() || hillside.getAsDouble() > STEEPEST) return null;
+        now.inField = packed(x, z);
         Region region = region(hit.name());
         if (voxel < NO_EDGES) {
             double blocks = hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5);
@@ -579,6 +586,14 @@ final class FieldRules {
         }
         Crop crop = region.crop(hit.id());
         BlockState planted = planted(crop);
+        // Tracks, swaths and furrows are a block wide: only near ground draws them, as a wider voxel would sample them
+        // into dashes. Patches are broad and are the same at every level.
+        BlockState line = voxel == 1 ? line(crop, hit.id(), x, z, hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5)) : null;
+        if (line != null) {
+            now.decide(x, z, new Plot(line.getBlock(), null, null, line));
+            return new Surface(plains, line, dirt(), 0, 0, 0, 0, 0, false);
+        }
+        boolean toned = toned(hit.id(), x, z);
         if (planted != null) {
             Block soil = planted.getBlock() instanceof CropBlock ? Blocks.FARMLAND : Blocks.GRASS_BLOCK;
             now.decide(x, z, new Plot(soil, planted, upperHalf(planted), farColour(crop)));
@@ -596,7 +611,7 @@ final class FieldRules {
             return new Surface(plains, farColour(crop), dirt(), 0, 0, 0, 0, 0, false);
         }
         // Rooted dirt grows no grass, and unlike coarse dirt is left as it is in every world.
-        if (crop == Crop.PLOUGHED) return new Surface(plains, farColour(crop), dirt(), 0, 0, 0, 0, 0, false);
+        if (crop == Crop.PLOUGHED) return new Surface(plains, toned ? Blocks.COARSE_DIRT.defaultBlockState() : farColour(crop), dirt(), 0, 0, 0, 0, 0, false);
         return new Surface(plains, grass(), dirt(), 0, 0, 0, crop == Crop.GRASS ? 450 : 250, crop == Crop.GRASS ? 0 : 340, false);
     }
 
@@ -618,6 +633,7 @@ final class FieldRules {
             return made;
         }
         if (!hit.inField()) return made;
+        now.inField = packed(x, z);
         Region region = region(hit.name());
         if (region.bound != Bound.HEDGE) return made;
         double blocks = hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5);
@@ -627,6 +643,57 @@ final class FieldRules {
             now.decide(x, z, hedge(x, z));
         }
         return new Surface(made.biome(), made.top(), made.under(), 0, 0, 0, 0, 0, false);
+    }
+
+    /**
+     * The block of a column in one of a field's lines, or null between them: wheel tracks through wheat, rape and the
+     * root crops, a ring of them where the machines turn at the field's edge, swaths of straw on stubble, furrows on
+     * ploughed land and mown stripes on grass. They run along x or z, as the field's number says.
+     *
+     * @param blocks how far the column is from the field's edge
+     */
+    @Nullable private static BlockState line(Crop crop, long id, int x, int z, double blocks) {
+        int across = ((id >>> 33 & 1) == 0 ? x : z) + (int) (id >>> 50);
+        boolean headland = blocks >= HEADLAND && blocks < HEADLAND + 1, inside = blocks >= EDGE_BLOCKS;
+        return switch (crop) {
+            case RIPE, RAPESEED, FLAX, BEET, POTATOES -> {
+                int at = Math.floorMod(across, 20);
+                yield headland || inside && (at == 0 || at == 3) ? Blocks.DIRT_PATH.defaultBlockState() : null;
+            }
+            case STUBBLE -> (headland || inside) && Math.floorMod(across, 7) == 0 ? straw() : null;
+            case PLOUGHED -> inside && Math.floorMod(across, 6) < 2 ? Blocks.COARSE_DIRT.defaultBlockState() : null;
+            case GRASS, FALLOW -> inside && Math.floorMod(across, 10) < 3 ? moss() : null;
+            case MAIZE -> null;
+        };
+    }
+
+    /** Whether a column lies in one of the broad patches where a field's tone differs a little. */
+    private static boolean toned(long id, int x, int z) {
+        return noise((x + 0.5) / PATCH, (z + 0.5) / PATCH, id) > 0.35;
+    }
+
+    /**
+     * The same surface with sides that match its top, for a field's column that stands above a neighbour: a block's step
+     * would else show the dirt sides of farmland, paths and grass as a dark line through the field. Wheat stands only on
+     * farmland, so its step is a row the colour of straw; the root crops' row is moss with tufts.
+     *
+     * @param lower whether a neighbouring column's ground is lower; asked only for a field's column
+     */
+    Surface edged(Surface made, int x, int z, BooleanSupplier lower) {
+        Work now = work.get();
+        if (!now.reading || now.inField != packed(x, z)) return made;
+        BlockState top = made.top();
+        boolean farmland = top.is(Blocks.FARMLAND), path = top.is(Blocks.DIRT_PATH);
+        if (!farmland && !path && !top.is(Blocks.GRASS_BLOCK) || !lower.getAsBoolean()) return made;
+        Plot plot = now.wanted == packed(x, z) && now.plot.soil() != null && top.is(now.plot.soil()) ? now.plot : Plot.NONE;
+        BlockState soil = path ? Blocks.OAK_PLANKS.defaultBlockState() : moss();
+        if (farmland && plot.plant() != null && plot.plant().is(Blocks.WHEAT)) soil = straw();
+        BlockState plant = plot.plant();
+        if (farmland) plant = soil.is(Blocks.MOSS_BLOCK) && plant != null ? Blocks.SHORT_GRASS.defaultBlockState() : null;
+        BlockState far = plot.farTop();
+        if (far != null && (far.is(Blocks.DIRT_PATH) || far.is(Blocks.GRASS_BLOCK))) far = soil;
+        if (plot != Plot.NONE) now.decide(x, z, new Plot(soil.getBlock(), plant, plant == plot.plant() ? plot.above() : null, far));
+        return topped(made, soil);
     }
 
     private static Plot hedge(int x, int z) {
@@ -684,7 +751,11 @@ final class FieldRules {
     }
 
     /** Before each surface is decided: what an earlier one stood on grass says nothing of it, though it be at the same column. */
-    void newSurface() { work.get().onGrass = NOWHERE; }
+    void newSurface() {
+        Work now = work.get();
+        now.onGrass = NOWHERE;
+        now.inField = NOWHERE;
+    }
 
     /** Whether the column being made was just decided to have something on grass, which imagery must not turn to soil. */
     boolean standsOnGrass(int x, int z) { return work.get().onGrass == packed(x, z); }
@@ -1107,6 +1178,11 @@ final class FieldRules {
     private static BlockState grass() { return Blocks.GRASS_BLOCK.defaultBlockState(); }
 
     private static BlockState dirt() { return Blocks.DIRT.defaultBlockState(); }
+
+    /** The block nearest to ripe wheat in colour whose six faces are alike. */
+    private static BlockState straw() { return Blocks.STRIPPED_OAK_WOOD.defaultBlockState(); }
+
+    private static BlockState moss() { return Blocks.MOSS_BLOCK.defaultBlockState(); }
 
     private static BlockState leaves() { return Blocks.OAK_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true); }
 
