@@ -510,6 +510,7 @@ public class EarthGenerator extends SurfaceGenerator {
         mayDrown.shed();
         openSea.shed();
         seaFinder.shed();
+        seaPastBridges.shed();
         cliffTiles.shed();
         seaAround.shed();
         horizonSeaAround.shed();
@@ -1140,17 +1141,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 return;
             }
         }
-        if (bridges != null) {
-            double[] beside = new double[3];
-            int surface = underBridge(dem, memo, x, z, voxel, beside);
-            if (surface != DRY) {
-                out[0] = surface != SEA ? surface - inlandLakeDepth(x, z, surface, voxel)
-                        : beside[0] == 0 || dem.zoom() > GlobalElevation.BATHYMETRY_ZOOM && beside[2] <= 0.5 * beside[0]
-                        ? lagoonBed(x, z, beside[0] == 0 ? metres : beside[1] / beside[0], voxel) : seabed(x, z, beside[1] / beside[0], voxel);
-                out[1] = surface;
-                return;
-            }
-        }
+        if (bridges != null && underBridge(dem, x, z, voxel, out)) return;
         if (cover != null && cover(memo, x, z, voxel) == WorldCoverSource.WATER) {
             // Water joined through water to the open sea at sea level is the sea, though the survey under it reads far
             // above it, as where a coarse ocean grid fills a lagoon with its island's slopes; but water mapped on a
@@ -1181,7 +1172,7 @@ public class EarthGenerator extends SurfaceGenerator {
             boolean mountainside = hillside || !river && (shadedSlope(x, z, voxel) || hydrologyV2 && metres > TIDAL && onMountainside(x, z)
                     && mountainsideLand(dem, memo, x, z, voxel));
             boolean[] lakeFlags = river ? null : new boolean[4];
-            int surface = mountainside ? SEA : river ? riverSurface(x, z) : lakeSurface(dem, x, z, voxel, lakeFlags);
+            int surface = mountainside ? SEA : pastBridge(river ? riverSurface(x, z) : lakeSurface(dem, x, z, voxel, lakeFlags), x, z, voxel);
             boolean isGlacial = lakeFlags != null && lakeFlags[0];
             boolean isFalling = lakeFlags != null && lakeFlags[1];
             // Shadowed cliffs can map as water; water never lies on a steep slope well above its own level. Only
@@ -1462,7 +1453,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (!river && (shadedSlope(sx, sz, voxel) || metres > TIDAL && onMountainside(sx, sz) && mountainsideLand(dem, memo, sx, sz, voxel))) return DRY;
         if (river && hillsideRiver(dem, memo, sx, sz, voxel, metres, sample)) return DRY;
         boolean[] lakeFlags = river ? null : new boolean[4];
-        int surface = river ? riverSurface(px, pz) : lakeSurface(dem, px, pz, voxel, lakeFlags);
+        int surface = pastBridge(river ? riverSurface(px, pz) : lakeSurface(dem, px, pz, voxel, lakeFlags), px, pz, voxel);
         boolean isGlacial = lakeFlags != null && lakeFlags[0];
         boolean isFalling = lakeFlags != null && lakeFlags[1];
         boolean shadow = !isGlacial && steep > 0.7 && SEA + 0.5 + metres - surface > 4 && relief(sx, sz) > MOUNTAINS;
@@ -2069,49 +2060,69 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * Surface of the water under a bridge the map has here, or {@link #DRY}: the lowest of the water that lies straight
-     * along the deck's own ground in eight directions, or else that of the nearest. However wide the crossing and whatever its
-     * decks are mapped as, unlike {@link #bridged}. A puddle the land cover has on the bank, metres up, does not reach out over
-     * the river so. The bed of the sea under it goes by the sea beside it, not by the fill or the deck the survey has here:
-     * {@code beside} gets the sum of the weights of the sea columns found, nearer ones more, and their weighted metres and shares of sea.
+     * The water under a bridge the map has here, and its bed, or false: the lowest of the water that lies straight along the
+     * deck's own ground in eight directions, or else that of the nearest. However wide the crossing and whatever its decks are
+     * mapped as, unlike {@link #bridged}. A puddle the land cover has on the bank, metres up, does not reach out over the river
+     * so. Both are what the columns beside it have, whatever made them sea, lagoon, lake or river, with nearer beds counting
+     * more: worked out anew under the deck, a river's at the sea's level was the sea's, and showed as a line from bank to bank.
      */
-    private int underBridge(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel, double[] beside) {
-        if (!underDeck(x, z, voxel)) return DRY;
+    private boolean underBridge(GlobalElevation dem, int x, int z, int voxel, int[] out) {
+        if (!underDeck(x, z, voxel)) return false;
         int stride = Math.max(BRIDGE_STEP, voxel), most = (int) (BridgeWater.FARTHEST / grid.groundMetresPerBlock(x, z)) + stride;
-        int lowest = DRY, nearest = DRY, walking = 0xFF;
+        int lowest = DRY, nearest = DRY, walking = 0xFF, found = 0;
+        int[] levels = new int[8], at = new int[2];
+        double[] sample = new double[3], weights = new double[8], beds = new double[8];
         for (int r = stride; r <= most && (walking != 0 || lowest == DRY && nearest == DRY); r += stride) for (int k = 0; k < 8; k++) {
             boolean walks = (walking >>> k & 1) != 0;
             if (!walks && nearest != DRY) continue;
             int sx = Mth.floor(x + RING_X[k] * r + 0.5), sz = Mth.floor(z + RING_Z[k] * r + 0.5);
-            int level = waterLevel(dem, memo, sx, sz, voxel);
-            if (level != DRY) {
-                if (nearest == DRY) nearest = level;
-                if (walks && (lowest == DRY || level < lowest)) lowest = level;
-                if (level == SEA) {
-                    double[] sample = new double[3];
-                    double metres = dem.sample(sx + 0.5, sz + 0.5, sample), weight = 1.0 / ((double) r * r);
-                    beside[0] += weight;
-                    beside[1] += weight * Math.min(0, metres);
-                    beside[2] += weight * sample[2];
+            at[1] = DRY;
+            if (openWater(sx, sz, voxel)) surveyed(dem, sx, sz, dem.sample(sx + 0.5, sz + 0.5, sample), sample, voxel, at);
+            if (at[1] != DRY) {
+                if (nearest == DRY) nearest = at[1];
+                if (walks && (lowest == DRY || at[1] < lowest)) lowest = at[1];
+                if (found < 8) {
+                    levels[found] = at[1];
+                    beds[found] = at[0];
+                    weights[found++] = 1.0 / ((double) r * r);
                 }
             }
-            if (level != DRY || walks && !underDeck(sx, sz, voxel)) walking &= ~(1 << k);
+            if (at[1] != DRY || walks && !underDeck(sx, sz, voxel)) walking &= ~(1 << k);
         }
-        return lowest != DRY ? lowest : nearest;
+        int surface = lowest != DRY ? lowest : nearest;
+        if (surface == DRY) return false;
+        double sum = 0, bed = 0;
+        for (int k = 0; k < found; k++) if (levels[k] == surface) {
+            sum += weights[k];
+            bed += weights[k] * beds[k];
+        }
+        out[0] = Math.min(surface - 1, (int) Math.round(bed / sum));
+        out[1] = surface;
+        return true;
     }
 
     /** Whether the land cover has something other than water at a column where the map's bridges have water under them. */
     private boolean underDeck(int x, int z, int voxel) { return letThrough(x, z, voxel) && !openWater(x, z, voxel); }
 
-    /** Whether the map's bridges and causeways have water at a column. */
-    private boolean letThrough(int x, int z, int voxel) {
-        if (!bridgesNear(x, z, voxel)) return false;
+    /**
+     * Whether the map's bridges and causeways have water at a point: at the very pixel {@link #coverAt} reads for it. Read at
+     * another, points along a deck's edge were neither water nor let through, and the beds round them rose to a shore that is not there.
+     */
+    private boolean letThrough(double x, double z, int voxel) {
+        if (!bridgesNear(Mth.floor(x), Mth.floor(z), voxel)) return false;
         double metresPerBlock = grid.groundMetresPerBlock(x, z);
+        int overview = overview(metresPerBlock, voxel);
         // Nearly no column is near one, and the warp is what takes the time.
         GeoPoint here = grid.tryGeographic(x + 0.5, z + 0.5);
-        if (here != null && !bridges.mayOpen(here.latitude(), here.longitude(), overview(metresPerBlock, voxel))) return false;
+        if (here != null && !bridges.mayOpen(here.latitude(), here.longitude(), overview)) return false;
         GeoPoint at = grid.tryGeographic(warpCoverX(x, z, voxel, metresPerBlock) + 0.5, warpCoverZ(x, z, voxel, metresPerBlock) + 0.5);
-        return at != null && bridges.opens(at.latitude(), at.longitude(), overview(metresPerBlock, voxel));
+        if (at == null) return false;
+        EarthShoreV2 coast = shoreV2(voxel);
+        if (coast != null && !coast.oneSided(cover, at.latitude(), at.longitude(), overview)) {
+            double[] pixel = coastPixel(coast, x + 0.5, z + 0.5, overview, cover.code(at.latitude(), at.longitude(), overview));
+            if (pixel != null) return bridges.opens(pixel[0], pixel[1], overview);
+        }
+        return bridges.opens(at.latitude(), at.longitude(), overview);
     }
 
     /** By cells of {@link #bridgesNear}, whether the map's bridges may have water in one, for voxels of a size: 0 or 1. */
@@ -2545,7 +2556,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Top water block of the lake, river or narrow river at a water column. */
     private int waterSurface(GlobalElevation dem, double x, double z, int voxel) {
-        return rivers != null && rawCover(x, z, voxel) == RIVER ? riverSurface(x, z) : lakeSurface(dem, x, z, voxel);
+        return pastBridge(rivers != null && rawCover(x, z, voxel) == RIVER ? riverSurface(x, z) : lakeSurface(dem, x, z, voxel), x, z, voxel);
     }
 
     /**
@@ -3731,6 +3742,142 @@ public class EarthGenerator extends SurfaceGenerator {
         return false;
     }
 
+    /** Samples to each side of one on a bridge within which its water lies: no bridge's decks are wider together. */
+    private static final int DECK_SAMPLES = 3;
+    /** Water samples along a river, past the bridge that cuts it from the sea, over which it rises by each of its first two blocks. */
+    private static final int RISE_SAMPLES = 48;
+
+    /**
+     * How far along the water, in samples, each sample of a water cell lies from water that joins the open sea by itself, where
+     * bridges alone part them; {@link #FAR} for the rest.
+     *
+     * @param asOf -1, or the {@link WorldCoverSource#arrivalCounter} as of which it was made without land cover that a server refused
+     */
+    private record PastBridges(@Nullable byte[] steps, int asOf) {
+        static final byte FAR = Byte.MAX_VALUE;
+        static final PastBridges NONE = new PastBridges(null, -1);
+    }
+    private final HydroCache<PastBridges> seaPastBridges = new HydroCache<>(1 << 12);
+
+    /**
+     * The surface of water past the bridges that cut a river from the sea, in worlds without roads. The land cover has a bridge as
+     * land from bank to bank. Below the first of them a river two blocks up or less is the sea's ({@link #joinsOpenSea}), above it
+     * it kept its own level, and with the deck gone that step stood open across the river as a dark line. Past the bridge it now
+     * starts at the sea's level, too, and rises to its own a block at a time. So does a reach between two bridges that
+     * {@link LakeLevels} takes for a lake, or the step would only have moved to the next bridge.
+     */
+    private int pastBridge(int surface, double x, double z, int voxel) {
+        if (bridges == null || surface <= SEA || surface > SEA + 2 || overview(grid.groundMetresPerBlock(x, z), voxel) > BridgeWater.LAST_OVERVIEW) return surface;
+        double steps = pastBridges(x, z);
+        return Math.max(SEA, surface - (steps < RISE_SAMPLES ? 2 : steps < 2 * RISE_SAMPLES ? 1 : 0));
+    }
+
+    /** Samples along the water from a column to water that joins the sea, where bridges alone part them; {@link PastBridges#FAR} elsewhere. */
+    private double pastBridges(double x, double z) {
+        double spacing = (double) WATER_CELL / WATER_SAMPLES, fx = x / spacing - 0.5, fz = z / spacing - 0.5, sum = 0, weights = 0;
+        int ix = Mth.floor(fx), iz = Mth.floor(fz);
+        for (int c = 0; c < 4; c++) {
+            int sx = ix + (c & 1), sz = iz + (c >> 1);
+            byte[] steps = stepsPastBridges(Math.floorDiv(sx, WATER_SAMPLES), Math.floorDiv(sz, WATER_SAMPLES));
+            if (steps == null) continue;
+            int at = steps[Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES)];
+            if (at == PastBridges.FAR) continue;
+            double weight = (1 - Math.abs(fx - sx)) * (1 - Math.abs(fz - sz)) + 1e-6;
+            sum += weight * at;
+            weights += weight;
+        }
+        return weights == 0 ? PastBridges.FAR : sum / weights;
+    }
+
+    @Nullable private byte[] stepsPastBridges(int cx, int cz) {
+        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
+        PastBridges known = seaPastBridges.get(key);
+        int now = cover.arrivalCounter().getAsInt();
+        if (known == null || known.asOf >= 0 && known.asOf != now) {
+            long mark = lackMark();
+            byte[] steps = findPastBridges(cx, cz);
+            known = lackMark() != mark ? new PastBridges(steps, now) : steps == null ? PastBridges.NONE : new PastBridges(steps, -1);
+            seaPastBridges.putOrReplace(key, known);
+        }
+        if (known.asOf >= 0) lacksCover(known.asOf);
+        return known.steps;
+    }
+
+    @Nullable private byte[] findPastBridges(int cx, int cz) {
+        int reach = 2 * RISE_SAMPLES, span = WATER_SAMPLES + 2 * reach, ox = cx * WATER_SAMPLES - reach, oz = cz * WATER_SAMPLES - reach;
+        boolean cut = false;
+        for (int k = 0; k < WATER_SAMPLES * WATER_SAMPLES && !cut; k++) {
+            int sx = cx * WATER_SAMPLES + k % WATER_SAMPLES, sz = cz * WATER_SAMPLES + k / WATER_SAMPLES;
+            cut = seaFinder.water(sx, sz) ? !seaFinder.joins(sx, sz) : betweenWaters(sx, sz);
+        }
+        if (!cut) return null;
+        // First as if every strip between two waters were a bridge: only those on the way are looked up on the map.
+        byte[] ways = new byte[span * span];
+        for (int k = 0; k < ways.length; k++) {
+            int sx = ox + k % span, sz = oz + k / span;
+            ways[k] = (byte) (seaFinder.water(sx, sz) ? seaFinder.joins(sx, sz) ? 2 : 1 : betweenWaters(sx, sz) ? 3 : 0);
+        }
+        byte[] steps = stepsToSea(ways, span, reach);
+        if (nonePastBridges(steps, span, reach)) return null;
+        double spacing = (double) WATER_CELL / WATER_SAMPLES;
+        for (int k = 0; k < ways.length; k++) {
+            if (ways[k] != 3) continue;
+            GeoPoint at = steps[k] == PastBridges.FAR ? null : grid.tryGeographic((ox + k % span + 0.5) * spacing, (oz + k / span + 0.5) * spacing);
+            if (at == null || !bridges.opens(at.latitude(), at.longitude(), WATER_OVERVIEW)) ways[k] = 0;
+        }
+        steps = stepsToSea(ways, span, reach);
+        if (nonePastBridges(steps, span, reach)) return null;
+        byte[] own = new byte[WATER_SAMPLES * WATER_SAMPLES];
+        for (int j = 0; j < WATER_SAMPLES; j++) System.arraycopy(steps, (j + reach) * span + reach, own, j * WATER_SAMPLES, WATER_SAMPLES);
+        return own;
+    }
+
+    /** The way along water, from the samples that join the sea (2) over those that can be passed (1 and 3), up to {@code reach}. */
+    private static byte[] stepsToSea(byte[] ways, int span, int reach) {
+        byte[] steps = new byte[ways.length];
+        Arrays.fill(steps, PastBridges.FAR);
+        int[] queue = new int[ways.length];
+        int tail = 0;
+        for (int k = 0; k < ways.length; k++) if (ways[k] == 2) {
+            steps[k] = 0;
+            queue[tail++] = k;
+        }
+        for (int head = 0; head < tail; head++) {
+            int at = queue[head], i = at % span, j = at / span;
+            if (steps[at] == reach) break;
+            for (int d = 0; d < 8; d += 2) {
+                int ni = i + (int) RING_X[d], nj = j + (int) RING_Z[d], n = nj * span + ni;
+                if (ni < 0 || nj < 0 || ni >= span || nj >= span || ways[n] == 0 || steps[n] != PastBridges.FAR) continue;
+                steps[n] = (byte) (steps[at] + 1);
+                queue[tail++] = n;
+            }
+        }
+        return steps;
+    }
+
+    /** Whether no sample of the window's middle cell lies past a bridge. */
+    private static boolean nonePastBridges(byte[] steps, int span, int reach) {
+        for (int j = 0; j < WATER_SAMPLES; j++) for (int i = 0; i < WATER_SAMPLES; i++) {
+            int step = steps[(j + reach) * span + i + reach];
+            if (step != 0 && step != PastBridges.FAR) return false;
+        }
+        return true;
+    }
+
+    /** Whether water lies near a sample on two opposite sides, as it does round every bridge's. */
+    private boolean betweenWaters(int sx, int sz) {
+        for (int d = 0; d < 4; d++) {
+            int dx = (int) Math.signum(RING_X[d]), dz = (int) Math.signum(RING_Z[d]);
+            if (waterToward(sx, sz, dx, dz) && waterToward(sx, sz, -dx, -dz)) return true;
+        }
+        return false;
+    }
+
+    private boolean waterToward(int sx, int sz, int dx, int dz) {
+        for (int step = 1; step <= DECK_SAMPLES; step++) if (seaFinder.water(sx + step * dx, sz + step * dz)) return true;
+        return false;
+    }
+
     // Lakes and inland water levels -------------------------------------------------------------
 
     /** Widest voxels, in blocks, whose lakes take their one level: these lie within some eleven kilometres, and wider ones would read the finest land cover for the whole view. */
@@ -3922,7 +4069,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private int findLakeLevel(int x, int z, int voxel) {
         if (rivers != null && rawCover(x, z, voxel) == RIVER) return DRY;
         LakeLevels.Answer answer = lakeAnswer(x, z, voxel);
-        return answer.level() ? Mth.floor(SEA + 0.5 + answer.surface()) : DRY;
+        return answer.level() ? pastBridge(Mth.floor(SEA + 0.5 + answer.surface()), x, z, voxel) : DRY;
     }
 
     /** The finder's answer; a thread interrupted while it waits for one leaves its terrain for later, as with any missing data. */
@@ -4342,7 +4489,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** As {@link #openWater}, or water let through where a bridge or a causeway was: no shore to grow shallow by. */
     private boolean wetNow(double x, double z, int voxel) {
-        return openWater(x, z, voxel) || bridges != null && letThrough(Mth.floor(x), Mth.floor(z), voxel);
+        return openWater(x, z, voxel) || bridges != null && letThrough(x, z, voxel);
     }
 
     /** The ground's height range over the water cells around a column, as {@link #lakeSurface} weighs them. */
