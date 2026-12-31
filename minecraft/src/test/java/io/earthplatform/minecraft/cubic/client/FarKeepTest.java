@@ -7,6 +7,8 @@ import io.earthplatform.minecraft.cubic.CubeKey;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.SurfacePacketFixtures;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -188,6 +190,105 @@ class FarKeepTest {
         trip.asked.clear();
         trip.ticks(300);
         assertEquals(0, trip.asked.size(), "and it is not asked for for ever");
+    }
+
+    /** The finest level chosen for a player {@code over} blocks above the ground held at a block column. */
+    private int chosen(int x, double over) throws Throwable {
+        // Not by reflection, which would load every type the renderer's methods name, mixins among them.
+        var ground = MethodHandles.privateLookupIn(FarRenderer.class, MethodHandles.lookup())
+                .findVirtual(FarRenderer.class, "ground", MethodType.methodType(double.class, int.class, int.class, double.class));
+        double at = (double) ground.invokeExact(trip.renderer, x, 8, Double.NaN);
+        assertFalse(Double.isNaN(at), "no ground held at " + x);
+        trip.renderer.chooseFinest(x, at + over, 8, 0, false);
+        return (int) trip.get("finest");
+    }
+
+    /**
+     * The height here is one where the margin against flapping holds the coarser level for whoever came down from
+     * higher up. Coming back by teleport is not coming down: the view is as sharp as the first time.
+     */
+    @Test void aViewTeleportedBackToIsAsSharpAsTheFirstTime() throws Throwable {
+        double coarser = (double) Far.hole() * Far.width(Far.MIN_LEVEL), over = coarser * 0.9;
+        trip.go(0, 0);
+        trip.settle(3000);
+        assertEquals(Far.MIN_LEVEL, chosen(8, over));
+        trip.go(20000, 0);
+        trip.settle(3000);
+        assertTrue(chosen(20008, coarser * 8) > Far.MIN_LEVEL + 1);
+        trip.go(0, 0);
+        trip.settle(3000);
+        assertEquals(Far.MIN_LEVEL, chosen(8, over));
+        // Straight up and down again, without going anywhere else.
+        assertTrue(chosen(8, coarser * 8) > Far.MIN_LEVEL + 1);
+        assertEquals(Far.MIN_LEVEL, chosen(8, over));
+        // Where the player only moved, the margin still holds.
+        assertEquals(Far.MIN_LEVEL + 1, chosen(8, coarser * 1.1));
+        assertEquals(Far.MIN_LEVEL + 1, chosen(8, over));
+    }
+
+    /** A column of stone {@code height} blocks tall from 0, under the block column (8, 8). */
+    private static FarRenderer.Column stone(int level, int height) {
+        int rows = height / Far.voxel(level);
+        var sections = new LevelChunkSection[(rows + 15) / 16];
+        for (int s = 0; s < sections.length; s++) sections[s] = new LevelChunkSection(SurfacePacketFixtures.biomes());
+        for (int i = 0; i < rows * 256; i++) sections[i >> 12].setBlockState(i & 15, i >> 8 & 15, i >> 4 & 15, Blocks.STONE.defaultBlockState(), false);
+        return new FarRenderer.Column(Far.key(level, 0, 0), 0, sections, new char[256], null, false);
+    }
+
+    @SuppressWarnings("unchecked") private FarPlaces<FarRenderer.Column> places() throws Exception {
+        return (FarPlaces<FarRenderer.Column>) trip.get("places");
+    }
+
+    private int choose(int x, double y) throws Exception {
+        trip.renderer.chooseFinest(x, y, 8, 0, false);
+        return (int) trip.get("finest");
+    }
+
+    /** Columns are put in one by one, so the ground can come after the arrival, and coarse before fine. */
+    @Test void groundThatLoadsAfterTheArrivalDoesNotLeaveTheViewCoarse() throws Exception {
+        double coarser = (double) Far.hole() * Far.width(Far.MIN_LEVEL), y = coarser * 2 - 3;
+        assertEquals(1, choose(8, y), "no ground yet");
+        places().add(stone(2, 12));
+        assertEquals(2, choose(8, y), "coarse ground, far below");
+        places().add(stone(1, (int) (y - coarser * 0.9) & ~1));
+        assertEquals(1, choose(8, y), "the ground is nearer than that, within the margin");
+        assertEquals(1, choose(8, y));
+    }
+
+    /** Ground read from two levels that disagree, as their columns come and go, settles on one level. */
+    @Test void columnsComingAndGoingDoNotMakeTheLevelFlap() throws Exception {
+        double coarser = (double) Far.hole() * Far.width(Far.MIN_LEVEL), y = 152;
+        int near = (int) (y - coarser * 0.9) & ~3, far = (int) (y - coarser * 1.1) & ~3;
+        assertTrue(y - near >= coarser * 0.8 && y - near < coarser && y - far >= coarser);
+        // The finer says far, the coarser near.
+        var fine = stone(1, far);
+        var rough = stone(2, near);
+        places().add(rough);
+        places().add(fine);
+        assertEquals(2, choose(8, y));
+        for (int i = 0; i < 3; i++) {
+            places().remove(fine);
+            assertEquals(2, choose(8, y), "the coarser ground alone");
+            places().add(fine);
+            assertEquals(2, choose(8, y), "the finer ground back");
+        }
+        places().remove(fine);
+        places().remove(rough);
+        // The finer says near, the coarser far, after an arrival somewhere else and back.
+        choose(20000, y);
+        fine = stone(1, near);
+        rough = stone(2, far);
+        places().add(rough);
+        places().add(fine);
+        assertEquals(1, choose(8, y));
+        places().remove(fine);
+        assertEquals(2, choose(8, y), "the coarser ground alone");
+        for (int i = 0; i < 3; i++) {
+            places().add(fine);
+            assertEquals(2, choose(8, y), "the finer ground back, within the margin");
+            places().remove(fine);
+            assertEquals(2, choose(8, y));
+        }
     }
 
     /** In steps, the first shorter than {@link FarRenderer#leaveBehind} takes for a jump. */
