@@ -118,10 +118,10 @@ class EarthRoadlessTest {
         }
     }
 
-    /** The same causeway in a world pinned to the sea's floor: that floor knows no shore where the causeway was, and keeps none along its edge. */
+    /** Such a causeway over a bay twelve metres deep, in a world pinned to the sea's floor: that floor knows no shore where the causeway was, and keeps none along its edge. */
     @Test void aCausewayLeavesNoShallowsOnTheSeasFloor() throws Exception {
-        try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> Math.abs(x) > 1200 ? 6 : Math.abs(z) < 35 && Math.abs(x) > 60 ? 3 : 0,
-                (x, z) -> Math.abs(x) > 1200 ? WorldCoverSource.GRASSLAND : Math.abs(z) < 20 ? WorldCoverSource.BUILT_UP
+        try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> Math.abs(x) > 1200 ? 6 : Math.abs(z) < 35 && Math.abs(x) > 60 ? 3 : -12,
+                (x, z) -> Math.abs(z) > 900 ? WorldCoverSource.NO_DATA : Math.abs(x) > 1200 ? WorldCoverSource.GRASSLAND : Math.abs(z) < 20 ? WorldCoverSource.BUILT_UP
                         : Math.abs(z) < 35 && Math.abs(x) > 60 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
             RoadMap map = RoadFixture.atSea(folder, piece(world, "", "motorway", -1600, -60, 0), piece(world, "bridge", "motorway", -60, 60, 0), piece(world, "", "motorway", 60, 1600, 0));
             EarthGenerator roadless = earth(world, map);
@@ -130,17 +130,23 @@ class EarthRoadlessTest {
             roadless.enableSeaFloor();
             int[] at = new int[2];
             for (int level = 0; level <= 3; level++) {
-                double[] sum = new double[2];
-                int[] columns = new int[2];
-                for (int x = -600; x <= 600; x += 40) for (int z = -480; z <= 480; z += 8) {
-                    roadless.farGround(level, world.homeX + x, world.homeZ + z, at);
-                    assertEquals(EarthGenerator.SEA, at[1], "water at level " + level + ", " + x + ", " + z);
-                    int far = Math.abs(z) < 60 ? 0 : Math.abs(z) > 400 ? 1 : -1;
-                    if (far < 0) continue;
-                    sum[far] += at[1] - at[0];
-                    columns[far]++;
+                // Row by row along it: the depth from its edge out, and in the open bay.
+                StringBuilder rows = new StringBuilder();
+                double open = 0, least = 99;
+                for (int z = 480; z >= 0; z -= 8) {
+                    double sum = 0;
+                    int columns = 0;
+                    for (int x = -600; x <= 600; x += 40) for (int side = -1; side <= 1; side += 2) {
+                        roadless.farGround(level, world.homeX + x, world.homeZ + side * z, at);
+                        assertEquals(EarthGenerator.SEA, at[1], "water at level " + level + ", " + x + ", " + side * z);
+                        sum += at[1] - at[0];
+                        columns++;
+                    }
+                    if (z == 480) open = sum / columns;
+                    least = Math.min(least, sum / columns);
+                    rows.append(String.format(" %d:%.1f", z, sum / columns));
                 }
-                assertEquals(sum[1] / columns[1], sum[0] / columns[0], 1.5, "depth where the causeway was against the open lagoon, level " + level);
+                assertEquals(open, least, 1, "shallowest row against the open bay, level " + level + rows);
             }
         }
     }
