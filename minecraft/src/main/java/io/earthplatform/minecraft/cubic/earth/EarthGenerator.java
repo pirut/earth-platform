@@ -4456,6 +4456,24 @@ public class EarthGenerator extends SurfaceGenerator {
         return elevatedIceShores >= 2 || elevatedIceShores >= 1 && elevatedIceShores * 4 >= elevatedShores;
     }
 
+    /**
+     * Whether water that the survey steps in is a river after all, and no valley from before its dam: at least half of its samples,
+     * given in order, lie within {@value #LEVEL_WATER} m of the middle one, and the middle of its shores stands no more than
+     * {@value #DROP} m above that. A wide lowland river is so, whose islands' and flooded forests' treetops the survey reads as steps
+     * and as shores: taken for a reservoir, its water stood as high as they do, in rectangles as large as a reach's cell. An old
+     * valley climbs from its river to the shores of today, with little of it level. Where the survey is of the lake itself, half
+     * empty, the water keeps the level it was seen at.
+     */
+    static boolean flatRiver(double[] sorted, double shores) {
+        double middle = sorted[sorted.length / 2];
+        if (shores - middle > DROP) return false;
+        int level = 0;
+        for (double metres : sorted) if (Math.abs(metres - middle) <= LEVEL_WATER) level++;
+        return 2 * level >= sorted.length;
+    }
+    /** How far, in metres, samples of level water may read from each other's middle. */
+    private static final double LEVEL_WATER = 1;
+
     /** Whether a stepped water body lacks any flat lake surface and spans enough elevation to be a sloping mountain shadow. */
     static boolean isSlopingShadowBody(int evaluated, int flat, double spanMetres) {
         return evaluated > 0 && flat * 10 < evaluated && spanMetres > SHADOW_MIN_SPAN;
@@ -4504,7 +4522,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     private SteppedWater drownedGround(int cx, int cz, int span, float[] water, float[] ground, boolean[] iceAt, Runnable dryGround, boolean[] seaAt,
                                        it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue queue, double spacingMetres) {
-        return drownedGround(span, water, ground, iceAt, dryGround, seaAt, (wi, wj, di, dj) -> shoreHeight(cx, cz, wi, wj, di, dj), queue, hydrologyV2, spacingMetres);
+        return drownedGround(span, water, ground, iceAt, dryGround, seaAt, (wi, wj, di, dj) -> shoreHeight(cx, cz, wi, wj, di, dj), queue, hydrologyV2, spacingMetres, lakeLevels != null);
     }
 
     static SteppedWater drownedGround(int span, float[] water, float[] ground, boolean[] iceAt, Runnable dryGround, boolean[] seaAt,
@@ -4519,6 +4537,11 @@ public class EarthGenerator extends SurfaceGenerator {
 
     static SteppedWater drownedGround(int span, float[] water, float[] ground, boolean[] iceAt, Runnable dryGround, boolean[] seaAt,
                                       ShoreHeight shore, it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue queue, boolean detectShadows, double spacingMetres) {
+        return drownedGround(span, water, ground, iceAt, dryGround, seaAt, shore, queue, detectShadows, spacingMetres, false);
+    }
+
+    static SteppedWater drownedGround(int span, float[] water, float[] ground, boolean[] iceAt, Runnable dryGround, boolean[] seaAt,
+                                      ShoreHeight shore, it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue queue, boolean detectShadows, double spacingMetres, boolean flatRivers) {
         float[] sunk = null, glacial = null;
         boolean[] shadow = null;
         it.unimi.dsi.fastutil.ints.IntArrayList shadowCores = null;
@@ -4702,6 +4725,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 for (int m = 0; m < body.size(); m++) glacial[body.getInt(m)] = (float) lowWater;
                 continue;
             }
+            if (flatRivers && flatRiver(bodyWater, around[around.length / 2])) continue;
             if (sunk == null) {
                 sunk = new float[span * span];
                 java.util.Arrays.fill(sunk, Float.NaN);
