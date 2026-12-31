@@ -159,9 +159,9 @@ final class CityBuilding {
     /** A church, temple or mosque under a pitched roof: one hall with tall windows, never an office block however high it is. */
     final boolean nave;
     /** The walls and windows of a building in streets-v4 that is no tower, church or villa on a warm coast, or null. */
-    @Nullable private final CityFront facade;
+    @Nullable final CityFront facade;
     /** Blocks the lowest floor lies over the ground, with steps up to the front door. */
-    private final int stoop;
+    final int stoop;
     private final long look;
     /** 0 unless this is a ruin. */
     private final int ruin;

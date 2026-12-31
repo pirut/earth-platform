@@ -20,7 +20,11 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
     record Look(Block wall, Block lintel, Block sill, Block cornice, @Nullable Block beam) {
         Look(Block wall, Block lintel, Block sill, Block cornice) { this(wall, lintel, sill, cornice, null); }
         /** The same with another wall, as the map has a colour for it. */
-        Look of(Block mapped) { return mapped == wall ? this : new Look(mapped, lintel == mapped ? cornice : lintel, mapped, cornice, null); }
+        Look of(Block mapped) {
+            if (mapped == wall) return beam == null ? this : new Look(wall, lintel, sill, cornice);
+            Block other = mapped == CALCITE ? SMOOTH_SANDSTONE : CALCITE;
+            return new Look(mapped, lintel == mapped ? other : lintel, mapped, cornice == mapped ? other : cornice);
+        }
     }
 
     /** A town house in a row with a flat roof, any other home, large buildings by what they are for, and a hall with few windows. */
@@ -273,7 +277,10 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
     private static long mix(long district) { return CityBuilding.mix(district ^ 0x46726f6e7473L); }
 
     /** The place of a column in the grid of its wall, which starts over at every corner. */
-    int place(double along, double length, boolean side) { return grid(along, length) + (side && kind == Kind.ROW ? PARTY : 0); }
+    int place(double along, double length, boolean side) {
+        // The corners belong to the street front, whose cornice runs from house to house.
+        return grid(along, length) + (side && kind == Kind.ROW && Math.min(along, length - along) >= 1 ? PARTY : 0);
+    }
 
     private int grid(double along, double length) {
         if (length < 2.8) return PLAIN;

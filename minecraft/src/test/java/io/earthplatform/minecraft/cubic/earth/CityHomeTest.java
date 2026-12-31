@@ -216,15 +216,18 @@ class CityHomeTest {
     }
 
     /** A terrace, a few houses at odd angles, a shop and a school, on two streets. */
-    private static void writeVillage(Path save) throws Exception {
+    private static void writeVillage(Path save) throws Exception { writeVillage(save, false); }
+
+    /** @param tall whether the terrace is of town houses, further from the street */
+    private static void writeVillage(Path save, boolean tall) throws Exception {
         List<byte[]> layers = new ArrayList<>();
-        for (int i = 0; i < 6; i++) layers.add(CityFixture.building(6 + i, new int[]{30 + i*13, 40, 43 + i*13, 40, 43 + i*13, 62, 30 + i*13, 62}));
+        for (int i = 0; i < 6; i++) layers.add(CityFixture.building(tall ? 11 + i % 3 * 3 : 6 + i, new int[]{30 + i*13, 40, 43 + i*13, 40, 43 + i*13, 62, 30 + i*13, 62}));
         for (int i = 0; i < 5; i++) {
             int x = 40 + i * 42, z = 140, a = 4 * i - 6;
             layers.add(CityFixture.building(4 + 2 * i, new int[]{x - 12, z - 9 - a, x + 12, z - 9 + a, x + 12 - a, z + 9 + a, x - 12 - a, z + 9 - a}));
         }
         layers.add(CityFixture.building(9, new int[]{150, 30, 220, 30, 220, 66, 150, 66}));
-        layers.add(CityFixture.road("", "residential", 0, 26, 300, 26));
+        layers.add(CityFixture.road("", "residential", 0, tall ? 19 : 26, 300, tall ? 19 : 26));
         layers.add(CityFixture.road("", "residential", 0, 112, 300, 112));
         layers.add(CityFixture.layer("landuse", 3, new String[]{"class", "residential"}, new int[]{0,0, 300,0, 300,300, 0,300}));
         layers.add(CityFixture.layer("poi", 1, new String[]{"class", "school", "subclass", "school"}, new int[]{180,50}));
@@ -434,15 +437,25 @@ class CityHomeTest {
     }
 
     @Test void everyFrontDoorCanBeReachedFromTheStreetOnAnySlope() throws Exception {
-        writeVillage(save);
-        int doors = 0, steps = 0, lost = 0, storeys = 0;
+        reach(false);
+    }
+
+    @Test void theRaisedDoorsOfTownHousesCanBeReachedToo() throws Exception {
+        reach(true);
+    }
+
+    private void reach(boolean tall) throws Exception {
+        writeVillage(save, tall);
+        int doors = 0, steps = 0, lost = 0, storeys = 0, stoops = 0;
         for (double[] slope : new double[][]{{0, 0}, {.06, 0}, {0, .06}, {0, -.12}, {.12, .12}, {-.12, .06}, {0, .25}, {.25, 0}, {-.2, -.2}, {0, -.25}, {-.25, .1}})
             try (var map = ground((x, z) -> 80 + x * slope[0] + z * slope[1])) {
                 CityEarthGenerator city = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
+                if (tall) city.onlyFronts = CityFront.AMERICAN;
                 World world = new World(city);
                 for (int cx = 0; cx <= 9; cx++) for (int cz = 0; cz <= 6; cz++) city.generateZoom(cx, 5, cz);
                 for (CityBuilding home : CityStyleFixtureTest.buildings(city)) {
                     if (!home.home) continue;
+                    if (home.stoop > 0) stoops++;
                     String name = "home " + home.id + " on " + slope[0] + ", " + slope[1];
                     Front front = Front.of(home);
                     if (front == null) {
@@ -477,7 +490,8 @@ class CityHomeTest {
                     }
                 }
             }
-        System.out.println("Front doors on slopes: " + doors + ", " + steps + " with steps, " + lost + " homes without one");
+        System.out.println("Front doors on slopes: " + doors + ", " + stoops + " raised, " + steps + " with steps, " + lost + " homes without one");
+        assertEquals(tall, stoops >= 4, stoops + " stoops");
         assertTrue(storeys > 100, "only " + storeys + " storeys walked to");
         assertTrue(doors >= 80 && steps >= 20 && lost <= doors / 20, doors + " doors, " + steps + " with steps, " + lost + " homes without one");
     }

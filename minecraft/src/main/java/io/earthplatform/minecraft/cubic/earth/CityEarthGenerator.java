@@ -155,7 +155,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,roofs=v1,skyline=" + heights.stamp();
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,roofs=v1,fronts=v1,skyline=" + heights.stamp();
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -392,7 +392,11 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return p == null ? null : CityRoofKit.of(CityRegions.at(p.latitude(), p.longitude()), p.latitude(), () -> realm(x, z), () -> dry(x, z));
     }
 
+    /** Not null only in tests, which want the town houses of a place that is not on their map. */
+    @Nullable CityFront.Kit onlyFronts;
+
     @Override public CityFront.Kit fronts(int x, int z) {
+        if (onlyFronts != null && streetCities()) return onlyFronts;
         var p = regionalRoofs && streetCities() ? grid().tryBlockCentre(x, z) : null;
         if (p == null) return null;
         String country = CityRegions.at(p.latitude(), p.longitude());

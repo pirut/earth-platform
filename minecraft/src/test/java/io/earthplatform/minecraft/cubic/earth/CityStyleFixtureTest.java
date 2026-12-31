@@ -298,7 +298,7 @@ class CityStyleFixtureTest {
                 // CityRoofTest has those.
                 streets.regionalRoofs = false;
                 var v4 = digests(streets);
-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,roofs=v1,skyline="), v4.remove("stamp"));
+                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,roofs=v1,fronts=v1,skyline="), v4.remove("stamp"));
                 assertEquals(2 + 3 * 9, v3.size());
                 assertEquals(1, buildings(streets).stream().filter(b -> b.home).count(), "the low lot");
                 for (String part : WITH_DOORS) assertNotEquals(v3.get(part), v4.get(part), part);
