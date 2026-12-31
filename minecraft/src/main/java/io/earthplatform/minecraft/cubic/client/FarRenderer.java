@@ -2425,7 +2425,9 @@ public final class FarRenderer {
         choseFrom = put ? groundFrom : Math.min(choseFrom, groundFrom);
         finest = finest(height, blocksPerSecond, current, blockLevel);
         int plain = finest(height, blocksPerSecond, Far.FINEST_LEVEL, blockLevel);
-        if (plain < finest && dx * dx + dy * dy + dz * dz < SLOW_BLOCKS * SLOW_BLOCKS) {
+        // A paused player stands still but keeps its speed, which the speed's own margin goes by.
+        boolean slow = blocksPerSecond < SLOW_BLOCKS * 20 && dx * dx + dy * dy + dz * dz < SLOW_BLOCKS * SLOW_BLOCKS;
+        if (plain < finest && slow) {
             heldAt = heldTicks == 0 ? plain : Math.max(heldAt, plain);
             if (++heldTicks >= REST_TICKS) {
                 finest = heldAt;

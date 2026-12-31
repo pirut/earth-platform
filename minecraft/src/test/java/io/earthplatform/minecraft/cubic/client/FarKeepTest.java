@@ -377,6 +377,18 @@ class FarKeepTest {
         assertEquals(Far.MIN_LEVEL, level, "barely moving");
     }
 
+    /** A paused player stands still and keeps its speed: the level its speed holds coarser stays. */
+    @Test void aPlayerStandingStillWithSpeedIsNotAtRest() throws Exception {
+        arrive(100);
+        trip.renderer.chooseFinest(atX, atY, 8, 1000, false);
+        int fast = (int) trip.get("finest");
+        for (int i = 0; i < FarRenderer.REST_TICKS * 3; i++) {
+            trip.renderer.chooseFinest(atX, atY, 8, 500, false);
+            assertEquals(fast, (int) trip.get("finest"), "tick " + i);
+        }
+        assertEquals(Far.MIN_LEVEL, stay(FarRenderer.REST_TICKS + 1), "at rest once the speed is gone");
+    }
+
     /** A height that swings a few blocks over a threshold, or crosses it slowly, changes the level once at most. */
     @Test void aHeightRoundAThresholdDoesNotFlap() throws Exception {
         double coarser = (double) Far.hole() * Far.width(Far.MIN_LEVEL);
