@@ -1383,6 +1383,22 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return structures == null ? null : structures.locate(structure, x, z, radius);
     }
 
+    /**
+     * What a search for a structure came to: where the nearest is and which one, or nulls.
+     *
+     * @param complete false if some nearer place could not be judged, as data for it is missing. With nothing found, there
+     *                 may then be one after all
+     */
+    public record Located(@Nullable net.minecraft.core.BlockPos at, @Nullable net.minecraft.world.level.levelgen.structure.Structure structure, boolean complete) {
+        static final Located NONE = new Located(null, null, true);
+    }
+
+    /** {@link #locate} that also says what it found and whether it could look everywhere. */
+    public Located search(java.util.function.Predicate<net.minecraft.world.level.levelgen.structure.Structure> structure, int x, int z, int radius) {
+        VanillaStructures structures = vanilla;
+        return structures == null ? Located.NONE : structures.search(structure, x, z, radius);
+    }
+
     @Override public List<net.minecraft.world.level.levelgen.structure.StructureStart> structureStarts(int chunkX, int chunkZ) {
         VanillaStructures structures = vanilla;
         return structures == null ? List.of() : structures.startsAt(chunkX, chunkZ);

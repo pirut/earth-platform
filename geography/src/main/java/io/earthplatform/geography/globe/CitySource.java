@@ -231,30 +231,71 @@ public final class CitySource {
     }
 
     /**
-     * What the map has on some ground, for asking about it and not for drawing it. Only the tiles the ground lies in are read:
-     * a building over their edges comes as each has it, and one they all have whole comes once.
+     * What the map has near some ground, for asking about it and not for drawing it. Only the tiles within {@code reach} of the
+     * ground are read. A building over their edges comes as each has it, so it can come twice, and one they all have whole
+     * comes once. Beyond where the map goes, to the north and south, there is nothing.
      *
+     * @param ground in blocks
+     * @param reach how far from it buildings count, in blocks. Streets come from as far as one can be wide
      * @param waits whether to wait for tiles to be read or fetched. If not, one that is not in memory is a
      *              {@link MissingTerrainException} at once
      */
-    public Features on(double minX, double minZ, double maxX, double maxZ, boolean waits) {
-        Set<Long> seen = new LinkedHashSet<>();
-        for (double z = minZ; ; z = Math.min(z + 64, maxZ)) {
-            for (double x = minX; ; x = Math.min(x + 64, maxX)) {
-                long key = tileAt(x, z);
-                if (key != NOWHERE) seen.add(key);
-                if (x >= maxX) break;
-            }
-            if (z >= maxZ) break;
-        }
+    public Features on(Rectangle2D ground, double reach, boolean waits) {
         Map<Long, Building> buildings = new LinkedHashMap<>();
         Map<Road, Road> roads = new LinkedHashMap<>();
+        Rectangle2D near = round(ground, reach), beside = round(ground, ROAD_MARGIN);
+        for (Index index : about(round(ground, Math.max(reach, ROAD_MARGIN)), waits)) {
+            index.lots(near, lot -> buildings.putIfAbsent(lot.building.id, lot.building));
+            index.roads(beside, roads);
+        }
+        return new Features(List.copyOf(buildings.values()), List.copyOf(roads.values()));
+    }
+
+    /**
+     * The buildings of {@link #on}, each once and whole, as {@link #query} has them. Reads the tiles next to one that is cut at
+     * its tile's edge too, so without {@code waits} it knows only those that were joined before.
+     */
+    public List<Building> wholeOn(Rectangle2D ground, double reach, boolean waits) {
+        Map<Long, Building> buildings = new LinkedHashMap<>();
+        Rectangle2D near = round(ground, reach);
+        for (Index index : about(near, waits)) index.lots(near, lot -> {
+            Building whole = lot.edges == 0 ? lot.building : index.whole(lot, waits);
+            buildings.putIfAbsent(whole.id, whole);
+        });
+        return List.copyOf(buildings.values());
+    }
+
+    private static Rectangle2D round(Rectangle2D box, double by) {
+        return new Rectangle2D.Double(box.getMinX() - by, box.getMinY() - by, box.getWidth() + 2 * by, box.getHeight() + 2 * by);
+    }
+
+    /** The tiles some ground lies in. */
+    private List<Index> about(Rectangle2D box, boolean waits) {
+        double minX = box.getMinX(), maxX = box.getMaxX(), minZ = box.getMinY(), maxZ = box.getMaxY(), step = 64;
+        if (projection.isWebMercator()) {
+            // Tiles end at the map's edge. Blocks go on, each worth less and less ground, so what is a few metres there is
+            // millions of them.
+            double edge = projection.worldWidthBlocks() / 2;
+            minZ = Math.max(minZ, -edge);
+            maxZ = Math.min(maxZ, edge);
+            step = Math.min(step, projection.worldWidthBlocks() / SIDE);
+        }
+        // Not a number, or nothing left.
+        if (!(minZ <= maxZ) || !(minX <= maxX) || !Double.isFinite(maxX - minX) || !Double.isFinite(maxZ - minZ)) return List.of();
+        if ((maxX - minX) / step * ((maxZ - minZ) / step) > 1 << 20) throw new IllegalArgumentException("City query size");
+        Set<Long> seen = new LinkedHashSet<>();
+        int across = (int) Math.ceil((maxX - minX) / step), down = (int) Math.ceil((maxZ - minZ) / step);
+        for (int j = 0; j <= down; j++) for (int i = 0; i <= across; i++) {
+            long key = tileAt(Math.min(minX + i * step, maxX), Math.min(minZ + j * step, maxZ));
+            if (key != NOWHERE) seen.add(key);
+        }
+        List<Index> found = new ArrayList<>(seen.size());
         for (long key : seen) {
             Index index = waits ? index(key) : indices.get(key);
             if (index == null) throw new MissingTerrainException("City tile " + (key >> 32) + "/" + (int) key + " is not in memory");
-            index.pieces(minX, minZ, maxX, maxZ, buildings, roads);
+            found.add(index);
         }
-        return new Features(List.copyOf(buildings.values()), List.copyOf(roads.values()));
+        return found;
     }
 
     /** Only the buildings of {@link #query(int, int, int)}, for less work. */
@@ -487,13 +528,7 @@ public final class CitySource {
                 for (Lot lot : bin.lots) {
                     if (!lot.bounds.intersects(x-1, z-1, width+2, width+2)) continue;
                     Building b = lot.building;
-                    if (lot.edges != 0 || uses) {
-                        b = stitched.get(lot);
-                        if (b == null) {
-                            b = join(lot);
-                            stitched.putIfAbsent(lot, b);
-                        }
-                    }
+                    if (lot.edges != 0 || uses) b = whole(lot, true);
                     buildings.putIfAbsent(b.id, b);
                 }
                 if (roads != null) for (Road r : bin.roads) {
@@ -506,14 +541,34 @@ public final class CitySource {
             }
         }
 
-        void pieces(double minX, double minZ, double maxX, double maxZ, Map<Long, Building> buildings, Map<Road, Road> roads) {
-            for (int i = cell(minX); i <= cell(maxX); i++) for (int j = cell(minZ); j <= cell(maxZ); j++) {
+        /** Every footprint of this tile that reaches into a rectangle, some more than once. */
+        void lots(Rectangle2D box, java.util.function.Consumer<Lot> found) {
+            for (Bin bin : within(box)) for (Lot lot : bin.lots) if (lot.bounds.getMaxX() >= box.getMinX() && lot.bounds.getMinX() <= box.getMaxX()
+                    && lot.bounds.getMaxY() >= box.getMinY() && lot.bounds.getMinY() <= box.getMaxY()) found.accept(lot);
+        }
+
+        void roads(Rectangle2D box, Map<Road, Road> roads) {
+            for (Bin bin : within(box)) for (Road r : bin.roads)
+                roads.merge(r.key(), r, (a, b) -> a.info == b.info ? a : a.withInfo(Road.richer(a.info, b.info)));
+        }
+
+        private List<Bin> within(Rectangle2D box) {
+            List<Bin> found = new ArrayList<>();
+            for (int i = cell(box.getMinX()); i <= cell(box.getMaxX()); i++) for (int j = cell(box.getMinY()); j <= cell(box.getMaxY()); j++) {
                 Bin bin = bins.get(key(i, j));
-                if (bin == null) continue;
-                for (Lot lot : bin.lots) if (lot.bounds.getMaxX() >= minX && lot.bounds.getMinX() <= maxX
-                        && lot.bounds.getMaxY() >= minZ && lot.bounds.getMinY() <= maxZ) buildings.putIfAbsent(lot.building.id, lot.building);
-                for (Road r : bin.roads) roads.merge(r.key(), r, (a, b) -> a.info == b.info ? a : a.withInfo(Road.richer(a.info, b.info)));
+                if (bin != null) found.add(bin);
             }
+            return found;
+        }
+
+        /** A footprint cut at this tile's edge with the rest of it from the tiles next door. */
+        Building whole(Lot lot, boolean waits) {
+            Building known = stitched.get(lot);
+            if (known != null) return known;
+            if (!waits) throw new MissingTerrainException("A building over the edge of city tile " + tx + "/" + ty + " is not joined yet");
+            Building made = join(lot);
+            Building other = stitched.putIfAbsent(lot, made);
+            return other == null ? made : other;
         }
 
         // Read a neighbour only for a footprint crossing a tile edge. MVT's overlap makes

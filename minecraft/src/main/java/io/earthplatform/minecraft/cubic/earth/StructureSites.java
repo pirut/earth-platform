@@ -45,34 +45,41 @@ final class StructureSites implements Predicate<List<BoundingBox>> {
 
     @Override public boolean test(List<BoundingBox> ground) {
         if (ground.isEmpty()) return true;
-        Rectangle2D all = null;
-        for (BoundingBox box : ground) {
-            Rectangle2D piece = floor(box);
-            if (all == null) all = piece;
-            else all.add(piece);
-        }
+        List<Rectangle2D> floors = ground.stream().map(StructureSites::floor).toList();
+        Rectangle2D all = (Rectangle2D) floors.getFirst().clone();
+        floors.forEach(all::add);
+        // Past the map's northern and southern edge nothing is mapped, and a block goes towards no metres at all.
+        double edge = grid.isWebMercator() ? grid.worldWidthBlocks() / 2 : Double.POSITIVE_INFINITY;
+        if (all.getMinY() > edge || all.getMaxY() < -edge) return true;
         // One scale for the whole of it, as it is laid out in one piece.
-        double block = grid.groundMetresPerBlock(all.getCenterX(), all.getCenterY());
-        double clear = LANDMARK / block;
+        double block = grid.groundMetresPerBlock(all.getCenterX(), Math.clamp(all.getCenterY(), -edge, edge));
+        if (!(block > 0) || !Double.isFinite(block)) return true;
         // Needs no map.
-        if (landmarks != null && landmarks.near(all.getMinX() - clear, all.getMinY() - clear, all.getMaxX() + clear, all.getMaxY() + clear))
-            for (BoundingBox box : ground) {
-                Rectangle2D piece = floor(box);
-                if (landmarks.near(piece.getMinX() - clear, piece.getMinY() - clear, piece.getMaxX() + clear, piece.getMaxY() + clear)) return false;
-            }
+        if (landmarks != null) for (Rectangle2D floor : floors) if (landmarks.distance(floor) <= LANDMARK / block) return false;
         double beside = BESIDE / block, apart = BUILT_UP / block;
-        CitySource.Features near = map.on(all.getMinX() - apart, all.getMinY() - apart, all.getMaxX() + apart, all.getMaxY() + apart, !onTick.getAsBoolean());
+        CitySource.Features near = map.on(all, apart, !onTick.getAsBoolean());
         for (CitySource.Road road : near.roads()) {
             double half = halfWidth(road, block);
-            for (BoundingBox box : ground) if (distance(floor(box), road.x(), road.z(), road.endX(), road.endZ()) <= half) return false;
+            for (Rectangle2D floor : floors) if (distance(floor, road.x(), road.z(), road.endX(), road.endZ()) <= half) return false;
         }
         int houses = 0;
         for (CitySource.Building building : near.buildings()) {
-            double way = Double.POSITIVE_INFINITY;
-            for (BoundingBox box : ground) way = Math.min(way, distance(floor(box), building.rings().getFirst()));
-            if (way <= beside || way <= apart && ++houses >= HAMLET) return false;
+            double way = distance(floors, building);
+            if (way <= beside) return false;
+            if (way <= apart) houses++;
         }
+        if (houses < HAMLET) return true;
+        // One that a tile's edge cuts was counted for each tile. Joining them can take the tiles next door, so only now.
+        houses = 0;
+        for (CitySource.Building building : map.wholeOn(all, apart, !onTick.getAsBoolean()))
+            if (distance(floors, building) <= apart && ++houses >= HAMLET) return false;
         return true;
+    }
+
+    private static double distance(List<Rectangle2D> floors, CitySource.Building building) {
+        double near = Double.POSITIVE_INFINITY;
+        for (Rectangle2D floor : floors) near = Math.min(near, distance(floor, building.rings().getFirst()));
+        return near;
     }
 
     /** The ground of a piece's blocks. */

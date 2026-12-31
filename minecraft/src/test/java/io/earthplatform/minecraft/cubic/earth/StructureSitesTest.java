@@ -11,6 +11,7 @@ import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.gen.VanillaData;
+import java.awt.geom.Rectangle2D;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -82,6 +83,22 @@ class StructureSitesTest {
             double[][] corners = {unit(east, south), unit(east + width, south), unit(east + width, south + depth), unit(east, south + depth)};
             return add(corners, (path) -> CityFixture.building(6, path));
         }
+        /** Cut off a little past the edges of each tile it touches, as real ones are. For grids that turn nothing. */
+        Drawn cut(double east, double south, double width, double depth) {
+            double[] from = unit(east, south), to = unit(east + width, south + depth);
+            for (int v = (int) Math.floor(from[1]/4096); v <= Math.floor(to[1]/4096); v++) for (int u = (int) Math.floor(from[0]/4096); u <= Math.floor(to[0]/4096); u++) {
+                int west = within(from[0] - u*4096.0), end = within(to[0] - u*4096.0), north = within(from[1] - v*4096.0), low = within(to[1] - v*4096.0);
+                tiles.computeIfAbsent((long) u << 32 | v, k -> new ArrayList<>()).add(CityFixture.building(6, new int[]{west, north, end, north, end, low, west, low}));
+            }
+            return this;
+        }
+        private static int within(double unit) { return (int) Math.round(Math.clamp(unit, -64, 4096 + 64)); }
+        /** Metres to the edge of the place's tile, eastwards. */
+        double edge() {
+            double edge = 0;
+            while (key(unit(edge, 0)[0], 0) == key(unit(0, 0)[0], 0)) edge++;
+            return edge;
+        }
         Drawn street(String kind, double east, double south, double toEast, double toSouth) {
             return add(new double[][]{unit(east, south), unit(toEast, toSouth)}, p -> CityFixture.road("", kind, p[0], p[1], p[2], p[3]));
         }
@@ -120,6 +137,8 @@ class StructureSitesTest {
         return new StructureSites(map(world, grid), new Landmarks(grid, EarthGenerator.SEA), grid, onTick);
     }
 
+    private static GlobeProjection grid(EarthSettings settings) { return GlobeProjection.of(settings.projection(), settings.metresPerBlock()); }
+
     /** The distance is from what a landmark covers, in metres, and nothing has to be known of the map to refuse. */
     @Test void landmarksKeepTheirDistanceInMetresAndNeedNoMap() {
         for (Landmark mark : Landmark.ALL) for (GlobeProjection grid : GRIDS) {
@@ -127,9 +146,10 @@ class StructureSitesTest {
             double[] at = grid.toBlock(mark.latitude(), mark.longitude());
             double block = grid.groundMetresPerBlock(at[0], at[1]);
             double reach = mark.reach() + (mark.footing() == Landmark.Footing.SUMMIT ? Landmark.SUMMIT_REACH : 0);
-            for (int[] way : new int[][]{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) for (int off : new int[]{-1, 1}) {
-                // What a projection turns covers a wider square, so the far side is looked for from there.
-                double metres = off < 0 ? (reach + StructureSites.LANDMARK)*.97 - 2*block : reach*Math.sqrt(2) + StructureSites.LANDMARK*1.02 + 4*block;
+            // Round, so as far at a corner as at a side.
+            double corner = Math.sqrt(.5);
+            for (double[] way : new double[][]{{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {corner, corner}, {corner, -corner}, {-corner, corner}, {-corner, -corner}}) for (int off : new int[]{-1, 1}) {
+                double metres = (reach + StructureSites.LANDMARK)*(1 + .02*off) + 4*block*off;
                 int x = (int) Math.round(at[0] + way[0]*metres/block), z = (int) Math.round(at[1] + way[1]*metres/block);
                 List<BoundingBox> ground = List.of(new BoundingBox(x, 70, z, x, 75, z));
                 String where = mark.id() + " in " + grid.id() + " at " + block + " m a block, " + metres + " m " + way[0] + "," + way[1];
@@ -181,7 +201,7 @@ class StructureSitesTest {
             Path world = save.resolve("street-" + GRIDS.indexOf(grid) + kind);
             Drawn drawn = new Drawn(grid, FIELDS, 900).street(kind, -300, 0, 300, 0).save(world);
             StructureSites sites = sites(world, grid);
-            CitySource.Road road = map(world, grid).on(drawn.x - 5, drawn.z - 5, drawn.x + 5, drawn.z + 5, true).roads().getFirst();
+            CitySource.Road road = map(world, grid).on(new Rectangle2D.Double(drawn.x - 5, drawn.z - 5, 10, 10), 0, true).roads().getFirst();
             double edge = StructureSites.halfWidth(road, drawn.block)*drawn.block, slack = 1 + 1.5*drawn.block;
             assertTrue(edge > 0);
             String where = kind + " at " + drawn.block + " m a block";
@@ -215,6 +235,67 @@ class StructureSitesTest {
             assertFalse(sites(world, grid).test(List.of(piece)), grid.id() + " " + way[0] + "," + way[1]);
             assertTrue(sites(world, grid).test(List.of(drawn.piece((edge - 100)*way[0] - 5, (edge - 100)*way[1] - 5, 10, 10))));
         }
+    }
+
+    /** Two tiles have a half each of a house on their edge. It is one house. */
+    @Test void aHouseCutByATilesEdgeCountsOnce() throws Exception {
+        for (GlobeProjection grid : GRIDS.subList(0, 3)) for (int houses : new int[]{StructureSites.HAMLET - 2, StructureSites.HAMLET - 1}) {
+            Path world = save.resolve("cut-" + GRIDS.indexOf(grid) + houses);
+            Drawn drawn = new Drawn(grid, FIELDS, 3000);
+            double edge = drawn.edge();
+            drawn.cut(edge - 40, 0, 80, 10);
+            for (int i = 0; i < houses; i++) drawn.house(edge - 85, 80 + 15*i, 10, 10);
+            drawn.save(world);
+            BoundingBox piece = drawn.piece(edge - 6, 80, 12, 12);
+            Rectangle2D floor = StructureSites.floor(piece);
+            boolean[] tick = {false};
+            CitySource map = map(world, grid);
+            StructureSites sites = new StructureSites(map, null, grid, () -> tick[0]);
+            assertEquals(houses + 2, map.on(floor, StructureSites.BUILT_UP/drawn.block, true).buildings().size(), "both halves");
+            tick[0] = true;
+            assertThrows(MissingTerrainException.class, () -> sites.test(List.of(piece)), "the server's thread joins nothing");
+            tick[0] = false;
+            assertEquals(houses + 1 < StructureSites.HAMLET, sites.test(List.of(piece)), houses + " houses and a cut one at " + drawn.block + " m a block");
+            assertEquals(houses + 1, map.wholeOn(floor, StructureSites.BUILT_UP/drawn.block, true).size());
+            tick[0] = true;
+            assertEquals(houses + 1 < StructureSites.HAMLET, sites.test(List.of(piece)), "and then it is known");
+        }
+    }
+
+    /** Streets matter only where a structure could stand on one. A town's worth of them is not gone through for each. */
+    @Test void onlyStreetsAsNearAsOneIsWideAreRead() throws Exception {
+        GlobeProjection grid = GRIDS.getFirst();
+        Path world = save.resolve("verge");
+        Drawn drawn = new Drawn(grid, FIELDS, 900).street("minor", -300, 100, 300, 100).house(0, 105, 10, 10).save(world);
+        CitySource map = map(world, grid);
+        CitySource.Features near = map.on(StructureSites.floor(drawn.piece(0, 0, 12, 12)), 150/drawn.block, true);
+        assertEquals(List.of(1, 0), List.of(near.buildings().size(), near.roads().size()));
+        near = map.on(StructureSites.floor(drawn.piece(0, 90 - 12, 12, 12)), 150/drawn.block, true);
+        assertEquals(List.of(1, 1), List.of(near.buildings().size(), near.roads().size()));
+    }
+
+    /** The map ends short of the poles and blocks go on, each worth less and less ground. Nothing is mapped there, so nothing is in the way. */
+    @Test void beyondTheMapsNorthernAndSouthernEdgeEverythingIsFree() {
+        for (GlobeProjection grid : List.of(grid(EarthSettings.at(78, 0)), grid(EarthSettings.at(-78, 0)), new MercatorGrid(1), GRIDS.getLast())) {
+            double edge = grid.worldWidthBlocks()/2;
+            StructureSites sites = sites(save.resolve("nothing"), grid);
+            Set<Integer> beyond = new HashSet<>(List.of(-16_000_000, 16_000_000, -29_000_000, 29_000_000, (int) edge + 300, (int) -edge - 300));
+            for (int z : beyond) if (Math.abs(z) > edge + 200 && grid.isWebMercator()) for (int x : new int[]{0, 5_000_000, -29_000_000})
+                assertTimeoutPreemptively(java.time.Duration.ofSeconds(20), () -> assertTrue(sites.test(List.of(new BoundingBox(x, 70, z, x + 40, 80, z + 40))), z + ""));
+            // Up to the edge there is a map, so it has to come first.
+            if (grid.isWebMercator()) for (int z : new int[]{(int) edge - 60, (int) -edge + 20})
+                assertTimeoutPreemptively(java.time.Duration.ofSeconds(20), () -> assertThrows(MissingTerrainException.class, () -> sites.test(List.of(new BoundingBox(0, 70, z, 40, 80, z + 40))), z + ""));
+        }
+        CitySource map = map(save.resolve("nothing"), new MercatorGrid(1));
+        // What reaches over the edge is asked about up to it, however far it goes on.
+        double edge = new MercatorGrid(1).worldWidthBlocks()/2;
+        for (double from : new double[]{edge - 100, -edge - 1e8 + 100}) assertTimeoutPreemptively(java.time.Duration.ofSeconds(20),
+                () -> assertThrows(MissingTerrainException.class, () -> map.on(new Rectangle2D.Double(0, from, 40, 1e8), 0, true)));
+        for (double wrong : new double[]{Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) assertTimeoutPreemptively(java.time.Duration.ofSeconds(20), () -> {
+            assertTrue(map.on(new Rectangle2D.Double(0, wrong, 40, 40), 150, true).buildings().isEmpty());
+            assertTrue(map.on(new Rectangle2D.Double(wrong, 0, 40, 40), 150, true).buildings().isEmpty());
+            if (!(wrong < 0)) assertTrue(map.on(new Rectangle2D.Double(0, 0, 40, 40), wrong, true).buildings().isEmpty());
+        });
     }
 
     /** The same answers in any order, from many threads, over the edges of tiles, and from a map that forgets. */

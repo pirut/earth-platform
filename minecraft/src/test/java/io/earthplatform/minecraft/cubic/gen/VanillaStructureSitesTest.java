@@ -204,6 +204,117 @@ class VanillaStructureSitesTest {
         }
     }
 
+    /** Whether a village stands can take a map from the network. Until a worker knows, the server thread is told that it is not known. */
+    @Test void aSearchOnTheServerThreadReadsNothingAndWaitsForNobody() throws Exception {
+        ChunkPos nearest = grid.getPotentialStructureChunk(SEED, 0, 0);
+        int x = nearest.getMiddleBlockX(), z = nearest.getMiddleBlockZ();
+        TestStructure hut = surface();
+        Thread server = Thread.currentThread();
+        CountDownLatch release = new CountDownLatch(1), reading = new CountDownLatch(1);
+        // Ground, water, biomes: whatever the server thread asks for is a failure, and workers are held up by a slow disk.
+        VanillaStructures structures = structures("minecraft:test", hut, except(nearest), () -> {
+            if (Thread.currentThread() == server) throw new AssertionError("read on the server thread");
+            reading.countDown();
+            try { assertTrue(release.await(60, TimeUnit.SECONDS)); } catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
+        });
+        structures.serverThread(() -> Thread.currentThread() == server);
+        for (int i = 0; i < 3; i++) {
+            long began = System.nanoTime();
+            assertEquals(new SurfaceGenerator.Located(null, null, false), structures.search(s -> s == hut, x, z, 200));
+            assertTrue(System.nanoTime() - began < 5_000_000_000L);
+            assertTrue(reading.await(30, TimeUnit.SECONDS), "laid out aside, and the next search does not wait for that");
+        }
+        release.countDown();
+        SurfaceGenerator.Located found = null;
+        for (long until = System.currentTimeMillis()+30_000; (found == null || !found.complete()) && System.currentTimeMillis() < until; Thread.sleep(10))
+            found = structures.search(s -> s == hut, x, z, 200);
+        assertTrue(found.complete());
+        assertSame(hut, found.structure());
+        assertNotEquals(nearest, chunkAt(found.at()));
+        structures.serverThread(() -> false);
+        assertEquals(found, structures.search(s -> s == hut, x, z, 200), "as a worker finds it");
+    }
+
+    @Test void aSearchOnTheServerThreadHasOnlyTheNearestLaidOutAside() throws Exception {
+        Set<ChunkPos> laid = ConcurrentHashMap.newKeySet();
+        TestStructure hut = surface();
+        VanillaStructures structures = structures("minecraft:test", hut, ground -> laid.add(chunkAt(ground.getFirst().getCenter())));
+        Thread server = Thread.currentThread();
+        structures.serverThread(() -> Thread.currentThread() == server);
+        assertNull(structures.locate(s -> s == hut, 0, 0, 400));
+        for (long until = System.currentTimeMillis()+30_000; laid.size() < 64 && System.currentTimeMillis() < until;) Thread.sleep(10);
+        Thread.sleep(300);
+        assertEquals(64, laid.size());
+        double reach = laid.stream().mapToDouble(c -> Math.hypot(c.x, c.z)).max().orElseThrow();
+        for (int rz = -6; rz <= 6; rz++) for (int rx = -6; rx <= 6; rx++) {
+            ChunkPos other = grid.getPotentialStructureChunk(SEED, rx*24, rz*24);
+            if (Math.hypot(other.x, other.z) < reach) assertTrue(laid.contains(other), "nearer than one that was laid out: " + other);
+        }
+    }
+
+    /** What the world has no say in is searched for as ever: the first eye of ender flies, and a map from a chest is no blank. */
+    @Test void withoutASayTheServerThreadSearchesAsEver() {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        TestStructure hut = surface(), deep = new TestStructure(GenerationStep.Decoration.STRONGHOLDS, TerrainAdjustment.NONE, 12, 0, 8);
+        Structure sunken = new Wreck(false);
+        for (var world : List.of(Map.entry(hut, structures("minecraft:test", hut, null)), Map.entry(deep, structures("minecraft:ancient_cities", deep, ground -> false)),
+                Map.entry(sunken, structures("minecraft:shipwrecks", sunken, ground -> false)))) {
+            world.getValue().serverThread(() -> true);
+            var found = world.getValue().search(s -> s == world.getKey(), at.getMiddleBlockX(), at.getMiddleBlockZ(), 100);
+            assertEquals(at, chunkAt(found.at()));
+            assertTrue(found.complete());
+            assertSame(world.getKey(), found.structure());
+        }
+    }
+
+    /** None, and none that could be found, are two answers. So are the nearest, and the nearest of those that could be judged. */
+    @Test void aSearchSaysWhetherItCouldLookEverywhere() {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        int x = at.getMiddleBlockX(), z = at.getMiddleBlockZ();
+        TestStructure hut = surface();
+        Predicate<List<BoundingBox>> missing = ground -> { throw new MissingTerrainException("no map"); };
+        assertEquals(new SurfaceGenerator.Located(null, null, true), structures("minecraft:test", hut, ground -> false).search(s -> s == hut, x, z, 100));
+        assertEquals(new SurfaceGenerator.Located(null, null, false), structures("minecraft:test", hut, missing).search(s -> s == hut, x, z, 100));
+        // The nearest is unknown: a farther one is given, but not as the nearest.
+        var farther = structures("minecraft:test", hut, ground -> holds(ground, at) ? missing.test(ground) : true).search(s -> s == hut, x, z, 100);
+        assertNotNull(farther.at());
+        assertNotEquals(at, chunkAt(farther.at()));
+        assertFalse(farther.complete());
+        // A farther one is unknown, which is nothing to the nearest.
+        var nearest = structures("minecraft:test", hut, ground -> holds(ground, at) || missing.test(ground)).search(s -> s == hut, x, z, 100);
+        assertEquals(at, chunkAt(nearest.at()));
+        assertTrue(nearest.complete());
+        // Ground that is missing, before the world was even asked.
+        VanillaStructures bare = structures("minecraft:test", hut, ground -> true, () -> { throw new MissingTerrainException("no ground"); });
+        assertEquals(new SurfaceGenerator.Located(null, null, false), bare.search(s -> s == hut, x, z, 100));
+        // A world that closes ends a search, and what it had not looked at stays unknown.
+        VanillaStructures closing = structures("minecraft:test", hut, ground -> true);
+        closing.close();
+        assertEquals(new SurfaceGenerator.Located(null, null, false), closing.search(s -> s == hut, x, z, 100));
+    }
+
+    /** A wreck on the beach lies among whoever lives there. One in the sea does not, and neither moves in a world without a say. */
+    @Test void aBeachedWreckIsAskedAboutAndASunkenOneIsNot() {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        for (boolean beached : new boolean[]{true, false}) {
+            Structure wreck = new Wreck(beached);
+            assertEquals(beached, structures("minecraft:shipwrecks", wreck, ground -> false).startOf(wreck, at.x, at.z) == null);
+            StructureStart with = structures("minecraft:shipwrecks", wreck, ground -> true).startOf(wreck, at.x, at.z), without = structures("minecraft:shipwrecks", wreck, null).startOf(wreck, at.x, at.z);
+            assertEquals(without.getBoundingBox(), with.getBoundingBox());
+        }
+    }
+
+    /** Steep ground turns a house away and never turned away a wreck, so in saved worlds none may go. */
+    @Test void aBeachedWreckOnSteepGroundStays() {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        TestStructure hut = surface();
+        assertNull(structures("minecraft:test", hut, null, () -> {}, true).startOf(hut, at.x, at.z), "too steep for a house");
+        for (Predicate<List<BoundingBox>> sites : new ArrayList<Predicate<List<BoundingBox>>>(java.util.Arrays.asList(null, ground -> true))) {
+            Structure wreck = new Wreck(true);
+            assertNotNull(structures("minecraft:shipwrecks", wreck, sites, () -> {}, true).startOf(wreck, at.x, at.z));
+        }
+    }
+
     @Test void theServerThreadIsToldNoUntilAWorkerKnows() throws Exception {
         ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
         TestStructure hut = surface();
@@ -274,7 +385,10 @@ class VanillaStructureSitesTest {
     }
     private static Predicate<List<BoundingBox>> except(ChunkPos chunk) { return ground -> !holds(ground, chunk); }
 
-    private static VanillaStructures structures(String id, Structure structure, @Nullable Predicate<List<BoundingBox>> sites) {
+    private static VanillaStructures structures(String id, Structure structure, @Nullable Predicate<List<BoundingBox>> sites) { return structures(id, structure, sites, () -> {}); }
+    private static VanillaStructures structures(String id, Structure structure, @Nullable Predicate<List<BoundingBox>> sites, Runnable reads) { return structures(id, structure, sites, reads, false); }
+    /** @param reads run before anything of the ground is read */
+    private static VanillaStructures structures(String id, Structure structure, @Nullable Predicate<List<BoundingBox>> sites, Runnable reads, boolean steep) {
         ResourceLocation name = ResourceLocation.parse(id);
         MappedRegistry<Structure> structures = new MappedRegistry<>(Registries.STRUCTURE, Lifecycle.stable());
         Holder.Reference<Structure> holder = structures.register(ResourceKey.create(Registries.STRUCTURE, name), structure, RegistrationInfo.BUILT_IN);
@@ -284,10 +398,10 @@ class VanillaStructureSitesTest {
         sets.freeze();
         RegistryAccess registries = new RegistryAccess.ImmutableRegistryAccess(List.of(structures, sets)).freeze();
         return new VanillaStructures(null, registries, randomState, true, new VanillaStructures.Host() {
-            @Override public int ground(int x, int z) { return 100; }
-            @Override public int water(int x, int z) { return 62; }
-            @Override public Holder<Biome> biome(int x, int y, int z) { return plains; }
-            @Override public int floor(int x, int z) { return 100; }
+            @Override public int ground(int x, int z) { reads.run(); return steep ? 100 + 6*(x & 15) : 100; }
+            @Override public int water(int x, int z) { reads.run(); return 62; }
+            @Override public Holder<Biome> biome(int x, int y, int z) { reads.run(); return plains; }
+            @Override public int floor(int x, int z) { return ground(x, z); }
             @Nullable @Override public LevelChunkSection cube(int cx, int cy, int cz) { return null; }
             @Override public BlockState fill(int x, int y, int z, int depth) { return Blocks.STONE.defaultBlockState(); }
             @Override public int seaLevel() { return 63; }
@@ -316,6 +430,16 @@ class VanillaStructureSitesTest {
         }
 
         @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+    }
+
+    /** Vanilla's own kind, but for its shape. */
+    private static final class Wreck extends net.minecraft.world.level.levelgen.structure.structures.ShipwreckStructure {
+        Wreck(boolean beached) { super(new StructureSettings(HolderSet.direct(plains), Map.of(), GenerationStep.Decoration.SURFACE_STRUCTURES, TerrainAdjustment.NONE), beached); }
+        @Override public Optional<GenerationStub> findGenerationPoint(GenerationContext context) {
+            int x = context.chunkPos().getMinBlockX(), z = context.chunkPos().getMinBlockZ();
+            BoundingBox box = new BoundingBox(x, 100, z, x+12, 108, z+12);
+            return Optional.of(new GenerationStub(new BlockPos(x, 100, z), builder -> builder.addPiece(new BoxPiece(box))));
+        }
     }
 
     private static final class BoxPiece extends StructurePiece {

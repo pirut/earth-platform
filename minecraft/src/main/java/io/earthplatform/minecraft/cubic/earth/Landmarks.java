@@ -86,10 +86,12 @@ final class Landmarks {
         return false;
     }
 
-    /** Whether any landmark could have something in a rectangle, wherever on its ground it comes to stand. */
-    boolean near(double minX, double minZ, double maxX, double maxZ) {
-        for (Placed p : placed) if (minX <= p.maxX && maxX >= p.minX && minZ <= p.maxZ && maxZ >= p.minZ) return true;
-        return false;
+    /** How far a rectangle is from the round ground of the nearest landmark, wherever on it that comes to stand, in blocks. 0 if on it. */
+    double distance(java.awt.geom.Rectangle2D box) {
+        double near = Double.POSITIVE_INFINITY;
+        for (Placed p : placed) near = Math.min(near, Math.hypot(Math.max(0, Math.max(box.getMinX() - p.x, p.x - box.getMaxX())),
+                Math.max(0, Math.max(box.getMinY() - p.z, p.z - box.getMaxY()))) - p.radius);
+        return Math.max(0, near);
     }
 
     /** What stands in one column of cells, or null if no landmark is near it. */
@@ -151,6 +153,8 @@ final class Landmarks {
         /** Back from blocks to the model's metres. */
         final double ix, iz, jx, jz;
         final double minX, maxX, minZ, maxZ;
+        /** Of the ground it can have anything on, in blocks. */
+        final double radius;
         private final ReentrantLock lock = new ReentrantLock();
         /** Set once, from ground that lacked nothing. */
         volatile Seat seat;
@@ -173,6 +177,7 @@ final class Landmarks {
             // One voxel to spare: a cell at the edge can be filled for the sake of a thin part.
             double wide = reach*Math.hypot(rx, fx) + 1, deep = reach*Math.hypot(rz, fz) + 1;
             minX = x-wide; maxX = x+wide; minZ = z-deep; maxZ = z+deep;
+            radius = Math.max(wide, deep);
             if (mark.footing() == Landmark.Footing.SEA) seat = new Seat(x, z, sea+1);
         }
 

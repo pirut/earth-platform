@@ -23,19 +23,17 @@ public final class StructureSitesSurvey {
         Rectangle2D all = (Rectangle2D) pieces.getFirst().clone();
         pieces.forEach(all::add);
         double block = city.grid().groundMetresPerBlock(all.getCenterX(), all.getCenterY()), reach = 400/block;
-        double landmark = 3000;
-        for (double d = 0; d < 3000; d += 25) {
-            double by = d/block;
-            if (pieces.stream().anyMatch(p -> landmarks.near(p.getMinX()-by, p.getMinY()-by, p.getMaxX()+by, p.getMaxY()+by))) { landmark = d; break; }
-        }
-        CitySource.Features near = map.on(all.getMinX()-reach, all.getMinY()-reach, all.getMaxX()+reach, all.getMaxY()+reach, true);
+        double landmark = Math.min(3000, pieces.stream().mapToDouble(landmarks::distance).min().orElseThrow()*block);
+        // Streets come from close by only, and this looks farther.
+        Rectangle2D wide = new Rectangle2D.Double(all.getMinX()-reach, all.getMinY()-reach, all.getWidth()+2*reach, all.getHeight()+2*reach);
+        CitySource.Features near = map.on(wide, 0, true);
         double street = 400, paved = 400;
         for (CitySource.Road road : near.roads()) for (Rectangle2D p : pieces) {
             double d = (StructureSites.distance(p, road.x(), road.z(), road.endX(), road.endZ()) - StructureSites.halfWidth(road, block))*block;
             street = Math.min(street, d);
             if (!road.kind().equals("path") && !road.kind().equals("track")) paved = Math.min(paved, d);
         }
-        double[] far = near.buildings().stream().mapToDouble(b -> pieces.stream().mapToDouble(p -> StructureSites.distance(p, b.rings().getFirst())).min().orElseThrow()*block)
+        double[] far = map.wholeOn(all, reach, true).stream().mapToDouble(b -> pieces.stream().mapToDouble(p -> StructureSites.distance(p, b.rings().getFirst())).min().orElseThrow()*block)
                 .filter(d -> d <= 400).sorted().toArray();
         StringBuilder houses = new StringBuilder();
         for (int i = 0; i < Math.min(20, far.length); i++) houses.append(',').append(Math.round(far[i]));
