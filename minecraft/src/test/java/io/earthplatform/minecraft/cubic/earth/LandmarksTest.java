@@ -809,6 +809,8 @@ class LandmarksTest {
     /**
      * Every block of near cubes and every voxel of far columns round a place. The quick stand-ins come after all others: until anything
      * has found out where a landmark stands they go by a guess, and are drawn again later in any case.
+     *
+     * @param order of the shuffle, or 0 for the far columns before the near ones, the coarsest first
      */
     private static Map<String, String> digests(CityEarthGenerator city, int x, int z, int reach, int low, int high, int threads, long order) throws Exception {
         List<Runnable> work = new ArrayList<>(), quick = new ArrayList<>();
@@ -826,7 +828,8 @@ class LandmarksTest {
             });
         }
         for (List<Runnable> all : List.of(work, quick)) try (var pool = Executors.newFixedThreadPool(threads)) {
-            Collections.shuffle(all, new Random(order));
+            if (order > 0) Collections.shuffle(all, new Random(order));
+            else Collections.reverse(all);
             List<Future<?>> running = new ArrayList<>();
             for (Runnable one : all) running.add(pool.submit(one));
             for (Future<?> one : running) one.get();
@@ -846,6 +849,7 @@ class LandmarksTest {
             var one = digests(scene.city(true), scene.x, scene.z, 40, 60, 170, 1, 1);
             assertEquals(one, digests(scene.city(true), scene.x, scene.z, 40, 60, 170, 6, 2));
             assertEquals(one, digests(scene.city(true), scene.x, scene.z, 40, 60, 170, 6, 3));
+            assertEquals(one, digests(scene.city(true), scene.x, scene.z, 40, 60, 170, 1, 0));
         }
     }
 
@@ -1300,6 +1304,38 @@ class LandmarksTest {
         }
     }
 
+    /** An O is a ring and a D is closed at both ends, wherever they fall on the voxels, as long as there is room for a hole: no way leads from outside to it. */
+    @Test void theRoundLettersAreClosedFromAfar() {
+        List<Landmark> sign = Landmark.ALL.stream().filter(mark -> mark.id().startsWith("hollywood-sign-")).toList();
+        MercatorGrid grid = home(sign.getFirst());
+        for (int step : new int[] {2, 4}) for (double by = .8; by < (step == 4 ? 1.03 : 1.2); by += .004) for (int which : new int[] {1, 6, 7, 8}) {
+            Landmark letter = sign.get(which);
+            Map<Integer, boolean[]> front = new java.util.TreeMap<>();
+            for (var entry : cells(new MercatorGrid(grid.metresPerBlock()*by), step, letter).entrySet()) {
+                boolean[] white = front.computeIfAbsent((int) (entry.getKey() >> 32), x -> new boolean[30]);
+                for (int up = 0; up < 30; up++) {
+                    BlockState state = shown(entry.getValue(), step, up);
+                    white[up] |= state != null && state.is(Blocks.WHITE_CONCRETE);
+                }
+            }
+            List<Integer> across = new ArrayList<>(front.keySet());
+            int wide = across.getLast() - across.getFirst() + 1;
+            boolean[][] seen = new boolean[wide+2][30];
+            java.util.ArrayDeque<int[]> next = new java.util.ArrayDeque<>(List.of(new int[] {0, 0}));
+            while (!next.isEmpty()) {
+                int[] at = next.poll();
+                if (at[0] < 0 || at[1] < 0 || at[0] >= wide+2 || at[1] >= 30 || seen[at[0]][at[1]]) continue;
+                boolean[] white = front.get(across.getFirst() + at[0] - 1);
+                if (white != null && white[at[1]]) continue;
+                seen[at[0]][at[1]] = true;
+                for (int[] by1 : new int[][] {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) next.add(new int[] {at[0]+by1[0], at[1]+by1[1]});
+            }
+            int within = 0;
+            for (int x = 1; x <= wide; x++) if (!seen[x][10] && !(front.get(across.getFirst() + x - 1) instanceof boolean[] white && white[10])) within++;
+            assertTrue(within > 0, letter.id() + " by " + by + " is open in voxels of " + step);
+        }
+    }
+
     /** Stones and statues that stand in a row stay so many things from afar, and do not close up into a wall. */
     @Test void whatStandsInARowStaysApart() {
         for (Landmark mark : List.of(named("stonehenge"), named("ahu-tongariki"))) for (int step : new int[] {2, 4, 8}) for (double by : new double[] {1, .93, 1.07}) {
@@ -1323,6 +1359,11 @@ class LandmarksTest {
 
     /** The far view takes some blocks for ground and evens them out into the grass beside them. What stands up is of others. */
     @Test void thinPartsKeepTheirColourOnTheGrass() throws Exception {
+        var before = io.earthplatform.minecraft.cubic.client.FarCoverShown.bindGround();
+        try { thinPartsKeepTheirColour(); }
+        finally { io.earthplatform.minecraft.cubic.TestTags.restore(net.minecraft.core.registries.BuiltInRegistries.BLOCK, before); }
+    }
+    private void thinPartsKeepTheirColour() throws Exception {
         for (String id : List.of("stonehenge", "ahu-tongariki", "hollywood-sign-6")) {
             Landmark mark = named(id);
             Set<Block> own = new HashSet<>();

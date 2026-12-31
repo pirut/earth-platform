@@ -393,7 +393,7 @@ Town names and positions from [GeoNames](https://www.geonames.org/) (`cities1000
 
 The [landmarks](docs/CITIES.md#landmarks) are original models made for Earth Platform from published measures. No 3D model, scan or build by anyone else was copied or turned into blocks.
 
-- Outlines of Stonehenge's stones, the moai's platform, Tokyo Tower, the pyramids, the Great Sphinx with its hollow, and the Sphinx and valley temples: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
+- Outlines of Stonehenge's stones, the moai's platform, Tokyo Tower, the pyramids, the Great Sphinx with its hollow, the Sphinx and valley temples and the temple of Amenhotep II: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
 - Heights and lengths: [English Heritage](https://www.english-heritage.org.uk/visit/places/stonehenge/) for Stonehenge, the [U.S. National Park Service](https://www.nps.gov/moru/learn/kidsyouth/how-big-are-the-heads.htm) for Mount Rushmore, [cromwell-intl.com](https://cromwell-intl.com/) for the moai, and Wikipedia for the [Great Sphinx](https://en.wikipedia.org/wiki/Great_Sphinx_of_Giza), the [ways into Khufu's pyramid](https://en.wikipedia.org/wiki/Great_Pyramid_of_Giza), the other pyramids, Ahu Tongariki, Tokyo Tower and the Hollywood Sign.
 
 ## Software

@@ -40,8 +40,15 @@ class LandmarkBench {
     private static final Path CACHE = Path.of(System.getenv().getOrDefault("EARTH_LANDMARK_CACHE", "."));
     private static final int SKY = 0xBFD9F2;
 
+    /** With vanilla's tags: without them nothing passes for ground, so the far view evens nothing out, and no tree finds a footing. */
+    private static void boot() throws Exception {
+        if (!booted) EarthShorelineTest.biomes = io.earthplatform.minecraft.cubic.TestTags.vanilla();
+        booted = true;
+    }
+    private static boolean booted;
+
     @Test void draw() throws Exception {
-        if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
+        boot();
         var biomes = EarthShorelineTest.biomes;
         var folder = CubicSettings.class.getDeclaredField("cacheFolderOverride");
         folder.setAccessible(true);
@@ -69,7 +76,7 @@ class LandmarkBench {
      * sheet. The first is from blocks. Meant for two trees side by side, so it goes by what the table of each has.
      */
     @Test void views() throws Exception {
-        if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
+        boot();
         var folder = CubicSettings.class.getDeclaredField("cacheFolderOverride");
         folder.setAccessible(true);
         folder.set(null, CACHE);
@@ -107,7 +114,7 @@ class LandmarkBench {
 
     /** {@code EARTH_LANDMARK_RUIN} adds one as {@code id,latitude,longitude,reach,zoom,above}. */
     @Test void ruins() throws Exception {
-        if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
+        boot();
         var folder = CubicSettings.class.getDeclaredField("cacheFolderOverride");
         folder.setAccessible(true);
         folder.set(null, CACHE);
@@ -197,7 +204,7 @@ class LandmarkBench {
 
     /** What a far column costs that has a landmark in it, with and without that landmark, once it is laid out, and what laying it out costs. */
     @Test void costNear() throws Exception {
-        if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
+        boot();
         for (String id : List.of("stonehenge", "ahu-tongariki", "hollywood-sign-6", "mount-rushmore", "tokyo-tower", "pyramid-of-khafre", "great-sphinx")) {
             Landmark mark = Landmark.ALL.stream().filter(one -> one.id().equals(id)).findFirst().orElse(null);
             if (mark == null) continue;

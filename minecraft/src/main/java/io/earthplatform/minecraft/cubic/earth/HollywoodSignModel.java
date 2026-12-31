@@ -36,8 +36,9 @@ final class HollywoodSignModel {
             case 'Y' -> new double[][] {{mid, .1, mid, HIGH*.45}, {mid, HIGH*.45, l, HIGH-.1}, {mid, HIGH*.45, r, HIGH-.1}};
             case 'W' -> new double[][] {{w(0, wide), HIGH-.1, w(1, wide), .1}, {w(1, wide), .1, w(2, wide), wv(2)}, {w(2, wide), wv(2), w(3, wide), .1}, {w(3, wide), .1, w(4, wide), HIGH-.1}};
             default -> {
-                double cut = fine ? 2.2 : .1, left = letter == 'D' ? .1 : cut, start = letter == 'D' ? l : 1+cut;
-                yield new double[][] {{l, left, l, HIGH-left}, {r, cut, r, HIGH-cut}, {start, foot, wide-1-cut, foot}, {start, top, wide-1-cut, top}};
+                // Across a corner two strokes end less than a voxel apart either way, or a whole voxel could be missing between them.
+                double cut = fine ? 2.2 : .1, aside = fine ? 1.3 : .1, left = letter == 'D' ? .1 : cut, start = letter == 'D' ? l : l+aside;
+                yield new double[][] {{l, left, l, HIGH-left}, {r, cut, r, HIGH-cut}, {start, foot, r-aside, foot}, {start, top, r-aside, top}};
             }
         };
     }
