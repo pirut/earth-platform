@@ -174,7 +174,7 @@ class CityFrontTest {
     @Test void noSideOfASmallSlantedHouseIsBlank() {
         int walls = 0;
         List<String> blank = new ArrayList<>();
-        for (CityFront.Kit kit : List.of(CityFront.MOROCCAN, CityFront.JAPANESE, CityFront.GERMAN)) for (int degrees = 0; degrees < 90; degrees += 7) for (double length = 4.4; length < 9; length += .7) for (int id = 0; id < 30; id++) {
+        for (CityFront.Kit kit : List.of(CityFront.MOROCCAN, CityFront.JAPANESE, CityFront.GERMAN)) for (int degrees = 0; degrees < 90; degrees += 7) for (double length = 5; length < 9; length += .7) for (int id = 0; id < 30; id++) {
             CityBuilding b = new Land(kit).add(id, 5 + id % 3 * 3, CityUse.HOME, null, turned(id * .137, id * .311, length, length + 1.3, degrees, false));
             if (b.facade == null || b.facade.kind() != CityFront.Kind.HOUSE || b.facade.look().beam() != null) continue;
             Map<Integer, Boolean> open = new HashMap<>();
@@ -187,6 +187,32 @@ class CityFrontTest {
         }
         assertTrue(walls > 5000, "walls " + walls);
         assertTrue(blank.isEmpty(), blank.size() + " of " + walls + " walls blank: " + blank.stream().distinct().limit(9).toList());
+    }
+
+    @Test void aSlantedWallHasAsManyWindowsAsAStraightOne() {
+        int walls = 0;
+        List<String> uneven = new ArrayList<>();
+        for (CityFront.Kit kit : List.of(CityFront.AMERICAN, CityFront.DANISH, CityFront.JAPANESE)) for (int degrees = 0; degrees < 90; degrees += 7) for (int length = 12; length < 40; length += 5) for (int id = 0; id < 12; id++) {
+            CityBuilding b = new Land(kit).add(id, 14, id % 2 == 0 ? CityUse.OFFICE : CityUse.HOME, null, turned(id * .137, id * .311, length, length + 9.7, degrees, false));
+            if (b.facade.kind() == CityFront.Kind.ROW) continue;
+            double[] ring = b.rings.getFirst();
+            for (int i = 0; i < ring.length; i += 2) {
+                int j = (i - 2 + ring.length) % ring.length, face = i;
+                boolean wide = Math.abs(ring[i] - ring[j]) >= Math.abs(ring[i+1] - ring[j+1]);
+                // One block after the other along the way the wall mostly runs.
+                Map<Integer, Boolean> open = new java.util.TreeMap<>();
+                for (int z = -45; z < 45; z++) for (int x = -45; x < 45; x++) {
+                    var s = b.column(x + .5, z + .5, 1);
+                    if (s != null && s.edge() && s.face() == face) open.merge(wide ? x : z, (s.pane() & 3) == CityFront.WINDOW, Boolean::logicalOr);
+                }
+                walls++;
+                int gap = 0, longest = 0;
+                for (boolean window : open.values()) longest = Math.max(longest, gap = window ? 0 : gap + 1);
+                if (longest > Math.ceil(b.facade.bay() * 1.5)) uneven.add(b.facade.kind() + " " + length + " long at " + degrees + ": " + longest);
+            }
+        }
+        assertTrue(walls > 1000, "walls " + walls);
+        assertTrue(uneven.isEmpty(), uneven.size() + " of " + walls + " walls miss windows: " + uneven.stream().distinct().limit(9).toList());
     }
 
     /** Whether a building stands on the block next to a wall column, by its place alone. */

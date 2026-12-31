@@ -916,7 +916,7 @@ final class CityBuilding {
     Slice column(double x, double z, int voxel) {
         if (x < minX || x > maxX || z < minZ || z > maxZ) return null;
         boolean inside = false, door = false, longFace = false;
-        double closest = Double.MAX_VALUE, along = 0, end = 0, width = 0, step = 1;
+        double closest = Double.MAX_VALUE, along = 0, end = 0, width = 0, step = 1, off = 0;
         boolean level = false;
         int face = -1;
         double wallX = 0, wallZ = 0;
@@ -940,6 +940,7 @@ final class CityBuilding {
                     end = Math.min(along, length - along);
                     width = length;
                     step = length / Math.max(Math.abs(dx), Math.abs(dz));
+                    off = Math.abs(Math.abs(dx) >= Math.abs(dz) ? x - px - dx/2 : z - pz - dz/2);
                     level = Math.abs(dx*ax + dz*az) > .7*length;
                     longFace = length >= 8;
                     face = ring == rings.getFirst() ? i : -1;
@@ -1010,7 +1011,7 @@ final class CityBuilding {
         boolean round = arcs != null && face >= 0;
         int pane = 0;
         if (facade != null && edge) {
-            pane = round ? facade.round(arcs[face/2] + along, arcs[arcs.length-1]) : facade.place(along, width, reach > depth*1.2 && level, step);
+            pane = round ? facade.round(arcs[face/2] + along, arcs[arcs.length-1]) : facade.place(along, width, off, step, reach > depth*1.2 && level);
             // The wall may be one block thick here and two there. Outside is where the outline ends.
             if (pane >= CityFront.PARTY && voxel == 1) {
                 double out = Math.sqrt(wallX*wallX + wallZ*wallZ);
