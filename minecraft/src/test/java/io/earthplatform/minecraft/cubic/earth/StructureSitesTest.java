@@ -54,7 +54,7 @@ class StructureSitesTest {
     private static final GeoPoint FIELDS = new GeoPoint(51.05, -1.30);
 
     /** A map drawn by hand in metres east and south of a place, saved as the tiles a world would have. */
-    private static final class Drawn {
+    static final class Drawn {
         final GlobeProjection grid;
         final double x, z, block;
         private final Map<Long, List<byte[]>> tiles = new TreeMap<>();
@@ -356,13 +356,17 @@ class StructureSitesTest {
     }
 
     /** A flat country with real landmarks in it, an empty map round them and vanilla's own structures. */
-    private final class Country implements AutoCloseable {
+    static final class Country implements AutoCloseable {
         final EarthShorelineTest.SyntheticWorld world;
         final CityEarthGenerator city;
         final VanillaData.Placed structures;
 
         Country(GeoPoint home, int cover, boolean clear, CityEarthGenerator.Style style, Path folder) throws Exception {
-            world = new EarthShorelineTest.SyntheticWorld(data.registries.registryOrThrow(Registries.BIOME), home.latitude(), home.longitude(), (dx, dz) -> 60, (dx, dz) -> cover);
+            this(home, (dx, dz) -> 60, (dx, dz) -> cover, clear, style, folder);
+        }
+        Country(GeoPoint home, java.util.function.DoubleBinaryOperator height, java.util.function.IntBinaryOperator cover, boolean clear, CityEarthGenerator.Style style, Path folder) throws Exception {
+            VanillaData data = VanillaData.get();
+            world = new EarthShorelineTest.SyntheticWorld(data.registries.registryOrThrow(Registries.BIOME), home.latitude(), home.longitude(), height, cover);
             city = new CityEarthGenerator(1234, data.registries.registryOrThrow(Registries.BIOME), EarthSettings.at(home.latitude(), home.longitude()),
                     world.tiles, world.cover, null, null, null, null, folder, false, style, null, true);
             if (clear) city.enableClearStructures();
@@ -448,6 +452,42 @@ class StructureSitesTest {
             assertNull(after.structures.startOf(taken.getStructure(), taken.getChunkPos().x, taken.getChunkPos().z));
             assertFalse(after.structures.clears(box.getCenter().getX(), box.getCenter().getZ()), "its trees and ground stay");
             assertTrue(before.structures.clears(box.getCenter().getX(), box.getCenter().getZ()));
+        }
+    }
+
+    /** A treasure map from a chest is drawn once, so the chest under the beach is there whatever stands on the beach. */
+    @Test void treasureUnderABeachFullOfHousesIsNotAskedAbout() throws Exception {
+        java.util.function.DoubleBinaryOperator height = (dx, dz) -> dx > 0 ? -6 : 2;
+        java.util.function.IntBinaryOperator cover = (dx, dz) -> dx > 0 ? WorldCoverSource.WATER : WorldCoverSource.BARE;
+        Path empty = save.resolve("beach"), town = save.resolve("beach-town");
+        Structure treasure = data.registries.registryOrThrow(Registries.STRUCTURE).getOrThrow(BuiltinStructures.BURIED_TREASURE);
+        try (Country before = new Country(FIELDS, height, cover, false, CityEarthGenerator.Style.HORIZON_V3, empty);
+             Country after = new Country(FIELDS, height, cover, true, CityEarthGenerator.Style.HORIZON_V3, town);
+             Country late = new Country(FIELDS, height, cover, true, CityEarthGenerator.Style.HORIZON_V3, save.resolve("beach-unmapped"))) {
+            Drawn houses = new Drawn(before.city.grid(), FIELDS, 4500);
+            int x = (int) houses.x, z = (int) houses.z;
+            Map<ChunkPos, StructureStart> chests = new HashMap<>();
+            for (int cz = z - 4000 >> 4; cz < z + 4000 >> 4; cz++) for (int cx = x - 200 >> 4; cx <= x + 40 >> 4; cx++) {
+                StructureStart start = before.structures.startOf(treasure, cx, cz);
+                if (start != null) chests.put(new ChunkPos(cx, cz), start);
+            }
+            assertTrue(chests.size() > 2, chests.size() + " chests");
+            for (ChunkPos at : chests.keySet()) houses.house((at.getMiddleBlockX() - x)*houses.block - 10, (at.getMiddleBlockZ() - z)*houses.block - 10, 20, 20);
+            houses.save(town);
+            StructureSites sites = sites(town, after.city.grid());
+            chests.forEach((at, chest) -> {
+                assertFalse(sites.test(List.of(chest.getPieces().getFirst().getBoundingBox())), "a house right over it");
+                for (Country country : List.of(after, late)) {
+                    assertNotNull(country.structures.startOf(treasure, at.x, at.z), at.toString());
+                    var found = country.city.search(s -> s == treasure, at.getMiddleBlockX(), at.getMiddleBlockZ(), 50);
+                    assertEquals(at, new ChunkPos(found.at()));
+                    assertTrue(found.complete());
+                    // As a loot table asks, on the server thread.
+                    country.structures.serverThread(() -> true);
+                    assertEquals(at, new ChunkPos(country.city.locate(s -> s == treasure, at.getMiddleBlockX(), at.getMiddleBlockZ(), 50)));
+                    country.structures.serverThread(() -> false);
+                }
+            });
         }
     }
 

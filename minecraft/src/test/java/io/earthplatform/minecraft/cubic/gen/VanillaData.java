@@ -91,6 +91,8 @@ public final class VanillaData {
         public List<StructureStart> startsAt(int chunkX, int chunkZ, Predicate<Structure> wanted) { return of.startsAt(chunkX, chunkZ, wanted); }
         public StructureStart startOf(Structure structure, int chunkX, int chunkZ) { return of.startOf(structure, chunkX, chunkZ); }
         public BlockPos locate(Predicate<Structure> wanted, int x, int z, int radius) { return of.locate(wanted, x, z, radius); }
+        /** Which thread is the server's. */
+        public void serverThread(java.util.function.BooleanSupplier onServerThread) { of.serverThread(onServerThread); }
         public boolean clears(int x, int z) { return of.clears(x, z); }
     }
     public Placed place(SurfaceGenerator generator, long seed) { return new Placed(attach(generator, seed)); }

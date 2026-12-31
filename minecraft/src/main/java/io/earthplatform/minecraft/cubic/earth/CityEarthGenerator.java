@@ -151,6 +151,18 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         if (horizonCities()) structureSites = new StructureSites(source, landmarks, grid(), this::onTick);
     }
     public boolean keepsStructuresClear() { return structureSites != null; }
+
+    /** How often a search found nothing because it could not look everywhere. */
+    private final java.util.concurrent.atomic.AtomicInteger unsureSearches = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Changes with every search that found nothing for want of data, so that who was told of none can know. */
+    int unsureSearches() { return unsureSearches.get(); }
+
+    @Override public net.minecraft.core.BlockPos locate(java.util.function.Predicate<net.minecraft.world.level.levelgen.structure.Structure> structure, int x, int z, int radius) {
+        Located found = search(structure, x, z, radius);
+        if (keepsStructuresClear() && found.at() == null && !found.complete()) unsureSearches.incrementAndGet();
+        return found.at();
+    }
     @Override protected java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> structureSites() { return structureSites; }
 
     @Override protected boolean cities() { return true; }

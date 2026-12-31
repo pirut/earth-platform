@@ -232,7 +232,12 @@ class VanillaStructureSitesTest {
         assertSame(hut, found.structure());
         assertNotEquals(nearest, chunkAt(found.at()));
         structures.serverThread(() -> false);
-        assertEquals(found, structures.search(s -> s == hut, x, z, 200), "as a worker finds it");
+        var worker = Executors.newSingleThreadExecutor();
+        try {
+            var theirs = worker.submit(() -> structures.search(s -> s == hut, x, z, 200)).get(30, TimeUnit.SECONDS);
+            assertEquals(chunkAt(theirs.at()), chunkAt(found.at()), "as a worker finds it");
+            assertTrue(theirs.complete());
+        } finally { worker.shutdownNow(); }
     }
 
     @Test void aSearchOnTheServerThreadHasOnlyTheNearestLaidOutAside() throws Exception {
@@ -304,14 +309,135 @@ class VanillaStructureSitesTest {
         }
     }
 
+    /** Vanilla's own chest, which it lays at Y 90 whatever the beach is, and moves under the sand only as its blocks are placed. */
+    @Test void buriedTreasureIsNeverAskedAbout() {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        Structure treasure = new net.minecraft.world.level.levelgen.structure.structures.BuriedTreasureStructure(
+                new Structure.StructureSettings(HolderSet.direct(plains), Map.of(), GenerationStep.Decoration.UNDERGROUND_STRUCTURES, TerrainAdjustment.NONE));
+        for (int beach : new int[]{64, 100}) for (boolean server : new boolean[]{false, true}) {
+            VanillaStructures structures = structures("minecraft:buried_treasures", treasure, ground -> { throw new AssertionError("asked about a chest under the sand"); }, () -> {}, (x, z) -> beach);
+            assertTrue(server || structures.startOf(treasure, at.x, at.z).getPieces().getFirst() instanceof net.minecraft.world.level.levelgen.structure.structures.BuriedTreasurePieces.BuriedTreasurePiece);
+            structures.serverThread(() -> server);
+            var found = structures.search(s -> s == treasure, at.getMiddleBlockX(), at.getMiddleBlockZ(), 100);
+            assertEquals(at, chunkAt(found.at()));
+            assertTrue(found.complete());
+        }
+    }
+
+    /** Another mod's that stands on the bottom of the sea has the sea over it, not a town. */
+    @Test void whatStandsOnTheSeaBedIsNotAskedAbout() throws Exception {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        Holder<Biome> ocean = VanillaData.get().registries.registryOrThrow(Registries.BIOME).getHolderOrThrow(Biomes.OCEAN);
+        TestStructure hut = new TestStructure(HolderSet.direct(ocean), GenerationStep.Decoration.SURFACE_STRUCTURES, TerrainAdjustment.NONE, 12, 0, 8, () -> {});
+        for (int water : new int[]{140, 62}) {
+            var host = new Forwarding(host(ground -> false, () -> {}, (x, z) -> 100)) {
+                @Override public int water(int x, int z) { return water; }
+                @Override public Holder<Biome> biome(int x, int y, int z) { return ocean; }
+                @Override public Stream<Holder<Biome>> possibleBiomes() { return Stream.of(ocean); }
+            };
+            assertEquals(water == 140, over("minecraft:test", hut, host).startOf(hut, at.x, at.z) != null, "water at " + water);
+        }
+    }
+
+    /**
+     * What a search on the server thread goes by, the set, and what a start goes by, the structure and where it lies, are
+     * one rule for all that vanilla has: a structure that nobody would ask about is never in a set that waits for an answer
+     * for its sake alone, and one that is asked about always is.
+     */
+    @Test void aSetWaitsForAnAnswerExactlyIfOneOfItsStructuresCanBeAskedAbout() throws Exception {
+        VanillaData data = VanillaData.get();
+        VanillaStructures structures = new VanillaStructures(null, data.registries, data.randomState(SEED), true, new Forwarding(host(ground -> true, () -> {}, (x, z) -> 100)) {
+            @Override public Stream<Holder<Biome>> possibleBiomes() { return data.registries.registryOrThrow(Registries.BIOME).holders().map(h -> h); }
+        }, SEED);
+        var sets = VanillaStructures.class.getDeclaredField("kinds");
+        sets.setAccessible(true);
+        Set<Structure> seen = new java.util.HashSet<>();
+        List<String> asking = new ArrayList<>(), quiet = new ArrayList<>();
+        for (Object kind : (List<?>) sets.get(structures)) {
+            boolean asks = (boolean) call(structures, "asksForGround", kind), any = false;
+            var set = (Holder<?>) call(kind, "set");
+            for (var entry : ((StructureSet) set.value()).structures()) {
+                Structure structure = entry.structure().value();
+                seen.add(structure);
+                boolean shows = false;
+                // Buried, half out of the ground, and high over it.
+                for (int y : new int[]{40, 95, 101, 200}) {
+                    var pieces = new net.minecraft.world.level.levelgen.structure.pieces.PiecesContainer(List.of(new BoxPiece(new BoundingBox(0, y, 0, 12, y+8, 12))));
+                    shows |= (boolean) call(structures, "shows", kind, new StructureStart(structure, new ChunkPos(0, 0), 0, pieces), 0);
+                }
+                any |= shows;
+                assertTrue(asks || !shows, set.getRegisteredName() + " " + entry.structure().getRegisteredName());
+            }
+            assertEquals(any, asks, set.getRegisteredName());
+            (asks ? asking : quiet).add(set.getRegisteredName().replace("minecraft:", ""));
+        }
+        assertTrue(quiet.containsAll(List.of("buried_treasures", "ocean_monuments", "ocean_ruins", "mineshafts", "strongholds", "ancient_cities", "trial_chambers")), quiet.toString());
+        assertTrue(asking.containsAll(List.of("villages", "woodland_mansions", "pillager_outposts", "shipwrecks", "ruined_portals", "trail_ruins")), asking.toString());
+        Set<Structure> overworld = new java.util.HashSet<>();
+        data.registries.registryOrThrow(Registries.STRUCTURE_SET).forEach(s -> s.structures().forEach(e -> overworld.add(e.structure().value())));
+        overworld.removeAll(seen);
+        assertTrue(overworld.stream().map(s -> data.registries.registryOrThrow(Registries.STRUCTURE).getKey(s).getPath()).allMatch(n -> n.matches("(.*nether.*|fortress|bastion_remnant|end_city)")), "not looked at: " + overworld);
+    }
+
+    private static Object call(Object of, String name, Object... with) throws Exception {
+        for (var method : of.getClass().getDeclaredMethods()) if (method.getName().equals(name) && method.getParameterCount() == with.length) {
+            method.setAccessible(true);
+            return method.invoke(of, with);
+        }
+        throw new AssertionError(name);
+    }
+
+    /** Whether villages stand is asked aside for a search. Their blocks are another matter, and nobody is near. */
+    @Test void aSearchPlacesNoBlocksAside() throws Exception {
+        AtomicInteger placed = new AtomicInteger();
+        TestStructure hut = new TestStructure(GenerationStep.Decoration.SURFACE_STRUCTURES, TerrainAdjustment.BEARD_THIN, 12, 0, 8, placed::incrementAndGet);
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        VanillaStructures structures = structures("minecraft:test", hut, ground -> true);
+        Thread server = Thread.currentThread();
+        structures.serverThread(() -> Thread.currentThread() == server);
+        BlockPos found = null;
+        for (long until = System.currentTimeMillis()+20_000; found == null && System.currentTimeMillis() < until; Thread.sleep(10))
+            found = structures.locate(s -> s == hut, at.getMiddleBlockX(), at.getMiddleBlockZ(), 100);
+        for (int i = 0; i < 20; i++, Thread.sleep(20)) assertNotNull(structures.locate(s -> s == hut, at.getMiddleBlockX(), at.getMiddleBlockZ(), 100));
+        assertEquals(0, placed.get());
+        // A lookup at the place itself still has them placed, so the count means something.
+        for (long until = System.currentTimeMillis()+20_000; placed.get() == 0 && System.currentTimeMillis() < until; Thread.sleep(10)) structures.startOf(hut, at.x, at.z);
+        assertTrue(placed.get() > 0);
+    }
+
+    /** Two as near as each other, and one of them unknown: the other may not be the nearest. */
+    @Test void oneAsNearAsTheAnswerLeavesItUnsure() {
+        ChunkPos a = grid.getPotentialStructureChunk(SEED, 0, 0);
+        TestStructure hut = surface();
+        // A chunk between two places, as near to one as to the other.
+        for (int rz = -6; rz <= 6; rz++) for (int rx = -6; rx <= 6; rx++) {
+            ChunkPos b = grid.getPotentialStructureChunk(SEED, rx*24, rz*24);
+            if (b.equals(a) || (a.x + b.x & 1) != 0 || (a.z + b.z & 1) != 0 || Math.hypot(a.x - b.x, a.z - b.z) > 40) continue;
+            int x = (a.x + b.x)/2, z = (a.z + b.z)/2;
+            ChunkPos known = chunkAt(structures("minecraft:test", hut, ground -> holds(ground, a) || holds(ground, b)).search(s -> s == hut, x << 4, z << 4, 100).at());
+            for (ChunkPos unknown : List.of(a, b)) {
+                VanillaStructures structures = structures("minecraft:test", hut, ground -> {
+                    if (holds(ground, a) || holds(ground, b)) { if (holds(ground, unknown)) throw new MissingTerrainException("no map"); return true; }
+                    return false;
+                });
+                var found = structures.search(s -> s == hut, x << 4, z << 4, 100);
+                assertEquals(unknown.equals(a) ? b : a, chunkAt(found.at()));
+                assertEquals(chunkAt(found.at()).equals(known), found.complete(), "sure of one that is not the answer once all is known");
+            }
+            return;
+        }
+        fail("no two places with a chunk in their middle");
+    }
+
     /** Steep ground turns a house away and never turned away a wreck, so in saved worlds none may go. */
     @Test void aBeachedWreckOnSteepGroundStays() {
         ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
         TestStructure hut = surface();
-        assertNull(structures("minecraft:test", hut, null, () -> {}, true).startOf(hut, at.x, at.z), "too steep for a house");
+        java.util.function.IntBinaryOperator steep = (x, z) -> 100 + 6*(x & 15);
+        assertNull(structures("minecraft:test", hut, null, () -> {}, steep).startOf(hut, at.x, at.z), "too steep for a house");
         for (Predicate<List<BoundingBox>> sites : new ArrayList<Predicate<List<BoundingBox>>>(java.util.Arrays.asList(null, ground -> true))) {
             Structure wreck = new Wreck(true);
-            assertNotNull(structures("minecraft:shipwrecks", wreck, sites, () -> {}, true).startOf(wreck, at.x, at.z));
+            assertNotNull(structures("minecraft:shipwrecks", wreck, sites, () -> {}, steep).startOf(wreck, at.x, at.z));
         }
     }
 
@@ -386,9 +512,10 @@ class VanillaStructureSitesTest {
     private static Predicate<List<BoundingBox>> except(ChunkPos chunk) { return ground -> !holds(ground, chunk); }
 
     private static VanillaStructures structures(String id, Structure structure, @Nullable Predicate<List<BoundingBox>> sites) { return structures(id, structure, sites, () -> {}); }
-    private static VanillaStructures structures(String id, Structure structure, @Nullable Predicate<List<BoundingBox>> sites, Runnable reads) { return structures(id, structure, sites, reads, false); }
+    private static VanillaStructures structures(String id, Structure structure, @Nullable Predicate<List<BoundingBox>> sites, Runnable reads) { return structures(id, structure, sites, reads, (x, z) -> 100); }
     /** @param reads run before anything of the ground is read */
-    private static VanillaStructures structures(String id, Structure structure, @Nullable Predicate<List<BoundingBox>> sites, Runnable reads, boolean steep) {
+    private static VanillaStructures structures(String id, Structure structure, @Nullable Predicate<List<BoundingBox>> sites, Runnable reads, java.util.function.IntBinaryOperator height) { return over(id, structure, host(sites, reads, height)); }
+    private static VanillaStructures over(String id, Structure structure, VanillaStructures.Host host) {
         ResourceLocation name = ResourceLocation.parse(id);
         MappedRegistry<Structure> structures = new MappedRegistry<>(Registries.STRUCTURE, Lifecycle.stable());
         Holder.Reference<Structure> holder = structures.register(ResourceKey.create(Registries.STRUCTURE, name), structure, RegistrationInfo.BUILT_IN);
@@ -397,8 +524,26 @@ class VanillaStructureSitesTest {
         sets.register(ResourceKey.create(Registries.STRUCTURE_SET, name), new StructureSet(List.of(StructureSet.entry(holder)), grid), RegistrationInfo.BUILT_IN);
         sets.freeze();
         RegistryAccess registries = new RegistryAccess.ImmutableRegistryAccess(List.of(structures, sets)).freeze();
-        return new VanillaStructures(null, registries, randomState, true, new VanillaStructures.Host() {
-            @Override public int ground(int x, int z) { reads.run(); return steep ? 100 + 6*(x & 15) : 100; }
+        return new VanillaStructures(null, registries, randomState, true, host, SEED);
+    }
+
+    private static class Forwarding implements VanillaStructures.Host {
+        private final VanillaStructures.Host to;
+        Forwarding(VanillaStructures.Host to) { this.to = to; }
+        @Override public int ground(int x, int z) { return to.ground(x, z); }
+        @Override public int water(int x, int z) { return to.water(x, z); }
+        @Override public Holder<Biome> biome(int x, int y, int z) { return to.biome(x, y, z); }
+        @Override public int floor(int x, int z) { return to.floor(x, z); }
+        @Nullable @Override public LevelChunkSection cube(int cx, int cy, int cz) { return to.cube(cx, cy, cz); }
+        @Override public BlockState fill(int x, int y, int z, int depth) { return to.fill(x, y, z, depth); }
+        @Override public int seaLevel() { return to.seaLevel(); }
+        @Override public Stream<Holder<Biome>> possibleBiomes() { return to.possibleBiomes(); }
+        @Override public Predicate<List<BoundingBox>> sites() { return to.sites(); }
+    }
+
+    private static VanillaStructures.Host host(@Nullable Predicate<List<BoundingBox>> sites, Runnable reads, java.util.function.IntBinaryOperator height) {
+        return new VanillaStructures.Host() {
+            @Override public int ground(int x, int z) { reads.run(); return height.applyAsInt(x, z); }
             @Override public int water(int x, int z) { reads.run(); return 62; }
             @Override public Holder<Biome> biome(int x, int y, int z) { reads.run(); return plains; }
             @Override public int floor(int x, int z) { return ground(x, z); }
@@ -407,18 +552,23 @@ class VanillaStructureSitesTest {
             @Override public int seaLevel() { return 63; }
             @Override public Stream<Holder<Biome>> possibleBiomes() { return Stream.of(plains); }
             @Override public Predicate<List<BoundingBox>> sites() { return sites; }
-        }, SEED);
+        };
     }
 
     /** One box of a size, that many blocks off the ground of the place it starts at. */
     private static final class TestStructure extends Structure {
         private final int size, over, high;
+        private final Runnable placed;
 
-        TestStructure(GenerationStep.Decoration step, TerrainAdjustment adaptation, int size, int over, int high) {
-            super(new StructureSettings(HolderSet.direct(plains), Map.of(), step, adaptation));
+        TestStructure(GenerationStep.Decoration step, TerrainAdjustment adaptation, int size, int over, int high) { this(step, adaptation, size, over, high, () -> {}); }
+        /** @param placed run whenever its blocks are placed */
+        TestStructure(GenerationStep.Decoration step, TerrainAdjustment adaptation, int size, int over, int high, Runnable placed) { this(HolderSet.direct(plains), step, adaptation, size, over, high, placed); }
+        TestStructure(HolderSet<Biome> biomes, GenerationStep.Decoration step, TerrainAdjustment adaptation, int size, int over, int high, Runnable placed) {
+            super(new StructureSettings(biomes, Map.of(), step, adaptation));
             this.size = size;
             this.over = over;
             this.high = high;
+            this.placed = placed;
         }
 
         @Override protected Optional<GenerationStub> findGenerationPoint(GenerationContext context) {
@@ -426,7 +576,7 @@ class VanillaStructureSitesTest {
             int y = over + context.chunkGenerator().getBaseHeight(x, z, net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE_WG,
                     context.heightAccessor(), context.randomState());
             BoundingBox box = new BoundingBox(x, y, z, x+size, y+high, z+size);
-            return Optional.of(new GenerationStub(new BlockPos(x, y, z), builder -> builder.addPiece(new BoxPiece(box))));
+            return Optional.of(new GenerationStub(new BlockPos(x, y, z), builder -> builder.addPiece(new BoxPiece(box, placed))));
         }
 
         @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
@@ -443,9 +593,11 @@ class VanillaStructureSitesTest {
     }
 
     private static final class BoxPiece extends StructurePiece {
-        BoxPiece(BoundingBox box) { super(StructurePieceType.JIGSAW, 0, box); }
+        private final Runnable placed;
+        BoxPiece(BoundingBox box) { this(box, () -> {}); }
+        BoxPiece(BoundingBox box, Runnable placed) { super(StructurePieceType.JIGSAW, 0, box); this.placed = placed; }
         @Override protected void addAdditionalSaveData(StructurePieceSerializationContext context, CompoundTag tag) {}
         @Override public void postProcess(WorldGenLevel level, StructureManager structures, ChunkGenerator generator,
-                                          RandomSource random, BoundingBox box, ChunkPos chunk, BlockPos pos) {}
+                                          RandomSource random, BoundingBox box, ChunkPos chunk, BlockPos pos) { placed.run(); }
     }
 }
