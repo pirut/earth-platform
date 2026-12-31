@@ -239,10 +239,7 @@ public final class CubicSettings {
                 if (EarthGenerator.SHORE_V1.equals(shore)) earth.enableShoreV1();
                 else if (EarthGenerator.SHORE_V2.equals(shore)) earth.enableShoreV2();
                 // Worlds made without the pin keep the sea floor each far level reads for itself.
-                String seaFloor = properties.getProperty("earth.seaFloor", "");
-                if (!seaFloor.isEmpty() && !EarthGenerator.SEA_FLOOR_V1.equals(seaFloor))
-                    throw new IllegalStateException("Unsupported earth.seaFloor '" + seaFloor + "' in " + file);
-                if (!seaFloor.isEmpty()) earth.enableSeaFloor();
+                if (!seaFloorVersion(properties.getProperty("earth.seaFloor", ""), file).isEmpty()) earth.enableSeaFloor();
                 String forest = forestVersion(properties.getProperty("earth.forest", ""), file);
                 if (EarthGenerator.FOREST_V1.equals(forest)) earth.enableForestV1();
                 else if (EarthGenerator.FOREST_V2.equals(forest)) earth.enableForestV2();
@@ -315,7 +312,8 @@ public final class CubicSettings {
         pinRelief(properties, reliefSetting());
         pinShore(properties, shoreSetting());
         pinForest(properties, forestSetting());
-        if (!"false".equals(System.getProperty("earthplatform.earth.seaFloor"))) properties.setProperty("earth.seaFloor", EarthGenerator.SEA_FLOOR_V1);
+        String seaFloor = seaFloorSetting();
+        if (!seaFloor.isEmpty()) properties.setProperty("earth.seaFloor", seaFloor);
         if (imageryEnabled()) properties.setProperty("earth.imagery", ImagerySource.DATASET_ID);
         if (!name.isEmpty()) properties.setProperty("earth.homeName", name);
     }
@@ -377,6 +375,12 @@ public final class CubicSettings {
     static String reliefSetting() { return reliefVersion(newWorldDetailSetting("earthplatform.earth.relief", EarthGenerator.RELIEF_V3)); }
     /** New worlds use shore v1 unless explicitly set to the experimental v2, or off. */
     static String shoreSetting() { return shoreVersion(newWorldDetailSetting("earthplatform.earth.shore", EarthGenerator.SHORE_V1)); }
+    /** New worlds have the one sea floor unless it is turned off. */
+    static String seaFloorSetting() { return seaFloorVersion(newWorldDetailSetting("earthplatform.earth.seaFloor", EarthGenerator.SEA_FLOOR_V1), "-Dearthplatform.earth.seaFloor"); }
+    private static String seaFloorVersion(String value, Object in) {
+        if (value.isEmpty() || EarthGenerator.SEA_FLOOR_V1.equals(value)) return value;
+        throw new IllegalStateException("Unsupported earth.seaFloor '" + value + "' in " + in);
+    }
     /** New city worlds use horizon-v3 unless explicitly set to the experimental streets-v4. Older styles are for saves that have them. */
     static CityEarthGenerator.Style cityStyleSetting() {
         String value = System.getProperty("earthplatform.earth.cityStyle");

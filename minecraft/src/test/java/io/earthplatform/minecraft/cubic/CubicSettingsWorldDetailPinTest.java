@@ -556,6 +556,29 @@ class CubicSettingsWorldDetailPinTest {
         }
     }
 
+    @Test
+    void newWorldsPinTheSeaFloorAndSavedOnesKeepWhatTheyHave() throws Exception {
+        String key = "earthplatform.earth.seaFloor", before = System.getProperty(key);
+        try {
+            System.clearProperty(key);
+            Path world = tempDir.resolve("floor-new");
+            assertTrue(open(world).seaFloor());
+            assertEquals("v1", loadProps(world).getProperty("earth.seaFloor"));
+            System.setProperty(key, "false");
+            assertTrue(open(world).seaFloor(), "a saved world does not look at the switch");
+            Path off = tempDir.resolve("floor-off");
+            assertFalse(open(off).seaFloor());
+            assertNull(loadProps(off).getProperty("earth.seaFloor"));
+            System.clearProperty(key);
+            assertFalse(open(off).seaFloor(), "a world made without the pin stays as it was");
+            Path bad = tempDir.resolve("floor-bad");
+            writeEarthProperties(bad, Map.of("earth.seaFloor", "v9"));
+            assertTrue(assertThrows(IllegalStateException.class, () -> open(bad)).getMessage().contains("earth.seaFloor"));
+        } finally {
+            if (before == null) System.clearProperty(key); else System.setProperty(key, before);
+        }
+    }
+
     private static EarthGenerator open(Path world) {
         return assertInstanceOf(EarthGenerator.class, CubicSettings.open(world, 1234L, biomes));
     }
@@ -573,6 +596,7 @@ class CubicSettingsWorldDetailPinTest {
         if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + (shore.equals("v2") ? "v2.4" : shore);
         if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + forest;
         if (earth.levelLakes()) stamp += (stamp.isEmpty() ? "" : ",") + "hydrology=v4";
+        if (earth.seaFloor()) stamp += (stamp.isEmpty() ? "" : ",") + "seaFloor=v1";
         earth.customTrees(true);
         assertEquals(stamp, earth.farFingerprint());
         earth.customTrees(false);

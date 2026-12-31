@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import java.util.Arrays;
 import net.minecraft.util.Mth;
+import javax.annotation.Nullable;
 
 /**
  * The sea's floor in worlds pinned to {@code earth.seaFloor=v1}: one depth for every point, the same for cubes and all far
@@ -49,7 +50,7 @@ final class SeaFloor {
 
     private final World world;
     private final EarthGenerator.HydroCache<Readings> readings = new EarthGenerator.HydroCache<>(1 << 11);
-    /** Depths, then the way to the nearest shore in blocks, for a cell's points and those just outside it. */
+    /** Depths, then the way to the nearest shore in blocks if any is near, for a cell's points and those just outside it. */
     private final EarthGenerator.HydroCache<float[]> floors = new EarthGenerator.HydroCache<>(1 << 11);
 
     SeaFloor(World world) { this.world = world; }
@@ -59,18 +60,26 @@ final class SeaFloor {
         floors.shed();
     }
 
-    /** Puts the floor's depth in metres at a point in {@code out}, then about how far the shore is, in blocks. */
-    void at(double x, double z, double[] out) {
+    /** One thread's last answer, and the cell it came from: columns are asked for in order. */
+    static final class Spot {
+        /** The floor's depth in metres, and about how far the shore is, in blocks. */
+        double depth, shore;
+        private int cx, cz;
+        @Nullable private float[] floor;
+    }
+
+    /** Puts the floor at a point into {@code out}. */
+    void at(double x, double z, Spot out) {
         double fx = x / STEP, fz = z / STEP;
         int ix = Mth.floor(fx), iz = Mth.floor(fz), cx = Math.floorDiv(ix, SIDE), cz = Math.floorDiv(iz, SIDE);
-        float[] floor = floor(cx, cz);
+        float[] floor = out.floor != null && out.cx == cx && out.cz == cz ? out.floor : floor(cx, cz, out);
         double tx = fx - ix, tz = fz - iz;
         // The quadratic B-spline: smooth, and never outside the range of the nine points it reads.
         double ax = 0.5 * (1 - tx) * (1 - tx), cxw = 0.5 * tx * tx, bx = 1 - ax - cxw;
         double az = 0.5 * (1 - tz) * (1 - tz), czw = 0.5 * tz * tz, bz = 1 - az - czw;
         int at = (iz - cz * SIDE) * SPAN + ix - cx * SIDE;
-        out[0] = spline(floor, at, ax, bx, cxw, az, bz, czw);
-        out[1] = spline(floor, at + SPAN * SPAN, ax, bx, cxw, az, bz, czw);
+        out.depth = spline(floor, at, ax, bx, cxw, az, bz, czw);
+        out.shore = floor.length == SPAN * SPAN ? REACH * STEP : spline(floor, at + SPAN * SPAN, ax, bx, cxw, az, bz, czw);
     }
 
     private static double spline(float[] v, int at, double ax, double bx, double cx, double az, double bz, double cz) {
@@ -81,10 +90,15 @@ final class SeaFloor {
 
     private static long key(int cx, int cz) { return it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL); }
 
-    private float[] floor(int cx, int cz) {
+    private float[] floor(int cx, int cz, Spot last) {
         long key = key(cx, cz);
         float[] known = floors.get(key);
-        if (known != null) return known;
+        if (known != null) {
+            last.cx = cx;
+            last.cz = cz;
+            last.floor = known;
+            return known;
+        }
         long mark = world.lackMark();
         float[] made = new Maker(cx, cz).make();
         // Two threads may both make it: they make the same. Made while a refused file was lacking, it is made anew when that comes.
@@ -206,7 +220,7 @@ final class SeaFloor {
                 fine[at] = Math.min(fine(px, pz), Math.max(most, 4 + 2 * coarse[at]));
                 real[at] = real(fine[at], coarse[at]);
             }
-            float[] out = new float[2 * SPAN * SPAN];
+            float[] out = new float[(open ? 1 : 2) * SPAN * SPAN];
             for (int j = -1; j <= SIDE; j++) for (int i = -1; i <= SIDE; i++) {
                 int at = (j + EDGE) * WIDE + i + EDGE, to = (j + 1) * SPAN + i + 1;
                 double depth = coarse[at];
@@ -221,20 +235,19 @@ final class SeaFloor {
                     }
                     depth += (fine[at] - depth) * real[at] * (count == 0 ? 1 : Mth.clamp(2 * sum / count - 1, 0, 1));
                 }
-                out[to + SPAN * SPAN] = REACH * STEP;
                 out[to] = (float) (open ? deeper(depth, SHALLOW) : ashore(i, j, depth, known[at], out, to + SPAN * SPAN));
             }
             return out;
         }
 
         /**
-         * A point's depth in the bathymetry; by the shore the depth of the water off it. The pixels there hold land and sea in
-         * one and read too shallow, or are thrown into pits, so a rim in their squares lay round every coast. How the
-         * floor falls away from the true shore is for {@link #shelf} to say.
+         * A point's depth in the bathymetry; by the shore, and where it has no depth, as along a breakwater, that of the known
+         * water close by. The pixels at a shore hold land and sea in one and read too shallow, or are thrown into pits, so a rim in
+         * their squares lay round every coast. How the floor falls away from the true shore is for {@link #shelf} to say.
          */
         private double offshore(int i, int j, double most) {
-            double own = coarse(i, j);
-            if (clear(i, j)) return own;
+            double own = coarse(i, j), share = clear(i, j) ? 1 - ramp(own, 0.3, 1.3) : 1;
+            if (share == 0) return own;
             double sum = 0, weights = 0;
             for (int dj = -4; dj <= 4; dj++) for (int di = -4; di <= 4; di++) {
                 int away = di * di + dj * dj;
@@ -246,7 +259,7 @@ final class SeaFloor {
             }
             if (weights == 0) return own;
             // Fewer such points count for less, so that none is a step.
-            return Math.max(0, own) + (sum / weights - Math.max(0, own)) * ramp(weights, 0, 0.5);
+            return Math.max(0, own) + (sum / weights - Math.max(0, own)) * share * ramp(weights, 0, 0.5);
         }
 
         /** Whether a point's bathymetry has no land in it. */
@@ -331,9 +344,13 @@ final class SeaFloor {
         return 1 + shore / 6 + shore * shore / 400 + 0.8 * out * out / (90 - shore);
     }
 
+    /** How much of the natural unevenness of {@link #depth} a floor shows, 0 to 1: least in the shallows, and none out of sight. */
+    static double uneven(double floor) { return Math.min(1, 0.15 + 0.12 * Math.max(0, floor - 1)) * Mth.clamp((UNSEEN - floor) / 10, 0, 1); }
+    /** Depth from which nobody sees a block more or less. */
+    private static final double UNSEEN = 40;
+
     /** The floor's block depth, with a little natural unevenness, so that no line of equal depth runs smooth and crisp. */
-    static int depth(double floor, double broad, double fine) {
-        double uneven = Math.min(1, 0.15 + 0.12 * Math.max(0, floor - 1));
+    static int depth(double floor, double uneven, double broad, double fine) {
         return Math.max(1, Mth.floor(floor + 0.5 + uneven * (0.65 * broad + 0.35 * fine)));
     }
 }

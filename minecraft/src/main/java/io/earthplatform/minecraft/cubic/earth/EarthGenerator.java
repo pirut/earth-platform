@@ -1101,9 +1101,9 @@ public class EarthGenerator extends SurfaceGenerator {
             // Worth Lagoon was eight blocks deep and half over twenty, parted by a hard edge. Coarse zooms at or
             // below BATHYMETRY_ZOOM never populate sample[2] (it is always 0) and already carry ocean bathymetry,
             // so treating them as lagoons collapsed entire shallow bays (e.g. Florida Bay) to 2-block shallows.
-            boolean lagoon = dem.zoom() > GlobalElevation.BATHYMETRY_ZOOM
+            boolean lagoon = seaFloor != null || dem.zoom() > GlobalElevation.BATHYMETRY_ZOOM
                     && sample[2] <= 0.5 && cover(x, z, voxel) == WorldCoverSource.WATER;
-            out[0] = lagoon || seaFloor != null ? lagoonBed(x, z, metres, voxel) : seabed(x, z, metres, voxel, sample[2] == 1.0);
+            out[0] = lagoon ? lagoonBed(x, z, metres, voxel) : seabed(x, z, metres, voxel, sample[2] == 1.0);
             out[1] = SEA;
             return;
         }
@@ -2290,15 +2290,16 @@ public class EarthGenerator extends SurfaceGenerator {
         return metres < -LAGOON_DEPTH ? bed : Math.max(bed, SEA - lakeDepth(x, z, voxel, MAX_LAKE_DEPTH, shoreV1, Math.min(LAGOON_DEPTH, lowland(x, z))));
     }
 
-    private final ThreadLocal<double[]> floorAt = ThreadLocal.withInitial(() -> new double[2]);
+    private final ThreadLocal<SeaFloor.Spot> floorAt = ThreadLocal.withInitial(SeaFloor.Spot::new);
 
     /** Depth of the sea in worlds pinned to its floor, at least one block: {@link SeaFloor}'s, on a shelf down from the shore. */
     private int floorDepth(int x, int z, int voxel) {
-        double[] at = floorAt.get();
+        SeaFloor.Spot at = floorAt.get();
         seaFloor.at(x + 0.5, z + 0.5, at);
-        double floor = at[0];
-        if (at[1] < SeaFloor.SHORE) floor = Math.min(floor, shelf(x, z, voxel, floor));
-        return SeaFloor.depth(floor, patches.getValue(x / 47.0, z / 47.0), voxel > 16 ? 0 : patches.getValue(x / 11.0 + 71.3, z / 11.0 - 18.9));
+        double floor = at.depth;
+        if (at.shore < SeaFloor.SHORE) floor = Math.min(floor, shelf(x, z, voxel, floor));
+        double uneven = SeaFloor.uneven(floor);
+        return uneven == 0 ? Mth.floor(floor + 0.5) : SeaFloor.depth(floor, uneven, patches.getValue(x / 47.0, z / 47.0), voxel > 16 ? 0 : patches.getValue(x / 11.0 + 71.3, z / 11.0 - 18.9));
     }
 
     /** {@link SeaFloor#shelf} at a column, by its way to the shore along eight rays: the same rays at every level. */
