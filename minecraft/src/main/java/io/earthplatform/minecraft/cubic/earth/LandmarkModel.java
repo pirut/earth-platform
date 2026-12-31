@@ -37,8 +37,8 @@ final class LandmarkModel {
      * @param part which {@link Part} it is a stroke of, or 0
      */
     record Line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, double finest, double coarsest, int part) {
-        /** Between two sizes it goes by the nearer one. */
-        boolean in(double voxel) { return (finest <= 1 || voxel > finest*.71) && voxel < coarsest*1.42; }
+        /** Between two sizes it goes by the nearer one. What is still seen in voxels of 64 m is in all that are larger, too. */
+        boolean in(double voxel) { return (finest <= 1 || voxel > finest*.71) && (coarsest >= 64 || voxel < coarsest*1.42); }
         double length() { return Math.sqrt((x1-x0)*(x1-x0) + (y1-y0)*(y1-y0) + (z1-z0)*(z1-z0)); }
     }
 

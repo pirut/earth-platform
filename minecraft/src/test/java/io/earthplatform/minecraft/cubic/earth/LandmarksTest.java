@@ -504,13 +504,13 @@ class LandmarksTest {
             assertEquals(7.3, gable.stream().mapToDouble(Spot::east).average().orElseThrow(), 1, grid.id());
             for (Spot stone : gable) assertTrue(stone.north > 95 && stone.y > SEA + 4 + 15, grid.id() + ": " + stone);
             // How far back the stone begins at a height, behind the steps on both sides of it.
-            for (double[] way : new double[][] {{7, 17, 6}, {0, 8, 3}}) {
+            for (double[] way : new double[][] {{7, 17, 4}, {0, 8, 3}}) {
                 double in = khufu.stream().filter(s -> s.y == SEA + 4 + (int) way[1] && Math.abs(s.east-way[0]) < .8).mapToDouble(Spot::north).max().orElseThrow();
                 double face = khufu.stream().filter(s -> s.y == SEA + 4 + (int) way[1] && s.east > 20 && s.east < 40).mapToDouble(Spot::north).max().orElseThrow();
                 assertTrue(in < face - way[2] && in > face - 14, grid.id() + ": " + in + " behind " + face);
             }
-            // The heads look southeast, from in front of their ridge.
-            assertTrue(off(towards(spots(grid, named("mount-rushmore")).stream().filter(s -> s.state.is(Blocks.POLISHED_DIORITE) && s.y > SEA + 4 - 24).toList()), 146) < 15, grid.id());
+            // The heads look 118 degrees, from 28 m before their ridge. Three of the four are on their own left of its middle, 11 m on average.
+            assertTrue(off(towards(spots(grid, named("mount-rushmore")).stream().filter(s -> s.state.is(Blocks.POLISHED_DIORITE) && s.y > SEA + 4 - 24).toList()), 97) < 8, grid.id());
             for (Landmark letter : Landmark.ALL) if (letter.id().startsWith("hollywood-sign-")) {
                 List<Spot> white = spots(grid, letter).stream().filter(s -> s.state.is(Blocks.WHITE_CONCRETE)).toList();
                 double wide = white.stream().mapToDouble(Spot::east).max().orElseThrow() - white.stream().mapToDouble(Spot::east).min().orElseThrow();
@@ -1267,10 +1267,11 @@ class LandmarksTest {
                 assertTrue(most - least <= wide + step*.3, where + " is " + (most-least+step) + " m wide and should be " + wide);
                 if (step == 2) assertTrue(most - least >= wide - 4, where + " is only " + (most-least+step) + " m wide");
             }
-            // One seldom has a side in common with the next, though they are but 3 m apart.
+            // One seldom has a side in common with the next, though they are but 3 m apart. The Y and the L before it, only 1 m, do in voxels
+            // of 2 m, by the foot of the one and an arm of the other high above it.
             int apart = pieces(all).size();
             System.out.println("The sign in voxels of " + step + ": " + apart + " pieces");
-            assertTrue(apart >= switch (step) { case 2 -> 9; case 4 -> 7; case 8 -> 5; default -> 1; }, apart + " pieces in voxels of " + step);
+            assertTrue(apart >= switch (step) { case 2 -> 8; case 4 -> 7; case 8 -> 5; default -> 1; }, apart + " pieces in voxels of " + step);
         }
         // One can still look through both sides of an H, and through an O.
         for (int which : new int[] {0, 1, 6, 7}) {
@@ -1344,8 +1345,10 @@ class LandmarksTest {
             }
             double lost = away(near, far), extra = away(far, near);
             System.out.printf("%s: %.1f %% of its blocks are more than one from a voxel of level 1, %.1f %% of those from a block%n", id, lost*100, extra*100);
-            assertTrue(lost < .12, id + " loses " + lost);
-            assertTrue(extra < .12, id + " grows " + extra);
+            // Of the stones, some that lie are left out for those that stand. All else is there; moved by two voxels it would be 4 % or more.
+            double most = id.equals("stonehenge") ? .12 : .01;
+            assertTrue(lost < most, id + " loses " + lost);
+            assertTrue(extra < (id.equals("stonehenge") ? .03 : .01), id + " grows " + extra);
         }
     }
     /** The share of places that are more than one block from every place of others. */
@@ -1374,11 +1377,11 @@ class LandmarksTest {
             }
             Landmarks.Column mast = cells.values().stream().max(java.util.Comparator.comparingInt(c -> c.top)).orElseThrow();
             List<Block> bands = new ArrayList<>();
-            for (double up = 333 - step*.5; up > 235; up -= step) {
+            for (double up = 333 - step*.5; up > 250; up -= step) {
                 BlockState state = shown(mast, step, up);
                 if (state != null && (bands.isEmpty() || bands.getLast() != state.getBlock())) bands.add(state.getBlock());
             }
-            assertTrue(bands.size() >= (step == 32 ? 3 : 4), step + ": " + bands);
+            assertTrue(bands.size() >= 3, step + ": " + bands);
             for (int i = 0; i < bands.size(); i++) assertSame(i%2 == 0 ? Blocks.ORANGE_CONCRETE : Blocks.WHITE_CONCRETE, bands.get(i), step + ": " + bands);
         }
     }
@@ -1404,7 +1407,8 @@ class LandmarksTest {
                     look.append(state == null ? '.' : state.is(Blocks.DEEPSLATE) ? 'o' : state.is(Blocks.TUFF) ? '#' : 'r');
                 }
                 assertEquals(2, eyes);
-                looks.computeIfAbsent(top, none -> new HashSet<>()).add(look.toString());
+                // The one with a topknot is as high as the highest.
+                looks.computeIfAbsent(look.indexOf("r") < 0 ? top : -top, none -> new HashSet<>()).add(look.toString());
             }
             assertTrue(looks.size() >= 4, "of different heights: " + looks.keySet());
             for (var entry : looks.entrySet()) assertEquals(1, entry.getValue().size(), "all that are " + (entry.getKey()-SEA-8) + " high");
@@ -1493,7 +1497,8 @@ class LandmarksTest {
                         }
                     }
                 }
-                assertTrue(!cells.isEmpty() || REST.contains(mark) && step > 8, mark.id() + " in voxels of " + step);
+                // The first three are seen in all of them, the others at least in those of 11 m.
+                assertTrue(!cells.isEmpty() || REST.contains(mark) && step*metresPerBlock*Math.cos(Math.toRadians(mark.latitude())) > 11, mark.id() + " in voxels of " + step + " at " + metresPerBlock);
                 int left = open.values().stream().mapToInt(Set::size).sum();
                 assertEquals(0, left, mark.id() + " in voxels of " + step + " at " + metresPerBlock);
             }

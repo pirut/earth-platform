@@ -26,8 +26,9 @@ final class AhuTongarikiModel {
         b.box(-49, 49, 0, TOP, -4.5, 4, top).box(-49, 49, 0, TOP, -4.5, -3, wall);
         b.add(-49, 49, 0, TOP, 4, 20, (x, y, z) -> y < TOP - (z-4)*.27, ramp);
         for (int i = 0; i < HIGH.length; i++) moai(b, (i-7)*APART, HIGH[i], tuff, shade);
-        double red = (TOPKNOT-7)*APART, crown = TOP + HIGH[TOPKNOT];
-        b.add(red-2, red+2, crown, crown+2, -2, 2, (x, y, z) -> Math.hypot(x-red, z) < 1.6, scoria);
+        double red = (TOPKNOT-7)*APART, crown = TOP + Math.round(HIGH[TOPKNOT]);
+        // As wide as the head, laid out as that is.
+        b.add(red-2.3, red+2.3, crown, crown+2, -2.3, 2.3, (x, y, z) -> Math.abs(z+x-red) < 1.5*Math.sqrt(2) && Math.abs(z-x+red) < 1.5*Math.sqrt(2), scoria);
         // From afar each is one stroke. Where all fifteen would run into one another every second one is left out, but never this one.
         for (int from = 0; from < 2; from++) for (int i = TOPKNOT-from; i < HIGH.length; i += 2) if (i >= 0) {
             double at = (i-7)*APART;
