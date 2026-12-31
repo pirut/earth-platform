@@ -497,7 +497,8 @@ final class CityBuilding {
         top = ground + h;
         nave = use == CityUse.WORSHIP && slopes != null && !belfry && h > 10;
         tower = h >= 36 && !belfry && !nave;
-        house = h <= (slopes != null ? 14 : 12) && area <= 420 && feature.base() == 0;
+        // A guessed height goes by storeys, and whatever roof is on them makes no other building of a house.
+        house = (kit != null && storeys > 0 ? storeys <= 3 : h <= (slopes != null ? 14 : 12)) && area <= 420 && feature.base() == 0;
         // The balconies of warm coast blocks run through their upper rooms.
         home = streets && feature.base() == 0 && !tower && !belfry && !(coastal && !house)
                 && CityHome.is(use, CityHome.area(outline) * scale * scale, guessed ? storeys : CityHome.storeys(h), house);
@@ -516,7 +517,8 @@ final class CityBuilding {
             palette = finish != null ? finish : set[Math.floorMod(hash >>> 16, set.length)];
             int mapped = kit == null ? -1 : rgb(feature.colour());
             wall = colour(feature.colour(), mapped < 0 ? palette.wall : nearest(mapped));
-            storey = nave ? height : tower || !house && (style & 1) == 0 ? 4 : 3;
+            // A guessed height has three blocks for each storey.
+            storey = nave ? height : tower || !house && (style & 1) == 0 && (kit == null || storeys == 0) ? 4 : 3;
             bay = tower ? 4 + style % 3 : 3 + (style & 1);
             boolean pitched = house && h >= 5 && (style != 0 || latitude > 45);
             boolean attic = !house && !tower && area < (stone ? 2200 : 1000) && height > 10 && feature.base() == 0 && style < (stone ? 7 : 4);
@@ -635,6 +637,15 @@ final class CityBuilding {
         CityRoof found = CityRoof.of(rings, pitch, most, hip);
         // Too wide for its height, a steep one would be cut off. A low one still has its ridge.
         if (pitch > .75 && found.flat && !belfry) found = CityRoof.of(rings, .5, most, hip);
+        if (small && mapped > 0 && mapped <= 14 && !worship && !belfry) {
+            // A block or two less of roof can leave the storey under it whole, which is worth a floor of rooms.
+            int less = found.rise - Math.floorMod(found.rise - mapped, 3);
+            if (less >= 2 && less < found.rise) {
+                // Three in four is still steep, and has its ridge where the steepest one would be cut off.
+                found = CityRoof.of(rings, Math.min(pitch, .75), less, hip);
+                if (pitch > .5 && found.flat) found = CityRoof.of(rings, .5, less, hip);
+            }
+        }
         return found.rise == 0 ? null : found;
     }
 
@@ -887,7 +898,11 @@ final class CityBuilding {
             shape = found & 255;
             roof = eave + (found >> 8);
             chimney = voxel == 1 && !coastal && house && this.kit.chimneys() && this.roof.chimney(x, z);
-            if (chimney) roof = top;
+            if (chimney) {
+                // A stack stands a block over the ridge, which is as high as the map says the building is. It is never cut to the slope.
+                roof = top + 1;
+                shape = CityRoof.FULL;
+            }
         } else if (rise > 0) {
             double run = hipped ? distance : depth - Math.abs(v);
             // A warm-coast tower's tiles rise to a single hip at the measured high point.

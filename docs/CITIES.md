@@ -40,7 +40,7 @@ In `streets-v4` a town has the roofs of its part of the world. The city tiles ca
 | Towns of the Andes | most | clay tile |
 | The desert from Morocco to Afghanistan | hardly any | sand and clay |
 
-`CityRoofKit` has the whole list. On a pitched roof one straight ridge runs along the long side, whatever nooks the walls have, a building with wings gets one for each, and the slopes are stairs or slabs. Its height is part of the height on the map. A flat roof has a rim, and the larger ones a few units of plant. No roof is green, and none has glass in it.
+`CityRoofKit` has the whole list. On a pitched roof one straight ridge runs along the long side, whatever nooks the walls have, a building with wings gets one for each, and the slopes are stairs or slabs. Its height is part of the height on the map; only a chimney stands one block over it. Outlines not made of rectangles, such as round or triangular ones, slope up from the nearest wall. A flat roof has a rim, and the larger ones a few units of plant. No roof is green, and none has glass in it.
 
 Most towers are pale gray, beige, white or glass, and about one in twelve is dark. A slim old tower in a town of pitched roofs, and a church up to 60 m high, are of stone under a pointed roof and not office towers. If the map names a wall colour, the closest block is used.
 

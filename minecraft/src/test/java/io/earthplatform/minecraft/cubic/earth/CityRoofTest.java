@@ -109,6 +109,89 @@ class CityRoofTest {
         assertTrue(ridge.size() <= 2, "the ridge wanders: " + ridge);
     }
 
+    /** Whether a point lies in an outline. */
+    private static boolean in(double[] r, double x, double z) {
+        boolean in = false;
+        for (int i = 0, j = r.length - 2; i < r.length; j = i, i += 2)
+            if (r[j+1] > z != r[i+1] > z && x < r[j] + (z - r[j+1]) * (r[i] - r[j]) / (r[i+1] - r[j+1])) in = !in;
+        return in;
+    }
+
+    /** Checks each pair of neighbouring columns well inside an outline, and the stairs near its walls. */
+    private static void smooth(double[] ring, boolean hip, String what) {
+        for (double pitch : new double[]{.5, 1}) {
+            CityRoof roof = CityRoof.of(List.of(ring), pitch, 7, hip);
+            int x0 = Integer.MAX_VALUE, z0 = x0, x1 = -x0, z1 = x1;
+            for (int i = 0; i < ring.length; i += 2) {
+                x0 = Math.min(x0, (int) Math.floor(ring[i])); x1 = Math.max(x1, (int) Math.ceil(ring[i]));
+                z0 = Math.min(z0, (int) Math.floor(ring[i+1])); z1 = Math.max(z1, (int) Math.ceil(ring[i+1]));
+            }
+            for (int z = z0; z < z1; z++) for (int x = x0; x < x1; x++) {
+                if (!in(ring, x + .5, z + .5)) continue;
+                int here = roof.top(x + .5, z + .5), shape = here & 255;
+                for (Direction way : Direction.Plane.HORIZONTAL) {
+                    double ox = x + .5 + way.getStepX(), oz = z + .5 + way.getStepZ();
+                    if (!in(ring, ox, oz)) continue;
+                    int step = Math.abs((roof.top(ox, oz) >> 8) - (here >> 8));
+                    assertTrue(step < 2, what + ", pitch " + pitch + ": " + step + " blocks at once at " + x + ", " + z + " in " + java.util.Arrays.toString(ring));
+                }
+                if (shape < CityRoof.STAIRS) continue;
+                Direction up = Direction.from2DDataValue(shape - CityRoof.STAIRS);
+                assertTrue(in(ring, x + .5 + up.getStepX(), z + .5 + up.getStepZ()), what + ": stairs face out at " + x + ", " + z + " in " + java.util.Arrays.toString(ring));
+            }
+        }
+    }
+
+    /** Corners round a middle, each at a distance of its own. */
+    private static double[] round(int corners, java.util.function.IntToDoubleFunction far) {
+        double[] out = new double[corners * 2];
+        for (int i = 0; i < corners; i++) {
+            out[i*2] = Math.cos(i * 2 * Math.PI / corners) * far.applyAsDouble(i);
+            out[i*2 + 1] = Math.sin(i * 2 * Math.PI / corners) * far.applyAsDouble(i);
+        }
+        return out;
+    }
+
+    private static final double[] CROSS = {8, 0, 16, 0, 16, 8, 24, 8, 24, 16, 16, 16, 16, 24, 8, 24, 8, 16, 0, 16, 0, 8, 8, 8};
+    private static final double[] OFFSET = {0, 0, 12, 0, 12, 3, 24, 3, 24, 11, 12, 11, 12, 8, 0, 8};
+
+    @Test void outlinesThatAreNoRectanglesGetNoWings() {
+        for (boolean hip : new boolean[]{true, false}) {
+            smooth(new double[]{0, 0, 16, 0, 8, 14}, hip, "a triangle");
+            smooth(round(32, i -> 8), hip, "a circle");
+            smooth(round(6, i -> 9), hip, "a hexagon");
+        }
+        // Halves of a triangle's box are as large together as the triangle, but one of them is not in it.
+        CityRoof triangle = CityRoof.of(List.of(new double[]{0, 0, 16, 0, 8, 14}), 1, 7, true);
+        assertTrue(over(triangle, 5.5, 4.5) >= 2 && Math.abs(over(triangle, 5.5, 4.5) - over(triangle, 10.5, 4.5)) <= 1, "both sides slope");
+    }
+
+    @Test void aWingEndsWhereItEndsAndOnlyThoseThatFillOneBoxAreJoined() {
+        smooth(CROSS, true, "a cross");
+        smooth(OFFSET, true, "two halves out of line");
+        CityRoof cross = CityRoof.of(List.of(CROSS), 1, 7, false);
+        // The ends of its arms are gables, and nothing of their ridge stands over the slope of another arm.
+        for (int i = 0; i < 24; i++) for (int j = 0; j < 23; j++) if (in(CROSS, i + .5, j + .5) && in(CROSS, i + .5, j + 1.5))
+            assertTrue(Math.abs(over(cross, i + .5, j + .5) - over(cross, i + .5, j + 1.5)) < 2, "at " + i + ", " + j);
+        CityRoof two = CityRoof.of(List.of(OFFSET), 1, 7, false);
+        for (double x = .5; x < 24; x++) for (double z : x < 12 ? new double[]{.3, 7.7} : new double[]{3.3, 10.7}) assertEquals(0, over(two, x, z), "eaves at " + x + ", " + z);
+    }
+
+    @Test void oddOutlinesHaveNoStepsInTheirSlopes() {
+        var random = new java.util.Random(7);
+        for (int n = 0; n < 400; n++) {
+            double angle = random.nextInt(90);
+            double a = 6 + random.nextInt(9), b = 6 + random.nextInt(9), c = 6 + random.nextInt(9), d = 6 + random.nextInt(9), e = 1 + random.nextInt(6);
+            smooth(turned(new double[]{0, 0, a + b, 0, a + b, c, a, c, a, c + d, 0, c + d}, angle), true, "an L");
+            smooth(turned(new double[]{0, 0, a, 0, a, e, a + b, e, a + b, e + c, a, e + c, a, c, 0, c}, angle), true, "two halves");
+            smooth(turned(new double[]{0, 0, a + b + c, 0, a + b + c, d, a + b, d, a + b, d + e + 4, a, d + e + 4, a, d, 0, d}, angle), true, "a T");
+            smooth(round(3 + random.nextInt(30), i -> 8), true, "a polygon");
+            double[] far = new double[12];
+            for (int i = 0; i < far.length; i++) far[i] = 7 + random.nextDouble() * 6;
+            smooth(round(12, i -> far[i]), true, "an odd outline");
+        }
+    }
+
     @Test void wingsMeetInAValley() {
         double[] ring = {0, 0, 24, 0, 24, 8, 8, 8, 8, 22, 0, 22};
         CityRoof roof = CityRoof.of(List.of(ring), 1, 7, false);
@@ -181,7 +264,7 @@ class CityRoofTest {
     }
 
     /** The same land on the shore of south Florida. */
-    private record Shore() implements CityPlan.Terrain {
+    private static class Shore implements CityPlan.Terrain {
         @Override public int land(int x, int z) { return 64; }
         @Override public int water(int x, int z) { return -100; }
         @Override public double latitude(int x, int z) { return 25.8; }
@@ -245,6 +328,123 @@ class CityRoofTest {
         assertTrue(homes > 300 && pitched > 150, pitched + " of " + homes);
     }
 
+    @Test void guessedHeightsHoldTheStoreysTheyWereMadeOf() {
+        int three = 0;
+        for (CityRoofKit kit : KITS) for (int id = 0; id < 40; id++) for (int neighbours : new int[]{0, 11, 15, 21}) for (double w : new double[]{9, 16, 26}) {
+            var plain = new Building(id, List.of(box(0, 0, w, 12)), 5, 0, "", null, CityUse.HOME);
+            var b = new CityBuilding(plain, 1234, new Grown(kit, neighbours));
+            // The guess is so many storeys of three blocks and a roof.
+            int walls = (b.rise > 0 ? b.height - b.rise - 1 : b.height - 2);
+            assertEquals(0, walls % 3, b.height + " high with a roof of " + b.rise);
+            assertEquals(3, b.storey);
+            int storeys = walls / 3;
+            assertEquals(storeys <= 3, b.house, storeys + " storeys, " + b.height + " high");
+            if (storeys == 3) three++;
+            if (b.home) assertEquals(storeys, (Math.min(b.top, b.top - b.rise) - b.bottom) / b.storey, "storeys that fit");
+        }
+        assertTrue(three > 100, "houses of three storeys " + three);
+    }
+
+    /** Land where the map has no heights for houses, but does for those round them. */
+    private record Grown(CityRoofKit kit, int typical) implements CityPlan.Terrain {
+        @Override public int land(int x, int z) { return 64; }
+        @Override public int water(int x, int z) { return -100; }
+        @Override public double latitude(int x, int z) { return 52; }
+        @Override public double scale(int x, int z) { return 1; }
+        @Override public int typicalHeight(int x, int z) { return typical; }
+        @Override public boolean detailedCities() { return true; }
+        @Override public boolean streetCities() { return true; }
+        @Override public CityRoofKit roofs(int x, int z) { return kit; }
+    }
+
+    @Test void chimneysStandOverTheRidgeAndAreAllBricks() {
+        int stacks = 0;
+        for (CityRoofKit kit : KITS) for (CityBuilding b : town(kit)) {
+            for (int z = (int) Math.floor(b.minZ); z <= b.maxZ; z++) for (int x = (int) Math.floor(b.minX); x <= b.maxX; x++) {
+                var s = b.column(x + .5, z + .5, 1);
+                if (s == null || !s.chimney()) continue;
+                stacks++;
+                assertEquals(b.top + 1, s.roof(), "over the ridge");
+                for (int y = s.eave(); y <= s.roof(); y++) assertTrue(s.shell(y).is(Blocks.BRICKS), "a stack of " + s.shell(y));
+            }
+            // And nothing else does.
+            for (int z = (int) Math.floor(b.minZ); z <= b.maxZ; z++) for (int x = (int) Math.floor(b.minX); x <= b.maxX; x++) {
+                var s = b.column(x + .5, z + .5, 1);
+                assertTrue(s == null || s.chimney() || s.roof() <= b.top);
+            }
+        }
+        assertTrue(stacks > 100, "chimneys " + stacks);
+    }
+
+    @Test void aSteepRoofLeavesMappedHousesTheirStoreys() {
+        for (int height : new int[]{9, 12}) for (int depth = 8; depth <= 11; depth++) for (int id = 0; id < 20; id++) {
+            var b = new Land(CityRoofKit.RED_TILE).add(id, height, CityUse.HOME, box(0, 0, 15, depth));
+            if (b.roof == null) continue;
+            assertTrue(b.rise >= 2, "still a roof");
+            assertEquals(height / 3 - 1, (b.top - b.rise - b.bottom) / b.storey, height + " m high, " + depth + " deep, roof " + b.rise);
+        }
+    }
+
+    @Test void columnsLookUpTheirRoofsWithTheFirstOneAndEmptyLandNever() throws Exception {
+        for (boolean built : new boolean[]{true, false}) try (var map = new EarthShorelineTest.SyntheticWorld((x, z) -> 8.0,
+                (x, z) -> built ? io.earthplatform.geography.globe.WorldCoverSource.BUILT_UP : io.earthplatform.geography.globe.WorldCoverSource.GRASSLAND)) {
+            int[] asked = {0};
+            for (boolean edge : new boolean[]{false, true}) {
+                asked[0] = 0;
+                int level = 6, width = 16 << level, x0 = Math.floorDiv(map.homeX, width) * width, z0 = Math.floorDiv(map.homeZ, width) * width;
+                var land = new Shore() {
+                    @Override public CityRoofKit roofs(int x, int z) {
+                        asked[0]++;
+                        // The map can end in the middle of a column.
+                        return edge && x == x0 + width / 2 && z == z0 + width / 2 ? null : CityRoofKit.DESERT;
+                    }
+                };
+                var horizon = new CityHorizon(map.generator, level, x0 / width, z0 / width).roofs(land);
+                assertEquals(0, asked[0], "asked before there was a roof");
+                var plain = new io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface(EarthShorelineTest.biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS),
+                        Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 0, 0, 0, 0, 0, false);
+                List<BlockState> desert = java.util.Arrays.asList(CityHorizon.tops(CityRoofKit.DESERT));
+                int roofs = 0;
+                for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) {
+                    int x = x0 + (i << level) + (1 << level >> 1), z = z0 + (j << level) + (1 << level >> 1);
+                    int[] sample = {70, io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.DRY};
+                    horizon.raise(x, z, sample);
+                    var made = horizon.surface(x, z, sample[0], sample[1], 0, plain);
+                    if (made == plain) continue;
+                    roofs++;
+                    assertTrue(desert.contains(made.top()), "the roofs of the place: " + made.top());
+                }
+                assertEquals(built, roofs > 100);
+                assertTrue(built ? asked[0] > 0 && (edge || asked[0] == 1) : asked[0] == 0, asked[0] + " times asked");
+            }
+        }
+    }
+
+    /** The Andes tell desert from wet land by the rain. A stand-in has no more than the rows that were fetched for it. */
+    @Test void standInsInTheAndesReadNoMoreOfTheClimateThanWasFetched() throws Exception {
+        for (int rain : new int[]{100, 9000}) {
+            var chelsa = EarthForestPlacementTest.chelsa(2900, 2950, rain, io.earthplatform.geography.globe.ClimateSource.BWH);
+            try (var map = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -12.05, -77.04, (x, z) -> 100, (x, z) -> io.earthplatform.geography.globe.WorldCoverSource.BUILT_UP);
+                 var climate = new io.earthplatform.geography.globe.ClimateSource(java.net.URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, java.time.Duration.ofSeconds(5))) {
+                var city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(-12.05, -77.04), map.tiles, map.cover, climate, null, null, null, save, false,
+                        CityEarthGenerator.Style.STREETS_V4);
+                climate.prefetchCoarse(-12.5, -77.5, -11.5, -76.5);
+                chelsa.stop(0);
+                int level = 6, width = 16 << level, cx = Math.floorDiv(map.homeX, width), cz = Math.floorDiv(map.homeZ, width);
+                var out = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+                city.farPreview(level, cx, cz, out);
+                Set<Block> seen = new HashSet<>(), tiled = new HashSet<>();
+                var made = out.packet != null && out.sections.isEmpty() ? out.packet.materialize(EarthShorelineTest.biomes.asHolderIdMap()) : out.sections;
+                for (var section : made) if (section != null) for (int i = 0; i < 4096; i++) seen.add(section.getBlockState(i & 15, i >> 8, i >> 4 & 15).getBlock());
+                // Roofs of the wet highlands that the desert coast has none of.
+                for (BlockState top : CityHorizon.tops(CityRoofKit.ANDEAN)) if (top != null) tiled.add(top.getBlock());
+                for (BlockState top : CityHorizon.tops(CityRoofKit.HIGHLAND)) if (top != null) tiled.remove(top.getBlock());
+                assertFalse(tiled.isEmpty());
+                assertEquals(rain > 3500, seen.stream().anyMatch(tiled::contains), "rain " + rain + ": " + seen);
+            } finally { chelsa.stop(0); }
+        }
+    }
+
     @Test void farAwayARoofHasTheColourOfItsTiles() {
         for (CityRoofKit kit : KITS) for (CityBuilding b : town(kit)) {
             if (b.roof == null) continue;
@@ -270,21 +470,23 @@ class CityRoofTest {
 
     @Test void placesGetTheRoofsTheyAreKnownFor() {
         assertSame(CityRoofKit.RED_TILE, at(52.512, 5.048)); // Edam
+        assertSame(CityRoofKit.LATIN, at(12.15, -68.27)); // Bonaire, which the border data calls the Netherlands
+        assertSame(CityRoofKit.LATIN, at(17.63, -63.24)); // Saba
         assertSame(CityRoofKit.RED_TILE, at(55.68, 12.57)); // Copenhagen
         assertSame(CityRoofKit.SLATES, at(49.18, -.37)); // Caen
         assertSame(CityRoofKit.SOUTHERN, at(43.3, 5.37)); // Marseille
         assertSame(CityRoofKit.AMERICAN, at(40.67, -73.98)); // Brooklyn
         assertSame(CityRoofKit.JAPANESE, at(35.66, 139.7)); // Tokyo
         assertSame(CityRoofKit.DESERT, at(31.63, -7.98)); // Marrakech
-        assertSame(CityRoofKit.ANDEAN, CityRoofKit.of("Peru", -13.5, Ecoregions.NEOTROPIC, () -> false));
-        assertSame(CityRoofKit.HIGHLAND, CityRoofKit.of("Peru", -12, Ecoregions.NEOTROPIC, () -> true));
+        assertSame(CityRoofKit.ANDEAN, CityRoofKit.of("Peru", -13.5, () -> Ecoregions.NEOTROPIC, () -> false));
+        assertSame(CityRoofKit.HIGHLAND, CityRoofKit.of("Peru", -12, () -> Ecoregions.NEOTROPIC, () -> true));
         // Out of all borders latitude and realm decide.
-        assertSame(CityRoofKit.AFRICAN, CityRoofKit.of("", 1, Ecoregions.AFROTROPIC, () -> false));
-        assertSame(CityRoofKit.RED_TILE, CityRoofKit.of("", 50, Ecoregions.PALEARCTIC, () -> false));
+        assertSame(CityRoofKit.AFRICAN, CityRoofKit.of("", 1, () -> Ecoregions.AFROTROPIC, () -> false));
+        assertSame(CityRoofKit.RED_TILE, CityRoofKit.of("", 50, () -> Ecoregions.PALEARCTIC, () -> false));
     }
 
     private static CityRoofKit at(double latitude, double longitude) {
-        return CityRoofKit.of(CityRegions.at(latitude, longitude), latitude, Ecoregions.NO_REALM, () -> false);
+        return CityRoofKit.of(CityRegions.at(latitude, longitude), latitude, () -> { throw new AssertionError("only asked where no country is known"); }, () -> false);
     }
 
     @Test void theSameRoofFromEveryCubeInEveryOrder() throws Exception {

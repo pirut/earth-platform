@@ -281,7 +281,12 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Override public boolean dry(int x, int z) {
         var point = grid().tryBlockCentre(x, z);
         if (point == null) return false;
-        double rain = cityClimate == null ? Double.NaN : cityClimate.precipitation(point.latitude(), point.longitude());
+        double rain = Double.NaN;
+        if (cityClimate != null && quick()) {
+            // A stand-in has only every so many rows of the climate at hand, and must not wait for others.
+            var near = cityClimate.coarse(point.latitude(), point.longitude(), 0);
+            if (near != null) rain = near.precipitation();
+        } else if (cityClimate != null) rain = cityClimate.precipitation(point.latitude(), point.longitude());
         if (!Double.isNaN(rain)) return rain < 350;
         Ecoregions map = Ecoregions.get();
         int biome = map == null ? Ecoregions.NONE : map.biome(map.ecoregion(point.latitude(), point.longitude()));
@@ -384,7 +389,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     @Override public CityRoofKit roofs(int x, int z) {
         var p = regionalRoofs && streetCities() ? grid().tryBlockCentre(x, z) : null;
-        return p == null ? null : CityRoofKit.of(CityRegions.at(p.latitude(), p.longitude()), p.latitude(), realm(x, z), () -> dry(x, z));
+        return p == null ? null : CityRoofKit.of(CityRegions.at(p.latitude(), p.longitude()), p.latitude(), () -> realm(x, z), () -> dry(x, z));
     }
 
     /** A fixed neighbourhood around the lot, independent of the camera, zoom and request order. */
