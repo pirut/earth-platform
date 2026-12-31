@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.earth;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.minecraft.cubic.CubicSettings;
+import io.earthplatform.minecraft.cubic.client.FarCoverShown;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.awt.Color;
@@ -21,6 +22,7 @@ import javax.imageio.ImageIO;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.TransparentBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.junit.jupiter.api.Test;
@@ -293,8 +295,12 @@ class LandmarkBench {
         sheet(mark, "far", far, 3);
     }
 
-    /** Voxels of one size, each column of which can hang a little lower, as the engine draws them. */
-    record Volume(int x0, int y0, int z0, int step, int wide, int rows, int[] colours, double[] drops) {
+    /**
+     * Voxels of one size, each column of which can hang a little lower, as the engine draws them. The highest voxel of a column
+     * can show another colour than its own: caps has that by column, and capRows where it is, or -1.
+     */
+    record Volume(int x0, int y0, int z0, int step, int wide, int rows, int[] colours, double[] drops, int[] caps, int[] capRows) {
+        Volume(int x0, int y0, int z0, int step, int wide, int rows, int[] colours, double[] drops) { this(x0, y0, z0, step, wide, rows, colours, drops, null, null); }
         double shift(int column) { return drops[column]; }
     }
 
@@ -321,6 +327,8 @@ class LandmarkBench {
         int bottom = Math.floorDiv(low, width), h = Math.floorDiv(high, width) - bottom + 1;
         int[] colours = new int[n*16*n*16*h*16];
         double[] drops = new double[n*16*n*16];
+        int[] caps = new int[n*16*n*16], capRows = new int[n*16*n*16];
+        java.util.Arrays.fill(capRows, -1);
         for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
             int cx = cx0+i, cz = cz0+j;
             FarColumn column = patiently(() -> {
@@ -334,14 +342,23 @@ class LandmarkBench {
                 int k = column.bottom + s - bottom;
                 if (sections.get(s) != null && k >= 0 && k < h) put(colours, n*16, h*16, sections.get(s), i*16, k*16, j*16);
             }
+            // The game's far view evens out what the ground shows, and that reaches the tops of landmarks.
+            int[] rows = new int[256];
+            BlockState[] cover = FarCoverShown.of(level, sections, column.drops, rows);
+            if (cover != null) for (int c = 0; c < 256; c++) if (cover[c] != null) {
+                int at = (j*16 + (c >> 4))*n*16 + i*16 + (c & 15);
+                caps[at] = 0xFF000000 | colour(cover[c]);
+                capRows[at] = (column.bottom - bottom)*16 + rows[c];
+            }
         }
-        return new Volume(cx0*width, bottom*width, cz0*width, step, n*16, h*16, colours, drops);
+        return new Volume(cx0*width, bottom*width, cz0*width, step, n*16, h*16, colours, drops, caps, capRows);
     }
 
     private static void put(int[] colours, int wide, int rows, LevelChunkSection section, int x, int y, int z) {
         for (int c = 0; c < 4096; c++) {
             BlockState state = section.getBlockState(c & 15, c >> 8, c >> 4 & 15);
-            if (!state.isAir()) colours[((z + (c >> 4 & 15))*wide + x + (c & 15))*rows + y + (c >> 8)] = 0xFF000000 | colour(state);
+            // Glass lets half of what is behind it through.
+            if (!state.isAir()) colours[((z + (c >> 4 & 15))*wide + x + (c & 15))*rows + y + (c >> 8)] = (state.getBlock() instanceof TransparentBlock ? 0x80000000 : 0xFF000000) | colour(state);
         }
     }
 
@@ -383,7 +400,7 @@ class LandmarkBench {
             in = Math.max(in, Math.min(a, b));
             out = Math.min(out, Math.max(a, b));
         }
-        int face = 0;
+        int face = 0, pane = 0, from = -1;
         for (double t = in + 1e-6; t < out; ) {
             int i = Math.clamp((int) Math.floor((ox+t*dx)/v.step), 0, v.wide-1), j = Math.clamp((int) Math.floor((oz+t*dz)/v.step), 0, v.wide-1);
             double tx = dx > 0 ? ((i+1)*v.step-ox)/dx : dx < 0 ? (i*v.step-ox)/dx : 1e18, tz = dz > 0 ? ((j+1)*v.step-oz)/dz : dz < 0 ? (j*v.step-oz)/dz : 1e18;
@@ -403,17 +420,30 @@ class LandmarkBench {
                 }
                 if (row >= 0 && row < v.rows) {
                     int c = v.colours[column*v.rows + row];
-                    if (c != 0) return shade(c, side, dx, dz, at-in, ox+at*dx, oy+at*dy, oz+at*dz);
-                } else if (row < 0) return 0x7C8A94;
+                    if (c != 0 && v.caps != null && v.capRows[column] == row && (side == 1 || rise(v, column, from) <= Math.max(2, v.step*.75))) c = v.caps[column];
+                    if (c != 0 && c >>> 24 != 0xFF) {
+                        // Only the first of several panes one behind the other.
+                        if (pane == 0) pane = shade(c, side, dx, dz, at-in, ox+at*dx, oy+at*dy, oz+at*dz) | 0xFF000000;
+                    } else if (c != 0) return mixed(pane, shade(c, side, dx, dz, at-in, ox+at*dx, oy+at*dy, oz+at*dz));
+                } else if (row < 0) return mixed(pane, 0x7C8A94);
                 if (Math.abs(dy) < 1e-9) break;
                 at = (base + (dy < 0 ? row : row+1)*(double) v.step - oy)/dy + 1e-7;
                 side = 1;
             }
             face = tx < tz ? 2 : 3;
+            from = column;
             t = leave + 1e-7;
         }
-        return SKY;
+        return mixed(pane, SKY);
     }
+    /** How much of the side of a column's highest voxel shows beside the column a ray comes from. */
+    private static double rise(Volume v, int column, int from) {
+        if (from < 0) return v.step;
+        int row = v.rows-1;
+        while (row >= 0 && v.colours[from*v.rows + row] == 0) row--;
+        return Math.min(v.step, (v.capRows[column]+1 - row-1)*v.step - v.drops[column] + v.drops[from]);
+    }
+    private static int mixed(int pane, int behind) { return pane == 0 ? behind : (pane & 0xFEFEFE)/2 + (behind & 0xFEFEFE)/2; }
 
     private static int shade(int c, int side, double dx, double dz, double t, double x, double y, double z) {
         // As the game does: tops bright, two sides darker, the others darker still.
