@@ -151,6 +151,21 @@ class EarthRoadlessTest {
         }
     }
 
+    /** One view of the two widest levels reaches over more than a thousand tiles of that map, and none of them is asked for. */
+    @Test void theHorizonAsksForNoRoads() throws Exception {
+        for (int level : new int[] {8, 7, 6, 3}) try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> x < 0 ? 6 : -12, (x, z) -> x < 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            // A map none of whose tiles can be had says so as soon as one is asked for.
+            RoadMap map = RoadFixture.none(folder.resolve("" + level));
+            EarthGenerator roadless = earth(world, map);
+            roadless.enableHydrologyV4();
+            roadless.enableShoreV1();
+            roadless.enableSeaFloor();
+            int[] at = new int[2];
+            for (int x = -4000; x <= 8000; x += 500) for (int z = -2000; z <= 2000; z += 500) roadless.farGround(level, world.homeX + x, world.homeZ + z, at);
+            assertEquals(level < 7, map.lacksAny(), "level " + level + " asked for a tile of the roads");
+        }
+    }
+
     /**
      * The Broadway Bridge's like, in Portland: once the deck is gone nothing of it shows, near or far. The water has the level of the
      * water beside it, and the bed its depth. The bed was two blocks deeper than the river's, and along the deck's edge single stones

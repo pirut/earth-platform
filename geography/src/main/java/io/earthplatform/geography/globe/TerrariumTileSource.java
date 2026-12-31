@@ -424,9 +424,11 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
 
     /** {@link #composite}'s tiles: few, as they are coarse ones. One mended without a neighbour is among them until it can be mended anew. */
     private final LruMap<Long, GlobalElevation.Reading> compositeMemory = new LruMap<>(16);
-    private static final int COMPOSITE_KEEP = 16;
+    /** A quarter of a megabyte each: 64 in a heap of four gigabytes or more. */
+    private static final int COMPOSITE_KEEP = (int) Math.clamp(Runtime.getRuntime().maxMemory() / 256 / (256 << 10), 16, 64);
     /** The composite's tiles that lack a neighbour, and when each is to be tried again. Guarded, with their arrivals, by {@link #compositeMemory}. */
-    private final Map<Long, Unmended> unmended = new java.util.HashMap<>();
+    private final Map<Long, Unmended> unmended = new java.util.LinkedHashMap<>();
+    private static final int UNMENDED_KEEP = 4096;
     private final java.util.concurrent.atomic.AtomicInteger compositeArrivals = new java.util.concurrent.atomic.AtomicInteger();
     /** The first wait before a tile is mended again, doubled each time up to the longest, and how many are tried at once. */
     private static final long MEND_WAIT_NANOS = TimeUnit.MINUTES.toNanos(1), MEND_WAIT_MOST_NANOS = TimeUnit.MINUTES.toNanos(16);
@@ -436,6 +438,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
     private static final class Unmended {
         long at, wait = MEND_WAIT_NANOS;
         boolean asking;
+        Unmended(long at) { this.at = at; }
     }
 
     private long mendClock() { return System.nanoTime() + mendPassed.get(); }
@@ -467,7 +470,17 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
             GlobalElevation.Reading other = compositeMemory.get(key);
             if (other != null && other.clean()) return other;
             compositeMemory.putAndTrim(key, made, COMPOSITE_KEEP);
-            if (!made.clean()) unmended.computeIfAbsent(key, k -> new Unmended()).at = mendClock();
+            if (!made.clean()) {
+                // One read again before its wait is over, having left the memory, goes on waiting from when it first lacked.
+                unmended.computeIfAbsent(key, k -> new Unmended(mendClock()));
+                if (unmended.size() > UNMENDED_KEEP) {
+                    // Nobody will ask for the one that goes: what was made of it is made anew now, and it too.
+                    var eldest = unmended.keySet().iterator();
+                    compositeMemory.remove(eldest.next());
+                    eldest.remove();
+                    compositeArrivals.incrementAndGet();
+                }
+            }
             else if (unmended.remove(key) != null) compositeArrivals.incrementAndGet();
         }
         return made;

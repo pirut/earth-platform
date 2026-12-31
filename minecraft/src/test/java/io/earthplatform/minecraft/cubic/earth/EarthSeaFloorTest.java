@@ -140,6 +140,28 @@ class EarthSeaFloorTest {
         }
     }
 
+    /** The wide deep sea is read from a box of the map. Across the date line, by the poles and where a square is wider than the map there is no such box. */
+    @Test
+    void theSeaHasItsFloorAtTheEdgesOfTheMap() throws Exception {
+        for (double scale : new double[] {1, 20}) {
+            try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, new EarthSettings(0.5, 179.99, scale), (x, z) -> -3000, (x, z) -> WorldCoverSource.NO_DATA)) {
+                EarthGenerator older = generator(world, world.tiles, false), pinned = generator(world, world.tiles, true);
+                int edge = (int) (20037508.34 / scale), step = 1500;
+                for (int level = 5; level <= Far.MAX_LEVEL; level++) for (int k = -3; k <= 3; k++) {
+                    int in = k * step;
+                    // Both sides of 180 degrees, going on past it and coming to it from the other end of the map, and both poles.
+                    for (int[] at : new int[][] {{edge + in, 2048}, {-edge + in, 2048}, {edge + in, edge - 9000}, {2048, edge + in}, {2048, -edge + in}, {edge + in, -edge - in}}) {
+                        String where = "level " + level + " at " + at[0] + ", " + at[1] + ", " + scale + " m a block";
+                        int was = bed(older, level, at[0], at[1]), is = bed(pinned, level, at[0], at[1]);
+                        assertEquals(was, is, 2, where);
+                    }
+                }
+                // The square the crash was found at.
+                assertEquals(bed(older, 7, 20035584, 2048), bed(pinned, 7, 20035584, 2048), 2);
+            }
+        }
+    }
+
     /** The shelf's depth at places off a beach along x = 0, with a quay north of z = 0 or without one. */
     private static double[] shelves(boolean quay) throws Exception {
         try (SyntheticWorld world = new SyntheticWorld((x, z) -> x < 0 || quay && z < 0 ? 3 : -40,
@@ -158,6 +180,18 @@ class EarthSeaFloorTest {
         double[] beach = shelves(false), both = shelves(true);
         for (int k = 0; k < beach.length; k++)
             assertTrue(both[k] <= beach[k] + 1e-9, 6 + k / 130 * 6 + " off the beach and " + (20 + k % 130) + " off the quay: " + both[k] + " deep, and " + beach[k] + " without the quay");
+    }
+
+    /** What the shelf reads of the shore, off a coast whose land cover is refused at first: every answer on the way to it is kept somewhere. */
+    private static int[] offshore(SyntheticWorld world, EarthGenerator generator) {
+        List<Integer> beds = new ArrayList<>();
+        for (int level = 0; level <= Far.MAX_LEVEL; level++) for (int z = -40; z <= 40; z += 40) for (int x = 40; x <= 200; x += 8) {
+            int[] out = new int[2];
+            generator.farGround(level, world.homeX + x, world.homeZ + z, out);
+            beds.add(out[0]);
+            beds.add(out[1]);
+        }
+        return beds.stream().mapToInt(Integer::intValue).toArray();
     }
 
     // Data that a server refuses, or that is not there offline ------------------------------------------------------------------
@@ -196,13 +230,15 @@ class EarthSeaFloorTest {
     @Test
     void aFloorMadeWhileTheLandCoverWasRefusedIsNotedAndMadeAnew() throws Exception {
         int[] status = {403};
+        SyntheticWorld[] behind = {null};
         HttpServer server = LocalServers.create();
         server.start();
         try (SyntheticWorld world = coast()) {
+            behind[0] = world;
             server.createContext("/", exchange -> {
                 if (status[0] != 200) exchange.sendResponseHeaders(status[0], -1);
                 else {
-                    var from = (HttpURLConnection) world.coverBase.resolve(exchange.getRequestURI().getPath().substring(1)).toURL().openConnection();
+                    var from = (HttpURLConnection) behind[0].coverBase.resolve(exchange.getRequestURI().getPath().substring(1)).toURL().openConnection();
                     from.setRequestProperty("Range", exchange.getRequestHeaders().getFirst("Range"));
                     int code = from.getResponseCode();
                     byte[] body = code == 206 ? from.getInputStream().readAllBytes() : new byte[0];
@@ -234,6 +270,32 @@ class EarthSeaFloorTest {
                     made(world, generator, false);
                     generator.farColumn(2, cx, cz, far = new FarColumn());
                     assertFalse(far.provisional);
+                }
+            }
+            // The shelf goes by how far the shore is, which is read point by point: a steep coast has it over the floor as mapped.
+            try (SyntheticWorld steep = new SyntheticWorld((x, z) -> x < 54 ? 6 : -40, (x, z) -> x < 54 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+                behind[0] = steep;
+                for (boolean v4 : new boolean[] {false, true}) for (boolean smooth : new boolean[] {false, true}) {
+                    status[0] = 403;
+                    try (WorldCoverSource cover = new WorldCoverSource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(5))) {
+                        EarthGenerator generator = covered(steep, steep.tiles, cover, v4), plain = covered(steep, steep.tiles, steep.cover, v4);
+                        if (smooth) {
+                            generator.enableShoreV2();
+                            plain.enableShoreV2();
+                        }
+                        int[] want = offshore(steep, plain), without = offshore(steep, generator);
+                        assertFalse(java.util.Arrays.equals(want, without), "the shelf hangs on the land cover");
+                        int cx = Math.floorDiv(steep.homeX, 16 << 2), cz = Math.floorDiv(steep.homeZ, 16 << 2);
+                        FarColumn far = new FarColumn();
+                        generator.farColumn(2, cx, cz, far);
+                        assertTrue(far.provisional);
+                        assertFalse(generator.farDataReady(2, cx, cz));
+                        status[0] = 200;
+                        call(cover, "forgetRefusals");
+                        awaitFar(generator, 2, cx, cz);
+                        offshore(steep, generator);
+                        assertArrayEquals(want, offshore(steep, generator), "the shelf as if nothing had ever been refused, v4 " + v4 + ", shore v2 " + smooth);
+                    }
                 }
             }
         } finally { server.stop(0); }
@@ -284,8 +346,13 @@ class EarthSeaFloorTest {
                 generator.farColumn(2, cx, cz, far);
                 assertTrue(far.provisional);
                 assertFalse(generator.farDataReady(2, cx, cz));
-                Files.write(beside, neighbour);
+                // Its wait is over, and it stays so for a tile that has left the memory and is read again without its neighbour.
                 call(offline, "forgetUnmended");
+                Field memory = TerrariumTileSource.class.getDeclaredField("compositeMemory");
+                memory.setAccessible(true);
+                synchronized (memory.get(offline)) { ((Map<?, ?>) memory.get(offline)).clear(); }
+                assertFalse(offline.composite(11, tx, ty).clean());
+                Files.write(beside, neighbour);
                 awaitFar(generator, 2, cx, cz);
                 int[] now = made(plain, generator, false);
                 try (TerrariumTileSource whole = new TerrariumTileSource(plain.terrariumBase, raw, false, 128, 8, Duration.ofSeconds(10))) {

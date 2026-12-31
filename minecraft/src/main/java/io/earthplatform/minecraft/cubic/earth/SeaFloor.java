@@ -40,8 +40,12 @@ final class SeaFloor {
         double coarse(double x, double z);
         /** The same from the finer tiles, whose open sea is filled from the coarse ones. */
         double fine(double x, double z);
-        /** Which of a cell's points are water, a bit each. */
-        long[] water(int cx, int cz);
+        /**
+         * Which of a cell's points are water, a bit each.
+         *
+         * @param roads whether water under the map's bridges and causeways counts, which takes the map of the roads there
+         */
+        long[] water(int cx, int cz, boolean roads);
         /** The most, in blocks, that water in a cell lies deep for the country round it. */
         double cap(int cx, int cz);
         /**
@@ -61,6 +65,9 @@ final class SeaFloor {
     record Kept<T>(T value, @Nullable BooleanSupplier good) {
         boolean holds() { return good == null || good.getAsBoolean(); }
     }
+
+    /** What a thread may remember: nothing made while data was lacking, for its test holds the world, which an idle shared thread outlives. */
+    @Nullable private static <T> Kept<T> lasting(Kept<T> made) { return made.good == null ? made : null; }
 
     private <T> Kept<T> kept(EarthGenerator.HydroCache<Kept<T>> cache, long key, Supplier<T> make) {
         Kept<T> known = cache.get(key);
@@ -115,12 +122,14 @@ final class SeaFloor {
      */
     boolean deep(double x, double z, Spot out) {
         int sx = Math.floorDiv(Mth.floor(x), SQUARE), sz = Math.floorDiv(Mth.floor(z), SQUARE);
-        if (out.deep == null || out.sx != sx || out.sz != sz || !out.deep.holds()) {
-            out.deep = kept(deeps, key(sx, sz), () -> world.deepSea((sx + 0.5) * SQUARE, (sz + 0.5) * SQUARE, SQUARE / 2.0 + ROUND * STEP));
+        Kept<Boolean> deep = out.deep;
+        if (deep == null || out.sx != sx || out.sz != sz) {
+            deep = kept(deeps, key(sx, sz), () -> world.deepSea((sx + 0.5) * SQUARE, (sz + 0.5) * SQUARE, SQUARE / 2.0 + ROUND * STEP));
+            out.deep = lasting(deep);
             out.sx = sx;
             out.sz = sz;
         }
-        if (!out.deep.value) return false;
+        if (!deep.value) return false;
         out.depth = deeper(-world.coarse(x, z), SHALLOW);
         out.shore = REACH * STEP;
         return true;
@@ -130,12 +139,14 @@ final class SeaFloor {
     void at(double x, double z, Spot out) {
         double fx = x / STEP, fz = z / STEP;
         int ix = Mth.floor(fx), iz = Mth.floor(fz), cx = Math.floorDiv(ix, SIDE), cz = Math.floorDiv(iz, SIDE);
-        if (out.floor == null || out.cx != cx || out.cz != cz || !out.floor.holds()) {
-            out.floor = kept(floors, key(cx, cz), () -> new Maker(cx, cz).make());
+        Kept<float[]> made = out.floor;
+        if (made == null || out.cx != cx || out.cz != cz) {
+            made = kept(floors, key(cx, cz), () -> new Maker(cx, cz).make());
+            out.floor = lasting(made);
             out.cx = cx;
             out.cz = cz;
         }
-        float[] floor = out.floor.value;
+        float[] floor = made.value;
         double tx = fx - ix, tz = fz - iz;
         // The quadratic B-spline: smooth, and never outside the range of the nine points it reads.
         double ax = 0.5 * (1 - tx) * (1 - tx), cxw = 0.5 * tx * tx, bx = 1 - ax - cxw;
@@ -147,17 +158,20 @@ final class SeaFloor {
 
     /**
      * The same for a far column {@code apart} points wide or more: the point in its middle, as it is. A cell holds 64 such
-     * columns or fewer, and working out all its points for them cost more than the columns themselves.
+     * columns or fewer, and working out all its points for them cost more than the columns themselves. Nor is the map of the roads
+     * read for them: their view reaches over a thousand of its tiles, and what a causeway left on the floor is narrower than they are.
      */
     void at(double x, double z, int apart, Spot out) {
         int ix = Mth.floor(x / STEP), iz = Mth.floor(z / STEP), cx = Math.floorDiv(ix, SIDE), cz = Math.floorDiv(iz, SIDE), side = SIDE / apart;
-        if (out.points == null || out.px != cx || out.pz != cz || out.apart != apart || !out.points.holds()) {
-            out.points = kept(sparse, it.unimi.dsi.fastutil.HashCommon.mix(key(cx, cz) + apart), () -> new Maker(cx, cz).sparse(apart));
+        Kept<float[]> made = out.points;
+        if (made == null || out.px != cx || out.pz != cz || out.apart != apart) {
+            made = kept(sparse, it.unimi.dsi.fastutil.HashCommon.mix(key(cx, cz) + apart), () -> new Maker(cx, cz).sparse(apart));
+            out.points = lasting(made);
             out.px = cx;
             out.pz = cz;
             out.apart = apart;
         }
-        float[] points = out.points.value;
+        float[] points = made.value;
         int at = (iz - cz * SIDE) / apart * side + (ix - cx * SIDE) / apart;
         out.depth = points[at];
         out.shore = points[at + side * side];
@@ -294,9 +308,9 @@ final class SeaFloor {
         /** Whether a point's bathymetry has no land in it: water, and so are those two points on and the ones across. */
         private boolean clear(int i, int j) { return (clear[j + ROWS] >>> (i + ROWS) & 1) != 0; }
 
-        private void look() {
+        private void look(boolean roads) {
             for (int j = -AROUND; j <= AROUND; j++) for (int i = -AROUND; i <= AROUND; i++) {
-                long[] mask = world.water(cx + i, cz + j);
+                long[] mask = world.water(cx + i, cz + j, roads);
                 for (long word : mask) open &= word == -1L;
                 int from = i * SIDE + ROWS;
                 if (from <= -SIDE || from >= 64) continue;
@@ -356,7 +370,7 @@ final class SeaFloor {
         }
 
         float[] make() {
-            look();
+            look(true);
             double[] coarse = new double[WIDE * WIDE], fine = new double[WIDE * WIDE], real = new double[WIDE * WIDE], known = new double[WIDE * WIDE];
             for (int j = 0; j < WIDE; j++) for (int i = 0; i < WIDE; i++) {
                 int at = j * WIDE + i;
@@ -388,7 +402,7 @@ final class SeaFloor {
 
         /** The same for only every {@code apart}th point, whose way over to the finer tiles hangs on the point alone. */
         float[] sparse(int apart) {
-            look();
+            look(false);
             int side = SIDE / apart;
             float[] out = new float[2 * side * side];
             for (int j = 0; j < side; j++) for (int i = 0; i < side; i++) {

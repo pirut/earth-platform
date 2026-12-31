@@ -35,7 +35,7 @@ class SeaFloorTest {
         return new SeaFloor(new SeaFloor.World() {
             @Override public double coarse(double x, double z) { return -coarse.applyAsDouble(x, z); }
             @Override public double fine(double x, double z) { return -fine.applyAsDouble(x, z); }
-            @Override public long[] water(int cx, int cz) {
+            @Override public long[] water(int cx, int cz, boolean roads) {
                 long[] water = new long[4];
                 for (int k = 0; k < 256; k++)
                     if (!land.at((cx * 16 + k % 16 + 0.5) * 64, (cz * 16 + k / 16 + 0.5) * 64)) water[k >> 6] |= 1L << (k & 63);
