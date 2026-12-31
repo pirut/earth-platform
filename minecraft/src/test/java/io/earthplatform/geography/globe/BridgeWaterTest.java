@@ -80,6 +80,51 @@ class BridgeWaterTest {
         assertEquals(BUILT, cover.code(lat(0), lon(0), 0));
     }
 
+    /** Where the map names the same water on both sides it is a bridge, however its deck is smeared over the heights beside it. */
+    @Test void aBridgeOverOneWaterIsNoDamWhateverTheHeightsSay() throws IOException {
+        RoadlessGroundTest.Place smeared = (x, z) -> z < 0 ? 12 : 1;
+        for (byte[] water : new byte[][] {named("lake", 9542146, -2000, -2000, 2000, 2000), named("ocean", 0, -2000, -2000, 2000, 2000)}) {
+            View cover = view(river(12), smeared, water, bridge("primary", 0));
+            for (int overview = 0; overview <= BridgeWater.LAST_OVERVIEW; overview++) for (double x = -140; x <= 140; x += 20) assertEquals(WATER, cover.code(lat(0), lon(x), overview), "at " + x + ", overview " + overview);
+        }
+        // With a name on one side alone, or none, the heights tell.
+        for (byte[] water : new byte[][] {named("lake", 7, -2000, -2000, 2000, 0), new byte[0]}) assertEquals(BUILT, view(river(12), smeared, water, bridge("primary", 0)).code(lat(0), lon(0), 0));
+    }
+
+    /** A longer bridge close by a dam lets no water through the dam. */
+    @Test void aBridgeBesideADamOpensOnlyItself() throws IOException {
+        RoadlessGroundTest.Place codes = (x, z) -> Math.abs(x) > 400 ? GRASS : Math.abs(z) < 10 && Math.abs(x) < 75 || Math.abs(z - 35) < 8 ? BUILT : WATER;
+        BridgeWater.Cover raw = drawn(codes);
+        BridgeWater bridges = new BridgeWater(raw, RoadlessGroundTest.map(folder, RoadlessGroundTest.road("bridge", "primary", -75, 0, 75, 0), RoadlessGroundTest.road("bridge", "motorway", -430, 35, 430, 35)),
+                RoadlessGroundTest.tiles((x, z) -> z < 5 && Math.abs(x) < 90 ? 40 : 28));
+        int dam = 0;
+        for (double x = -70; x <= 70; x += 5) for (double z = -8; z <= 8; z += 4) for (int overview = 0; overview <= BridgeWater.LAST_OVERVIEW; overview++) {
+            dam++;
+            assertFalse(bridges.opens(lat(z), lon(x), overview), "the dam at " + x + ", " + z + ", overview " + overview);
+        }
+        assertTrue(dam > 400);
+        for (double x = -380; x <= 380; x += 10) assertEquals(raw.code(lat(35), lon(x), 0) != WATER, bridges.opens(lat(35), lon(x), 0), "the bridge at " + x);
+    }
+
+    /** What waters a bridge parts is not known while a tile beside it is lacking: it stays shut, and the ground is known to lack something. */
+    @Test void aBridgeWhoseWatersAreLackingStaysShut() throws IOException {
+        double edge = RoadlessGroundTest.METRES / 2, middle = edge - 30;
+        RoadlessGroundTest.Place codes = (x, z) -> Math.abs(x) > 150 ? GRASS : Math.abs(z - middle) < 12 ? BUILT : WATER;
+        for (boolean whole : new boolean[] {true, false}) {
+            Path world = folder.resolve("whole" + whole);
+            RoadFixture.map(world, new Object[][] {{"lake", 7, lat(0), lon(-900), lat(middle), lon(900)}, {"lake", 8, lat(edge), lon(-900), lat(edge + 900), lon(900)}},
+                    new Object[] {"bridge", "primary", lat(middle), lon(-190), lat(middle), lon(190)}, new Object[] {"bridge", "primary", lat(400), lon(-190), lat(400), lon(190)});
+            if (!whole) java.nio.file.Files.delete(world.resolve("roads").resolve(CitySource.ID).resolve(RoadlessGroundTest.X + "/" + (RoadlessGroundTest.Y + 1) + ".mvt.gz"));
+            RoadMap map = new RoadMap(world, false);
+            BridgeWater bridges = new BridgeWater(drawn((x, z) -> Math.abs(x) < 150 && Math.abs(z - 400) < 12 ? BUILT : codes.at(x, z)), map, RoadlessGroundTest.tiles((x, z) -> 1));
+            for (double x = -140; x <= 140; x += 10) {
+                assertFalse(bridges.opens(lat(middle), lon(x), 0), "at " + x + (whole ? "" : ", a tile missing"));
+                assertTrue(bridges.opens(lat(400), lon(x), 0), "the one whose waters are there");
+            }
+            assertEquals(!whole, map.lacking(lat(middle), lon(0)));
+        }
+    }
+
     /** What stands in the water beside a bridge is an island, wherever the looks across the bridge reach. */
     @Test void anIsletBesideABridgeStays() throws IOException {
         for (double north : new double[] {24, 30, 45}) {

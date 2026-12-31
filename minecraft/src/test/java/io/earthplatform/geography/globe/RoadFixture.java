@@ -10,14 +10,14 @@ public final class RoadFixture {
     private RoadFixture() {}
 
     /** As {@link #map}, with the sea everywhere on the map. */
-    public static RoadMap atSea(Path world, Object[]... pieces) throws IOException { return map(world, new Object[][] {{"ocean", 0, 85.0, -180.0, -85.0, 180.0}}, pieces); }
+    public static RoadMap atSea(Path world, Object[]... pieces) throws IOException { return map(world, new Object[][] {{"ocean", 0, 85.0, -540.0, -85.0, 540.0}}, pieces); }
 
     public static RoadMap map(Path world, Object[]... pieces) throws IOException { return map(world, new Object[0][], pieces); }
 
     /**
      * Straight pieces, each {@code brunnel}, class, and the latitude and longitude of both ends; the map tiles of the first and
      * all round them hold nothing else, but for waters: kind, number, and the latitude and longitude of the north-west corner and
-     * the south-east one.
+     * the south-east one. Longitudes may run on past 180.
      */
     static RoadMap map(Path world, Object[][] waters, Object[]... pieces) throws IOException {
         double n = 1 << RoadMap.ZOOM;
@@ -34,8 +34,9 @@ public final class RoadFixture {
                 double[] at = clip(ends(piece, x + i, y + j));
                 if (at != null) all = CityFixture.join(all, CityFixture.road((String) piece[0], (String) piece[1], (int) Math.round(at[0]), (int) Math.round(at[1]), (int) Math.round(at[2]), (int) Math.round(at[3])));
             }
-            CityFixture.writeRoads(world, x + i, y + j, all);
-            CityFixture.writeHouses(world, x + i, y + j);
+            int column = Math.floorMod(x + i, 1 << RoadMap.ZOOM);
+            CityFixture.writeRoads(world, column, y + j, all);
+            CityFixture.writeHouses(world, column, y + j);
         }
         return new RoadMap(world, false);
     }

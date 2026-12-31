@@ -17,7 +17,8 @@ import java.util.function.IntSupplier;
  * thing past them is water on both, all between the two is water, if a deck lies on it. Over a bank, and over land, nothing
  * changes. Nor does a dam or a barrage whose road the map has as a bridge: its water stands higher on one side ({@link #DAM}). Nor
  * a sluice or a lock, with the sea on one side and a lake on the other or two different lakes, however little their levels differ.
- * Both are told once for a bridge, for near and far alike. The answer hangs only on the land cover's own pixels, the elevation and
+ * But where the map names one water on both sides it is a bridge, however its deck is smeared over the heights beside it. All
+ * that is told once for a bridge, for near and far alike; one whose waters lie in a tile that is lacking stays shut. The answer hangs only on the land cover's own pixels, the elevation and
  * the map, so near cubes and far terrain agree. It says where there is water, not how high: rivers and lakes are measured on the
  * land cover as it is, so none of them changes its level for a bridge taken away.
  *
@@ -205,17 +206,17 @@ public final class BridgeWater {
 
     /** The pixels of an overview over a map tile, and where the decks of its bridges lie on them. */
     private static final class Grid {
-        final List<RoadLines.Line> lines;
         final int tx, ty, overview, width, height;
         final double per, metresEast, metresNorth = 2 * Math.PI * MercatorGrid.RADIUS / 360, pixel;
         final long left, top;
-        final BitSet decks;
+        /** The decks of all bridges, and of those alone that hold water back. */
+        final BitSet decks, held;
 
         /** What is done at a step: its place in pixels, and one metre across the bridge. */
         interface Look { void at(double x, double y, double ax, double ay); }
 
-        Grid(List<RoadLines.Line> lines, int tx, int ty, int overview) {
-            this.lines = lines;
+        /** @param shut which of the lines are bridges that hold water back, or null where that is not known yet */
+        Grid(List<RoadLines.Line> lines, BitSet shut, int tx, int ty, int overview) {
             this.tx = tx;
             this.ty = ty;
             this.overview = overview;
@@ -230,14 +231,19 @@ public final class BridgeWater {
             width = (int) (column(east, overview) + around - left) + 1;
             height = (int) (row(south, overview) + around - top) + 1;
             decks = new BitSet(width * height);
-            for (RoadLines.Line line : lines) if (line.bridge()) along(line, 1, (x, y, ax, ay) -> {
-                double edge = line.half() + pixel / 2;
-                for (double d = -edge; d <= edge; d += pixel / 3) set(decks, x + ax * d, y + ay * d, width, height);
-            });
+            held = new BitSet();
+            for (int k = 0; k < lines.size(); k++) {
+                RoadLines.Line line = lines.get(k);
+                BitSet to = shut != null && shut.get(k) ? held : decks;
+                if (line.bridge()) along(line, (x, y, ax, ay) -> {
+                    double edge = line.half() + pixel / 2;
+                    for (double d = -edge; d <= edge; d += pixel / 3) set(to, x + ax * d, y + ay * d, width, height);
+                });
+            }
         }
 
-        /** Every so many half pixels along a line. */
-        void along(RoadLines.Line line, int every, Look look) {
+        /** Every half pixel along a line. */
+        void along(RoadLines.Line line, Look look) {
             int[] p = line.points();
             double n = 1 << RoadMap.ZOOM;
             for (int i = 2; i < p.length; i += 2) {
@@ -248,14 +254,17 @@ public final class BridgeWater {
                 // One metre across the road, in pixels.
                 double ax = -(y1 - y0) / per * metresNorth / metres / metresEast * per, ay = (x1 - x0) / per * metresEast / metres / metresNorth * per;
                 int count = (int) Math.ceil(2 * Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)));
-                for (int k = 0; k <= count; k += every) look.at(x0 + (x1 - x0) * k / count, y0 + (y1 - y0) * k / count, ax, ay);
+                for (int k = 0; k <= count; k++) look.at(x0 + (x1 - x0) * k / count, y0 + (y1 - y0) * k / count, ax, ay);
             }
         }
 
         double latitudeOf(double y) { return 90 - (top + y) / per; }
         double longitudeOf(double x) { return wrap((left + x) / per - 180); }
 
-        boolean deck(double x, double y) {
+        boolean deck(double x, double y) { return on(decks, x, y); }
+        /** Whether a place lies on a bridge that holds water back. */
+        boolean held(double x, double y) { return on(held, x, y); }
+        private boolean on(BitSet decks, double x, double y) {
             int i = (int) Math.floor(x), j = (int) Math.floor(y);
             return i >= 0 && j >= 0 && i < width && j < height && decks.get(j * width + i);
         }
@@ -274,13 +283,13 @@ public final class BridgeWater {
         if (fill.leans()) map.leans(tx, ty);
         boolean any = roads.lines.stream().anyMatch(RoadLines.Line::bridge);
         if (fill.pixels().isEmpty() && !any) return Spans.NONE;
-        Grid grid = new Grid(roads.lines, tx, ty, overview);
+        BitSet shut = any ? shut(tx, ty, roads) : new BitSet();
+        Grid grid = new Grid(roads.lines, shut, tx, ty, overview);
         BitSet water = new BitSet(grid.width * grid.height);
         if (any) {
-            BitSet shut = shut(tx, ty, roads);
             for (int k = 0; k < roads.lines.size(); k++) {
                 RoadLines.Line line = roads.lines.get(k);
-                if (line.bridge() && !shut.get(k)) grid.along(line, 1, (x, y, ax, ay) -> across(grid, water, x, y, ax, ay, line.half()));
+                if (line.bridge() && !shut.get(k)) grid.along(line, (x, y, ax, ay) -> across(grid, water, x, y, ax, ay, line.half()));
             }
         }
         fill(water, fill, grid.left, grid.top, grid.width, grid.height, overview);
@@ -312,11 +321,14 @@ public final class BridgeWater {
         if (i >= 0 && j >= 0 && i < width && j < height) set.set(j * width + i);
     }
 
-    /** Looks across a step of a bridge, a third of a pixel at a time, and opens all that lies between water and water with a deck on it. */
+    /**
+     * Looks across a step of a bridge, a third of a pixel at a time, and opens all that lies between water and water with a deck
+     * on it, but for what the deck of a bridge that holds water back lies on, too.
+     */
     private void across(Grid grid, BitSet water, double x, double y, double ax, double ay, double half) {
         double by = grid.pixel / 3, room = SEEK + grid.pixel / 2;
         int first = -(int) ((Math.min(WIDEST, grid.edge(x, y, -ax, -ay, half) + room)) / by), last = (int) (Math.min(WIDEST, grid.edge(x, y, ax, ay, half) + room) / by), wet = Integer.MIN_VALUE;
-        boolean deck = false;
+        boolean deck = false, held = false;
         for (int k = first; k <= last; k++) {
             double px = x + ax * k * by, py = y + ay * k * by;
             int i = (int) Math.floor(px), j = (int) Math.floor(py);
@@ -324,12 +336,13 @@ public final class BridgeWater {
             int code = raw.code(grid.latitudeOf(j + 0.5), grid.longitudeOf(i + 0.5), grid.overview);
             if (code != WATER && code != NO_DATA) {
                 deck |= grid.deck(px, py);
+                held |= grid.held(px, py);
                 continue;
             }
             // An island beside a bridge is none of it.
-            if (wet != Integer.MIN_VALUE && deck) for (double d = (wet + 1) * by; d < k * by; d += by) set(water, x + ax * d, y + ay * d, grid.width, grid.height);
+            if (wet != Integer.MIN_VALUE && deck && !held) for (double d = (wet + 1) * by; d < k * by; d += by) set(water, x + ax * d, y + ay * d, grid.width, grid.height);
             wet = k;
-            deck = false;
+            deck = held = false;
         }
     }
 
@@ -341,10 +354,13 @@ public final class BridgeWater {
             if (hit != null) return hit;
         }
         BitSet made = new BitSet();
-        RoadMap.Leaning reads = map.new Leaning();
-        Grid grid = new Grid(roads.lines, tx, ty, DAM_OVERVIEW);
-        for (int k = 0; k < roads.lines.size(); k++) if (roads.lines.get(k).bridge() && holds(grid, roads.lines.get(k), reads)) made.set(k);
-        if (reads.lacks) map.leans(tx, ty);
+        Grid grid = new Grid(roads.lines, null, tx, ty, DAM_OVERVIEW);
+        for (int k = 0; k < roads.lines.size(); k++) {
+            if (!roads.lines.get(k).bridge()) continue;
+            RoadMap.Leaning reads = map.new Leaning();
+            if (holds(grid, roads.lines.get(k), reads) || reads.lacks) made.set(k);
+            if (reads.lacks) map.leans(tx, ty);
+        }
         synchronized (shut) { shut.putAndTrim(key, made, KEPT); }
         return made;
     }
@@ -353,11 +369,12 @@ public final class BridgeWater {
      * Whether a bridge holds water back. Along most of it the water stands higher on one side than anything near on the other,
      * where that may be too narrow for the land cover to show; or the sea lies on one side and a lake on the other, as at the
      * sluices of the Afsluitdijk, whose levels hardly differ, or two lakes do. Where the map names the water on one side alone, a
-     * lock's canal on the other may end at a lake: then what lies a little beyond counts.
+     * lock's canal on the other may end at a lake: then what lies a little beyond counts. Where it names one water on both sides the
+     * heights say nothing: over a city's bay the surveys have the deck itself, or what is built beside it.
      */
     private boolean holds(Grid grid, RoadLines.Line line, RoadMap.Leaning reads) {
         List<double[]> steps = new ArrayList<>();
-        grid.along(line, 1, (x, y, ax, ay) -> steps.add(new double[] {x, y, ax, ay}));
+        grid.along(line, (x, y, ax, ay) -> steps.add(new double[] {x, y, ax, ay}));
         int wet = 0, higher = 0, lower = 0, named = 0, parted = 0, every = Math.max(1, steps.size() / LOOKS);
         double[] a = new double[2], b = new double[2];
         for (int k = every / 2; k < steps.size(); k += every) {
@@ -367,9 +384,11 @@ public final class BridgeWater {
             levels(grid, s, right, 1, b);
             if (Double.isNaN(a[0]) && Double.isNaN(b[0])) continue;
             wet++;
-            if (a[0] - b[1] > DAM) higher++;
-            else if (b[0] - a[1] > DAM) lower++;
             long one = body(grid, s, left, -1, reads), other = body(grid, s, right, 1, reads);
+            if (one == 0 || one != other) {
+                if (a[0] - b[1] > DAM) higher++;
+                else if (b[0] - a[1] > DAM) lower++;
+            }
             if (one == 0 && other == 0) continue;
             if (one == 0) one = beyond(grid, s, left, -1, reads);
             else if (other == 0) other = beyond(grid, s, right, 1, reads);

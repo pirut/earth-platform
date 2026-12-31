@@ -118,6 +118,27 @@ class EarthRoadlessTest {
         }
     }
 
+    /** Nahant's like: a natural strip between two seas, whose road lies on a bank of its own and meets no bridge. Whatever becomes of the bank, nothing floods. */
+    @Test void aStripThatStaysIsNowhereWaterNorUnderIt() throws Exception {
+        try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> Math.abs(x) > 1200 ? 6 : Math.abs(z) >= 60 ? 0 : Math.max(1.5, Math.min(5, 5 - (Math.abs(z) - 8) / 2.0)),
+                (x, z) -> Math.abs(x) > 1200 || Math.abs(z) < 60 ? Math.abs(z) < 8 ? WorldCoverSource.BUILT_UP : WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator plain = earth(world, null), roadless = earth(world, RoadFixture.atSea(folder, piece(world, "", "motorway", -1600, 1600, 0)));
+            int[] was = new int[2], is = new int[2];
+            for (int x = -900; x <= 900; x += 45) for (int z = -72; z <= 72; z += 4) {
+                String at = x + ", " + z;
+                plain.ground(world.homeX + x, world.homeZ + z, was);
+                roadless.ground(world.homeX + x, world.homeZ + z, is);
+                assertEquals(was[1], is[1], "water at " + at);
+                if (is[1] == DRY && Math.abs(z) < 56) assertTrue(is[0] >= EarthGenerator.SEA, "ground at " + at + ": " + is[0]);
+                if (Math.abs(z) < 40) assertEquals(DRY, is[1], "land at " + at);
+                if (Math.abs(z) < 24) for (int level = 1; level <= 4; level++) {
+                    roadless.farGround(level, world.homeX + x, world.homeZ + z, is);
+                    assertEquals(DRY, is[1], "far level " + level + " at " + at);
+                }
+            }
+        }
+    }
+
     @Test void withoutARoadOnTheMapEverythingIsAsItWas() throws Exception {
         try (var world = river()) {
             // A road that lies far off, so that the map is there and holds none here.

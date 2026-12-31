@@ -186,6 +186,68 @@ class CausewaysTest {
         assertFalse(map.lacking(lat(0), lon(12_000)));
     }
 
+    /** Of a strip that runs over the edge of a tile that is lacking the rest is not judged by itself, though its own part looks like fill. */
+    @Test void aStripWithAPartMissingStays() throws IOException {
+        double edge = RoadlessGroundTest.METRES / 2;
+        RoadlessGroundTest.Place codes = (x, z) -> x < edge ? fill(60, GRASS).at(x, z) : strip(60, TREES).at(x, z);
+        for (boolean whole : new boolean[] {true, false}) {
+            Path world = folder.resolve("part" + whole);
+            RoadFixture.atSea(world, new Object[] {"bridge", "primary", lat(0), lon(edge - 2200), lat(0), lon(edge - 2000)}, new Object[] {"", "primary", lat(0), lon(edge - 2000), lat(0), lon(edge + 2000)});
+            if (!whole) java.nio.file.Files.delete(world.resolve("roads").resolve(CitySource.ID).resolve((RoadlessGroundTest.X + 1) + "/" + RoadlessGroundTest.Y + ".mvt.gz"));
+            RoadMap map = new RoadMap(world, false);
+            BridgeWater bridges = new BridgeWater(pixels(RoadlessGroundTest.cover(codes)), map, RoadlessGroundTest.tiles(LOW));
+            for (int overview = 0; overview <= BridgeWater.LAST_OVERVIEW; overview++) for (double x = edge - 1900; x < edge - 100; x += 50) assertFalse(bridges.opens(lat(0), lon(x), overview), "at " + x + (whole ? "" : ", a tile missing"));
+            assertEquals(!whole, map.lacking(lat(0), lon(edge - 1500)));
+        }
+    }
+
+    /** Strips run on over every half degree of latitude, and over the line where the days change. */
+    @Test void aStripIsOneWhereverItLies() throws IOException {
+        double per = 2 * Math.PI * MercatorGrid.RADIUS / 360;
+        for (double[] at : new double[][] {{28.5, -80.7, 90}, {25.5, -80.7, 90}, {52.5, 4.1, 90}, {28.5, -80.7, 80}, {-16.8, 180, 0}, {51.9, 180, 20}, {28.3, 180, 90}}) {
+            double latitude = at[0], longitude = at[1], shrink = per * Math.cos(Math.toRadians(latitude)), east = Math.cos(Math.toRadians(at[2])), north = Math.sin(Math.toRadians(at[2]));
+            BareEarth.Cover cover = (la, lo) -> {
+                double x = lo - longitude;
+                x -= 360 * Math.rint(x / 360);
+                double off = Math.abs((la - latitude) * per * east - x * shrink * north);
+                return off < 14 ? BUILT : off < 30 ? GRASS : WATER;
+            };
+            double[] marks = {-1700, 1500, 1700, 2000};
+            Object[][] road = new Object[3][];
+            for (int k = 0; k < 3; k++) road[k] = new Object[] {k == 1 ? "bridge" : "", "primary", latitude + marks[k] * north / per, longitude + marks[k] * east / shrink, latitude + marks[k + 1] * north / per, longitude + marks[k + 1] * east / shrink};
+            RoadMap map = RoadFixture.atSea(folder.resolve("world" + worlds++), road);
+            BridgeWater bridges = new BridgeWater(pixels(cover), map, (zoom, x, y) -> new float[256 * 256]);
+            for (int overview = 0; overview <= 1; overview++) for (double along = -1600; along <= 1400; along += 10)
+                assertTrue(bridges.opens(latitude + along * north / per, longitude + along * east / shrink, overview), along + " m along at " + latitude + ", " + longitude + ", overview " + overview);
+            assertFalse(map.lacksAny(), "asks for a place far off at " + latitude + ", " + longitude);
+        }
+    }
+
+    /** An island beside fill, across open water and with a road of its own, is not taken for the fill's good reasons. */
+    @Test void aNeighbourWithARoadOfItsOwnIsJudgedByItself() throws IOException {
+        RoadlessGroundTest.Place codes = (x, z) -> z > 105 && z < 185 ? z < 135 ? TREES : z < 152 ? BUILT : GRASS : strip(56, BUILT).at(x, z), high = (x, z) -> codes.at(x, z) == WATER ? 0 : 2.5;
+        byte[] island = RoadlessGroundTest.road("", "primary", -2500, 145, 1600, 145);
+        BridgeWater bridges = bridges(codes, high, SEA, ROAD, island);
+        for (int overview = 0; overview <= BridgeWater.LAST_OVERVIEW; overview++) for (double x = -1500; x <= 1500; x += 50) {
+            assertTrue(bridges.opens(lat(0), lon(x), overview), "the fill at " + x);
+            for (double z = 125; z <= 165; z += 10) assertFalse(bridges.opens(lat(z), lon(x), overview), "the island at " + x + ", " + z + ", overview " + overview);
+        }
+        // Two ways on one bank are one strip, and a road made of many pieces is one road.
+        goes(fill(80, GRASS), LOW, SEA, ROAD, RoadlessGroundTest.road("", "primary", -2500, 22, 1700, 22));
+        byte[] pieces = CityFixture.join(road("bridge", "primary", 1700, 1900));
+        for (double x = -2500; x < 1700; x += 60) pieces = CityFixture.join(pieces, road("", x % 120 == 20 ? "primary" : "secondary", x, Math.min(1700, x + 60)));
+        goes(fill(60, GRASS), LOW, SEA, pieces);
+    }
+
+    /** Houses count wherever they stand on the strip, also over the edge of the fine tile its road runs in; and once, though both tiles have them. */
+    @Test void housesOverATilesEdgeCountAndCountOnce() throws IOException {
+        // The middle of the test's tile is where fine tiles meet; the road runs 10 m off it.
+        byte[] road = CityFixture.join(RoadlessGroundTest.road("", "primary", -2500, -10, 1700, -10), RoadlessGroundTest.road("bridge", "primary", 1700, -10, 1900, -10));
+        RoadlessGroundTest.Place codes = (x, z) -> Math.abs(z + 10) < 22 ? BUILT : strip(80, GRASS).at(x, z + 10);
+        all(false, bridges(codes, LOW, java.util.stream.IntStream.range(0, 20).mapToObj(k -> house(-1900 + 180 * k, 22)).toArray(int[][]::new), SEA, road));
+        all(true, bridges(codes, LOW, java.util.stream.IntStream.range(0, 7).mapToObj(k -> house(-1900 + 500 * k, 5)).toArray(int[][]::new), SEA, road));
+    }
+
     @Test void dykesAndDamsStay() throws IOException {
         stays(fill(60, GRASS), LOW, NORTH, SOUTH, ROAD); // the Afsluitdijk
         stays(fill(60, GRASS), LOW, OTHER, SOUTH, ROAD); // between two lakes
@@ -278,6 +340,17 @@ class CausewaysTest {
                 assertTrue(bridges.opens(lat(0), lon(x), overview) && bridges.opens(lat(0), lon(-x), overview), "the fill at " + x);
                 assertTrue(one.opens(lat(0), lon(x), overview) && !one.opens(lat(0), lon(-x), overview), "the fill at " + x + " with one bridge");
             }
+        }
+    }
+
+    /** The point at the foot of a bridge, as at Sag Harbor, New York: a piece of some hundred metres shows too little to tell it from fill. */
+    @Test void aShortPieceAtABridgesFootStays() throws IOException {
+        // Nor does the road past the bridge, over water in the land cover, make it longer.
+        for (double from : new double[] {1580, 1200}) for (byte[] road : new byte[][] {from > 1500 ? ROAD : new byte[0], CityFixture.join(road("", "primary", -2500, 1700), road("bridge", "primary", 1700, 1900))}) {
+            if (road.length == 0) continue;
+            RoadlessGroundTest.Place codes = (x, z) -> x < from ? Math.abs(z) < 400 ? GRASS : WATER : x > 1700 ? WATER : fill(60, GRASS).at(x, z);
+            BridgeWater bridges = bridges(codes, LOW, SEA, road);
+            for (int overview = 0; overview <= BridgeWater.LAST_OVERVIEW; overview++) assertEquals(from < 1500, bridges.opens(lat(0), lon(1650), overview), "the point from " + from + ", overview " + overview);
         }
     }
 

@@ -238,6 +238,74 @@ class RoadlessGroundTest {
         assertEquals(count, told.size());
     }
 
+    /** While one thread looks up a refused tile another may finish it: the first is given a tile all the same, and the right one. */
+    @Test void aTileFinishedMeanwhileIsNeverMissing() throws Exception {
+        Place heights = (x, z) -> 20 + bank(z, 8, 6);
+        Thread first = Thread.currentThread();
+        boolean[] refused = {true}, armed = {false};
+        List<Integer> told = java.util.Collections.synchronizedList(new ArrayList<>());
+        RoadlessGround[] it = new RoadlessGround[1];
+        BareEarth.Cover dry = cover(DRY);
+        it[0] = new RoadlessGround(tiles(heights), map(road("", "motorway", -2000, 0, 2000, 0)), (latitude, longitude) -> {
+            if (refused[0]) throw new io.earthplatform.geography.RefusedDataException("refused");
+            return dry.code(latitude, longitude);
+        }, () -> {
+            if (Thread.currentThread() != first) return 2;
+            if (armed[0]) {
+                armed[0] = false;
+                Thread other = new Thread(() -> height(it[0], 14, 100, 2));
+                other.start();
+                try { other.join(); } catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
+            }
+            return 1;
+        }, told::add);
+        assertEquals(26, height(it[0], 14, 100, 2), 0.5);
+        assertFalse(it[0].lasting());
+        refused[0] = false;
+        armed[0] = true;
+        double now = height(it[0], 14, 100, 2);
+        assertFalse(armed[0]);
+        assertEquals(it[0].lasting() ? 20 : 26, now, 0.5);
+        assertEquals(it[0].lasting() ? 1 : 2, told.size());
+        assertEquals(20, height(it[0], 14, 100, 2), 0.5);
+        assertTrue(it[0].lasting());
+    }
+
+    /** A shortage of memory trims a map under the map's own lock, so that is the lock it must be used under. */
+    @Test void theMemoryIsUsedUnderTheLockItIsTrimmedUnder() throws Exception {
+        RoadlessGround ground = ground((x, z) -> 20 + bank(z, 8, 6), DRY, map(road("", "motorway", -2000, 0, 2000, 0)));
+        var field = RoadlessGround.class.getDeclaredField("memory");
+        field.setAccessible(true);
+        Object memory = field.get(ground);
+        for (String name : List.of("changed", "same")) {
+            var map = memory.getClass().getDeclaredField(name);
+            map.setAccessible(true);
+            // A tile with the road in it, and one without.
+            Thread asks = new Thread(() -> height(ground, 14, 100, name.equals("changed") ? 2 : 2500));
+            synchronized (map.get(memory)) {
+                asks.start();
+                asks.join(1500);
+                assertTrue(asks.isAlive(), name + " is used without its lock");
+            }
+            asks.join(20_000);
+            assertFalse(asks.isAlive());
+        }
+    }
+
+    /** The crest of a sluice between the sea and a lake stays, though both lie at 0; and where the map has one water on both sides, heights beside it say nothing. */
+    @Test void aBridgesGroundIsHeldByTheWatersOnTheMap() throws IOException {
+        Place heights = (x, z) -> Math.abs(z) < 14 ? 5 : 0, codes = (x, z) -> Math.abs(z) < 14 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER;
+        byte[] road = road("bridge", "motorway", -900, 0, 900, 0);
+        int far = unit(-3400), near = unit(3400), middle = unit(0);
+        byte[] north = CityFixture.water("ocean", 0, -64, far, 4160, far, 4160, middle, -64, middle), south = CityFixture.water("lake", 7, -64, middle, 4160, middle, 4160, near, -64, near),
+                all = CityFixture.water("ocean", 0, -64, far, 4160, far, 4160, near, -64, near);
+        untouched(heights, codes, map(north, south, road));
+        assertEquals(0, height(ground(heights, codes, map(all, road)), 14, 100, 0), 0.5);
+        Place smeared = (x, z) -> Math.abs(z) < 14 ? 14 : z < 0 && z > -90 ? 9 : 1;
+        assertTrue(height(ground(smeared, codes, map(all, road)), 14, 100, 0) < 9.5);
+        assertEquals(14, height(ground(smeared, codes, map(road)), 14, 100, 0), 0.5);
+    }
+
     @Test void tunnelsLanesAndPlacesWithoutRoadsStayToTheBit() throws IOException {
         Place heights = (x, z) -> 20 + bank(z, 8, 6);
         untouched(heights, DRY, map());

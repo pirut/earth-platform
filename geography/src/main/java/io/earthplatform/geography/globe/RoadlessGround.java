@@ -66,8 +66,8 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
         int steps, banks, cuts, shelves, bridges, shores, causeways, dams, natural;
     }
 
-    /** Stands for a tile that is the source's own. */
-    private static final float[] SAME = new float[0];
+    /** Stands for a tile that is the source's own, and for one that could not be judged for now. */
+    private static final float[] SAME = new float[0], REFUSED = new float[0];
 
     /**
      * What one or more grounds of a world have worked out, under one limit: the changed tiles, a quarter of a megabyte each,
@@ -80,17 +80,21 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
         int grounds;
         Shared(int most) { this.most = most; }
 
-        synchronized float[] get(long key) {
-            float[] hit = changed.get(key);
-            return hit != null ? hit : same.get(key) != null ? SAME : null;
+        // Each map under its own lock, which is the one it is trimmed under when memory is short.
+        float[] get(long key) {
+            synchronized (changed) {
+                float[] hit = changed.get(key);
+                if (hit != null) return hit;
+            }
+            synchronized (same) { return same.get(key) != null ? SAME : null; }
         }
 
-        synchronized void put(long key, float[] tile) {
-            if (tile == SAME) same.putAndTrim(key, true, 8192);
-            else changed.putAndTrim(key, tile, most);
+        void put(long key, float[] tile) {
+            if (tile == SAME) synchronized (same) { same.putAndTrim(key, true, 8192); }
+            else synchronized (changed) { changed.putAndTrim(key, tile, most); }
         }
 
-        synchronized int kept() { return changed.size(); }
+        int kept() { synchronized (changed) { return changed.size(); } }
     }
 
     private final GlobalElevation.Tiles tiles;
@@ -139,16 +143,19 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
         if (zoom < FROM_ZOOM) return tiles.tile(zoom, x, y);
         long key = (long) number << 62 | (long) zoom << 58 | (long) x << 29 | y;
         float[] known = memory.get(key);
-        if (known == null) {
+        while (known == null) {
             Integer asOf = refused.isEmpty() ? null : refused.get(key);
-            if (asOf == null || asOf != arrivals.getAsInt()) known = RotatingCache.singleFlight(making, key, () -> make(key, zoom, x, y));
-            // One that was refused is not in the memory.
-            asOf = refused.isEmpty() ? null : refused.get(key);
-            if (asOf != null) {
-                lasting[0] = false;
-                lacks.accept(asOf);
-                known = SAME;
+            if (asOf == null || asOf != arrivals.getAsInt()) {
+                known = RotatingCache.singleFlight(making, key, () -> make(key, zoom, x, y));
+                if (known != REFUSED) break;
+                asOf = refused.get(key);
+                known = null;
+                // Another thread has made it meanwhile, with what came in.
+                if (asOf == null) continue;
             }
+            lasting[0] = false;
+            lacks.accept(asOf);
+            known = SAME;
         }
         return known == SAME ? tiles.tile(zoom, x, y) : known;
     }
@@ -170,7 +177,7 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
         catch (RefusedDataException missing) {
             if (Thread.currentThread().isInterrupted()) throw missing;
             refused.put(key, asOf);
-            return SAME;
+            return REFUSED;
         }
         if (made == own) made = SAME;
         memory.put(key, made);
@@ -286,7 +293,7 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
                     int sides = water(s);
                     wet[i] = (byte) sides;
                     if (sides != 0) tally(shore[sides == 3 ? 1 : 0], s);
-                } else if (kind[i] == BRIDGE && at(without, s.x, s.y) != 0) {
+                } else if (kind[i] == BRIDGE) {
                     tally(shore[3], s);
                     if (holds(s, near, without)) tally(shore[2], s);
                 }
@@ -424,8 +431,16 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
             return sides;
         }
 
-        /** Whether the ground a bridge stands on has water close by on one side that would run out over the other: a dam with its road on piers, or on its crest. */
+        /**
+         * Whether the ground a bridge stands on has water close by on one side that would run out over the other: a dam with its road
+         * on piers, or on its crest. As {@link BridgeWater} has it: the sea on one side and a lake on the other, or two lakes, are held
+         * apart however high they stand; one water on both sides is not; and where a tile that is lacking would tell, the ground stays.
+         */
         private boolean holds(Step s, boolean[] near, float[] without) {
+            RoadMap.Leaning reads = map.new Leaning();
+            long one = body(s, -1, reads), other = body(s, 1, reads);
+            if (reads.lacks || one != 0 && other != 0) return reads.lacks || one != other;
+            if (at(without, s.x, s.y) == 0) return false;
             double world = SIZE * (double) (1L << zoom), out = 2 * (s.half + BANKS) * metre;
             for (int k = -1; k <= 1; k += 2) {
                 // The lowest of it, as a high deck throws its height some way over the water beside it.
@@ -438,6 +453,17 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
                 if (level < Double.POSITIVE_INFINITY && level - side(s, s.dy * k, -s.dx * k, out, near, without) > BridgeWater.DAM) return true;
             }
             return false;
+        }
+
+        /** The first sea or lake that the map names to one side of a bridge, as near as water is looked for there; 0 for none. */
+        private long body(Step s, int way, RoadMap.Leaning reads) {
+            double world = SIZE * (double) (1L << zoom);
+            for (double d = s.half + 5; d <= DAM_NEAR; d += 15) {
+                double x = s.x - s.dy * d * metre * way, y = s.y + s.dx * d * metre * way;
+                long body = map.water(Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * ((double) ty * SIZE + y) / world)))), ((double) tx * SIZE + x) / world * 360 - 180, reads);
+                if (body != 0) return body;
+            }
+            return 0;
         }
 
         private double at(float[] grid, double x, double y) {
