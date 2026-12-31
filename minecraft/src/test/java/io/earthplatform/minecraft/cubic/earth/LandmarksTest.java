@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -571,6 +572,65 @@ class LandmarksTest {
         assertEquals(first, asked.get());
     }
 
+    @Test void manyFarColumnsTakeOneFailureAndNearOnesAskForThemselves() throws Exception {
+        MercatorGrid grid = new MercatorGrid(1);
+        double[] at = grid.toBlock(CHRIST.latitude(), CHRIST.longitude());
+        int x = Math.floorDiv((int) at[0], 256)*256, z = Math.floorDiv((int) at[1], 256)*256;
+        for (boolean broken : new boolean[] {false, true}) {
+            Landmarks marks = new Landmarks(grid, SEA);
+            long[] time = {-77};
+            marks.clock = () -> time[0];
+            AtomicInteger asked = new AtomicInteger(), work = new AtomicInteger();
+            CountDownLatch all = new CountDownLatch(12);
+            Landmarks.Ground slow = (bx, bz) -> {
+                asked.incrementAndGet();
+                try { all.await(); Thread.sleep(50); }
+                catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
+                throw new MissingTerrainException("not yet");
+            };
+            try (var pool = Executors.newFixedThreadPool(12)) {
+                List<Future<Landmarks.Stamp>> running = new ArrayList<>();
+                for (int i = 0; i < 12; i++) running.add(pool.submit(() -> { all.countDown(); return marks.distant(x, z, 16, slow, FLAT); }));
+                for (var one : running) assertTrue(one.get().guessed);
+            }
+            assertEquals(1, asked.get());
+            for (int i = 0; i < 9; i++) assertTrue(marks.distant(x, z, 16, slow, FLAT).guessed);
+            assertEquals(1, asked.get(), "columns that come later");
+            for (int i = 0; i < 3; i++) assertThrows(MissingTerrainException.class, () -> marks.stamp((int) at[0] & ~15, (int) at[1] & ~15, 1, slow));
+            assertEquals(4, asked.get(), "chunks near by");
+            // The pause holds after any failure on a worker.
+            time[0] += 31_000_000_000L;
+            Landmarks.Ground bad = (bx, bz) -> { asked.incrementAndGet(); throw broken ? new IllegalStateException("broken") : new MissingTerrainException("not yet"); };
+            Executor workers = job -> {
+                work.incrementAndGet();
+                try { job.run(); } catch (IllegalStateException lost) { /* as a pool does */ }
+            };
+            for (int i = 0; i < 5; i++) assertFalse(marks.ready(x, z, 16, bad, workers));
+            assertEquals(1, work.get());
+            assertEquals(5, asked.get());
+            time[0] += 31_000_000_000L;
+            assertTrue(marks.ready(x, z, 16, FLAT, workers));
+            assertFalse(marks.distant(x, z, 16, slow, FLAT).guessed);
+        }
+    }
+
+    @Test void theTickNeverLooksForAPlace() {
+        MercatorGrid grid = new MercatorGrid(1);
+        double[] at = grid.toBlock(CHRIST.latitude(), CHRIST.longitude());
+        int x = Math.floorDiv((int) at[0], 256)*256, z = Math.floorDiv((int) at[1], 256)*256, nearX = (int) at[0] & ~15, nearZ = (int) at[1] & ~15;
+        Landmarks marks = new Landmarks(grid, SEA);
+        Landmarks.Ground tick = new Landmarks.Ground() {
+            @Override public int land(int bx, int bz) { throw new AssertionError("asked on the tick"); }
+            @Override public boolean hurried() { return true; }
+        };
+        assertThrows(MissingTerrainException.class, () -> marks.stamp(nearX, nearZ, 1, tick));
+        assertTrue(marks.distant(x, z, 16, tick, FLAT).guessed);
+        // A worker does it, at once.
+        assertTrue(marks.ready(x, z, 16, FLAT, Runnable::run));
+        assertFalse(marks.distant(x, z, 16, tick, FLAT).guessed);
+        assertNotNull(marks.stamp(nearX, nearZ, 1, tick));
+    }
+
     @Test void aPlaceMadeWhileSomethingWasLackingIsNotKept() {
         MercatorGrid grid = new MercatorGrid(1);
         double[] at = grid.toBlock(LIBERTY.latitude(), LIBERTY.longitude());
@@ -582,10 +642,9 @@ class LandmarksTest {
             @Override public int land(int bx, int bz) { return height[0]; }
             @Override public boolean lacked(long mark) { return lacking[0]; }
         };
-        int before = top(marks.stamp(x, z, 1, ground));
-        height[0] += 9;
-        assertEquals(before+9, top(marks.stamp(x, z, 1, ground)));
-        // The same for a guess, and a far column drawn from such ground is only a guess.
+        // A chunk near by would be saved with it, so it waits. A far column drawn from such ground is only a guess.
+        assertThrows(MissingTerrainException.class, () -> marks.stamp(x, z, 1, ground));
+        assertThrows(MissingTerrainException.class, () -> marks.fills(x+8, z+8, ground));
         int far = Math.floorDiv(x, 256)*256, deep = Math.floorDiv(z, 256)*256;
         Landmarks.Stamp guess = marks.distant(far, deep, 16, ground, ground);
         assertTrue(guess.guessed);

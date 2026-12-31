@@ -179,39 +179,62 @@ final class Landmarks {
         }
         boolean keepsQuay(int step) { return mark.footing() == Landmark.Footing.SEA && step <= 32; }
 
-        /** Where it stands. Kept, unless something was lacking. One thread works it out, and others wait for that. */
+        /** Where it stands. One thread works it out, and others wait for that. Never from ground that lacked something. */
         Seat settled(Ground ground) {
             Seat known = seat;
             if (known != null) return known;
-            if (!ground.hurried()) lock.lock();
-            else if (!lock.tryLock()) throw new MissingTerrainException("Awaiting the ground of a landmark at " + (int) x + ", " + (int) z);
-            try {
-                if (seat != null) return seat;
-                long before = ground.mark();
-                Seat made = sit(ground);
-                if (!ground.lacked(before)) seat = made;
-                return made;
-            } finally { lock.unlock(); }
+            if (ground.hurried()) throw missing();
+            lock.lock();
+            try { return seat != null ? seat : find(ground); }
+            finally { lock.unlock(); }
         }
 
-        /** The same where nothing depends on having it now, or null. */
+        /** Only under the lock. */
+        private Seat find(Ground ground) {
+            long before = ground.mark();
+            Seat made = sit(ground);
+            if (ground.lacked(before)) throw missing();
+            return seat = made;
+        }
+        private MissingTerrainException missing() { return new MissingTerrainException("Awaiting the ground of a landmark at " + (int) x + ", " + (int) z); }
+
+        /** The same where nothing depends on having it now, or null, also for a while after it could not be had. */
         @Nullable Seat known(@Nullable Ground ground) {
-            Seat known = seat;
-            if (known != null || ground == null) return known;
-            try { settled(ground); }
-            catch (MissingTerrainException missing) { /* a guess until then */ }
-            if (seat == null) {
-                missedAt = clock.getAsLong();
+            if (seat != null || ground == null) return seat;
+            if (!ground.hurried()) look(ground, false);
+            else if (!missed) {
+                // For a worker to look at once.
+                missedAt = clock.getAsLong() - RETRY;
                 missed = true;
             }
             return seat;
         }
 
+        private boolean resting() { return missed && clock.getAsLong() - missedAt < RETRY; }
+
+        /** A failure is noted before the lock is let go, so that all who waited for it take it as theirs. */
+        private void look(Ground ground, boolean anyway) {
+            if (!anyway && resting()) return;
+            lock.lock();
+            try {
+                if (seat != null || !anyway && resting()) return;
+                try { find(ground); }
+                catch (MissingTerrainException missing) { /* a guess until then */ }
+                finally {
+                    if (seat == null) {
+                        missedAt = clock.getAsLong();
+                        missed = true;
+                    }
+                }
+            } finally { lock.unlock(); }
+        }
+
         void again(Ground ground, Executor workers) {
-            if (clock.getAsLong() - missedAt < RETRY || !trying.compareAndSet(false, true)) return;
+            if (resting() || !trying.compareAndSet(false, true)) return;
+            missedAt = clock.getAsLong();
             try {
                 workers.execute(() -> {
-                    try { known(ground); }
+                    try { look(ground, true); }
                     finally { trying.set(false); }
                 });
             } catch (RejectedExecutionException closing) { trying.set(false); }
