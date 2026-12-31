@@ -26,6 +26,7 @@ final class CityRoof {
         double half() { return along ? (v1 - v0) / 2 : (u1 - u0) / 2; }
     }
 
+    private final List<double[]> outline;
     private final double pitch, cos, sin;
     private final Wing[] wings;
     // Without wings: the outline and courtyards with their small nooks left out, which walls are gables, and which corners point inwards.
@@ -42,8 +43,8 @@ final class CityRoof {
     /** Where a column is in the roof: how high the slope is there, and the way up. Each caller has its own. */
     private static final class Spot { double height, upX, upZ; }
 
-    private CityRoof(double pitch, double cos, double sin, Wing[] wings, double[][] rings, boolean[][] gables, boolean[][] inner, double cap, int rise, boolean flat) {
-        this.pitch = pitch; this.cos = cos; this.sin = sin; this.wings = wings;
+    private CityRoof(List<double[]> outline, double pitch, double cos, double sin, Wing[] wings, double[][] rings, boolean[][] gables, boolean[][] inner, double cap, int rise, boolean flat) {
+        this.outline = outline; this.pitch = pitch; this.cos = cos; this.sin = sin; this.wings = wings;
         this.rings = rings; this.gables = gables; this.inner = inner; this.cap = cap; this.rise = rise; this.flat = flat;
         if (wings == null) { stackX = stackZ = Integer.MIN_VALUE; return; }
         // Near one end and a block off the ridge.
@@ -77,7 +78,7 @@ final class CityRoof {
                     rise = Math.max(rise, (int) Math.floor(w.cap + 1e-9));
                     flat |= w.cap + 1 < w.half() * pitch;
                 }
-                return new CityRoof(pitch, cos, sin, wings.toArray(Wing[]::new), null, null, null, 0, rise, flat);
+                return new CityRoof(outline, pitch, cos, sin, wings.toArray(Wing[]::new), null, null, null, 0, rise, flat);
             }
         }
         double[][] rings = new double[outline.size()][];
@@ -97,14 +98,14 @@ final class CityRoof {
                 gables[r][i] = square(ring, i) && square(ring, before) && length(ring, (i + 1) % n) > length && length(ring, before) > length;
             }
         }
-        CityRoof open = new CityRoof(pitch, cos, sin, null, rings, gables, inner, Double.MAX_VALUE, 0, false);
+        CityRoof open = new CityRoof(outline, pitch, cos, sin, null, rings, gables, inner, Double.MAX_VALUE, 0, false);
         double most0 = 0, step = Math.max(1, Math.sqrt((frame[1] - frame[0]) * (frame[3] - frame[2])) / 48);
         double[] box = bounds(outline.getFirst(), 1, 0);
         Spot spot = new Spot();
         for (double z = box[2] + step/2; z < box[3]; z += step) for (double x = box[0] + step/2; x < box[1]; x += step)
             if (inside(outline, x, z)) { open.at(x, z, spot); most0 = Math.max(most0, spot.height); }
         double cap = cap(most0 / pitch, pitch, most);
-        return new CityRoof(pitch, cos, sin, null, rings, gables, inner, cap, (int) Math.floor(cap + 1e-9), cap + 1 < most0);
+        return new CityRoof(outline, pitch, cos, sin, null, rings, gables, inner, cap, (int) Math.floor(cap + 1e-9), cap + 1 < most0);
     }
 
     /** Where the slope ends in a level ridge: just under the highest point, so that no column falls short of it. */
@@ -120,19 +121,33 @@ final class CityRoof {
         out.upZ = 0;
         if (wings != null) {
             double u = cos*x + sin*z, v = cos*z - sin*x;
-            for (Wing w : wings) {
-                if (u < w.u0 - 1 || u > w.u1 + 1 || v < w.v0 - 1 || v > w.v1 + 1) continue;
-                double du = Math.min(u - w.u0, w.u1 - u), dv = Math.min(v - w.v0, w.v1 - v);
-                boolean end = w.hip && (w.along ? du < dv : dv < du), along = w.along != end;
-                double height = Math.min(w.cap, Math.max(0, along ? dv : du) * pitch);
-                if (height <= out.height) continue;
-                out.height = height;
-                double way = along ? v - w.v0 < w.v1 - v ? 1 : -1 : u - w.u0 < w.u1 - u ? 1 : -1;
-                out.upX = along ? -sin*way : cos*way;
-                out.upZ = along ? cos*way : sin*way;
-            }
+            // Corners less than a block apart count as one, so a wall can lie a little outside its wing. Only what is in no wing goes by that.
+            if (!wing(u, v, 0, out)) wing(u, v, 1, out);
             return;
         }
+        skeleton(x, z, out);
+    }
+
+    /** The highest slope at a point of the wings that reach within so much of it; false if none does. */
+    private boolean wing(double u, double v, double slack, Spot out) {
+        boolean any = false;
+        for (Wing w : wings) {
+            if (u < w.u0 - slack || u > w.u1 + slack || v < w.v0 - slack || v > w.v1 + slack) continue;
+            any = true;
+            double du = Math.min(u - w.u0, w.u1 - u), dv = Math.min(v - w.v0, w.v1 - v);
+            boolean end = w.hip && (w.along ? du < dv : dv < du), along = w.along != end;
+            double height = Math.min(w.cap, Math.max(0, along ? dv : du) * pitch);
+            if (height <= out.height) continue;
+            out.height = height;
+            double way = along ? v - w.v0 < w.v1 - v ? 1 : -1 : u - w.u0 < w.u1 - u ? 1 : -1;
+            out.upX = along ? -sin*way : cos*way;
+            out.upZ = along ? cos*way : sin*way;
+        }
+        return any;
+    }
+
+    /** Without wings a slope goes up from the nearest wall that is not a gable. */
+    private void skeleton(double x, double z, Spot out) {
         double least = Double.MAX_VALUE;
         for (int r = 0; r < rings.length; r++) {
             double[] ring = rings[r];
@@ -152,6 +167,12 @@ final class CityRoof {
                 out.upZ = side > 0 ? -dx : dx;
             }
         }
+        if (least < 2 && !inside(List.of(rings), x, z)) {
+            // Outside a corner that was left out of the outline the wall is behind, not ahead.
+            out.upX = -out.upX;
+            out.upZ = -out.upZ;
+            least = 0;
+        }
         out.height = least == Double.MAX_VALUE ? 0 : Math.min(cap, least * pitch);
     }
 
@@ -167,7 +188,8 @@ final class CityRoof {
         int shape = height - over < .5 + 1e-6 ? SLAB : FULL;
         if (pitch > .75) {
             at(x + up.getStepX(), z + up.getStepZ(), spot);
-            if (Math.floor(spot.height + 1e-6) > over) shape = STAIRS + up.get2DDataValue();
+            // Nobody climbs a stair that faces the open air beside a corner.
+            if (Math.floor(spot.height + 1e-6) > over && inside(outline, x + up.getStepX(), z + up.getStepZ())) shape = STAIRS + up.get2DDataValue();
         }
         return over << 8 | shape;
     }
@@ -185,17 +207,22 @@ final class CityRoof {
             own[i+1] = cos*ring[i+1] - sin*ring[i];
         }
         double area = CityHome.area(own), box = (frame[1] - frame[0]) * (frame[3] - frame[2]);
-        if (area > .8 * box) return List.of(wing(frame[0], frame[1], frame[2], frame[3], pitch, most, hip));
+        Wing whole = wing(frame[0], frame[1], frame[2], frame[3], pitch, most, hip);
+        if (area > .8 * box && ridged(own, whole)) return List.of(whole);
         double[] us = lines(own, 0), vs = lines(own, 1);
         int nu = us.length - 1, nv = vs.length - 1;
         if (nu < 1 || nv < 1 || nu > 14 || nv > 14) return null;
-        List<double[]> shape = List.of(own);
         boolean[][] in = new boolean[nu][nv], done = new boolean[nu][nv];
-        double cells = 0;
-        for (int i = 0; i < nu; i++) for (int j = 0; j < nv; j++)
-            if (in[i][j] = inside(shape, (us[i] + us[i+1]) / 2, (vs[j] + vs[j+1]) / 2)) cells += (us[i+1] - us[i]) * (vs[j+1] - vs[j]);
-        // Slanting or round walls, which rectangles would miss.
-        if (Math.abs(cells - area) > .1 * area) return null;
+        double cells = 0, wrong = 0;
+        for (int i = 0; i < nu; i++) for (int j = 0; j < nv; j++) {
+            double size = (us[i+1] - us[i]) * (vs[j+1] - vs[j]), covered = covered(own, us[i], us[i+1], vs[j], vs[j+1]);
+            if (in[i][j] = covered > size / 2) cells += size;
+            // Slanting or round walls, which rectangles would miss: what a cell has too much must not make up for what another lacks.
+            double off = in[i][j] ? size - covered : covered;
+            wrong += off;
+            if (off > Math.max(6, .04 * area)) return null;
+        }
+        if (wrong > .1 * area) return null;
         List<Wing> found = new ArrayList<>();
         double left = cells;
         while (left > .06 * cells && found.size() < WINGS) {
@@ -233,13 +260,45 @@ final class CityRoof {
                 if (shared < Math.min(w.half(), next.half())) continue;
                 double u0 = Math.min(w.u0, next.u0), u1 = Math.max(w.u1, next.u1), v0 = Math.min(w.v0, next.v0), v1 = Math.max(w.v1, next.v1);
                 Wing both = wing(u0, u1, v0, v1, pitch, most, hip);
-                if (both.along != w.along) continue;
+                // Only if the outline fills it but for small nooks.
+                if (both.along != w.along || covered(own, u0, u1, v0, v1) < .9 * (u1 - u0) * (v1 - v0)) continue;
                 found.set(k, both);
                 joined = true;
             }
             if (!joined) found.add(next);
         }
         return found.isEmpty() || left > .15 * cells ? null : found;
+    }
+
+    /** Whether the ridge of a box lies in the outline from end to end, but for a nook of a block or two. */
+    private static boolean ridged(double[] own, Wing w) {
+        List<double[]> shape = List.of(own);
+        double from = w.along ? w.u0 : w.v0, to = w.along ? w.u1 : w.v1, middle = w.along ? (w.v0 + w.v1) / 2 : (w.u0 + w.u1) / 2;
+        for (double at = from + 2; at < to - 2; at++) if (!inside(shape, w.along ? at : middle, w.along ? middle : at)) return false;
+        return true;
+    }
+
+    /** How much of a rectangle lies in an outline. */
+    private static double covered(double[] ring, double u0, double u1, double v0, double v1) {
+        double[] cut = ring;
+        for (int side = 0; side < 4; side++) {
+            int axis = side >> 1;
+            double line = side == 0 ? u0 : side == 1 ? u1 : side == 2 ? v0 : v1, way = (side & 1) == 0 ? 1 : -1;
+            double[] next = new double[cut.length * 2];
+            int n = 0;
+            for (int i = 0, j = cut.length - 2; i < cut.length; j = i, i += 2) {
+                double a = (cut[j + axis] - line) * way, b = (cut[i + axis] - line) * way;
+                if (a < 0 != b < 0) {
+                    double t = a / (a - b);
+                    next[n++] = cut[j] + t * (cut[i] - cut[j]);
+                    next[n++] = cut[j+1] + t * (cut[i+1] - cut[j+1]);
+                }
+                if (b >= 0) { next[n++] = cut[i]; next[n++] = cut[i+1]; }
+            }
+            if (n < 6) return 0;
+            cut = Arrays.copyOf(next, n);
+        }
+        return CityHome.area(cut);
     }
 
     private static Wing wing(double u0, double u1, double v0, double v1, double pitch, int most, boolean hip) {

@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.earth;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 import javax.annotation.Nullable;
 import net.minecraft.world.level.block.Block;
 
@@ -26,7 +27,8 @@ record CityRoofKit(double pitch, int houses, int blocks, int tallest, int hips, 
     /** A covering for a slope. */
     record Tile(Block full, Block stairs, Block slab) {}
 
-    // Cut copper has the look of rows of new orange-red clay tiles, and brick and granite that of older ones.
+    // Cut copper has the look of rows of new orange-red clay tiles, and brick and granite that of older ones. Should a shader pack
+    // give copper a shine, this one line exchanges it everywhere.
     static final Tile CLAY = new Tile(WAXED_CUT_COPPER, WAXED_CUT_COPPER_STAIRS, WAXED_CUT_COPPER_SLAB);
     static final Tile BRICK = new Tile(BRICKS, BRICK_STAIRS, BRICK_SLAB);
     static final Tile WORN = new Tile(GRANITE, GRANITE_STAIRS, GRANITE_SLAB);
@@ -94,19 +96,22 @@ record CityRoofKit(double pitch, int houses, int blocks, int tallest, int hips, 
 
     /**
      * @param country as {@link CityRegions#at} names it, or empty
-     * @param realm   one of {@link Ecoregions}
+     * @param realm   gives one of {@link Ecoregions}, asked only where no country is known
      * @param dry     whether hardly any rain falls there, asked only where it matters
      */
-    static CityRoofKit of(@Nullable String country, double latitude, int realm, BooleanSupplier dry) {
+    static CityRoofKit of(@Nullable String country, double latitude, IntSupplier realm, BooleanSupplier dry) {
         // Slate and flat brown tiles north of the Loire, round clay ones south of it.
         if ("France".equals(country)) return latitude > 46.3 ? SLATES : SOUTHERN;
+        // Its islands in the Caribbean are in the border data under the same name.
+        if ("Netherlands".equals(country) && latitude < 30) return LATIN;
         // Flat on the desert coast, clay tiles in the towns of the Andes.
         if (("Peru".equals(country) || "Bolivia".equals(country) || "Ecuador".equals(country)) && !dry.getAsBoolean()) return ANDEAN;
         CityRoofKit known = COUNTRIES.get(country);
         if (known != null) return known;
         double off = Math.abs(latitude);
-        return realm == Ecoregions.AFROTROPIC ? AFRICAN : realm == Ecoregions.INDOMALAYAN ? TROPICAL : realm == Ecoregions.NEOTROPIC ? LATIN
-                : realm == Ecoregions.NEARCTIC ? off < 30 ? HIGHLAND : AMERICAN : realm == Ecoregions.AUSTRALASIA || realm == Ecoregions.OCEANIA ? AUSTRALIAN
+        int land = realm.getAsInt();
+        return land == Ecoregions.AFROTROPIC ? AFRICAN : land == Ecoregions.INDOMALAYAN ? TROPICAL : land == Ecoregions.NEOTROPIC ? LATIN
+                : land == Ecoregions.NEARCTIC ? off < 30 ? HIGHLAND : AMERICAN : land == Ecoregions.AUSTRALASIA || land == Ecoregions.OCEANIA ? AUSTRALIAN
                 : off > 58 ? NORTHERN : off > 45 ? RED_TILE : off > 35 ? SOUTHERN : off > 15 ? DESERT : TROPICAL;
     }
 

@@ -5,6 +5,7 @@ import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.util.function.IntSupplier;
+import javax.annotation.Nullable;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -66,11 +67,10 @@ public final class CityHorizon {
     };
 
     private static final java.util.Map<CityRoofKit, BlockState[]> TOPS = new java.util.concurrent.ConcurrentHashMap<>();
-    /** From this level on a column is wide enough to lie in several countries. */
-    private static final int BY_CELL = 9;
-    /** Where the kinds of roofs come from in streets-v4, and those of the whole column where it is narrow enough. */
+    /** Where the kinds of roofs come from in streets-v4, and those of the column, looked up with its first roof. */
     private CityPlan.Terrain roofed;
     private CityRoofKit kit;
+    private boolean looked;
     private final EarthGenerator generator;
     private CityHeightSource heights;
     private final int cx, cz;
@@ -157,9 +157,20 @@ public final class CityHorizon {
     /** Gives houses and blocks the roofs they have close up, by what is usual at a place. The highest buildings are flat and pale everywhere. */
     CityHorizon roofs(CityPlan.Terrain terrain) {
         roofed = terrain;
-        // One look at the middle does for a column no wider than a town and its surroundings.
-        if (level < BY_CELL) kit = terrain.roofs(x0 + (Far.SIZE << level >> 1), z0 + (Far.SIZE << level >> 1));
         return this;
+    }
+
+    /**
+     * One look at the middle does for a column, which is 4 km wide at most. It waits for the first roof, as it can need the
+     * climate, and most columns have no roof. Where the map ends in the middle of a column each cell looks for itself.
+     */
+    @Nullable private CityRoofKit kit(int x, int z) {
+        if (roofed == null) return null;
+        if (!looked) {
+            kit = roofed.roofs(x0 + (Far.SIZE << level >> 1), z0 + (Far.SIZE << level >> 1));
+            looked = true;
+        }
+        return kit != null ? kit : roofed.roofs(x, z);
     }
 
     static BlockState[] tops(CityRoofKit kit) {
@@ -296,7 +307,7 @@ public final class CityHorizon {
         if (slot < 0) return original;
         int roofId = roofs[slot];
         if (roofId <= 0 || roofId >= ROOF_TOP.length) return original;
-        CityRoofKit here = roofed != null && level >= BY_CELL ? roofed.roofs(x, z) : kit;
+        CityRoofKit here = kit(x, z);
         return new Surface(original.biome(), (here == null ? ROOF_TOP : tops(here))[roofId],
                 here != null && roofId == 9 ? Blocks.CLAY.defaultBlockState() : ROOF_UNDER[roofId], 0, 0, 0, 0, 0, false);
     }
