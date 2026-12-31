@@ -203,6 +203,20 @@ class StructureSitesTest {
         }
     }
 
+    /** A house beyond the edge of the tile a structure is in is in the next tile alone. */
+    @Test void housesInTheNextTileCount() throws Exception {
+        for (GlobeProjection grid : GRIDS) for (int[] way : new int[][]{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+            Path world = save.resolve("edge-" + GRIDS.indexOf(grid) + way[0] + way[1]);
+            Drawn drawn = new Drawn(grid, FIELDS, 3000);
+            double edge = 0;
+            while (Drawn.key(drawn.unit(edge*way[0], edge*way[1])[0], drawn.unit(edge*way[0], edge*way[1])[1]) == Drawn.key(drawn.unit(0, 0)[0], drawn.unit(0, 0)[1])) edge++;
+            drawn.house((edge + 18)*way[0] - 5, (edge + 18)*way[1] - 5, 10, 10).save(world);
+            BoundingBox piece = drawn.piece((edge - 20)*way[0] - 5, (edge - 20)*way[1] - 5, 10, 10);
+            assertFalse(sites(world, grid).test(List.of(piece)), grid.id() + " " + way[0] + "," + way[1]);
+            assertTrue(sites(world, grid).test(List.of(drawn.piece((edge - 100)*way[0] - 5, (edge - 100)*way[1] - 5, 10, 10))));
+        }
+    }
+
     /** The same answers in any order, from many threads, over the edges of tiles, and from a map that forgets. */
     @Test void ordersThreadsAndTileEdgesDoNotMatter() throws Exception {
         for (GlobeProjection grid : List.of(GRIDS.get(0), GRIDS.get(3))) {
