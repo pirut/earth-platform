@@ -1480,8 +1480,8 @@ public class EarthGenerator extends SurfaceGenerator {
             @Override public boolean sea(int sx, int sz) { return seaSample(sx, sz); }
             @Override public int level(int x, int z) {
                 if (EarthGenerator.this.cover(x, z, 1) == WorldCoverSource.NO_DATA || seaWater(x, z, 1)) return 0;
-                int held = lakeLevel(coverMemo(), x, z, 1);
-                return held != DRY ? EarthDocks.HELD + held - SEA : waterSurface(elevation(zoom(1), 1), x, z, 1) - SEA;
+                int held = bridges == null ? lakeLevel(coverMemo(), x, z, 1) : findLakeLevel(x, z, 1);
+                return held != DRY ? cutOff(held) ? held - SEA : EarthDocks.HELD + held - SEA : waterSurface(elevation(zoom(1), 1), x, z, 1) - SEA;
             }
             @Override public int ground(int x, int z) { return Mth.floor(0.5 + elevation(zoom(1), 1).metres(x, z)); }
             @Override public int deck(int x, int z) {
@@ -4232,12 +4232,19 @@ public class EarthGenerator extends SurfaceGenerator {
         if (memo.levelKeys[slot] == key) return memo.levels[slot];
         long lacked = lackMark();
         int level = findLakeLevel(x, z, voxel);
+        if (cutOff(level)) level = docked(x, z, voxel, level);
         // What was found for want of a file is told of each time, and never remembered.
         if (lackMark() != lacked) return level;
         memo.levelKeys[slot] = key;
         memo.levels[slot] = level;
         return level;
     }
+
+    /**
+     * Whether a lake may be a dock's far end: with the bridges gone, water that only a bridge cut off, and which has a level of
+     * its own for that alone, lies open to the harbour. A little over the sea; lower water lies behind a lock or a dyke.
+     */
+    private boolean cutOff(int held) { return bridges != null && held > SEA && held <= SEA + TIDAL; }
 
     private int findLakeLevel(int x, int z, int voxel) {
         if (rivers != null && rawCover(x, z, voxel) == RIVER) return DRY;

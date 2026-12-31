@@ -186,6 +186,31 @@ class EarthRoadlessTest {
         }
     }
 
+    /** A basin that only a bridge parts from the harbour is a lake with a level of its own while the bridge stands; with it gone no wall of water stands there. */
+    @Test void aBasinBehindABridgeThatIsGoneIsTheHarbours() throws Exception {
+        int[] row = {0};
+        try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> x > 0 ? -3 : Math.abs(z - row[0]) < 14 && x > -900 ? 4 : 6,
+                (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > 0 || Math.abs(z - row[0]) < 14 && x > -900 && Math.abs(x + 450) >= 14 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP)) {
+            row[0] = -Math.floorMod(world.homeZ, EarthDocks.SAMPLE);
+            MercatorGrid grid = new MercatorGrid(SETTINGS.metresPerBlock());
+            GeoPoint north = grid.geographic(world.homeX - 450, world.homeZ + row[0] - 40), south = grid.geographic(world.homeX - 450, world.homeZ + row[0] + 40);
+            EarthGenerator roadless = earth(world, RoadFixture.map(folder, new Object[] {"bridge", "motorway", north.latitude(), north.longitude(), south.latitude(), south.longitude()})), plain = earth(world, null);
+            for (EarthGenerator earth : new EarthGenerator[] {roadless, plain}) {
+                earth.enableHydrologyV2();
+                earth.enableHydrologyV4();
+                earth.enableShoreV2();
+            }
+            int[] at = new int[2];
+            plain.ground(world.homeX - 700, world.homeZ + row[0], at);
+            int own = at[1];
+            assertTrue(own > EarthGenerator.SEA && plain.dockWorld().level(world.homeX - 700, world.homeZ + row[0]) > EarthDocks.HELD / 2, "a lake with its own level: " + own);
+            for (int level = 0; level <= 3; level++) for (int x = -800; x < 0; x += 5) for (int z = -4; z <= 4; z += 4) {
+                roadless.farGround(level, world.homeX + x, world.homeZ + row[0] + z, at);
+                assertEquals(EarthGenerator.SEA, at[1], "the water's level at " + x + ", " + z + ", level " + level);
+            }
+        }
+    }
+
     /** Nahant's like: a natural strip between two seas, whose road lies on a bank of its own and meets no bridge. Whatever becomes of the bank, nothing floods. */
     @Test void aStripThatStaysIsNowhereWaterNorUnderIt() throws Exception {
         try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> Math.abs(x) > 1200 ? 6 : Math.abs(z) >= 60 ? 0 : Math.max(1.5, Math.min(5, 5 - (Math.abs(z) - 8) / 2.0)),
