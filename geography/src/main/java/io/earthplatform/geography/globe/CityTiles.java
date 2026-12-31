@@ -24,7 +24,7 @@ import java.util.zip.GZIPOutputStream;
  * OpenFreeMap, © OpenMapTiles, © OpenStreetMap contributors (ODbL).
  */
 final class CityTiles {
-    static final int SIDE = 1 << 14;
+    static final int ZOOM = 14, SIDE = 1 << ZOOM;
     private static final int MAX_BYTES = 8 << 20;
     private static final Duration TIMEOUT = Duration.ofSeconds(12);
     private static final Semaphore TRANSFERS = new Semaphore(4, true);
@@ -42,6 +42,11 @@ final class CityTiles {
     private final boolean online;
     /** Whether tiles are read with their building uses. Files on disk are the same either way. */
     private final boolean uses, ruins;
+    /** The zoom read, and whether only the {@link RoadLines} of its tiles are wanted. */
+    private final int zoom;
+    private final boolean roads;
+    /** What it is called where a file does not come. */
+    private final String what;
     private final RotatingCache<Long, Snapshot> loaded = new RotatingCache<>(32);
     private final ConcurrentHashMap<Long, CompletableFuture<Snapshot>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(loaded::shed);
@@ -50,7 +55,8 @@ final class CityTiles {
     private long lastRefresh;
     private static final long REFRESH_INTERVAL = Duration.ofMinutes(5).toNanos();
 
-    record Snapshot(String edition, CityTile tile) {}
+    /** One tile's map: the city's, or in a source of roads only its lines. */
+    record Snapshot(String edition, CityTile tile, RoadLines lines) {}
 
     CityTiles(Path path, URI planet, boolean online) { this(path, planet, online, false); }
 
@@ -59,6 +65,26 @@ final class CityTiles {
     CityTiles(Path path, URI planet, boolean online, boolean uses, boolean ruins) { this(path, planet, online, uses, ruins, TIMEOUT); }
 
     CityTiles(Path path, URI planet, boolean online, boolean uses, boolean ruins, Duration timeout) {
+        this(path, planet, online, uses, ruins, timeout, ZOOM, false);
+    }
+
+    /** Only the roads and railways of the tiles of {@link RoadMap#ZOOM}, or the buildings of a finer zoom's. */
+    static CityTiles roads(Path path, URI planet, boolean online, int zoom, Duration timeout) {
+        return new CityTiles(path, planet, online, false, false, timeout, zoom, true);
+    }
+
+    /** As {@link #at}. @param begins told each time a transfer for the tile begins: until then it waits its turn */
+    Snapshot at(int x, int y, Runnable begins) {
+        beginning.set(begins);
+        try { return at(x, y); }
+        finally { beginning.remove(); }
+    }
+    private final ThreadLocal<Runnable> beginning = new ThreadLocal<>();
+
+    private CityTiles(Path path, URI planet, boolean online, boolean uses, boolean ruins, Duration timeout, int zoom, boolean roads) {
+        this.zoom = zoom;
+        this.roads = roads;
+        this.what = roads ? "Roads" : "Cities";
         this.timeout = timeout;
         this.path = path;
         this.planet = planet;
@@ -68,7 +94,7 @@ final class CityTiles {
     }
 
     Snapshot at(int x, int y) {
-        int wrapped = Math.floorMod(x, SIDE);
+        int wrapped = Math.floorMod(x, 1 << zoom);
         long key = ((long) wrapped << 32) | (y & 0xffffffffL);
         Snapshot old = loaded.get(key);
         if (old != null) return old;
@@ -81,11 +107,11 @@ final class CityTiles {
                 return result;
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                throw new MissingTerrainException("Interrupted reading city tile " + wrapped + "/" + y);
+                throw new MissingTerrainException("Interrupted reading map tile " + wrapped + "/" + y);
             } catch (IOException failed) {
-                String message = "City tile " + wrapped + "/" + y + ": " + failed.getMessage();
-                if (failed instanceof NotSent not) throw HostBackoff.missing(not.uri, "Cities", not.status, not.since, message);
-                if (failed instanceof Gone gone) throw HostBackoff.missing(gone.uri, "Cities", gone.status, HostBackoff.clock(), message);
+                String message = (roads ? "Road" : "City") + " tile " + wrapped + "/" + y + ": " + failed.getMessage();
+                if (failed instanceof NotSent not) throw HostBackoff.missing(not.uri, what, not.status, not.since, message);
+                if (failed instanceof Gone gone) throw HostBackoff.missing(gone.uri, what, gone.status, HostBackoff.clock(), message);
                 throw new MissingTerrainException(message);
             }
         });
@@ -103,7 +129,7 @@ final class CityTiles {
                 int size = in.readInt();
                 byte[] data = bounded(in, MAX_BYTES);
                 if (data.length != size) throw new IOException("Incomplete city snapshot");
-                return new Snapshot(version, CityTile.read(data, uses, ruins));
+                return snapshot(version, data);
             } catch (IOException corrupt) {
                 // Only repair a damaged payload if its original edition can still be identified.
                 // Never overwrite a snapshot with a different map, or discard it on a read error.
@@ -112,7 +138,7 @@ final class CityTiles {
         }
         if (!online) throw new IOException("Unavailable offline");
         String version = savedEdition != null ? savedEdition : version(null);
-        String tilePath = "/14/" + x + "/" + y + ".pbf";
+        String tilePath = "/" + zoom + "/" + x + "/" + y + ".pbf";
         byte[] data;
         try {
             data = fetch(planet.resolve(version + tilePath), MAX_BYTES);
@@ -124,8 +150,8 @@ final class CityTiles {
             data = fetch(planet.resolve(version + tilePath), MAX_BYTES);
         }
         URI uri = planet.resolve(version + tilePath);
-        CityTile tile;
-        try { tile = CityTile.read(data, uses, ruins); }
+        Snapshot read;
+        try { read = snapshot(version, data); }
         catch (IOException unsound) { throw wrong(uri, unsound.getMessage()); }
         GroundWaits.delivered(uri, 0, HostBackoff.WHOLE);
         Files.createDirectories(file.getParent());
@@ -142,7 +168,11 @@ final class CityTiles {
         } finally {
             Files.deleteIfExists(temp);
         }
-        return new Snapshot(version, tile);
+        return read;
+    }
+
+    private Snapshot snapshot(String edition, byte[] data) throws IOException {
+        return roads ? new Snapshot(edition, null, zoom == RoadMap.ZOOM ? RoadLines.read(data) : RoadLines.houses(data)) : new Snapshot(edition, CityTile.read(data, uses, ruins), null);
     }
 
     // Keep the data licence with shared saves. Offline reads never need a writable world.
@@ -218,7 +248,7 @@ final class CityTiles {
 
     private byte[] fetch(URI uri, int max) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout)
-                .header("User-Agent", "EarthPlatform-Cities/1 (+https://github.com/pirut/earth-platform)")
+                .header("User-Agent", roads ? "EarthPlatform-Roads/1" : "EarthPlatform-Cities/1 (+https://github.com/pirut/earth-platform)")
                 .header("Accept-Encoding", "gzip").build();
         DataWaits.before();
         long started = HostBackoff.clock();
@@ -228,11 +258,14 @@ final class CityTiles {
             for (int attempt = 0, slowed = 0; ; attempt++) {
                 if (attempt > 0) {
                     // Without a network there is nothing to wait for.
-                    HostBackoff.reachable(uri, "Cities");
+                    HostBackoff.reachable(uri, what);
                     Thread.sleep(250L << attempt);
                 }
-                LineLimit.LINE.acquire(TRANSFERS, uri, "Cities", slowed > 0);
+                LineLimit.LINE.acquire(TRANSFERS, uri, what, slowed > 0);
                 long begun = HostBackoff.clock();
+                Runnable begins = beginning.get();
+                // The catalogue read before a tile is not the tile.
+                if (begins != null && uri.getPath().endsWith(".pbf")) begins.run();
                 try {
                     long start = System.nanoTime();
                     HttpResponse<InputStream> response;
@@ -257,16 +290,16 @@ final class CityTiles {
                         throw interrupted;
                     } catch (IOException transport) {
                         if (transport instanceof HttpTimeoutException) LineLimit.LINE.timedOut(uri);
-                        HostBackoff.failed(uri, "Cities", transport, begun);
+                        HostBackoff.failed(uri, what, transport, begun);
                         failing += HostBackoff.clock() - begun;
                         if (attempt + 1 >= RangeFiles.TRIES || failing > REPEAT * timeout.toNanos())
                             throw new NotSent(uri, HostBackoff.NO_ANSWER, started, transport.getMessage(), transport);
                         continue;
                     }
-                    if (code >= 500 && !HostBackoff.slowDown(code)) HostBackoff.failed(uri, "Cities", "HTTP " + code);
+                    if (code >= 500 && !HostBackoff.slowDown(code)) HostBackoff.failed(uri, what, "HTTP " + code);
                     else HostBackoff.answered(uri);
                     if (HostBackoff.slowDown(code)) {
-                        HostBackoff.pause(uri, response, ++slowed, "Cities", begun);
+                        HostBackoff.pause(uri, response, ++slowed, what, begun);
                         if (slowed < HostBackoff.ATTEMPTS) { attempt--; continue; }
                     }
                     if (code == 404 || code == 410) throw new Gone(uri, code);
@@ -274,7 +307,7 @@ final class CityTiles {
                     if (body.length > max) throw wrong(uri, "City data exceeds size limit");
                     if (response.headers().firstValueAsLong("Content-Length").orElse(body.length) != body.length)
                         throw wrong(uri, "Incomplete city tile response");
-                    Downloads.count("Cities", body.length, System.nanoTime() - start);
+                    Downloads.count(what, body.length, System.nanoTime() - start);
                     if (body.length >= 2 && body[0] == (byte) 0x1f && body[1] == (byte) 0x8b) {
                         try (var gzip = new GZIPInputStream(new ByteArrayInputStream(body))) {
                             return bounded(gzip, max);
