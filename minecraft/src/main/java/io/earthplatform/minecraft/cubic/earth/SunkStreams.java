@@ -74,21 +74,33 @@ final class SunkStreams {
         bare.shed();
     }
 
-    /** Whether the stream at a latitude and longitude is ground. Of the stream's pixels its strength there comes from, any that stays keeps it. */
+    /**
+     * Whether the stream at a latitude and longitude is ground. Of the pixels its strength there comes from, those that belong to a
+     * stream answer, and any that stays keeps it.
+     */
     boolean ground(double latitude, double longitude) {
         double x = (longitude + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE, y = (SurfaceWaterSource.NORTH - latitude) * SurfaceWaterSource.PIXELS_PER_DEGREE;
-        if (!site.drained((int) Math.floor(x), (int) Math.floor(y))) return false;
+        if (!judged((int) Math.floor(x), (int) Math.floor(y))) return false;
         int column = (int) Math.floor(x - 0.5), row = (int) Math.floor(y - 0.5);
         boolean any = false;
         for (int j = -1; j <= 2; j++) for (int i = -1; i <= 2; i++) {
-            if (!stream(column + i, row + j)) continue;
+            if (!belongs(column + i, row + j)) continue;
             if (!sunk(column + i, row + j)) return false;
             any = true;
         }
         return any;
     }
 
+    /** Whether the ground there is such that streams may sink into it. */
+    private boolean judged(int column, int row) { return site.surveyed(column, row) || site.basalt(column, row); }
+
     private boolean stream(int column, int row) { return site.strength(column, row) >= RiverMap.EDGE && site.drained(column, row); }
+
+    /**
+     * Whether a pixel is a stream's, or water that the river map laid between streams or beside them and that nobody saw either:
+     * where the streams sink it goes with them.
+     */
+    private boolean belongs(int column, int row) { return site.strength(column, row) >= RiverMap.EDGE && (site.drained(column, row) || site.seen(column, row) < SEEN); }
 
     private boolean sunk(int column, int row) {
         column = Math.floorMod(column, SurfaceWaterSource.ACROSS);
@@ -102,22 +114,22 @@ final class SunkStreams {
 
     private static long key(int cx, int cy) { return (long) Math.floorMod(cx, SurfaceWaterSource.ACROSS / CELL) << 32 | cy & 0xFFFFFFFFL; }
 
-    /** The cell's pixels of stream that are ground. What takes the fewest reads is asked first. */
+    /** The cell's pixels that are ground. What takes the fewest reads is asked first. */
     private long[] judge(int cx, int cy) {
         int left = cx * CELL, top = cy * CELL, midX = left + CELL / 2, midY = top + CELL / 2;
         boolean surveyed = site.surveyed(midX, midY);
-        if (!surveyed && !site.basalt(midX, midY)) return NONE;
+        if (!judged(midX, midY)) return NONE;
         int pixels = 0, seen = 0;
         for (int j = -ALONG; j <= ALONG; j++) for (int i = -ALONG; i <= ALONG; i++) {
             Stream stream = streamOf(cx + i, cy + j);
             pixels += stream.pixels;
             seen += stream.seen;
         }
-        if (3 * seen > pixels) return NONE;
+        if (pixels == 0 || 3 * seen > pixels) return NONE;
         if (!surveyed && !(mostlyBare(cx, cy) && shallow(cx, cy, pixels) && site.warmth(midX, midY) >= COLD)) return NONE;
         long[] out = new long[NONE.length];
         for (int y = 0; y < CELL; y++) for (int x = 0; x < CELL; x++) {
-            if (!stream(left + x, top + y) || surveyed && site.mapped(left + x, top + y, MAPPED)) continue;
+            if (!belongs(left + x, top + y) || surveyed && site.mapped(left + x, top + y, MAPPED)) continue;
             out[y * CELL + x >> 6] |= 1L << (y * CELL + x & 63);
         }
         return out;

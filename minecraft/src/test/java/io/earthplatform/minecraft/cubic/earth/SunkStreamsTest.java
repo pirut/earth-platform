@@ -100,6 +100,22 @@ class SunkStreamsTest {
         assertEquals(0, river.sunk(), "a river of the record's own");
     }
 
+    /** The river map closes the gaps between streams that run close to each other, wider than it marks them. */
+    @Test
+    void waterLaidBetweenSunkStreamsGoesWithThem() {
+        Ground ground = new Ground();
+        ground.stream = (x, y) -> x >= 0 && x < LENGTH && y >= 0 && y < 12;
+        for (int seen : new int[] {0, SunkStreams.SEEN}) {
+            ground.seen = (x, y) -> y > 5 ? seen : 0;
+            SunkStreams streams = new SunkStreams(ground);
+            assertTrue(ground.ground(streams, 50, 1));
+            assertEquals(seen == 0, ground.ground(streams, 50, 8), "seen " + seen);
+        }
+        ground.seen = (x, y) -> 0;
+        ground.drained = (x, y) -> false;
+        assertFalse(ground.ground(new SunkStreams(ground), 50, 8), "no stream it could go with");
+    }
+
     @Test
     void whereEveryBrookIsMappedTheMapDecides() {
         Ground iceland = new Ground();
