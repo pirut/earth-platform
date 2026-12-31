@@ -102,6 +102,9 @@ public final class SurfaceWaterSource implements AutoCloseable {
      */
     public int occurrence(int column, int row) { return occurrence(column, row, false); }
 
+    /** As {@link #certainOccurrence(double, double)}, at a pixel. */
+    public int certainOccurrence(int column, int row) { return occurrence(column, row, true); }
+
     private int occurrence(int column, int row, boolean certain) {
         if (row < 0 || row >= DOWN) return 0;
         column = Math.floorMod(column, ACROSS);
