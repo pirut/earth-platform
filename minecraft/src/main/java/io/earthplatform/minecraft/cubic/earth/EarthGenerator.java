@@ -808,6 +808,14 @@ public class EarthGenerator extends SurfaceGenerator {
         this.realms = cover != null && realms && Ecoregions.get() != null;
     }
 
+    /** The pin of worlds whose small oceanic islands have plants of their own, see {@link EarthIslands}. */
+    public static final String ISLANDS_V1 = "v1";
+    private volatile boolean islandPlants;
+
+    /** Gives small oceanic islands their own plants in place of the mainland's that their climate would name. */
+    public void enableIslandPlants() { islandPlants = true; }
+    public boolean islandPlants() { return islandPlants; }
+
     /** Makes forests' trees follow the forest type map: needleleaf, evergreen or deciduous broadleaf as it shows. */
     public void enableForestTypes() { forestTypes = cover == null ? null : ForestTypes.get(); }
 
@@ -6878,6 +6886,36 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     private Surface columnSurface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
+        Surface made = climateSurface(x, z, y, water, slope, voxel, imageryGround);
+        EarthIslands.Flora flora = water != DRY ? EarthIslands.Flora.NONE : island(x, z);
+        if (flora == EarthIslands.Flora.NONE) return made;
+        Local local = local(x, z, y);
+        if (local == null) return made;
+        double[] mix = forestMix.get();
+        ColumnMemo memo = frayedMemo(x, z);
+        double needle = forestTypes != null && memo.frayValid && forestTypes.at(memo.frayLat, memo.frayLon, mix) ? mix[0] : -1;
+        return EarthIslands.dress(flora, made, groundCover(x, z, voxel), local.rain(), y - SEA, needle, kindRoll(x, z),
+                new EarthIslands.Biomes(plains, forest, jungle, modded.lushSavanna, modded));
+    }
+
+    /** Whose island plants a column has: {@code NONE} off the islands, and in worlds not pinned to them. */
+    private EarthIslands.Flora island(int x, int z) {
+        if (!islandPlants || cover == null) return EarthIslands.Flora.NONE;
+        Ecoregions map = Ecoregions.get();
+        if (map == null) return EarthIslands.Flora.NONE;
+        int eco = ecoregion(x, z);
+        ColumnMemo memo = frayedMemo(x, z);
+        if (!memo.frayValid) return EarthIslands.Flora.NONE;
+        double latitude = memo.frayLat, longitude = memo.frayLon;
+        // The map's 5 km squares leave some of a small island's coast out; there the square beside it tells.
+        for (int reach = 1; eco == 0 && reach <= 2; reach++)
+            for (int k = 0; k < 8 && eco == 0; k += 2)
+                eco = map.ecoregion(latitude + 0.05 * reach * RING_Z[k], longitude + 0.05 * reach * RING_X[k]);
+        return EarthIslands.flora(eco, latitude, longitude);
+    }
+
+    /** The column's surface by the mainland's rules. */
+    private Surface climateSurface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
         // Shore v2's sand goes first, here where forest v2's clearings are noted: a beach is none, whatever its own pixel says.
         // Marked before the sand is chosen, so what its beach lacked is remembered with the column too.
         long mark = forestV2 ? lackMark() : 0;
@@ -7351,7 +7389,9 @@ public class EarthGenerator extends SurfaceGenerator {
         // Before the countries' own kinds: whether these are a rainforest's crowns is one answer for a whole wood.
         Surface unmixed = s;
         s = ownKinds(s, code == WorldCoverSource.TREE_COVER || code == PARKLAND, treeRolls(code, y, x, z), x, z, local);
-        if (code == WorldCoverSource.TREE_COVER && memo.atX == x && memo.atZ == z && rainforest(unmixed, x, z, local)) memo.rainforest = true;
+        if (code == WorldCoverSource.TREE_COVER && memo.atX == x && memo.atZ == z && rainforest(unmixed, x, z, local)
+                // An island with plants of its own keeps its own woods: the rough canopy is the great rainforests'.
+                && island(x, z) == EarthIslands.Flora.NONE) memo.rainforest = true;
         return s;
     }
 
@@ -9716,7 +9756,7 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Far columns kept on disk show the trees and detail pins they were made with, so turning them off or on makes them again. */
     @Override public String farFingerprint() {
         boolean vanillaTrees = !customTrees();
-        if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1 && fields == null && lakeLevels == null) return vanillaTrees ? "vanillaTrees" : "";
+        if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1 && !islandPlants && fields == null && lakeLevels == null) return vanillaTrees ? "vanillaTrees" : "";
         StringBuilder stamp = new StringBuilder();
         if (vanillaTrees) stamp.append("vanillaTrees");
         if (reliefV2) appendStamp(stamp, "relief=" + (reliefV3 ? RELIEF_V3 : RELIEF_V2));
@@ -9724,6 +9764,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // The number after v2 goes up with every change to its look until it is released: saved far terrain is made again.
         if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 != null ? SHORE_V2 + ".4" : SHORE_V1));
         if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
+        if (islandPlants) appendStamp(stamp, "islands=" + ISLANDS_V1);
         if (lakeLevels != null) appendStamp(stamp, "hydrology=" + HYDROLOGY_V4);
         if (fields != null) appendStamp(stamp, "farmland=" + FieldRules.PIN);
         return stamp.toString();
@@ -9736,6 +9777,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     @Override @Nullable protected RegionalTrees.Species regionalTree(int x, int z, int y, Surface surface, Tree kind, long roll) {
         Local local = local(x, z, y);
+        EarthIslands.Flora flora = island(x, z);
         int eco = ecoregion(x, z);
         int ecoBiome = eco == 0 ? Ecoregions.NONE : Ecoregions.get().biome(eco);
         int realm = eco == 0 ? Ecoregions.NO_REALM : Ecoregions.get().realm(eco);
@@ -9755,6 +9797,9 @@ public class EarthGenerator extends SurfaceGenerator {
                 case EMERGENT -> RegionalTrees.Species.TROPICAL_EMERGENT;
             };
         }
+        if (flora != EarthIslands.Flora.NONE)
+            return EarthIslands.species(flora, kind, sandy, coastal, lowland,
+                    local != null && palmClimate(local.zone(), local.temperature()), chance);
         if (forestV1) {
             double steep = quick() || distant ? 0.0 : broadSteep(x, z);
             int openNeighbors = distant ? 0 : forestEdgeOpen(x, z, 1);
@@ -9780,6 +9825,8 @@ public class EarthGenerator extends SurfaceGenerator {
     @Override protected boolean regionalLeavesByKind() { return forestV2; }
 
     @Override protected boolean onlyNamedTrees(int x, int z) {
+        // No mod's tree, a mainland's by its biome, grows on an island with plants of its own.
+        if (island(x, z) != EarthIslands.Flora.NONE) return true;
         if (!forestV2 || cover == null || quick()) return false;
         // Asked for every tree planted: rain only tells two countries apart, so the ecoregion alone answers nearly everywhere.
         int eco = ecoregion(x, z);
