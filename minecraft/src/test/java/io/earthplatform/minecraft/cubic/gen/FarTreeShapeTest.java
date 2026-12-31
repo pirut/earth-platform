@@ -76,11 +76,12 @@ class FarTreeShapeTest {
         for (int z = -2; z <= 3; z++) for (int x = -2; x <= 3; x++) for (int y = 1; y <= 2; y++) blocks.put(BlockPos.asLong(x, y, z), leaves);
         for (int y = 0; y < 14; y++) for (int z = 0; z <= 1; z++) for (int x = 0; x <= 1; x++)
             blocks.put(BlockPos.asLong(x, y, z), Blocks.SPRUCE_LOG.defaultBlockState());
-        for (int y = 3; y < 14; y += 2) {
+        // One leaf a side in every voxel of 4 it passes, so half a trunk there is eight logs to a leaf or so.
+        for (int y = 3; y < 14; y += 4) {
             blocks.put(BlockPos.asLong(-1, y, 0), leaves);
             blocks.put(BlockPos.asLong(2, y, 1), leaves);
         }
-        for (int z = 0; z <= 1; z++) for (int x = 0; x <= 1; x++) blocks.put(BlockPos.asLong(x, 14, z), leaves);
+        for (int y = 14; y <= 15; y++) for (int z = 0; z <= 1; z++) for (int x = 0; x <= 1; x++) blocks.put(BlockPos.asLong(x, y, z), leaves);
         return blocks;
     }
 
