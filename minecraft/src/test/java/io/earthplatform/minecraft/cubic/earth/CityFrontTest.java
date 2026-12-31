@@ -171,6 +171,24 @@ class CityFrontTest {
         assertTrue(wrong.isEmpty(), blank + " of " + fronts + " walls blank, " + wrong.size() + " faults: " + new HashSet<>(wrong).stream().limit(12).toList());
     }
 
+    @Test void noSideOfASmallSlantedHouseIsBlank() {
+        int walls = 0;
+        List<String> blank = new ArrayList<>();
+        for (CityFront.Kit kit : List.of(CityFront.MOROCCAN, CityFront.JAPANESE, CityFront.GERMAN)) for (int degrees = 0; degrees < 90; degrees += 7) for (double length = 4.4; length < 9; length += .7) for (int id = 0; id < 30; id++) {
+            CityBuilding b = new Land(kit).add(id, 5 + id % 3 * 3, CityUse.HOME, null, turned(id * .137, id * .311, length, length + 1.3, degrees, false));
+            if (b.facade == null || b.facade.kind() != CityFront.Kind.HOUSE || b.facade.look().beam() != null) continue;
+            Map<Integer, Boolean> open = new HashMap<>();
+            for (int z = -10; z < 20; z++) for (int x = -10; x < 20; x++) {
+                var s = b.column(x + .5, z + .5, 1);
+                // Where the plain doorway is, a home has its window.
+                if (s != null && s.edge()) open.merge(s.face(), s.entry() || wall(b, s).contains("W"), Boolean::logicalOr);
+            }
+            for (boolean seen : open.values()) { walls++; if (!seen) blank.add(length + " long at " + degrees); }
+        }
+        assertTrue(walls > 5000, "walls " + walls);
+        assertTrue(blank.isEmpty(), blank.size() + " of " + walls + " walls blank: " + blank.stream().distinct().limit(9).toList());
+    }
+
     /** Whether a building stands on the block next to a wall column, by its place alone. */
     private static boolean beside(CityBuilding b, List<CityBuilding> others, CityBuilding.Slice s) {
         double x = s.x() + .5 + s.wall().getStepX(), z = s.z() + .5 + s.wall().getStepZ();
@@ -248,6 +266,13 @@ class CityFrontTest {
             assertTrue(b.door().any(), "a front door");
             assertTrue(b.rooms().plan != null && b.rooms().plan.floors() == 3, "rooms");
         }
+        // A shed before a part of the front, beside which the street is in plain sight.
+        for (boolean shed : new boolean[]{false, true}) {
+            Land land = new Land(CityFront.AMERICAN);
+            if (shed) land.add(1, 3, CityUse.UNKNOWN, null, box(44.6, -3, 3, 1.5));
+            CityBuilding b = house(land, 1);
+            assertEquals(shed ? 0 : CityFront.STOOP, b.stoop(), "with a shed: " + shed);
+        }
         // A footway is no street, and a wide road leaves no room.
         for (String kind : new String[]{"path", "footway", "service", "track"}) {
             Land land = new Land(CityFront.AMERICAN);
@@ -283,13 +308,14 @@ class CityFrontTest {
                 ring[2*i+1] = radius * Math.sin(2*Math.PI*i/sides);
             }
             CityBuilding b = new Land(kit).add(id, 12, id % 2 == 0 ? CityUse.HOME : CityUse.OFFICE, null, ring);
-            if (b.facade == null || b.facade.shop()) continue;
+            if (b.facade == null) continue;
             int edge = 0, open = 0;
             for (int z = -6; z < 6; z++) for (int x = -6; x < 6; x++) {
                 var s = b.column(x + .5, z + .5, 1);
                 if (s == null || !s.edge()) continue;
                 edge++;
-                if (wall(b, s).contains("W")) open++;
+                assertFalse(s.corner());
+                if (wall(b, s).substring(b.storey).contains("W")) open++;
             }
             assertTrue(open > edge * .12 && open < edge * .8, b.facade.kind() + " with " + sides + " sides: windows in " + open + " of " + edge + " columns");
         }

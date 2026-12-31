@@ -316,7 +316,7 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
      * @param step  how far a block goes along the wall: the grid is laid by blocks, which lie further apart on a slanted wall
      */
     int place(double along, double length, boolean side, double step) {
-        int place = grid(Math.abs(along - length/2) / step, (length - 2) / step);
+        int place = grid(Math.abs(along - length/2) / step, (length - 2) / step, (1 + Math.sqrt(step*step - 1)) / (step*step));
         // The corners belong to the street front, whose cornice runs from house to house.
         return side && kind == Kind.ROW && Math.min(along, length - along) >= 1 ? PARTY + place : place;
     }
@@ -324,12 +324,15 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
     /**
      * @param off   blocks from the middle of a wall
      * @param inner blocks between those at the corners
+     * @param most  how far one block can lie from the next where a slanted wall has a step in it, 1 on a straight one
      */
-    private int grid(double off, double inner) {
+    private int grid(double off, double inner, double most) {
         if (inner < .5 || off > inner/2 + NEARLY) return PLAIN;
         // The last window may stand right beside the corner block, so only the bays between need all of their width.
         int count = Math.max(1, (int) Math.floor((inner + 1)/bay + NEARLY));
         double wide = (inner + 1)/count, half = Math.max(1, Math.min(window, inner))/2;
+        // A front with one or two windows must not lose them between its blocks.
+        if (count <= 2) half = Math.max(half, most/2);
         // With an odd number of bays there is one in the middle, else a line between two.
         double from = off - (count % 2 == 0 ? wide/2 : 0), at = from - wide*Math.rint(from/wide);
         // The outer edge of a window belongs to it, the inner one does not. That leaves a block of wall between any two.
