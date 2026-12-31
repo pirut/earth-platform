@@ -11,8 +11,9 @@ import java.util.function.Supplier;
  * @param bearing  where it faces, in degrees clockwise from true north: its model's z axis
  * @param reach    how far the model and the mapped buildings it takes the place of go from its middle, in metres. Nothing of
  *                 it may lie further out: it is not asked for there
- * @param open     how far from its middle no tree takes root, in metres, near and far: no more than the reach. Trees of a map
- *                 of forests would hide a statue that is no taller than they are
+ * @param open     how far from its middle no tree takes root, in metres, near and far. That can be further than the reach, and the edge
+ *                 of the clearing wanders up to {@link Landmarks#WANDER} of it further out.
+ *                 Trees of a map of forests would hide a statue that is no taller than they are
  * @param model    the whole of it, from its foot on the ground up
  * @param claim    which mapped buildings it takes the place of
  */
@@ -28,6 +29,8 @@ record Landmark(String id, double latitude, double longitude, double bearing, Fo
         GROUND(false),
         /** The same, but it is the model's height 0 that is level with that ground, and the model goes on below it, down a cliff. */
         LEDGE(false),
+        /** The same, for what stands in a hollow of its own: a floor level with that ground, with what is higher round it cut away. */
+        FLOOR(true),
         /**
          * The middle height of the ground in a ring {@link Landmark#RING} round it: for what the elevation data has a part of,
          * so that the ground at its own coordinates is no guide.
@@ -66,11 +69,11 @@ record Landmark(String id, double latitude, double longitude, double bearing, Fo
             // Every stone is laid out by the compass.
             new Landmark("stonehenge", 51.17886, -1.8262, 0, Footing.GROUND, 82, 75,
                     once(StonehengeModel::whole), (x, z) -> Math.hypot(x, z) < 20),
-            // Inland, with their backs to the sea. The middle and the direction are those of the platform in OpenStreetMap.
-            new Landmark("ahu-tongariki", -27.12598, -109.27707, 304, Footing.GROUND, 90, 90,
+            // Inland, with their backs to the sea, on open grass as far as one can see. The middle and the direction are those of the platform in OpenStreetMap.
+            new Landmark("ahu-tongariki", -27.12598, -109.27707, 304, Footing.GROUND, 90, 400,
                     once(AhuTongarikiModel::whole), (x, z) -> false),
             // The place is on the ridge behind the heads, where the elevation data has it.
-            new Landmark("mount-rushmore", 43.878902, -103.459249, 118, Footing.LEDGE, 60, 45,
+            new Landmark("mount-rushmore", 43.878902, -103.459249, 118, Footing.LEDGE, 88, 80,
                     once(MountRushmoreModel::whole), (x, z) -> false),
             // Nine that stand side by side, each on its own piece of the slope.
             letter(1, 'H', 34.134029, -118.322164, 179, 9.7),
@@ -83,7 +86,7 @@ record Landmark(String id, double latitude, double longitude, double bearing, Fo
             letter(8, 'O', 34.134124, -118.321282, 174, 8.8),
             letter(9, 'D', 34.134084, -118.321122, 182, 8.5),
             // Its legs are at the corners of a square whose sides OpenStreetMap has at 33.5 and 123.5 degrees.
-            new Landmark("tokyo-tower", 35.658592, 139.745452, 123.5, Footing.GROUND, 70, 0,
+            new Landmark("tokyo-tower", 35.658592, 139.745452, 123.5, Footing.GROUND, 70, 64,
                     // Its own parts: those up the middle, and those that follow a leg. Others stand just outside.
                     once(TokyoTowerModel::whole), (x, z) -> Math.hypot(x, z) < 30 || Math.abs(Math.abs(x)-Math.abs(z)) < 14 && Math.hypot(x, z) < 66),
             new Landmark("pyramid-of-khufu", 29.979173, 31.134216, 0, Footing.GROUND, 166, 0,
@@ -95,6 +98,8 @@ record Landmark(String id, double latitude, double longitude, double bearing, Fo
                     once(GizaModel::khafre), (x, z) -> Math.hypot(x, z) < 15 || Math.hypot(x-1.5, z+146) < 8),
             new Landmark("pyramid-of-menkaure", 29.972509, 31.128261, 0, Footing.GROUND, 76, 0,
                     once(GizaModel::menkaure), (x, z) -> Math.hypot(x, z) < 15),
+            // Its place is the floor before the paws; the statue goes back from there to the west, and its two temples lie to the east.
+            new Landmark("great-sphinx", 29.975278, 31.138016, 0, Footing.FLOOR, 98, 0, once(SphinxModel::whole), SphinxModel::belongs),
             // Three beside Khufu's and three beside Menkaure's.
             queen("g1a", 29.978868, 31.136212, 22.5, 30, 11), queen("g1b", 29.978342, 31.136214, 23, 30, 14), queen("g1c", 29.977878, 31.136204, 23, 29.6, 17),
             queen("g3a", 29.971622, 31.128303, 18, 23, 19), queen("g3b", 29.971631, 31.127809, 16, 21.2, 15), queen("g3c", 29.971616, 31.127340, 15, 21.2, 15)
