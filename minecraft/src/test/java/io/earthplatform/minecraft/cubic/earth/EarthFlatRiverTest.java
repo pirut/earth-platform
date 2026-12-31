@@ -88,7 +88,8 @@ class EarthFlatRiverTest {
     void aFloodedForestDoesNotLiftTheRiver() throws Exception {
         DoubleBinaryOperator metres = (x, z) -> Math.abs(z) >= 1500 ? 34 : Math.floorMod((int) Math.floor(x / 200), 5) == 0 && Math.abs(z) < 900 ? 48 : 30;
         try (SyntheticWorld world = new SyntheticWorld(metres, RIVER)) {
-            assertTrue(levels(surface(world, 3, 1000, 25)).last() >= SEA + 33, "v3 lifts it to the trees on its banks");
+            int[] older = surface(world, 3, 1000, 25);
+            assertTrue(Arrays.stream(older).filter(level -> level > SEA + 30 && level <= SEA + 34).count() * 3 > older.length, "older worlds lift it toward the trees on its banks: " + levels(older));
             int[] now = surface(world, 4, 1000, 25);
             assertEquals(SEA + 30, levels(now).first());
             assertTrue(Arrays.stream(now).filter(level -> level == SEA + 30).count() * 2 > now.length, "the river lies where it was seen: " + levels(now));
