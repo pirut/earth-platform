@@ -344,6 +344,7 @@ final class CityPlan {
         }
         for (int cell = target < 0 ? 0 : target; cell < (target < 0 ? 256 : target+1); cell++) {
             Landmarks.Column mark = marks == null ? null : marks.cells[cell];
+            if (mark != null && mark.buried(terrain.drawnLand(x0 + (cell & 15)*step + (step>>1), z0 + (cell >> 4)*step + (step>>1), step))) mark = null;
             // Nothing else is left where a landmark stands on the ground. Over it, or on a roof, the rest stays.
             if (mark != null && (mark.grounded || plan.cells[cell] == null)) plan.cells[cell] = new Cell();
             Cell c = plan.cells[cell];
@@ -382,8 +383,10 @@ final class CityPlan {
         // What grows on the ground there is at least a voxel tall.
         plan.clearance = Math.max(34, 2*step);
         for (int i = 0; i < 256; i++) if (marks.cells[i] != null) {
+            int drawn = land.applyAsInt(x0 + (i & 15)*step + (step>>1), z0 + (i >> 4)*step + (step>>1));
+            if (marks.cells[i].buried(drawn)) continue;
             Cell c = plan.cells[i] = new Cell();
-            c.landmark(marks.cells[i], land.applyAsInt(x0 + (i & 15)*step + (step>>1), z0 + (i >> 4)*step + (step>>1)), true);
+            c.landmark(marks.cells[i], drawn, true);
             plan.reach(c);
         }
         return plan.highest == Integer.MIN_VALUE ? EMPTY : plan;
@@ -722,6 +725,7 @@ final class CityPlan {
                 boolean under = landmark.under(y);
                 BlockState state = under || landmark.over(y) ? null : landmark.state(y, purpose);
                 if (state != null) return state;
+                if (bare && !under && !landmark.cuts && Math.floorDiv(y, voxel) <= Math.floorDiv(landmarkGround, voxel)) return null;
                 if (bare) return !under ? AIR.defaultBlockState() : landmark.grounded
                         && Math.floorDiv(y, voxel) > Math.floorDiv(landmarkGround, voxel) ? landmark.fill(purpose) : null;
                 y = landmark.shown(y);
