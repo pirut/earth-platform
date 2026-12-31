@@ -239,10 +239,10 @@ public final class CubicSettings {
                 if (EarthGenerator.SHORE_V1.equals(shore)) earth.enableShoreV1();
                 else if (EarthGenerator.SHORE_V2.equals(shore)) earth.enableShoreV2();
                 // Worlds made before the islands' own plants keep the mainland's there.
-                String islands = properties.getProperty("earth.islands", "");
-                if (!islands.isEmpty() && !EarthGenerator.ISLANDS_V1.equals(islands))
-                    throw new IllegalStateException("Unsupported earth.islands '" + islands + "' in " + file);
-                if (!islands.isEmpty()) earth.enableIslandPlants();
+                String islandPlants = properties.getProperty("earth.islandPlants", "");
+                if (!islandPlants.isEmpty() && !EarthGenerator.ISLAND_PLANTS_V1.equals(islandPlants))
+                    throw new IllegalStateException("Unsupported earth.islandPlants '" + islandPlants + "' in " + file);
+                if (!islandPlants.isEmpty()) earth.enableIslandPlants();
                 String forest = forestVersion(properties.getProperty("earth.forest", ""), file);
                 if (EarthGenerator.FOREST_V1.equals(forest)) earth.enableForestV1();
                 else if (EarthGenerator.FOREST_V2.equals(forest)) earth.enableForestV2();
@@ -315,8 +315,8 @@ public final class CubicSettings {
         pinRelief(properties, reliefSetting());
         pinShore(properties, shoreSetting());
         pinForest(properties, forestSetting());
-        String islands = islandsSetting();
-        if (!islands.isEmpty()) properties.setProperty("earth.islands", islands);
+        String islandPlants = islandPlantsSetting();
+        if (!islandPlants.isEmpty()) properties.setProperty("earth.islandPlants", islandPlants);
         if (imageryEnabled()) properties.setProperty("earth.imagery", ImagerySource.DATASET_ID);
         if (!name.isEmpty()) properties.setProperty("earth.homeName", name);
     }
@@ -391,10 +391,10 @@ public final class CubicSettings {
     static String forestSetting() { return forestVersion(newWorldDetailSetting("earthplatform.earth.forest", EarthGenerator.FOREST_V1)); }
 
     /** New worlds give small oceanic islands their own plants unless that is turned off. */
-    static String islandsSetting() {
-        String value = newWorldDetailSetting("earthplatform.earth.islands", EarthGenerator.ISLANDS_V1);
-        if (value.isEmpty() || EarthGenerator.ISLANDS_V1.equals(value)) return value;
-        throw new IllegalStateException("Unsupported earth.islands '" + value + "' in -Dearthplatform.earth.islands");
+    static String islandPlantsSetting() {
+        String value = newWorldDetailSetting("earthplatform.earth.islandPlants", EarthGenerator.ISLAND_PLANTS_V1);
+        if (value.isEmpty() || EarthGenerator.ISLAND_PLANTS_V1.equals(value)) return value;
+        throw new IllegalStateException("Unsupported earth.islandPlants '" + value + "' in -Dearthplatform.earth.islandPlants");
     }
 
     /** Only absent JVM properties choose defaults; explicit empty values retain their historical off behavior. */

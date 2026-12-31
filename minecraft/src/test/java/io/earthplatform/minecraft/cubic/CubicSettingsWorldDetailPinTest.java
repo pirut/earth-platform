@@ -391,18 +391,18 @@ class CubicSettingsWorldDetailPinTest {
 
     @Test
     void newWorldsPinTheIslandsOwnPlantsAndOlderSavesStayWithoutThem() throws Exception {
-        String flag = "earthplatform.earth.islands", before = System.clearProperty(flag);
+        String flag = "earthplatform.earth.islandPlants", before = System.clearProperty(flag);
         try {
             Path fresh = tempDir.resolve("islands-new");
             CubicSettings.pinEarth(fresh, EarthSettings.defaults(), "");
-            assertEquals("v1", loadProps(fresh).getProperty("earth.islands"));
+            assertEquals("v1", loadProps(fresh).getProperty("earth.islandPlants"));
             assertTrue(open(fresh).islandPlants());
-            assertTrue(open(fresh).farFingerprint().contains("islands=v1"), "saved far terrain is its world's own");
+            assertTrue(open(fresh).farFingerprint().contains("islandPlants=v1"), "saved far terrain is its world's own");
 
             System.setProperty(flag, "false");
             Path off = tempDir.resolve("islands-off");
             CubicSettings.pinEarth(off, EarthSettings.defaults(), "");
-            assertNull(loadProps(off).getProperty("earth.islands"));
+            assertNull(loadProps(off).getProperty("earth.islandPlants"));
             assertFalse(open(off).islandPlants());
             assertTrue(open(fresh).islandPlants(), "the save decides, not today's setting");
 
@@ -419,9 +419,9 @@ class CubicSettingsWorldDetailPinTest {
             assertFalse(open(old).farFingerprint().contains("islands"));
             assertArrayEquals(saved, Files.readAllBytes(old.resolve("generator.properties")));
             Path unknown = tempDir.resolve("islands-unknown");
-            writeEarthProperties(unknown, Map.of("earth.islands", "v2"));
+            writeEarthProperties(unknown, Map.of("earth.islandPlants", "v2"));
             IllegalStateException refused = assertThrows(IllegalStateException.class, () -> open(unknown));
-            assertTrue(refused.getMessage().contains("earth.islands"), refused.getMessage());
+            assertTrue(refused.getMessage().contains("earth.islandPlants"), refused.getMessage());
         } finally {
             if (before == null) System.clearProperty(flag);
             else System.setProperty(flag, before);
@@ -611,7 +611,7 @@ class CubicSettingsWorldDetailPinTest {
         if (!relief.isEmpty()) stamp = "relief=" + relief;
         if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + (shore.equals("v2") ? "v2.4" : shore);
         if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + forest;
-        if (earth.islandPlants()) stamp += (stamp.isEmpty() ? "" : ",") + "islands=v1";
+        if (earth.islandPlants()) stamp += (stamp.isEmpty() ? "" : ",") + "islandPlants=v1";
         if (earth.levelLakes()) stamp += (stamp.isEmpty() ? "" : ",") + "hydrology=v4";
         earth.customTrees(true);
         assertEquals(stamp, earth.farFingerprint());
