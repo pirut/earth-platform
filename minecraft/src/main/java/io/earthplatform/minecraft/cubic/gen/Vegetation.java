@@ -328,7 +328,8 @@ final class Vegetation {
             for (int k = 0; k < 8; k++) {
                 double a = k * Math.PI / 4;
                 int px = cx + (int) Math.round(Math.cos(a) * radius), pz = cz + (int) Math.round(Math.sin(a) * radius);
-                if (gen.waterY(px, pz) == water && gen.surfaceY(px, pz) < water) same++;
+                long gw = gen.groundAndWater(px, pz);
+                if ((int) gw == water && (int) (gw >> 32) < water) same++;
             }
             open = same >= 6;
         }

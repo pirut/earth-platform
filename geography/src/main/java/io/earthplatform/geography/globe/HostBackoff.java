@@ -1,6 +1,7 @@
 package io.earthplatform.geography.globe;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.RefusedDataException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -474,6 +475,11 @@ public final class HostBackoff {
             default -> Why.ERROR;
         };
         return new MissingTerrainException(message, new Trouble(what, uri, offset, length, why, status, since == NEVER ? clock() : since));
+    }
+
+    /** The exception for part of a file its host refused a while ago and is not asked for yet. */
+    static RefusedDataException refused(URI uri, long offset, long length, String what) {
+        return new RefusedDataException(what + " " + uri + " was refused", new Trouble(what, uri, offset, length, Why.REFUSED, 403, clock()));
     }
 
     /** When anything of a reply of any data host last came, {@link Long#MIN_VALUE} for never: whether there is a network at all. */

@@ -281,6 +281,8 @@ class EarthShorelineTest {
      * defined directly in relative block coordinates {@code (dx, dz)} around {@link #HOME_LAT}, {@link #HOME_LON}.
      */
     static final class SyntheticWorld implements AutoCloseable {
+        /** Elevation tiles kept in memory by the worlds made from now on. */
+        static int tilesKept = 128;
         private final HttpServer server;
         final TerrariumTileSource tiles;
         final WorldCoverSource cover;
@@ -340,7 +342,7 @@ class EarthShorelineTest {
 
             URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
             this.terrariumBase = base.resolve("terrarium/");
-            this.tiles = new TerrariumTileSource(terrariumBase, null, true, 128, 8, Duration.ofSeconds(10), List.of());
+            this.tiles = new TerrariumTileSource(terrariumBase, null, true, tilesKept, 8, Duration.ofSeconds(10), List.of());
             this.coverBase = base.resolve("worldcover/");
             this.cover = new WorldCoverSource(coverBase, null, true, 64, 8, Duration.ofSeconds(10));
             this.generator = new EarthGenerator(1234L, biomeRegistry, settings, tiles, cover, null, null);

@@ -66,7 +66,7 @@ class FarStoreTest {
     @Test void aColumnMadeFromGroundThatChangedMeanwhileIsNotKept(@TempDir Path directory) {
         long key = Far.key(2, 1, 1);
         FarStore store = open(directory, "a", 0);
-        int before = store.epoch(key);
+        long before = store.epoch(key);
         store.remove(key);
         store.put(key, before, column(1, 300));
         store.flush();
@@ -198,7 +198,7 @@ class FarStoreTest {
         long key = Far.key(2, 1, 1), edited = Far.key(2, 2, 2);
         FarStore store = open(directory, "a", 0);
         store.remove(edited);
-        int before = store.epoch(key), beforeEdited = store.epoch(edited);
+        long before = store.epoch(key), beforeEdited = store.epoch(edited);
         store.empty();
         store.flush();
         store.put(key, before, column(1, 300));
@@ -219,7 +219,7 @@ class FarStoreTest {
             return column(9, 300);
         });
         writing.await();
-        int before = store.epoch(key);
+        long before = store.epoch(key);
         store.remove(key);
         store.put(key, store.epoch(key), column(2, 300));
         store.put(key, before, column(1, 300));
@@ -355,7 +355,7 @@ class FarStoreTest {
         FarStore store = open(directory, "a", 0);
         try {
             long firstKey = Far.key(2, 0, 0);
-            int beforeFirst = store.epoch(firstKey);
+            long beforeFirst = store.epoch(firstKey);
             for (int i = 0; i < FarStore.MAX_EPOCHS + 50; i++) {
                 store.remove(Far.key(2, i, 0));
             }

@@ -89,7 +89,8 @@ public final class CubicSettings {
     private static final String DGM5_SUFFIX = "+" + Dgm5Elevation.ID;
     private static final Map<String, BareEarth> ground = new HashMap<>();
     private static ClimateSource climate;
-    private static SurfaceWaterSource surfaceWater;
+    /** The second asks again for files the server refused, to tell shadows from lakes by in worlds with hydrology v4. Rivers are traced from the first in every world. */
+    private static SurfaceWaterSource surfaceWater, surfaceWaterAskingAgain;
     private static final Map<String, Drainage> drainages = new HashMap<>();
     private static RiverMap rivers, riversV2;
     private static final Map<String, RiverMap> riversAndStreamsByKey = new HashMap<>();
@@ -167,7 +168,8 @@ public final class CubicSettings {
                 // City worlds made before landmarks keep what the map alone gives them.
                 String landmarks = landmarksVersion(properties.getProperty("earth.landmarks", ""), file);
                 TerrariumTileSource elevation = tiles(elevationId);
-                WorldCoverSource land = coverId.isEmpty() ? null : cover();
+                // Older worlds read land cover through the source itself, which waits for a failing server as ever.
+                WorldCoverSource land = coverId.isEmpty() ? null : EarthGenerator.HYDROLOGY_V4.equals(hydrologyId) ? cover().patient() : cover();
                 ClimateSource weather = land == null ? null : climate();
                 ImagerySource colour = land == null || imageryId.isEmpty() ? null : imagery();
                 RiverMap channels = land == null || riversId.isEmpty() ? null
@@ -184,7 +186,7 @@ public final class CubicSettings {
                     if (!EarthGenerator.ALPINE_FACES.equals(faces)) throw new IllegalStateException("Unsupported alpine faces '" + faces + "' in " + file);
                     earth.enableAlpineFaces();
                 }
-                if (EarthGenerator.HYDROLOGY_V4.equals(hydrologyId)) earth.enableHydrologyV4();
+                if (EarthGenerator.HYDROLOGY_V4.equals(hydrologyId)) earth.enableHydrologyV4(channels == null ? null : surfaceWater(true));
                 else if (EarthGenerator.HYDROLOGY_V3.equals(hydrologyId)) earth.enableHydrologyV3();
                 else if (hydrologyV2) earth.enableHydrologyV2();
                 String surveysId = properties.getProperty("earth.riverSurveys", "");
@@ -817,6 +819,7 @@ public final class CubicSettings {
         if (cover != null) { cover.close(); cover = null; }
         if (climate != null) { climate.close(); climate = null; }
         if (surfaceWater != null) { surfaceWater.close(); surfaceWater = null; }
+        if (surfaceWaterAskingAgain != null) { surfaceWaterAskingAgain.close(); surfaceWaterAskingAgain = null; }
         if (canopy != null) { canopy.close(); canopy = null; }
         if (fields != null) { fields.close(); fields = null; }
         if (imagery != null) { imagery.close(); imagery = null; }
@@ -987,13 +990,13 @@ public final class CubicSettings {
         if (globalJoin) {
             if (riversV2 == null) {
                 String key = RiverMap.V2_ID + "|no-streams";
-                riversV2 = new RiverMap(surfaceWater(), null, 256, true, processedCache("rivers", key), key);
+                riversV2 = new RiverMap(surfaceWater(false), null, 256, true, processedCache("rivers", key), key);
             }
             return riversV2;
         }
         if (rivers == null) {
             String key = SurfaceWaterSource.DATASET_ID + "|no-streams";
-            rivers = new RiverMap(surfaceWater(), null, 256, false, processedCache("rivers", key), key);
+            rivers = new RiverMap(surfaceWater(false), null, 256, false, processedCache("rivers", key), key);
         }
         return rivers;
     }
@@ -1014,7 +1017,7 @@ public final class CubicSettings {
         String basePin = baseElevationPin(elevationPin);
         String key = (globalJoin ? RiverMap.V2_ID : SurfaceWaterSource.DATASET_ID) + "|" + Drainage.ID + "|" + basePin;
         return riversAndStreamsByKey.computeIfAbsent(key, k -> new RiverMap(
-                surfaceWater(), drainage(basePin), 256, globalJoin, processedCache("rivers", k), k));
+                surfaceWater(false), drainage(basePin), 256, globalJoin, processedCache("rivers", k), k));
     }
 
     private static synchronized Drainage drainage(String elevationPin) {
@@ -1027,18 +1030,20 @@ public final class CubicSettings {
     }
 
     /** Surface water occurrence, cached on disk beside the elevation tiles. */
-    private static synchronized SurfaceWaterSource surfaceWater() {
-        if (surfaceWater == null) {
+    private static synchronized SurfaceWaterSource surfaceWater(boolean asksAgain) {
+        SurfaceWaterSource source = asksAgain ? surfaceWaterAskingAgain : surfaceWater;
+        if (source == null) {
             Path cache = cacheFolder().resolve(SurfaceWaterSource.DATASET_ID);
             try {
                 // Blocks are 64 KiB decoded and cover 7 km.
-                surfaceWater = new SurfaceWaterSource(SurfaceWaterSource.JRC_GSW, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
-                        96, 16, Duration.ofSeconds(30));
+                source = new SurfaceWaterSource(SurfaceWaterSource.JRC_GSW, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
+                        96, 16, Duration.ofSeconds(30), asksAgain);
             } catch (IOException failure) {
                 throw new UncheckedIOException("Could not open the surface water cache at " + cache, failure);
             }
+            if (asksAgain) surfaceWaterAskingAgain = source; else surfaceWater = source;
         }
-        return surfaceWater;
+        return source;
     }
 
     /** Climate shared by every Earth world in this game, cached on disk beside the elevation tiles. */

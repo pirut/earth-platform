@@ -16,7 +16,7 @@ final class FarPlanColumns<T> {
     private final Long2ObjectOpenHashMap<T> changed = new Long2ObjectOpenHashMap<>();
     private final LongOpenHashSet ready = new LongOpenHashSet();
     /** What came of a column: see {@link FarUnsure#answered}. */
-    private record Answer(boolean fresh, int first, int last, int came) {}
+    private record Answer(boolean fresh, int first, int last, int came, int since) {}
     /** The last that came of each column, and columns to be asked for again. */
     private final Long2ObjectOpenHashMap<Answer> answered = new Long2ObjectOpenHashMap<>();
     private final Long2IntOpenHashMap left = new Long2IntOpenHashMap();
@@ -53,9 +53,12 @@ final class FarPlanColumns<T> {
     void kept(long key, boolean laidBy) { kept.put(key, laidBy); }
 
     /** The server sent this column, asked for or not (see {@link FarUnsure#answered}). */
-    void answered(long key, boolean fresh, int first, int last, int came) {
+    void answered(long key, boolean fresh, int first, int last, int came) { answered(key, fresh, first, last, came, FarAsks.NONE); }
+
+    /** The same, of an answer known to have been given at tick {@code since} or later. */
+    void answered(long key, boolean fresh, int first, int last, int came, int since) {
         Answer before = answered.get(key);
-        answered.put(key, new Answer(fresh || before != null && before.fresh, first, last, came));
+        answered.put(key, new Answer(fresh || before != null && before.fresh, first, last, came, before == null ? since : Math.max(since, before.since)));
     }
 
     /** The server sent this column, and it was thrown away without ever being held. */
@@ -115,9 +118,9 @@ final class FarPlanColumns<T> {
         Long2IntMaps.fastForEach(left, entry -> held.unsure.left(entry.getLongKey(), entry.getIntValue()));
         Long2ObjectMaps.fastForEach(answered, entry -> {
             Answer answer = entry.getValue();
-            held.unsure.answered(entry.getLongKey(), answer.fresh, answer.first, answer.last, answer.came);
+            held.unsure.answered(entry.getLongKey(), answer.fresh, answer.first, answer.last, answer.came, answer.since);
         });
-        // Answers may have been lost with the batches before.
+        // Answers, and what was thrown away, may have been lost with the batches before.
         if (whole) held.unsure.all(columns.keySet(), now);
         Long2ObjectMaps.fastForEach(changed, entry -> {
             if (entry.getValue() != null) return;
