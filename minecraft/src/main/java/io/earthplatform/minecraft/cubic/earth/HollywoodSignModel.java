@@ -23,7 +23,7 @@ final class HollywoodSignModel {
         b.part(new Part(0, 0, 0, half, STROKE, APART, letter != 'L'));
         for (double x : posts(letter, half)) b.line(x, .1, 0, x, POSTS + (letter == 'Y' ? .5 : .1), 0, steel, 1, 4);
         for (boolean fine : new boolean[] {true, false}) for (double[] s : strokes(letter, wide, fine))
-            b.line(half-s[0], POSTS+s[1], 0, half-s[2], POSTS+s[3], 0, white, fine ? 2 : 4, fine ? 2 : 16);
+            b.line(half-s[0], POSTS+s[1], 0, half-s[2], POSTS+s[3], 0, white, fine ? LandmarkModel.Line.PAST_A_METRE : 4, fine ? 2 : 16);
         return b.build();
     }
 

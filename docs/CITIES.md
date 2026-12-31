@@ -48,9 +48,9 @@ The models are original work, shaped from published measures. The heights of the
 
 How much of the queens' pyramids still stands is an estimate too: sources give their first heights, 30 m for Khufu's queens, but only "about two thirds lost" for the northernmost, and nothing for the others that we found. Christ's terraces are an estimate made to fit a steep summit.
 
-No tree or bamboo takes root close to a landmark, near by or in the far view: within 34 m of Christ the Redeemer, 56 m of the Statue of Liberty, 64 m of Tokyo Tower, 75 m of the middle of Stonehenge and 400 m of the moai. Each landmark's line in `Landmark.ALL` has its own distance, and those in deserts have none.
+No tree or bamboo takes root close to a landmark, near by or in the far view: within 34 m of Christ the Redeemer, 56 m of the Statue of Liberty, 64 m of Tokyo Tower, 75 m of the middle of Stonehenge and 400 m of the moai. From there on the edge wanders, up to 30 % further out and 15 % on average, so the forest does not end in a circle. It is the same edge in blocks and in voxels of every size. Each landmark's line in `Landmark.ALL` has its own distance, and those in deserts have none.
 
-Where the ground is higher than a landmark it stays and covers that part, but for the Opera House, the Sphinx and Khafre's pyramid. The elevation data still has part of that pyramid, up to 19 m high along its south side, so it stands on the middle height of the ground round it, and what is left over there is cut away. That cut fades into the plateau over 24 m along an uneven line, and the paths of the map go on across it.
+Where the ground is higher than a landmark it stays and covers that part, but for the Opera House, the Sphinx and Khafre's pyramid. The elevation data still has part of that pyramid, up to 19 m high along its south side, so it stands on the middle height of the ground round it, and what is left over there is cut away. The temple of Amenhotep II beside the Sphinx lies outside the hollow: its walls go down to the ground where that falls away, and are covered where it is higher ([on three made-up slopes](images/landmarks/great-sphinx-slopes.png)). That cut fades into the plateau over 24 m along an uneven line, and the paths of the map go on across it.
 
 ### Landmarks from afar
 
@@ -65,7 +65,11 @@ Far terrain is drawn in voxels of 2, 4, 8 m and more. A voxel used to be filled 
 
 Each model says at which size its strokes end: 8 m voxels for the stones and the moai, 16 m for the letters, 64 m for the tower. All of it is worked out for a whole landmark at once from its place alone, so it does not matter which part is asked for first. Up to about a kilometre the sign can be read. At 8 m a whole letter is one or two voxels wide, so from 2 km it is a broken row of white slabs, and at 32 m, from 6 km, the sign, Stonehenge and the moai are gone.
 
-Small statues have a rule of their own near by: a moai is three blocks wide, and at the 34 degrees its platform lies at to the blocks its face would come out broken. So each stands on the middle of a block and looks the nearest of eight ways, 11 degrees off the real one.
+Blocks can be larger than a metre too. In a world whose home is far from the equator, places nearer to it are drawn at more metres a block, 1.33 at the sign for a home at 51.5° N. Letters and stones thinner than such a block are drawn by their strokes from just over a metre a block on, so none of them is lost near by.
+
+![The Hollywood Sign at 1.33 m a block, as blocks and in the finest voxels](images/landmarks/hollywood-sign-coarse.png)
+
+Small statues have a rule of their own near by: a moai is three blocks wide, and at the 34 degrees its platform lies at to the blocks its face would come out broken. So each stands on the middle of a block and looks the nearest of eight ways, 11 degrees off the real one. Where two would then share a side, one moves over by a block.
 
 ![The Hollywood Sign as blocks and from 500 m, 1, 2 and 6 km, before and now](images/landmarks/hollywood-sign-views.png)
 ![Stonehenge, before and now](images/landmarks/stonehenge-views.png)

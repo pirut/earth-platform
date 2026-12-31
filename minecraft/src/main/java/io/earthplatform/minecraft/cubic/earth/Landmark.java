@@ -11,7 +11,8 @@ import java.util.function.Supplier;
  * @param bearing  where it faces, in degrees clockwise from true north: its model's z axis
  * @param reach    how far the model and the mapped buildings it takes the place of go from its middle, in metres. Nothing of
  *                 it may lie further out: it is not asked for there
- * @param open     how far from its middle no tree takes root, in metres, near and far. That can be further than the reach.
+ * @param open     how far from its middle no tree takes root, in metres, near and far. That can be further than the reach, and the edge
+ *                 of the clearing wanders up to {@link Landmarks#WANDER} of it further out.
  *                 Trees of a map of forests would hide a statue that is no taller than they are
  * @param model    the whole of it, from its foot on the ground up
  * @param claim    which mapped buildings it takes the place of

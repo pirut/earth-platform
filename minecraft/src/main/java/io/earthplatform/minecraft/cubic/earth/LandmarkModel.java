@@ -39,6 +39,8 @@ final class LandmarkModel {
      * @param part which {@link Part} it is a stroke of, or 0
      */
     record Line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, double finest, double coarsest, int part) {
+        /** The finest for what is hardly thicker than a block: in every one of more than a metre, where being half full comes and goes by chance. */
+        static final double PAST_A_METRE = 1.42;
         /** Between two sizes it goes by the nearer one. What is still seen in voxels of 64 m is in all that are larger, too. */
         boolean in(double voxel) { return (finest <= 1 || voxel > finest*.71) && (coarsest >= 64 || voxel < coarsest*1.42); }
         double length() { return Math.sqrt((x1-x0)*(x1-x0) + (y1-y0)*(y1-y0) + (z1-z0)*(z1-z0)); }
@@ -82,9 +84,9 @@ final class LandmarkModel {
      * A statue so small that single blocks make its face. At a slant to the blocks every feature of it would come out broken, and in each of
      * them otherwise. So it stands on the middle of a block and looks the nearest of eight ways, and where blocks are nearly a metre it is
      * drawn as if they were one. All that is over {@code low} within
-     * {@code half} metres of its middle is part of it.
+     * {@code half} metres of its middle is part of it, and it is then {@code blocks} wide.
      */
-    record Figure(double x, double z, double half, double low) {
+    record Figure(double x, double z, double half, double low, int blocks) {
         boolean has(double px, double pz) { return Math.abs(px-x) < half && Math.abs(pz-z) < half; }
     }
 
@@ -94,6 +96,9 @@ final class LandmarkModel {
      */
     @FunctionalInterface interface Yard { double at(double x, double z); }
 
+    /** A part of the ground. */
+    @FunctionalInterface interface Area { boolean has(double x, double z); }
+
     final List<Matter> matters;
     final List<Line> lines;
     /** By the number of a part, less one. */
@@ -101,6 +106,8 @@ final class LandmarkModel {
     final List<Bands> bands;
     final List<Figure> figures;
     final Yard yard;
+    /** Where it only lies on the ground, though the rest of it cuts into that. */
+    final Area lies;
     /** The corner of the first column, in metres, and how many columns there are each way. */
     final double minX, minZ;
     final int nx, nz;
@@ -120,6 +127,7 @@ final class LandmarkModel {
         bands = List.copyOf(b.bands);
         figures = List.copyOf(b.figures);
         yard = b.yard;
+        lies = b.lies;
         minX = b.minX;
         minZ = b.minZ;
         nx = b.nx;
@@ -160,8 +168,6 @@ final class LandmarkModel {
         return i < 0 || j < 0 || i >= nx || j >= nz ? -1 : j*nx + i;
     }
     boolean empty(int column) { return first[column] == first[column+1]; }
-    /** Whether a column is filled from its lowest row. */
-    boolean stands(int column) { return !empty(column) && kinds[first[column]] != 0; }
     /** Which matter, by its number, voxels of a size count. */
     boolean[] counted(double voxel) {
         boolean[] out = new boolean[matters.size() + 1];
@@ -169,12 +175,10 @@ final class LandmarkModel {
         return out;
     }
     /** Adds a column to a pile: for each half-metre row and matter, how many columns have it there. */
-    void pile(int column, int[] into) { pile(column, into, null); }
-    void pile(int column, int[] into, boolean[] counted) { pile(column, into, counted, 0, rows); }
     void pile(int column, int[] into, boolean[] counted, int low, int high) {
         int width = matters.size() + 1, from = 0;
         for (int i = first[column]; i < first[column+1]; i++) {
-            if (kinds[i] != 0 && (counted == null || counted[kinds[i]])) for (int r = Math.max(low, from); r < Math.min(high, ends[i]); r++) into[r*width + kinds[i]]++;
+            if (kinds[i] != 0 && counted[kinds[i]]) for (int r = Math.max(low, from); r < Math.min(high, ends[i]); r++) into[r*width + kinds[i]]++;
             from = ends[i];
         }
     }
@@ -218,6 +222,7 @@ final class LandmarkModel {
         private final List<Figure> figures = new ArrayList<>();
         private int part;
         private Yard yard = (x, z) -> Double.NaN;
+        private Area lies = (x, z) -> false;
 
         Builder(double minX, double maxX, double floor, double maxY, double minZ, double maxZ) {
             this.minX = Math.floor(minX);
@@ -303,12 +308,16 @@ final class LandmarkModel {
             part = 0;
             return this;
         }
-        Builder figure(double x, double z, double half, double low) {
-            figures.add(new Figure(x, z, half, low));
+        Builder figure(double x, double z, double half, double low, int blocks) {
+            figures.add(new Figure(x, z, half, low, blocks));
             return this;
         }
         Builder yard(Yard yard) {
             this.yard = yard;
+            return this;
+        }
+        Builder lies(Area lies) {
+            this.lies = lies;
             return this;
         }
         Builder bands(double low, double high, int count, int first, int second) {

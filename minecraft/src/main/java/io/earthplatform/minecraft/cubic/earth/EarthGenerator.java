@@ -9500,7 +9500,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * said no must go on saying no, and should hold nothing but what it reads: a shared thread may outlive the world.
      * A kind of data gives ONE test per arrivals number, not one per square: the list is searched at every lack.
      */
-    private void lacks(java.util.function.BooleanSupplier good) {
+    final void lacks(java.util.function.BooleanSupplier good) {
         Lacks now = lacks.get();
         long at = ++now.count;
         for (Lack lack : now.all)

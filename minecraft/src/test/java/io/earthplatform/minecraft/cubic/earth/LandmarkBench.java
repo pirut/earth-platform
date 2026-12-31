@@ -32,12 +32,14 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 /**
  * Draws the landmarks from the blocks and voxels the generator makes on the real ground, without the game. Set
  * {@code EARTH_LANDMARK_DRAWINGS} to a folder for the pictures and {@code EARTH_LANDMARK_CACHE} to one for map data.
- * {@code EARTH_LANDMARK_ONLY} picks one by name.
+ * {@code EARTH_LANDMARK_ONLY} picks one by name. {@code EARTH_LANDMARK_HOME} is a latitude to draw them in the world of a home there, where a
+ * block can be more than a metre.
  */
 @EnabledIfEnvironmentVariable(named = "EARTH_LANDMARK_DRAWINGS", matches = ".+")
 class LandmarkBench {
     private static final Path OUT = Path.of(System.getenv().getOrDefault("EARTH_LANDMARK_DRAWINGS", "."));
     private static final Path CACHE = Path.of(System.getenv().getOrDefault("EARTH_LANDMARK_CACHE", "."));
+    private static final String HOME = System.getenv().getOrDefault("EARTH_LANDMARK_HOME", "");
     private static final int SKY = 0xBFD9F2;
 
     /** With vanilla's tags: without them nothing passes for ground, so the far view evens nothing out, and no tree finds a footing. */
@@ -60,7 +62,7 @@ class LandmarkBench {
             Path world = Files.createTempDirectory(CACHE, "landmark-world");
             // Only this style knows the tombs round the pyramids from houses.
             if (group.id.endsWith("giza") || group.id.endsWith("sphinx")) System.setProperty("earthplatform.earth.cityStyle", "streets-v4");
-            try { CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true); }
+            try { CubicSettings.pinEarth(world, EarthSettings.at(HOME.isEmpty() ? mark.latitude() : Double.parseDouble(HOME), mark.longitude()), "", true); }
             finally { System.clearProperty("earthplatform.earth.cityStyle"); }
             sheets(group, real((CityEarthGenerator) CubicSettings.open(world, 1234L, biomes)));
         }
@@ -105,6 +107,30 @@ class LandmarkBench {
             ImageIO.write(sheet, "png", OUT.resolve(group.id + "-views.png").toFile());
             System.out.println("Drew the views of " + group.id);
         }
+    }
+
+    /** The temple beside the Sphinx on made-up ground that rises or falls by a quarter across it, near and from afar. */
+    @Test void slopes() throws Exception {
+        boot();
+        Files.createDirectories(OUT);
+        Landmark mark = named("great-sphinx");
+        List<BufferedImage> shots = new ArrayList<>();
+        for (double[] slope : new double[][] {{.25, .1}, {-.25, .1}, {.1, -.12}}) {
+            Path map = Files.createTempDirectory(CACHE, "landmark-map");
+            try (var land = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, mark.latitude(), mark.longitude(), (dx, dz) -> 60 + dx*slope[0] + dz*slope[1], (dx, dz) -> io.earthplatform.geography.globe.WorldCoverSource.GRASSLAND)) {
+                CityEarthGenerator city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(mark.latitude(), mark.longitude()), land.tiles, land.cover, null, null, null, null,
+                        map, false, CityEarthGenerator.Style.HORIZON_V3, null, true);
+                Source from = real(city);
+                double[] at = from.grid().toBlock(mark.latitude(), mark.longitude());
+                for (int j = -9; j <= 9; j++) for (int i = -9; i <= 9; i++)
+                    CityFixture.write(map, (int) Math.floor((at[0]/from.grid().worldWidthBlocks() + .5)*16384) + i, (int) Math.floor((at[1]/from.grid().worldWidthBlocks() + .5)*16384) + j, new byte[0]);
+                int x = (int) Math.floor(at[0]), z = (int) Math.floor(at[1]), y = city.surfaceY(x + 9, z - 35);
+                String ground = String.format("Ground %s %.0f %% to the east and %s %.0f %% to the south", slope[0] > 0 ? "up" : "down", Math.abs(slope[0])*100, slope[1] > 0 ? "up" : "down", Math.abs(slope[1])*100);
+                shots.add(shot(from.near(x-60, z-90, 140, y-50, y+50), x + 9, y + 2, z - 35, 215, 32, 9, 480, ground));
+                shots.add(shot(from.far(1, x-60, z-90, 140, y-50, y+50), x + 9, y + 2, z - 35, 215, 32, 9, 480, "The same in voxels of 2 m"));
+            }
+        }
+        sheet(mark, "slopes", shots, 2);
     }
 
     /** Ruins of the map's own, in the style that draws them: where, how far round, and how close to look. */
@@ -183,6 +209,13 @@ class LandmarkBench {
         }
         System.out.printf("test of a column against %d landmarks: %.1f ns (%d found)%n", Landmark.ALL.size(), each, found);
         Landmarks.Ground flat = (x, z) -> 66;
+        double open = 1e9;
+        for (int pass = 0; pass < 5; pass++) {
+            long began = System.nanoTime();
+            for (int i = 0; i < n; i++) if (marks.open(i, i*7, flat)) found++;
+            open = Math.min(open, (System.nanoTime()-began)/(double) n);
+        }
+        System.out.printf("whether one place with trees lies in a clearing: %.1f ns (%d found)%n", open, found);
         for (Landmark mark : Landmark.ALL) {
             long began = System.nanoTime();
             LandmarkModel model = mark.model().get();
@@ -327,10 +360,12 @@ class LandmarkBench {
         for (Landmarks.Column c : stamp.cells) if (c != null && (column == null || c.top > column.top)) column = c;
         // The highest of a model is not always in its middle.
         int highest = 0;
+        boolean[] every = new boolean[model.matters.size()+1];
+        java.util.Arrays.fill(every, true);
         for (int i = 0; i < 256; i++) {
             int[] pile = new int[(model.rows+1)*(model.matters.size()+1)];
             int c = model.column((i & 15)-8, (i >> 4)-8);
-            if (c >= 0) model.pile(c, pile);
+            if (c >= 0) model.pile(c, pile, every, 0, model.rows);
             for (int k = 0; k < pile.length; k++) if (pile[k] != 0) highest = Math.max(highest, k/(model.matters.size()+1)/2);
         }
         return column.top - highest - (int) model.floor;

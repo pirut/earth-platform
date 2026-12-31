@@ -37,8 +37,9 @@ final class SphinxModel {
         int face = b.matter(Matter.of(Blocks.SMOOTH_SANDSTONE, Blocks.SMOOTH_SANDSTONE, 5)), shade = b.matter(Matter.of(Blocks.OAK_PLANKS, Blocks.BIRCH_PLANKS, 4));
         int granite = b.matter(Matter.of(Blocks.POLISHED_GRANITE, Blocks.POLISHED_GRANITE, 1)), wall = b.matter(Matter.of(Blocks.SANDSTONE, Blocks.CUT_SANDSTONE, 2));
         temples(b, ground, wall, worn, granite);
-        // Mud brick, a metre or two of it over ground that rises to the north.
-        b.add(-8, 27, 0, 8, 18, 53, (x, y, z) -> LandmarkModel.within(LATER_WALLS, x, z) && y < 2.6 + (z-18.6)*.077 + Math.sin(x*.5 + z*.3)*.8 + Math.sin(z*.9 - x*.4)*.5, b.matter(Blocks.MUD_BRICKS));
+        // Mud brick, a metre or two of it over ground that rises to the north. It lies outside the hollow, so it goes down to lower ground and is covered by higher.
+        b.lies((x, z) -> z > 18.9 && (LandmarkModel.within(LATER, x, z) || LandmarkModel.edge(LATER, true, x, z) < 3));
+        b.add(-8, 27, -3, 8, 18, 53, (x, y, z) -> LandmarkModel.within(LATER_WALLS, x, z) && y < 2.6 + (z-18.6)*.077 + Math.sin(x*.5 + z*.3)*.8 + Math.sin(z*.9 - x*.4)*.5, b.matter(Blocks.MUD_BRICKS));
         add(b, -43, 46, -3, 0, -32, 23, (x, y, z) -> LandmarkModel.within(HOLLOW, x, z), (x, y, z) -> Math.sin(x*.5 + Math.sin(z*.4)*2) + Math.sin(z*.7 - x*.2) > .9 ? sand : ground);
         LandmarkModel.Paint rock = (x, y, z) -> soft(x, y) ? worn : y < 3.5 + Math.sin(x*.3)*1.2 ? patched : hard;
         add(b, -37, 21, 0, 14, -10, 14, (x, y, z) -> body(x, y, Math.abs(z-MIDDLE)), rock);

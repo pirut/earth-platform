@@ -16,11 +16,13 @@ final class AhuTongarikiModel {
     /** From the statues' own left to their right. */
     private static final double[] HIGH = {5.8, 6.6, 7.2, 5.6, 7.8, 6.2, 8.1, 7.0, 7.6, 8.7, 6.6, 8.2, 6.9, 7.5, 6.0};
     private static final int TOPKNOT = 1;
+    /** They are 3 m wide, but only 2.6 m apart: in voxels of a little more than 2 m two of them can already fill what is between them, and are strokes. */
+    private static final double THICK = 1.7;
 
     static LandmarkModel whole() {
         Builder b = new Builder(-86, 86, 0, 15, -8, 20);
         int wall = b.matter(Matter.of(Blocks.POLISHED_BASALT, Blocks.POLISHED_DEEPSLATE, 1)), top = b.matter(Blocks.COBBLESTONE), ramp = b.matter(Matter.of(Blocks.ANDESITE, Blocks.POLISHED_ANDESITE, 1));
-        int tuff = b.matter(Matter.thin(Blocks.TUFF, Blocks.POLISHED_TUFF, 8, 3.2)), shade = b.matter(Matter.thin(Blocks.DEEPSLATE, Blocks.POLISHED_TUFF, 14, 3.2)), still = b.matter(Matter.thin(Blocks.TUFF, Blocks.POLISHED_TUFF, 1, 3.2).from(1.5)), scoria = b.matter(Matter.thin(Blocks.RED_TERRACOTTA, Blocks.BRICKS, 40, 3.2));
+        int tuff = b.matter(Matter.thin(Blocks.TUFF, Blocks.POLISHED_TUFF, 8, THICK)), shade = b.matter(Matter.thin(Blocks.DEEPSLATE, Blocks.POLISHED_TUFF, 14, THICK)), still = b.matter(Matter.thin(Blocks.TUFF, Blocks.POLISHED_TUFF, 1, THICK).from(1.5)), scoria = b.matter(Matter.thin(Blocks.RED_TERRACOTTA, Blocks.BRICKS, 40, THICK));
         // The wings, lower, then the platform and its cobbled ramp down towards the land.
         b.add(-86, 86, 0, 2, -4, 20, (x, y, z) -> y < Math.min(2, (17-z)*.22), (x, y, z) -> z < -2.5 ? wall : ramp);
         b.box(-49, 49, 0, TOP, -4.5, 4, top).box(-49, 49, 0, TOP, -4.5, -3, wall);
@@ -48,7 +50,7 @@ final class AhuTongarikiModel {
         // Under its features, a plain block for voxels in which these would only be notches.
         b.add(at-2.8, at+2.8, TOP, TOP+all, -2.8, 2.8, (x, y, z) -> Math.abs(z+x-at) < 1.5*Math.sqrt(2) && Math.abs(z-x+at) < 1.5*Math.sqrt(2), still);
         b.add(at-2.8, at+2.8, TOP, TOP+all, -2.8, 2.8, (x, y, z) -> moai(x-at, y-TOP, z, body, head) > 0, (x, y, z) -> moai(x-at, y-TOP, z, body, head) == 2 ? shade : tuff);
-        b.figure(at, 0, 2.8, TOP);
+        b.figure(at, 0, 2.8, TOP, 3);
     }
     /** 0 for nothing, 1 for stone and 2 for its shadows. */
     private static int moai(double x, double y, double z, int body, int head) {

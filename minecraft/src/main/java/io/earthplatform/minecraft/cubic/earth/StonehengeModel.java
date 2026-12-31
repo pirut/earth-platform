@@ -57,11 +57,12 @@ final class StonehengeModel {
         for (int n : LINTELS) beam(b, RADIUS, at(n), at(n)+12, 4.1, 5.1, lintel);
         // The Heel Stone, by itself out on the axis, leaning in.
         double hx = 77.4*sin(51), hz = 77.4*cos(51);
-        b.limb(hx, 0, hz, 1.4, hx-.8, 4.2, hz-.6, .9, (x, y, z) -> worn).part(STONES).line(hx-.3, .1, hz-.2, hx-.3, 3.8, hz-.2, worn, 2, 4);
+        b.limb(hx, 0, hz, 1.4, hx-.8, 4.2, hz-.6, .9, (x, y, z) -> worn).part(STONES).line(hx-.3, .1, hz-.2, hx-.3, 3.8, hz-.2, worn, FINEST, 4);
         return b.build();
     }
 
     private static final int STONES = 1;
+    private static final double FINEST = LandmarkModel.Line.PAST_A_METRE;
     /** The upright ones are 1.2 m thick or a little more. Far away they are of blocks that are not taken for a part of the ground. */
     private static int standing(Builder b, Block near) {
         return b.matter(Matter.thin(near, near == Blocks.STONE ? Blocks.STONE_BRICKS : Blocks.POLISHED_ANDESITE, 3, 1.24));
@@ -72,12 +73,12 @@ final class StonehengeModel {
     /** A stone on its narrow end, its broad side along a bearing. The top is a little narrower. */
     private static void upright(Builder b, double x, double z, double half, double thick, double bearing, double high, int stone) {
         b.slab(x, z, half, thick, bearing, 0, high-1, stone).slab(x, z, half*.9, thick, bearing, high-1, high, stone);
-        b.line(x, .1, z, x, high-.3, z, stone, 2, 8);
+        b.line(x, .1, z, x, high-.3, z, stone, FINEST, 8);
     }
     private static void beam(Builder b, double r, double from, double to, double low, double high, int stone) {
         double x0 = r*sin(from), z0 = r*cos(from), x1 = r*sin(to), z1 = r*cos(to), mid = (from+to)/2;
         b.slab((x0+x1)/2, (z0+z1)/2, Math.hypot(x1-x0, z1-z0)/2 + .1, .6, mid+90, low, high, stone);
-        b.line(x0, low+.5, z0, x1, low+.5, z1, stone, 2, 2);
+        b.line(x0, low+.5, z0, x1, low+.5, z1, stone, FINEST, 2);
     }
     private static void pair(Builder b, double x, double z, double bearing, double high, int stone, int lintel) {
         double dx = sin(bearing)*1.8, dz = cos(bearing)*1.8;
@@ -86,8 +87,8 @@ final class StonehengeModel {
         // Two uprights one can see through between, and from further away one thing as wide as both.
         for (int size = 2; size <= 8; size += 6) {
             b.part(size == 2 ? new Part(STONES, 0, 0, 0, 0, 0, false) : new Part(STONES, x, z, 2.65, 1.3, 3, false));
-            for (int s = -1; s <= 1; s += 2) b.line(x+s*dx, .1, z+s*dz, x+s*dx, high-1.1, z+s*dz, stone, size == 2 ? 2 : 4, size);
-            b.line(x-dx*1.4, high-.5, z-dz*1.4, x+dx*1.4, high-.5, z+dz*1.4, lintel, size == 2 ? 2 : 4, size);
+            for (int s = -1; s <= 1; s += 2) b.line(x+s*dx, .1, z+s*dz, x+s*dx, high-1.1, z+s*dz, stone, size == 2 ? FINEST : 4, size);
+            b.line(x-dx*1.4, high-.5, z-dz*1.4, x+dx*1.4, high-.5, z+dz*1.4, lintel, size == 2 ? FINEST : 4, size);
         }
     }
     private static double sin(double degrees) { return Math.sin(Math.toRadians(degrees)); }
