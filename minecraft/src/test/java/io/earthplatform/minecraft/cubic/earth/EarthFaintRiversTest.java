@@ -351,6 +351,59 @@ class EarthFaintRiversTest {
         }
     }
 
+    /** A thread remembers its last tile for longer than a world may last. */
+    @Test
+    void whatAThreadRemembersOfAShoreDoesNotHoldTheWorld(@TempDir Path folder) throws Exception {
+        EarthSettings settings = new EarthSettings(36.2, -75.8, 1 / Math.cos(Math.toRadians(36.2)), MercatorGrid.PROJECTION_ID);
+        try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, settings, (x, z) -> z < 40 ? 1.2 : 0,
+                (x, z) -> z < 40 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER);
+             Line line = new Line(world, 2); SurfaceWaterServer server = new SurfaceWaterServer(); SurfaceWaterSource record = server.source(folder, true)) {
+            EarthGenerator generator = generator(world, line, 4, record);
+            generator.enableShoreV2();
+            shore(world, generator);
+            var tile = (EarthGenerator.Shared<?>) field(((ThreadLocal<?>) field(field(generator, "shoreV2"), "last")).get(), "tile");
+            assertFalse(tile.lacked().isEmpty(), "made while the record was refused");
+            var reached = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Object, Boolean>());
+            var next = new java.util.ArrayDeque<Object>(java.util.List.of(tile));
+            while (!next.isEmpty()) {
+                Object one = next.pop();
+                if (!reached.add(one)) continue;
+                assertFalse(one instanceof EarthGenerator || one instanceof EarthShoreV2 || one instanceof SurfaceWaterSource, "reaches " + one.getClass());
+                if (one instanceof java.util.Collection<?> all) next.addAll(all);
+                if (!one.getClass().getName().startsWith("io.earthplatform")) continue;
+                for (Field field : one.getClass().getDeclaredFields()) {
+                    if (field.getType().isPrimitive() || java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+                    field.setAccessible(true);
+                    if (field.get(one) != null) next.push(field.get(one));
+                }
+            }
+            assertTrue(reached.size() > 3, "the tests were looked into: " + reached.size());
+        }
+    }
+
+    /** The rule for shadows waits a while before it reads what it lacked again; a column that meets the wait lacks the same as the first. */
+    @Test
+    void whoMeetsTheWaitOfASilentRecordLacksItOnlyUntilAHostAnswers(@TempDir Path folder) throws Exception {
+        int port;
+        try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
+        try (SyntheticWorld world = town(WorldCoverSource.BUILT_UP); Line line = new Line(world, 2);
+             SurfaceWaterSource silent = new SurfaceWaterSource(URI.create("http://127.0.0.1:" + port + "/"), folder, true, 64, 1, Duration.ofSeconds(1), true);
+             var threads = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            columns(world, generator(world, line, 3, null), false);
+            EarthGenerator generator = generator(world, line, 4, silent);
+            columnsOrMissing(world, generator);
+            java.util.concurrent.Callable<java.util.function.BooleanSupplier> ask = () -> {
+                long mark = generator.lackMark();
+                assertEquals(false, call(generator, "shadedSlope", field(generator, "bothSlopes"), world.homeX, world.homeZ, 1));
+                return generator.lackedSince(mark);
+            };
+            var tests = java.util.List.of(threads.submit(ask).get(), threads.submit(ask).get());
+            for (var test : tests) assertTrue(test.getAsBoolean());
+            try (SyntheticWorld other = town(WorldCoverSource.BUILT_UP)) { other.ground(0, 0, new int[2]); }
+            for (var test : tests) assertFalse(test.getAsBoolean(), "a host has answered");
+        }
+    }
+
     private static void columnsOrMissing(SyntheticWorld world, EarthGenerator generator) {
         try { columns(world, generator, false); } catch (io.earthplatform.geography.MissingTerrainException first) { }
     }

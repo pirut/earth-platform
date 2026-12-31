@@ -206,6 +206,8 @@ public final class SurfaceWaterSource implements AutoCloseable {
         int side = SQUARE * PIXELS_PER_DEGREE, across = Math.ceilDiv(side, TILE);
         int top = Math.max(0, (int) Math.floor((NORTH - north) * PIXELS_PER_DEGREE)), bottom = Math.min(DOWN - 1, (int) Math.floor((NORTH - south) * PIXELS_PER_DEGREE));
         int left = (int) Math.floor((west + 180) * PIXELS_PER_DEGREE), right = (int) Math.floor((east + 180) * PIXELS_PER_DEGREE);
+        // Across the date line the east lies west of the west.
+        if (right < left) right += ACROSS;
         List<Runnable> loads = new ArrayList<>();
         // From one block's edge to the next: the blocks start anew with each square.
         for (int row = top; row <= bottom; row += Math.min(TILE - row % side % TILE, side - row % side))

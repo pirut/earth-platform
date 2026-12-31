@@ -34,6 +34,23 @@ class SurfaceWaterPrefetchTest {
         }
     }
 
+    /** As a map gives a box that crosses it: its west lies east of its east. */
+    @Test
+    void anAreaAcrossTheDateLineIsLoadedOnBothSides(@TempDir Path folder) throws Exception {
+        try (SurfaceWaterServer server = new SurfaceWaterServer(); SurfaceWaterSource record = server.source(folder, false)) {
+            double step = 1.0 / SurfaceWaterSource.PIXELS_PER_DEGREE, half = 300 * step;
+            server.status = 206;
+            record.prefetch(40 - half, 180 - half, 40 + half, -180 + half);
+            int asked = server.asked.get();
+            assertTrue(asked > 0);
+            for (double d = -half + step / 2; d < half; d += 16 * step) for (double e = step / 2; e < half; e += 16 * step) {
+                record.occurrence(40 + d, 180 - e);
+                record.occurrence(40 + d, -180 + e);
+            }
+            assertEquals(asked, server.asked.get());
+        }
+    }
+
     private static void read(SurfaceWaterSource record, double half, double step) {
         for (double d = -half + step / 2; d < half; d += 16 * step) for (double e = -half + step / 2; e < half; e += 16 * step) record.occurrence(40 + d, 10 + e);
     }

@@ -3695,7 +3695,10 @@ public class EarthGenerator extends SurfaceGenerator {
             long mark = lackMark();
             boolean river = coverAt(x, z, 1) == RIVER;
             // What is a river only for now, as faintRiver may tell, is no answer to keep.
-            if (lackMark() != mark) throw new RefusedDataException("Data to judge a river by was refused");
+            if (lackMark() != mark) {
+                Lacks met = lacks.get();
+                throw new RefusedDataException("Data to judge a river by was refused", met.silentAt > mark ? met.silent : null);
+            }
             return river;
         }
 
@@ -3768,17 +3771,23 @@ public class EarthGenerator extends SurfaceGenerator {
         } catch (MissingTerrainException missing) {
             if (Thread.currentThread().isInterrupted()) throw missing;
             var silent = missing.trouble();
-            long heard = HostBackoff.lastHeard();
             if (waterRecord.offline()) lacks(mapLacked.computeIfAbsent(mapArrivals.getAsInt(), then -> until(mapArrivals, then)));
-            else if (silent != null && silent.why() == HostBackoff.Why.SILENT && heard < silent.since())
-                lacks(silenceLacked.computeIfAbsent(heard, then -> () -> HostBackoff.lastHeard() == then));
+            else if (silent != null && silent.why() == HostBackoff.Why.SILENT && HostBackoff.lastHeard() < silent.since())
+                lacksForSilence(silent);
             else throw missing;
             return false;
         }
     }
 
-    /** By {@link HostBackoff#lastHeard}, the test for what was made while no host at all had answered since. */
+    /** By the time a host fell silent, the test for what was made while no host at all had answered since. */
     private final Map<Long, java.util.function.BooleanSupplier> silenceLacked = new ConcurrentHashMap<>();
+
+    private void lacksForSilence(HostBackoff.Trouble silent) {
+        lacks(silenceLacked.computeIfAbsent(silent.since(), since -> () -> HostBackoff.lastHeard() < since));
+        Lacks now = lacks.get();
+        now.silentAt = now.count;
+        now.silent = silent;
+    }
 
     /** Whether a stream drained from the elevation runs at a column. */
     private boolean drainedAt(int x, int z, int voxel) {
@@ -3815,6 +3824,8 @@ public class EarthGenerator extends SurfaceGenerator {
             // An interrupted thread leaves its terrain for later, as with any wait.
             if (Thread.currentThread().isInterrupted()) throw refused;
             lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
+            // Nothing was refused where the network was gone, so nothing arrives when it is back.
+            if (refused.trouble() != null && refused.trouble().why() == HostBackoff.Why.SILENT) lacksForSilence(refused.trouble());
             return null;
         }
     }
@@ -9541,6 +9552,9 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final class Lacks {
         /** Lacks noted, and the latest of those whose test was dropped for having said no. */
         long count, gone;
+        /** The last silence the thread met, and when. */
+        long silentAt;
+        @Nullable HostBackoff.Trouble silent;
         final List<Lack> all = new ArrayList<>(2);
     }
 
@@ -9579,11 +9593,14 @@ public class EarthGenerator extends SurfaceGenerator {
 
     private static final java.util.function.BooleanSupplier NEVER = () -> false;
 
-    /** What a computation gave that threads share, and, where it lacked data, the test of whether it may still be used. */
-    record Shared<V>(V value, @Nullable java.util.function.BooleanSupplier passing) {}
+    /**
+     * What a computation gave that threads share, and, where it lacked data, the tests of whether it may still be
+     * used: they alone, for a thread that remembers it may outlive the world, and the generator reading it notes the lack ({@link #usable}).
+     */
+    record Shared<V>(V value, @Nullable List<java.util.function.BooleanSupplier> lacked) {}
 
     /** Whether something shared may be used: then what the caller makes of it lacks the same. */
-    static boolean usable(@Nullable Shared<?> known) { return known != null && (known.passing == null || known.passing.getAsBoolean()); }
+    boolean usable(@Nullable Shared<?> known) { return known != null && (known.lacked == null || holds(known.lacked)); }
 
     /**
      * What is kept under a key, made once for all who ask for it. Made while data was lacking it is kept only as long as its test
@@ -9598,7 +9615,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (usable(again)) return again;
             long mark = lackMark();
             V made = make.get();
-            again = new Shared<>(made, lackedSince(mark));
+            again = new Shared<>(made, testsSince(mark));
             kept.put(key, again);
             return again;
         });
