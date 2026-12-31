@@ -36,7 +36,7 @@ final class MountRushmoreModel {
         b.add(-58, 36, -48, 8, -14, 40, (x, y, z) -> y < top(x, z) && z < wall(x) + Math.max(0, CHIN-y)*.2 + Math.sin(x*.55 + y*.3)*.7, weathered);
         chest(b, face, soft, shade);
         for (int i = 0; i < HEADS.length; i++) head(b, i, face, soft, shade);
-        return b.build();
+        return b.yard(MountRushmoreModel::yard).build();
     }
 
     /** How far out the wall between and behind the heads is. To both sides it goes back into the mountain. */
@@ -62,16 +62,19 @@ final class MountRushmoreModel {
                 + Math.sin(x*.8 + z*.5)*.7 + Math.sin(x*.31 - z*.9)*.6 + Math.sin(x*.23 + z*.17 + 1)*1.1;
     }
 
+    /** The rubble runs out into the slope below and to both sides, or it would end in a wall there. What is carved stands in it. */
+    private static double yard(double x, double z) {
+        double edge = Math.min((61-z)/24, Math.min((x+57)/14, (35-x)/11)) + Math.sin(x*.27 + z*.1)*.06;
+        return edge >= 1 || z < wall(x) + 9 || chest(x, rubble(x, z) + .3, z) ? Double.NaN : Math.clamp(edge, 0, 1);
+    }
+
     /**
      * Washington's chest with the lapels of his coat, which is as far as they got. It leans back into the slope and ends in rough
      * rock. Jefferson has no more than a collar.
      */
     private static void chest(Builder b, int face, int soft, int shade) {
-        double middle = HEADS[0][0], front = HEADS[0][1] + 7;
-        b.add(middle-16, middle+14, CHIN-20, CHIN+1, 14, 60, (x, y, z) -> {
-            double u = Math.abs(x-middle), down = CHIN+1-y, half = down < 4 ? 5 + down*.6 : Math.min(13, 7.4 + (down-4)*1.5) - Math.max(0, down-13 + Math.sin(x*.7)*2)*1.2;
-            return u < half && z < front - 2 + Math.max(0, down-1)*.98 - sq(u/half)*3.5 - Math.max(0, down-15 + Math.sin(x*.9)*2)*1.6;
-        }, (x, y, z) -> {
+        double middle = HEADS[0][0];
+        b.add(middle-16, middle+14, CHIN-20, CHIN+1, 14, 60, MountRushmoreModel::chest, (x, y, z) -> {
             double u = Math.abs(x-middle), down = CHIN+1-y;
             // Neckcloth, then the two lapels that part downwards, and the folds beside them.
             if (down < 3) return u < 4 ? shade : soft;
@@ -81,6 +84,11 @@ final class MountRushmoreModel {
         });
         double x1 = HEADS[1][0];
         b.add(x1-7, x1+7, CHIN-7, CHIN+1, 12, 36, (x, y, z) -> Math.abs(x-x1) < 6 && z < HEADS[1][1] + 3.5 + Math.max(0, CHIN-y)*.7 - sq((x-x1)/6)*3, soft);
+    }
+
+    private static boolean chest(double x, double y, double z) {
+        double u = Math.abs(x-HEADS[0][0]), down = CHIN+1-y, half = down < 4 ? 5 + down*.6 : Math.min(13, 7.4 + (down-4)*1.5) - Math.max(0, down-13 + Math.sin(x*.7)*2)*1.2;
+        return down > 0 && down < 21 && u < half && z < HEADS[0][1] + 5 + Math.max(0, down-1)*.98 - sq(u/half)*3.5 - Math.max(0, down-15 + Math.sin(x*.9)*2)*1.6;
     }
 
     private static void head(Builder b, int who, int face, int soft, int shade) {
@@ -113,7 +121,7 @@ final class MountRushmoreModel {
         if (v > hairline(who, a)) return 1;
         return switch (who) {
             // The rolls of a wig, the waves over his ears, and short hair.
-            case WASHINGTON -> a > 5.4 && v > 2.5 ? v % 3 < 1 ? 2 : 1 : 0;
+            case WASHINGTON -> a > 5.4 && v > 2.5 ? v < 3.5 || v > 7 && v < 8 ? 2 : 1 : 0;
             case JEFFERSON -> a > 5.2 && v > 5.5 ? 1 : 0;
             default -> a > 5.6 && v > 9 ? 1 : 0;
         };

@@ -1239,7 +1239,10 @@ class LandmarksTest {
         return row < 0 || column.under(y) ? null : column.state(y, CitySampling.FAR);
     }
 
-    /** From afar each letter of the sign is written with a pen one voxel wide: whole, white, no wider than it is, and apart from the next one. */
+    /**
+     * From afar each letter of the sign is written with a pen one voxel wide: whole, white, no wider than it is, and apart from the next
+     * one. In voxels of 4 m there is no room for that and for the holes one knows them by. There the holes stay.
+     */
     @Test void theSignStaysNineWhiteLettersFromAfar() {
         List<Landmark> sign = Landmark.ALL.stream().filter(mark -> mark.id().startsWith("hollywood-sign-")).toList();
         MercatorGrid grid = home(sign.getFirst());
@@ -1267,14 +1270,14 @@ class LandmarksTest {
                 for (int up = 4 + step/2; up < 16; up++) assertTrue(white.contains(up), where + " has nothing at " + up + ": " + white);
                 // The middles of its outermost voxels are within it, so no more than half a voxel is outside.
                 double wide = letter.model().get().parts.getFirst().half()*2;
-                assertTrue(most - least <= wide + step*.3, where + " is " + (most-least+step) + " m wide and should be " + wide);
+                assertTrue(most - least <= wide + step*(step == 4 ? .5 : .3), where + " is " + (most-least+step) + " m wide and should be " + wide);
                 if (step == 2) assertTrue(most - least >= wide - 4, where + " is only " + (most-least+step) + " m wide");
             }
             // One seldom has a side in common with the next, though they are but 3 m apart. The Y and the L before it, only 1 m, do in voxels
             // of 2 m, by the foot of the one and an arm of the other high above it.
             int apart = pieces(all).size();
             System.out.println("The sign in voxels of " + step + ": " + apart + " pieces");
-            assertTrue(apart >= switch (step) { case 2 -> 8; case 4 -> 7; case 8 -> 5; default -> 1; }, apart + " pieces in voxels of " + step);
+            assertTrue(apart >= switch (step) { case 2 -> 8; case 8 -> 5; default -> 1; }, apart + " pieces in voxels of " + step);
         }
         // One can still look through both sides of an H, and through an O.
         for (int which : new int[] {0, 1, 6, 7}) {
@@ -1285,6 +1288,15 @@ class LandmarksTest {
                 if (Math.abs(((int) (entry.getKey() >> 32) + .5)*2 - at[0]) <= 1 && Math.abs(((int) (long) entry.getKey() + .5)*2 - at[1]) <= 2 && shown(entry.getValue(), 2, which == 0 ? 10 : 15) != null) middle = entry.getValue();
             assertNotNull(middle, letter.id());
             assertNull(shown(middle, 2, which == 0 ? 6 : 10), letter.id());
+        }
+        // However they fall on the voxels.
+        for (double by = .85; by < 1.03; by += .003) for (int which : new int[] {0, 1, 6, 7, 8}) {
+            // From one side to the other at a height where only its uprights are.
+            Landmark letter = sign.get(which);
+            Set<Integer> across = new HashSet<>();
+            for (var entry : cells(new MercatorGrid(grid.metresPerBlock()*by), 4, letter).entrySet()) if (shown(entry.getValue(), 4, which == 0 ? 14 : 10) != null) across.add((int) (entry.getKey() >> 32));
+            int least = across.stream().min(Integer::compare).orElseThrow(), most = across.stream().max(Integer::compare).orElseThrow();
+            assertTrue(most - least == 2 && across.size() == 2, letter.id() + " by " + by + " has no hole in voxels of 4: " + across);
         }
     }
 
@@ -1425,6 +1437,15 @@ class LandmarksTest {
         }
     }
 
+    /** In voxels of 2 m, too coarse for a face, a moai is as thick from its foot to its crown and has no bites out of it. */
+    @Test void theMoaiAreWholeFromAfar() {
+        Landmark mark = named("ahu-tongariki");
+        for (double by : new double[] {1, .93, 1.07}) for (Landmarks.Column c : cells(new MercatorGrid(home(mark).metresPerBlock()*by), 2, mark).values()) {
+            if (c.top < SEA + 4 + 8) continue;
+            for (double up = c.top - SEA - 5; up > 4; up -= 2) assertNotNull(shown(c, 2, up), "a gap at " + up + " in one " + (c.top-SEA-4) + " high");
+        }
+    }
+
     /** Each moai is laid out on the blocks it stands on: alike on both sides, and like every other one of its height. */
     @Test void theMoaiHaveTheSameFaceEverywhere() {
         Landmark mark = named("ahu-tongariki");
@@ -1473,6 +1494,29 @@ class LandmarksTest {
                 assertTrue(cube(with, x, y+4, z).isAir());
             }
         }
+    }
+
+    /** The rubble below the four heads lies on the slope and runs out into it. It cuts nothing away, and ends in no wall. */
+    @Test void rushmoresRubbleRunsOutIntoTheSlope() {
+        Landmark mark = named("mount-rushmore");
+        MercatorGrid grid = home(mark);
+        double[] at = grid.toBlock(mark.latitude(), mark.longitude());
+        double sin = Math.sin(Math.toRadians(mark.bearing())), cos = Math.cos(Math.toRadians(mark.bearing()));
+        Landmarks marks = new Landmarks(grid, SEA, List.of(mark));
+        int loose = 0;
+        for (double x = -56; x <= 34; x++) for (double z = 40; z <= 66; z++) {
+            int bx = (int) Math.floor(at[0] + x*cos + z*sin), bz = (int) Math.floor(at[1] + x*sin - z*cos);
+            Landmarks.Column c = marks.stamp(bx & ~15, bz & ~15, 1, FLAT).cells[(bz & 15)*16 + (bx & 15)];
+            if (c == null || !c.yard()) continue;
+            loose++;
+            // A slope as steep as the model's, 12 m under it: at the edge nothing is left of those 12.
+            int low = c.top - 12;
+            Landmarks.Column on = c.on(low);
+            if (on != null) assertTrue(on.top <= c.top && on.top > low, "at " + x + " " + z);
+            if (z > 60 && on != null) assertTrue(on.top - low <= 2, on.top - low + " high at its edge at " + x);
+            assertNull(c.on(c.top + 5), "it covers no higher ground");
+        }
+        assertTrue(loose > 1000, "" + loose);
     }
 
     /** What is dug away before Khafre's pyramid runs out into the plateau without an edge, and the ways of the map go on over it. */

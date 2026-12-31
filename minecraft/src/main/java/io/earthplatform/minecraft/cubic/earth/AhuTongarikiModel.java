@@ -20,12 +20,12 @@ final class AhuTongarikiModel {
     static LandmarkModel whole() {
         Builder b = new Builder(-86, 86, 0, 15, -8, 20);
         int wall = b.matter(Matter.of(Blocks.POLISHED_BASALT, Blocks.POLISHED_DEEPSLATE, 1)), top = b.matter(Blocks.COBBLESTONE), ramp = b.matter(Matter.of(Blocks.ANDESITE, Blocks.POLISHED_ANDESITE, 1));
-        int tuff = b.matter(Matter.thin(Blocks.TUFF, Blocks.POLISHED_TUFF, 8, 3.2)), shade = b.matter(Matter.thin(Blocks.DEEPSLATE, Blocks.POLISHED_TUFF, 14, 3.2)), scoria = b.matter(Matter.thin(Blocks.RED_TERRACOTTA, Blocks.BRICKS, 40, 3.2));
+        int tuff = b.matter(Matter.thin(Blocks.TUFF, Blocks.POLISHED_TUFF, 8, 3.2)), shade = b.matter(Matter.thin(Blocks.DEEPSLATE, Blocks.POLISHED_TUFF, 14, 3.2)), still = b.matter(Matter.thin(Blocks.TUFF, Blocks.POLISHED_TUFF, 1, 3.2).from(1.5)), scoria = b.matter(Matter.thin(Blocks.RED_TERRACOTTA, Blocks.BRICKS, 40, 3.2));
         // The wings, lower, then the platform and its cobbled ramp down towards the land.
         b.add(-86, 86, 0, 2, -4, 20, (x, y, z) -> y < Math.min(2, (17-z)*.22), (x, y, z) -> z < -2.5 ? wall : ramp);
         b.box(-49, 49, 0, TOP, -4.5, 4, top).box(-49, 49, 0, TOP, -4.5, -3, wall);
         b.add(-49, 49, 0, TOP, 4, 20, (x, y, z) -> y < TOP - (z-4)*.27, ramp);
-        for (int i = 0; i < HIGH.length; i++) moai(b, (i-7)*APART, HIGH[i], tuff, shade);
+        for (int i = 0; i < HIGH.length; i++) moai(b, (i-7)*APART, HIGH[i], tuff, shade, still);
         double red = (TOPKNOT-7)*APART, crown = TOP + Math.round(HIGH[TOPKNOT]);
         // As wide as the head, laid out as that is.
         b.add(red-2.3, red+2.3, crown, crown+2, -2.3, 2.3, (x, y, z) -> Math.abs(z+x-red) < 1.5*Math.sqrt(2) && Math.abs(z-x+red) < 1.5*Math.sqrt(2), scoria);
@@ -43,8 +43,10 @@ final class AhuTongarikiModel {
      * A body with its arms at its sides, and on it a head at least as long: a heavy brow, a long nose, lips that draw back under it,
      * a chin, and long ears. It is laid out in blocks of a metre that it stands across, with its nose along their corners.
      */
-    private static void moai(Builder b, double at, double high, int tuff, int shade) {
+    private static void moai(Builder b, double at, double high, int tuff, int shade, int still) {
         int all = (int) Math.round(high), body = all < 9 ? Math.max(2, all-5) : 3, head = all-body;
+        // Under its features, a plain block for voxels in which these would only be notches.
+        b.add(at-2.8, at+2.8, TOP, TOP+all, -2.8, 2.8, (x, y, z) -> Math.abs(z+x-at) < 1.5*Math.sqrt(2) && Math.abs(z-x+at) < 1.5*Math.sqrt(2), still);
         b.add(at-2.8, at+2.8, TOP, TOP+all, -2.8, 2.8, (x, y, z) -> moai(x-at, y-TOP, z, body, head) > 0, (x, y, z) -> moai(x-at, y-TOP, z, body, head) == 2 ? shade : tuff);
         b.figure(at, 0, 2.8, TOP);
     }

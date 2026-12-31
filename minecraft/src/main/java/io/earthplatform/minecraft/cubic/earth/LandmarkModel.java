@@ -19,15 +19,17 @@ final class LandmarkModel {
      *
      * @param thin how thick the parts of it are in metres, or 0 if they are not thin. Voxels that are larger do not count how much
      *             of it they hold, which comes and goes with where they fall: there its strokes are drawn instead
+     * @param from only voxels larger than this have it, in metres: what fills a notch that would be a bite out of a thing from afar
      */
-    record Matter(BlockState near, BlockState far, int weight, double thin) {
+    record Matter(BlockState near, BlockState far, int weight, double thin, double from) {
         static Matter of(Block block) { return of(block, block, 1); }
         static Matter of(Block near, Block far, int weight) { return thin(near, far, weight, 0); }
         static Matter thin(Block near, Block far, int weight, double thick) {
-            return new Matter(near.defaultBlockState(), far.defaultBlockState(), weight, thick);
+            return new Matter(near.defaultBlockState(), far.defaultBlockState(), weight, thick, 0);
         }
+        Matter from(double voxel) { return new Matter(near, far, weight, thin, voxel); }
         /** Whether voxels so many metres wide count how much of it they hold. */
-        boolean counts(double voxel) { return thin == 0 || voxel < thin*1.25; }
+        boolean counts(double voxel) { return voxel > from && (thin == 0 || voxel < thin*1.25); }
     }
 
     /**
@@ -52,11 +54,16 @@ final class LandmarkModel {
      * @param half  from its middle to its outline, in metres, or 0 where nothing moves
      * @param thick of its strokes
      * @param clear from its outline to that of its neighbour
+     * @param hollow whether one can look through it. Where that would close up, but it is nearly two voxels wide, it is drawn three wide,
+     *              one of them open, with its middle on that of a voxel: one tells a letter by its hole sooner than by the gap beside it
      */
-    record Part(int row, double x, double z, double half, double thick, double clear) {
+    record Part(int row, double x, double z, double half, double thick, double clear, boolean hollow) {
         double fit(double voxel) {
-            return half == 0 ? 1 : Math.clamp((half - Math.max(voxel/2, voxel - clear/2))/(half - thick/2), 0, 1);
+            return half == 0 ? 1 : opened(voxel) ? voxel/(half - thick/2) : Math.clamp((half - in(voxel))/(half - thick/2), 0, 1);
         }
+        private double in(double voxel) { return Math.max(voxel/2, voxel - clear/2); }
+        /** Whether its hole is kept open at the cost of the gap to its neighbour. */
+        boolean opened(double voxel) { return hollow && half - in(voxel) < voxel && half > voxel*.9; }
     }
 
     /**
@@ -285,7 +292,7 @@ final class LandmarkModel {
         }
 
         /** Lines from here on are the strokes of one thing in a row, that is not to run into the others. */
-        Builder part(int row) { return part(new Part(row, 0, 0, 0, 0, 0)); }
+        Builder part(int row) { return part(new Part(row, 0, 0, 0, 0, 0, false)); }
         Builder part(Part next) {
             parts.add(next);
             part = parts.size();

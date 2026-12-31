@@ -20,7 +20,7 @@ final class HollywoodSignModel {
         // Read from the front, whose left is the letter's own right.
         b.add(-half, half, POSTS, POSTS+HIGH+.3, -deep, deep, (x, y, z) -> z > -deep && z < deep && has(letter, half-x, y-POSTS, wide), white);
         // From afar a letter is written with a pen one voxel wide. It gets narrower where it has to, so as to stay apart from the next one.
-        b.part(new Part(0, 0, 0, half, STROKE, APART));
+        b.part(new Part(0, 0, 0, half, STROKE, APART, letter != 'L'));
         for (double x : posts(letter, half)) b.line(x, .1, 0, x, POSTS + (letter == 'Y' ? .5 : .1), 0, steel, 1, 4);
         for (boolean fine : new boolean[] {true, false}) for (double[] s : strokes(letter, wide, fine))
             b.line(half-s[0], POSTS+s[1], 0, half-s[2], POSTS+s[3], 0, white, fine ? 2 : 4, fine ? 2 : 16);

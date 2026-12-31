@@ -85,7 +85,7 @@ final class StonehengeModel {
         b.slab(x, z, 2.65, .65, bearing, high-1, high, lintel);
         // Two uprights one can see through between, and from further away one thing as wide as both.
         for (int size = 2; size <= 8; size += 6) {
-            b.part(size == 2 ? new Part(STONES, 0, 0, 0, 0, 0) : new Part(STONES, x, z, 2.65, 1.3, 3));
+            b.part(size == 2 ? new Part(STONES, 0, 0, 0, 0, 0, false) : new Part(STONES, x, z, 2.65, 1.3, 3, false));
             for (int s = -1; s <= 1; s += 2) b.line(x+s*dx, .1, z+s*dz, x+s*dx, high-1.1, z+s*dz, stone, size == 2 ? 2 : 4, size);
             b.line(x-dx*1.4, high-.5, z-dz*1.4, x+dx*1.4, high-.5, z+dz*1.4, lintel, size == 2 ? 2 : 4, size);
         }

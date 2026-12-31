@@ -8,7 +8,7 @@ import static io.earthplatform.minecraft.cubic.earth.LandmarkModel.Builder.sq;
 
 /**
  * The Great Sphinx of Giza, 73 m long, 19 m wide and 20 m high, looking due east out of the hollow it was cut from, with what is left
- * of the two temples before it: x east, z north. Height 0 is the floor before its paws. Outlines of its parts, of the hollow and of
+ * of the two temples before it and of a later one beside it: x east, z north. Height 0 is the floor before its paws. Outlines of its parts, of the hollow and of
  * the temples follow OpenStreetMap; the shape in between is made up here from the published measures.
  */
 final class SphinxModel {
@@ -22,16 +22,23 @@ final class SphinxModel {
 
     private static final double[] HOLLOW = {46,-31.7, -41.3,-11.9, -39.6,-9.2, -38.2,-5.4, -38.6,-.9, -42.3,18.5, -42.2,19.7, -41.6,20.8, -40.5,21.8, -39.3,22.1, 38.8,19.4, 46,19.2};
     private static final double[] TEMPLE = {45.3,-28.2, 46.2,16.5, 50.9,16.8, 55.1,20.7, 89.5,21.1, 89.7,-31};
+    /** The temple Amenhotep II built northeast of it, from the place of the model: the ground it takes up, and its walls. */
+    private static final double[] LATER = {26,36.5, 8.3,18.6, -7.9,34.5, 9.8,52.4};
+    private static final double[] LATER_WALLS = {26,36.5, 8.3,18.6, 1.1,25.7, 3.1,27.8, 8.6,22.5, 13.1,27, 11.4,28.7, 8.5,25.8, 5.9,28.4, 12.6,35.1, 15.1,32.6, 12.2,29.6, 13.9,27.9, 22.6,36.7, 17.7,41.5, 15.9,39.7,
+            20.3,35.4, 17.5,32.6, 13.7,36.3, 7.8,42.1, 9.1,43.4, 7.9,44.5, 9.4,46, 15.1,40.4, 16.7,42.1, 10.1,48.6, 2.8,41.2, 4.8,39.3, 6.7,41.2, 8.7,39.2, .9,31.4, -1.2,33.4, 3.2,37.8, 1.6,39.3, -3.3,34.4, -2.4,33.2, 2.1,28.8,
+            .1,26.7, -7.9,34.5, 9.8,52.4};
     private static final double[] VALLEY = {48,-34.7, 90.8,-35.7, 89.7,-81.3, 46.9,-80.3};
 
     static LandmarkModel whole() {
-        Builder b = new Builder(-43-EAST, 92-EAST, -3, HIGH+.5, -82-NORTH, 23-NORTH);
+        Builder b = new Builder(-43-EAST, 92-EAST, -3, HIGH+.5, -82-NORTH, 53);
         int ground = b.matter(Matter.of(Blocks.SANDSTONE, Blocks.SANDSTONE, 1)), sand = b.matter(Blocks.SAND);
         // Hard and soft layers of the same rock, and the small stones it has been patched up with since antiquity.
         int hard = b.matter(Matter.of(Blocks.SANDSTONE, Blocks.CUT_SANDSTONE, 3)), worn = b.matter(Matter.of(Blocks.BIRCH_PLANKS, Blocks.BIRCH_PLANKS, 4)), patched = b.matter(Matter.of(Blocks.CUT_SANDSTONE, Blocks.CUT_SANDSTONE, 3));
         int face = b.matter(Matter.of(Blocks.SMOOTH_SANDSTONE, Blocks.SMOOTH_SANDSTONE, 5)), shade = b.matter(Matter.of(Blocks.OAK_PLANKS, Blocks.BIRCH_PLANKS, 4));
         int granite = b.matter(Matter.of(Blocks.POLISHED_GRANITE, Blocks.POLISHED_GRANITE, 1)), wall = b.matter(Matter.of(Blocks.SANDSTONE, Blocks.CUT_SANDSTONE, 2));
         temples(b, ground, wall, worn, granite);
+        // Mud brick, a metre or two of it over ground that rises to the north.
+        b.add(-8, 27, 0, 8, 18, 53, (x, y, z) -> LandmarkModel.within(LATER_WALLS, x, z) && y < 2.6 + (z-18.6)*.077 + Math.sin(x*.5 + z*.3)*.8 + Math.sin(z*.9 - x*.4)*.5, b.matter(Blocks.MUD_BRICKS));
         add(b, -43, 46, -3, 0, -32, 23, (x, y, z) -> LandmarkModel.within(HOLLOW, x, z), (x, y, z) -> Math.sin(x*.5 + Math.sin(z*.4)*2) + Math.sin(z*.7 - x*.2) > .9 ? sand : ground);
         LandmarkModel.Paint rock = (x, y, z) -> soft(x, y) ? worn : y < 3.5 + Math.sin(x*.3)*1.2 ? patched : hard;
         add(b, -37, 21, 0, 14, -10, 14, (x, y, z) -> body(x, y, Math.abs(z-MIDDLE)), rock);
@@ -140,9 +147,9 @@ final class SphinxModel {
     }
     private static boolean hall(double x, double z) { return x > 69 && x < 78 && z > -76 && z < -41 || x > 53 && x <= 70 && z > -65 && z < -51; }
 
-    /** What the map has of the statue and the two temples, in parts. */
+    /** What the map has of the statue and the temples, in parts. */
     static boolean belongs(double x, double z) {
         double e = x+EAST, n = z+NORTH;
-        return LandmarkModel.within(HOLLOW, e, n) || LandmarkModel.within(TEMPLE, e, n) || LandmarkModel.within(VALLEY, e, n);
+        return LandmarkModel.within(HOLLOW, e, n) || LandmarkModel.within(TEMPLE, e, n) || LandmarkModel.within(VALLEY, e, n) || LandmarkModel.within(LATER, x, z);
     }
 }

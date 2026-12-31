@@ -52,7 +52,7 @@ class LandmarkBench {
             Landmark mark = named(group.anchor);
             Path world = Files.createTempDirectory(CACHE, "landmark-world");
             // Only this style knows the tombs round the pyramids from houses.
-            if (group.id.endsWith("giza")) System.setProperty("earthplatform.earth.cityStyle", "streets-v4");
+            if (group.id.endsWith("giza") || group.id.endsWith("sphinx")) System.setProperty("earthplatform.earth.cityStyle", "streets-v4");
             try { CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true); }
             finally { System.clearProperty("earthplatform.earth.cityStyle"); }
             sheets(group, real((CityEarthGenerator) CubicSettings.open(world, 1234L, biomes)));
@@ -78,7 +78,9 @@ class LandmarkBench {
         for (Group group : GROUPS) if (group.id.contains(only) && !group.id.startsWith("tombs") && Landmark.ALL.stream().anyMatch(mark -> mark.id().equals(group.far.of))) {
             Landmark mark = named(group.far.of);
             Path world = Files.createTempDirectory(CACHE, "landmark-world");
-            CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true);
+            if (group.id.endsWith("sphinx")) System.setProperty("earthplatform.earth.cityStyle", "streets-v4");
+            try { CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true); }
+            finally { System.clearProperty("earthplatform.earth.cityStyle"); }
             Source from = real((CityEarthGenerator) CubicSettings.open(world, 1234L, EarthShorelineTest.biomes));
             double[] at = from.grid().toBlock(mark.latitude(), mark.longitude());
             int x = (int) Math.floor(at[0]), z = (int) Math.floor(at[1]), foot = foot(from, mark, x, z);
@@ -215,15 +217,20 @@ class LandmarkBench {
                 StringBuilder line = new StringBuilder(id);
                 for (int level = 1; level <= 5; level++) {
                     int cx = Math.floorDiv((int) Math.floor(at[0]), 16 << level), cz = Math.floorDiv((int) Math.floor(at[1]), 16 << level);
-                    double[] best = {1e9, 1e9}, first = new double[2];
-                    for (int pass = 0; pass < 60; pass++) for (int i = 0; i < 2; i++) {
+                    double[] best = {1e9, 1e9};
+                    double laid = 1e9;
+                    for (int pass = 0; pass < 200; pass++) for (int i = 0; i < 2; i++) {
                         long began = System.nanoTime();
                         cities[i].farColumnCompact(level, cx, cz, new FarColumn());
-                        double took = (System.nanoTime()-began)/1e6;
-                        if (pass == 0) first[i] = took;
-                        best[i] = Math.min(best[i], took);
+                        best[i] = Math.min(best[i], (System.nanoTime()-began)/1e6);
                     }
-                    line.append(String.format("; level %d: %.3f ms without, %.3f with it, the first %.1f more", level, best[0], best[1], first[1]-first[0]));
+                    // Its middle is in this column, so all of it is laid out.
+                    for (int pass = 0; pass < 12; pass++) {
+                        long began = System.nanoTime();
+                        new Landmarks(grid, EarthGenerator.SEA, List.of(mark)).stamp(cx*(16 << level), cz*(16 << level), 1 << level, (x, z) -> 66);
+                        laid = Math.min(laid, (System.nanoTime()-began)/1e6);
+                    }
+                    line.append(String.format("; level %d: %.2f ms without, %.2f with it, %.1f once to lay it out", level, best[0], best[1], laid));
                 }
                 System.out.println(line);
             }
@@ -601,10 +608,13 @@ class LandmarkBench {
                     var entry = textures.getEntry("assets/minecraft/textures/block/" + name + ".png");
                     if (entry == null) continue;
                     BufferedImage image = ImageIO.read(textures.getInputStream(entry));
+                    // Java takes a gray picture for linear light and would make it far too pale.
+                    boolean gray = image.getColorModel().getColorSpace().getType() == java.awt.color.ColorSpace.TYPE_GRAY;
                     long r = 0, g = 0, b = 0, n = 0;
                     for (int y = 0; y < Math.min(16, image.getHeight()); y++) for (int x = 0; x < image.getWidth(); x++) {
                         int c = image.getRGB(x, y);
                         if ((c >>> 24) < 128 && !id.contains("glass")) continue;
+                        if (gray) c = image.getRaster().getSample(x, y, 0)*(255/((1 << image.getColorModel().getComponentSize(0)) - 1))*0x10101;
                         r += c >> 16 & 255; g += c >> 8 & 255; b += c & 255; n++;
                     }
                     if (n > 0) return (int) (r/n*(tint >> 16 & 255)/255) << 16 | (int) (g/n*(tint >> 8 & 255)/255) << 8 | (int) (b/n*(tint & 255)/255);

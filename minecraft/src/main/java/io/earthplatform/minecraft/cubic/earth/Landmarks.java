@@ -398,14 +398,19 @@ final class Landmarks {
                 to = from + 1;
                 while (part != 0 && to < model.lines.size() && model.lines.get(to).part() == part) to++;
                 LandmarkModel.Part of = part == 0 ? null : model.parts.get(part-1);
-                double fit = of == null ? 1 : of.fit(voxel);
+                double fit = of == null ? 1 : of.fit(voxel), overX = 0, overZ = 0;
+                if (of != null && of.opened(voxel)) {
+                    double atX = foot.x + of.x()*rx + of.z()*fx, atZ = foot.z + of.x()*rz + of.z()*fz;
+                    overX = (Math.floor(atX/step) + .5)*step - atX;
+                    overZ = (Math.floor(atZ/step) + .5)*step - atZ;
+                }
                 Map<Integer, int[]> own = new HashMap<>();
                 for (LandmarkModel.Line line : model.lines.subList(from, to)) if (line.in(voxel)) {
                     int count = (int) Math.ceil(line.length()*4);
                     for (int k = 0; k <= count; k++) {
                         double t = k/(double) count, mx = line.x0() + t*(line.x1()-line.x0()), mz = line.z0() + t*(line.z1()-line.z0());
                         if (of != null) { mx = of.x() + (mx-of.x())*fit; mz = of.z() + (mz-of.z())*fit; }
-                        int i = Math.floorDiv((int) Math.floor(foot.x + mx*rx + mz*fx), step) - out.cx, j = Math.floorDiv((int) Math.floor(foot.z + mx*rz + mz*fz), step) - out.cz;
+                        int i = Math.floorDiv((int) Math.floor(foot.x + overX + mx*rx + mz*fx), step) - out.cx, j = Math.floorDiv((int) Math.floor(foot.z + overZ + mx*rz + mz*fz), step) - out.cz;
                         int y = (int) Math.floor(line.y0() + t*(line.y1()-line.y0()) - model.floor);
                         if (i < 0 || j < 0 || i >= out.nx || j >= out.nz || y < 0 || y >= blocks) continue;
                         own.computeIfAbsent(j*out.nx + i, cell -> new int[blocks])[y] = line.matter();
@@ -758,8 +763,9 @@ final class Landmarks {
         /** The same on ground this high, or null if there is nothing to see of it there. A yard meets that ground at its edge. */
         @Nullable Column on(int ground) {
             if (Double.isNaN(yard)) return !cuts && ground >= top ? null : this;
-            int to = (int) Math.round(ground + yard*(top-ground));
-            return to == ground ? null : to == top && cuts ? this : new Column(shape, to, step, grounded, true, yard, null);
+            // A landmark that cuts nothing away only lies on the ground there.
+            int to = (int) Math.round(ground + yard*(cuts ? top-ground : Math.max(0, top-ground)));
+            return to == ground ? null : to == top ? this : new Column(shape, to, step, grounded, cuts, yard, null);
         }
         boolean yard() { return !Double.isNaN(yard); }
         /** With a path over it. */
