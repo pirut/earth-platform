@@ -1,10 +1,13 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.RefusedDataException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
 
 /**
  * Elevation tiles with roads and railways taken out of the ground, for worlds without them.
@@ -30,7 +33,7 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
     /** What a world pins to have its roads taken out of the ground. */
     public static final String ID = "roadless-v1";
     /** Coarsest zoom changed: a road's banks are no wider than one of its pixels. */
-    static final int FROM_ZOOM = 12;
+    public static final int FROM_ZOOM = 12;
     /** Metres past a road's edge within which its banks end. */
     static final double BANKS = 24;
     /** Metres past the pixels asked for within which anything can matter to them. */
@@ -63,45 +66,116 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
         int steps, banks, cuts, shelves, bridges, shores, causeways, dams, natural;
     }
 
+    /** Stands for a tile that is the source's own. */
+    private static final float[] SAME = new float[0];
+
+    /**
+     * What one or more grounds of a world have worked out, under one limit: the changed tiles, a quarter of a megabyte each,
+     * and which ones are the source's own, a few bytes each.
+     */
+    private static final class Shared {
+        final LruMap<Long, float[]> changed = new LruMap<>(64);
+        final LruMap<Long, Boolean> same = new LruMap<>(64);
+        final int most;
+        int grounds;
+        Shared(int most) { this.most = most; }
+
+        synchronized float[] get(long key) {
+            float[] hit = changed.get(key);
+            return hit != null ? hit : same.get(key) != null ? SAME : null;
+        }
+
+        synchronized void put(long key, float[] tile) {
+            if (tile == SAME) same.putAndTrim(key, true, 8192);
+            else changed.putAndTrim(key, tile, most);
+        }
+
+        synchronized int kept() { return changed.size(); }
+    }
+
     private final GlobalElevation.Tiles tiles;
     private final RoadMap map;
     private final BareEarth.Cover cover;
-    private final int kept;
-    private final LruMap<Long, float[]> memory = new LruMap<>(64);
+    private final Shared memory;
+    private final int number;
     private final ConcurrentHashMap<Long, CompletableFuture<float[]>> making = new ConcurrentHashMap<>();
+    /** How many refused files of the land cover have come since, and who is told, with that number, that it was given a tile made without one. */
+    private final IntSupplier arrivals;
+    private final IntConsumer lacks;
+    /** Tiles whose land cover was refused, by the {@link #arrivals} then: until that moves on they keep their roads. */
+    private final ConcurrentHashMap<Long, Integer> refused = new ConcurrentHashMap<>();
+    private final ThreadLocal<boolean[]> lasting = ThreadLocal.withInitial(() -> new boolean[] {true});
 
-    /** @param cover the land cover as it is, with the bridges in it */
-    public RoadlessGround(GlobalElevation.Tiles tiles, RoadMap map, WorldCoverSource cover) {
-        this(tiles, map, (latitude, longitude) -> cover.code(latitude, longitude, WATER_OVERVIEW),
-                (int) Math.clamp(Runtime.getRuntime().maxMemory() / 64 / (256 << 10), 64, 512));
+    /**
+     * @param cover the land cover as it is, with the bridges in it
+     * @param lacks as for {@link BridgeWater}
+     */
+    public RoadlessGround(GlobalElevation.Tiles tiles, RoadMap map, WorldCoverSource cover, IntConsumer lacks) {
+        this(tiles, map, (latitude, longitude) -> cover.certainCode(latitude, longitude, WATER_OVERVIEW),
+                new Shared((int) Math.clamp(Runtime.getRuntime().maxMemory() / 256 / (256 << 10), 24, 128)), cover.arrivalCounter(), lacks);
     }
 
     /** @param cover the land cover at {@link #WATER_OVERVIEW} */
-    RoadlessGround(GlobalElevation.Tiles tiles, RoadMap map, BareEarth.Cover cover, int kept) {
+    RoadlessGround(GlobalElevation.Tiles tiles, RoadMap map, BareEarth.Cover cover, int kept) { this(tiles, map, cover, new Shared(kept), () -> 0, asOf -> {}); }
+
+    RoadlessGround(GlobalElevation.Tiles tiles, RoadMap map, BareEarth.Cover cover, IntSupplier arrivals, IntConsumer lacks) { this(tiles, map, cover, new Shared(64), arrivals, lacks); }
+
+    private RoadlessGround(GlobalElevation.Tiles tiles, RoadMap map, BareEarth.Cover cover, Shared memory, IntSupplier arrivals, IntConsumer lacks) {
         this.tiles = tiles;
         this.map = map;
         this.cover = cover;
-        this.kept = kept;
+        this.memory = memory;
+        this.number = memory.grounds++;
+        this.arrivals = arrivals;
+        this.lacks = lacks;
     }
 
+    /** The same for other tiles, within one memory. */
+    public RoadlessGround of(GlobalElevation.Tiles others) { return new RoadlessGround(others, map, cover, memory, arrivals, lacks); }
+
     @Override public float[] tile(int zoom, int x, int y) {
+        boolean[] lasting = this.lasting.get();
+        lasting[0] = true;
         if (zoom < FROM_ZOOM) return tiles.tile(zoom, x, y);
-        long key = (long) zoom << 58 | (long) x << 29 | y;
-        synchronized (memory) {
-            float[] hit = memory.get(key);
-            if (hit != null) return hit;
-        }
-        return RotatingCache.singleFlight(making, key, () -> {
-            synchronized (memory) {
-                float[] hit = memory.get(key);
-                if (hit != null) return hit;
+        long key = (long) number << 62 | (long) zoom << 58 | (long) x << 29 | y;
+        float[] known = memory.get(key);
+        if (known == null) {
+            Integer asOf = refused.isEmpty() ? null : refused.get(key);
+            if (asOf == null || asOf != arrivals.getAsInt()) known = RotatingCache.singleFlight(making, key, () -> make(key, zoom, x, y));
+            // One that was refused is not in the memory.
+            asOf = refused.isEmpty() ? null : refused.get(key);
+            if (asOf != null) {
+                lasting[0] = false;
+                lacks.accept(asOf);
+                known = SAME;
             }
-            // The map comes in beside the heights, not after them.
-            map.early(zoom, x, y);
-            float[] made = make(zoom, x, y, tiles.tile(zoom, x, y), null);
-            synchronized (memory) { memory.putAndTrim(key, made, kept); }
-            return made;
-        });
+        }
+        return known == SAME ? tiles.tile(zoom, x, y) : known;
+    }
+
+    /** How many changed tiles are in the memory of this ground and all that share it. */
+    int kept() { return memory.kept(); }
+
+    @Override public boolean lasting() { return lasting.get()[0]; }
+
+    private float[] make(long key, int zoom, int x, int y) {
+        float[] hit = memory.get(key);
+        if (hit != null) return hit;
+        // The map comes in beside the heights, not after them.
+        map.early(zoom, x, y);
+        float[] own = tiles.tile(zoom, x, y);
+        int asOf = arrivals.getAsInt();
+        float[] made;
+        try { made = make(zoom, x, y, own, null); }
+        catch (RefusedDataException missing) {
+            if (Thread.currentThread().isInterrupted()) throw missing;
+            refused.put(key, asOf);
+            return SAME;
+        }
+        if (made == own) made = SAME;
+        memory.put(key, made);
+        refused.remove(key);
+        return made;
     }
 
     /** Metres across a pixel in the middle of a tile. */
@@ -212,7 +286,7 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
                     int sides = water(s);
                     wet[i] = (byte) sides;
                     if (sides != 0) tally(shore[sides == 3 ? 1 : 0], s);
-                } else if (kind[i] == BRIDGE && at(without, s.x, s.y) > 0) {
+                } else if (kind[i] == BRIDGE && at(without, s.x, s.y) != 0) {
                     tally(shore[3], s);
                     if (holds(s, near, without)) tally(shore[2], s);
                 }
@@ -263,8 +337,7 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
                 if (!cut[at] || was == 0) continue;
                 float now = anew[at];
                 if (now == was || Float.isNaN(now)) continue;
-                // A deck over the open sea has it on both sides; land beside it keeps a hair's height to tell it from sea.
-                out[y * SIZE + x] = now == 0 ? 0 : now;
+                out[y * SIZE + x] = now;
                 changed = true;
             }
             return changed ? out : own;
@@ -277,8 +350,8 @@ public final class RoadlessGround implements GlobalElevation.Tiles {
             double own = at(land, s.x, s.y), ground = at(without, s.x, s.y);
             if (Double.isNaN(own) || Double.isNaN(ground)) return NONE;
             double over = own - ground;
-            // Over the sea what is left of a deck is low, and nothing natural is mapped as a bridge.
-            if (s.bridge && ground <= 0) return over > TOE ? BRIDGE : NONE;
+            // Over the sea, which is 0 and no other height, what is left of a deck is low, and nothing natural is mapped as a bridge.
+            if (s.bridge && ground == 0) return over > TOE ? BRIDGE : NONE;
             if (!s.graded && !s.bridge) return NONE;
             double nx = -s.dy, ny = s.dx, out = s.half * metre + Math.max(1.5, BANKS * metre) + 1;
             double a = side(s, nx, ny, out, near, without), b = side(s, -nx, -ny, out, near, without);

@@ -66,10 +66,18 @@ final class CityTiles {
         this(path, planet, online, uses, timeout, ZOOM, false);
     }
 
-    /** Only the roads and railways of a zoom's tiles. */
+    /** Only the roads and railways of the tiles of {@link RoadMap#ZOOM}, or the buildings of a finer zoom's. */
     static CityTiles roads(Path path, URI planet, boolean online, int zoom, Duration timeout) {
         return new CityTiles(path, planet, online, false, timeout, zoom, true);
     }
+
+    /** As {@link #at}. @param begins told each time a transfer for the tile begins: until then it waits its turn */
+    Snapshot at(int x, int y, Runnable begins) {
+        beginning.set(begins);
+        try { return at(x, y); }
+        finally { beginning.remove(); }
+    }
+    private final ThreadLocal<Runnable> beginning = new ThreadLocal<>();
 
     private CityTiles(Path path, URI planet, boolean online, boolean uses, Duration timeout, int zoom, boolean roads) {
         this.zoom = zoom;
@@ -161,7 +169,7 @@ final class CityTiles {
     }
 
     private Snapshot snapshot(String edition, byte[] data) throws IOException {
-        return roads ? new Snapshot(edition, null, RoadLines.read(data)) : new Snapshot(edition, CityTile.read(data, uses), null);
+        return roads ? new Snapshot(edition, null, zoom == RoadMap.ZOOM ? RoadLines.read(data) : RoadLines.houses(data)) : new Snapshot(edition, CityTile.read(data, uses), null);
     }
 
     // Keep the data licence with shared saves. Offline reads never need a writable world.
@@ -237,7 +245,7 @@ final class CityTiles {
 
     private byte[] fetch(URI uri, int max) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout)
-                .header("User-Agent", "EarthPlatform-Cities/1 (+https://github.com/pirut/earth-platform)")
+                .header("User-Agent", roads ? "EarthPlatform-Roads/1" : "EarthPlatform-Cities/1 (+https://github.com/pirut/earth-platform)")
                 .header("Accept-Encoding", "gzip").build();
         DataWaits.before();
         long started = HostBackoff.clock();
@@ -252,6 +260,9 @@ final class CityTiles {
                 }
                 LineLimit.LINE.acquire(TRANSFERS, uri, what, slowed > 0);
                 long begun = HostBackoff.clock();
+                Runnable begins = beginning.get();
+                // The catalogue read before a tile is not the tile.
+                if (begins != null && uri.getPath().endsWith(".pbf")) begins.run();
                 try {
                     long start = System.nanoTime();
                     HttpResponse<InputStream> response;

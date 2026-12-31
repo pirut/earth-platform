@@ -124,8 +124,26 @@ public final class CityFixture {
         write(world.resolve("roads"), x, y, "20260101_000000_pt", bytes);
     }
 
-    private static void write(Path folder, int x, int y, String edition, byte[] bytes) throws IOException {
-        Path dir = Files.createDirectories(folder.resolve(CitySource.ID).resolve(Integer.toString(x)));
+    /**
+     * The buildings of all the fine tiles in a tile of {@link RoadMap}: houses at places given in the units of that tile. A
+     * world without them has a map that lacks them.
+     */
+    static void writeHouses(Path world, int x, int y, int[]... places) throws IOException {
+        for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) {
+            byte[] all = new byte[0];
+            for (int[] at : places) {
+                int px = at[0] * 4 - i * 4096, py = at[1] * 4 - j * 4096;
+                if (px >= -64 && py >= -64 && px < 4160 && py < 4160)
+                    all = join(all, layer("building", 3, new String[] {"class", "house"}, new int[] {px - 12, py - 12, px + 12, py - 12, px + 12, py + 12, px - 12, py + 12}));
+            }
+            file(world.resolve("roads").resolve(CitySource.ID).resolve("buildings"), x * 4 + i, y * 4 + j, "20260101_000000_pt", all);
+        }
+    }
+
+    private static void write(Path folder, int x, int y, String edition, byte[] bytes) throws IOException { file(folder.resolve(CitySource.ID), x, y, edition, bytes); }
+
+    private static void file(Path folder, int x, int y, String edition, byte[] bytes) throws IOException {
+        Path dir = Files.createDirectories(folder.resolve(Integer.toString(x)));
         try (var out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(dir.resolve(y + ".mvt.gz"))))) {
             out.writeUTF(edition);
             out.writeInt(bytes.length);

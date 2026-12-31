@@ -608,9 +608,9 @@ public class EarthGenerator extends SurfaceGenerator {
             this.ground = bare;
             bridges = null;
         } else {
-            this.ground = new RoadlessGround(bare, roads, cover);
-            asIs = bare == bareEarth ? new RoadlessGround(asIs, roads, cover) : ground;
-            bridges = new BridgeWater(cover, roads, tiles::tile);
+            this.ground = new RoadlessGround(bare, roads, cover, this::lacksCover);
+            asIs = bare == bareEarth ? ((RoadlessGround) ground).of(asIs) : ground;
+            bridges = new BridgeWater(cover, roads, tiles::tile, this::lacksCover);
         }
         this.climate = climate;
         this.imagery = cover == null ? null : imagery;
@@ -2094,12 +2094,57 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Whether the map's bridges and causeways have water at a column. */
     private boolean letThrough(int x, int z, int voxel) {
+        if (!bridgesNear(x, z, voxel)) return false;
         double metresPerBlock = grid.groundMetresPerBlock(x, z);
         // Nearly no column is near one, and the warp is what takes the time.
         GeoPoint here = grid.tryGeographic(x + 0.5, z + 0.5);
         if (here != null && !bridges.mayOpen(here.latitude(), here.longitude(), overview(metresPerBlock, voxel))) return false;
         GeoPoint at = grid.tryGeographic(warpCoverX(x, z, voxel, metresPerBlock) + 0.5, warpCoverZ(x, z, voxel, metresPerBlock) + 0.5);
         return at != null && bridges.opens(at.latitude(), at.longitude(), overview(metresPerBlock, voxel));
+    }
+
+    /** By cells of {@link #bridgesNear}, whether the map's bridges may have water in one, for voxels of a size: 0 or 1. */
+    private final HydroCache<Byte> bridgeCells = new HydroCache<>(1 << 14);
+
+    /**
+     * Whether the map's bridges and causeways may have water at a column or some pixels from it. Nearly nowhere, and the shore
+     * rays ask it for column after column: so once for a cell of eight voxels or more, with nothing projected for a column.
+     */
+    private boolean bridgesNear(int x, int z, int voxel) {
+        int level = Integer.numberOfTrailingZeros(voxel), shift = Math.max(7, level + 3), cx = x >> shift, cz = z >> shift;
+        long key = (long) level << 58 | (cx & 0x1FFFFFFFL) << 29 | cz & 0x1FFFFFFFL;
+        Byte known = bridgeCells.get(key);
+        if (known != null) return known != 0;
+        long mark = lackMark();
+        boolean near = bridgesIn(cx << shift, cz << shift, 1 << shift, voxel);
+        if (lackMark() == mark) bridgeCells.put(key, (byte) (near ? 1 : 0));
+        return near;
+    }
+
+    private boolean bridgesIn(int x, int z, int width, int voxel) {
+        double south = 90, north = -90, west = 180, east = -180;
+        int first = BridgeWater.LAST_OVERVIEW + 1, last = 0;
+        for (int j = 0; j <= 2; j++) for (int i = 0; i <= 2; i++) {
+            int overview = overview(grid.groundMetresPerBlock(x + i * width / 2, z + j * width / 2), voxel);
+            first = Math.min(first, overview);
+            last = Math.max(last, overview);
+        }
+        if (first > BridgeWater.LAST_OVERVIEW) return false;
+        for (int j = 0; j <= 2; j++) for (int i = 0; i <= 2; i++) {
+            GeoPoint at = grid.tryGeographic(x + i * width / 2.0, z + j * width / 2.0);
+            if (at == null) return true;
+            south = Math.min(south, at.latitude());
+            north = Math.max(north, at.latitude());
+            west = Math.min(west, at.longitude());
+            east = Math.max(east, at.longitude());
+        }
+        // Across the 180th meridian, or round a pole, each column is looked at by itself.
+        if (east - west > 90) return true;
+        // Some room, as a cell's edges are not straight in every projection.
+        double up = (north - south) / 8, over = (east - west) / 8;
+        for (int overview = first; overview <= Math.min(last, BridgeWater.LAST_OVERVIEW); overview++)
+            if (bridges.mayOpen(south - up, west - over, north + up, east + over, overview)) return true;
+        return false;
     }
 
     static int bridged(int x, int z, int voxel, CoverProbe cover, LevelProbe water) {
@@ -3802,6 +3847,10 @@ public class EarthGenerator extends SurfaceGenerator {
     private java.util.function.IntSupplier mapArrivals = () -> 0;
     /** By {@link #mapArrivals}, the test for what the older rules placed for want of a refused file then. */
     private final Map<Integer, java.util.function.BooleanSupplier> mapLacked = new ConcurrentHashMap<>();
+
+    /** The same for ground and water made with their roads and bridges left in, as the land cover to judge them by was refused: by its own arrivals. */
+    private final Map<Integer, java.util.function.BooleanSupplier> coverLacked = new ConcurrentHashMap<>();
+    private void lacksCover(int asOf) { lacks(coverLacked.computeIfAbsent(asOf, then -> until(cover.arrivalCounter(), then))); }
 
     /**
      * Whether all the drowned water that gives a column its level ({@link #drownedLake}, by the same walk) is a mountainside
@@ -6573,6 +6622,8 @@ public class EarthGenerator extends SurfaceGenerator {
     private void noteRoads(int level, int columnX, int columnZ) {
         if (roads == null || !roads.lacksAny()) return;
         int width = Far.width(level), x = columnX * width, z = columnZ * width;
+        // The coarser levels read no roads and have nothing to wait for.
+        if (zoom(Math.max(1, level)) < RoadlessGround.FROM_ZOOM && overview(grid.groundMetresPerBlock(x + width / 2, z + width / 2), 1 << level) > BridgeWater.LAST_OVERVIEW) return;
         for (int j = 0; j <= 2; j++) for (int i = 0; i <= 2; i++) if (lacksRoads(x + i * width / 2, z + j * width / 2)) return;
     }
 
@@ -6616,8 +6667,8 @@ public class EarthGenerator extends SurfaceGenerator {
             // Nothing near asks for a refused file again, so a column that waits for one does: for every refused file,
             // as the column may have read across a file's edge.
             if (canopy != null) canopy.askRefused();
+            if (coverSlopes != null || bridges != null) cover.askRefused();
             if (coverSlopes != null) {
-                cover.askRefused();
                 if (waterRecord != null) waterRecord.askRefused();
                 // Only for parts of files, which the rivers wait for: a file that was refused whole reads dry for the session.
                 if (rivers != null) rivers.source().askRefused();

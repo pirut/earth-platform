@@ -79,4 +79,81 @@ class BridgeWaterTest {
         cover = view((x, z) -> Math.abs(z) < 12 ? BUILT : GRASS, (x, z) -> 5, bridge("motorway", 0));
         assertEquals(BUILT, cover.code(lat(0), lon(0), 0));
     }
+
+    /** What stands in the water beside a bridge is an island, wherever the looks across the bridge reach. */
+    @Test void anIsletBesideABridgeStays() throws IOException {
+        for (double north : new double[] {24, 30, 45}) {
+            RoadlessGroundTest.Place codes = (x, z) -> Math.abs(x) < 60 && z > north && z < north + 14 ? WorldCoverSource.TREE_COVER : river(8).at(x, z);
+            BridgeWater.Cover raw = drawn(codes);
+            BridgeWater bridges = new BridgeWater(raw, RoadlessGroundTest.map(folder.resolve("islet" + north), bridge("primary", 0)), RoadlessGroundTest.tiles((x, z) -> 5));
+            int trees = 0;
+            for (double x = -60; x <= 60; x += 4) for (double z = -40; z <= 70; z += 3) {
+                if (raw.code(lat(z), lon(x), 0) == WorldCoverSource.TREE_COVER) {
+                    trees++;
+                    assertFalse(bridges.opens(lat(z), lon(x), 0), "the islet " + north + " m off at " + x + ", " + z);
+                } else if (raw.code(lat(z), lon(x), 0) == BUILT) assertTrue(bridges.opens(lat(z), lon(x), 0), "the deck at " + x + ", " + z);
+            }
+            assertTrue(trees > 50);
+        }
+    }
+
+    /** The river below a dam may be hardly wider than a pixel, and lost in the coarser ones: the bridge over the dam is shut near and far. */
+    @Test void aDamWithANarrowRiverBelowItIsShutAtEveryOverview() throws IOException {
+        for (double wide : new double[] {0, 8, 15, 25, 60}) {
+            RoadlessGroundTest.Place codes = (x, z) -> Math.abs(x) > 150 ? GRASS : z < -12 ? WATER : z < 12 ? BUILT : z < 12 + wide ? WATER : GRASS;
+            BridgeWater bridges = new BridgeWater(drawn(codes), RoadlessGroundTest.map(folder.resolve("dam" + wide), bridge("primary", 0)), RoadlessGroundTest.tiles((x, z) -> z < -12 ? 40 : z < 12 ? 41 : 28));
+            for (int overview = 0; overview <= BridgeWater.LAST_OVERVIEW; overview++) for (double x = -140; x <= 140; x += 10) for (double z = -30; z <= 30; z += 5)
+                assertFalse(bridges.opens(lat(z), lon(x), overview), "at " + x + ", " + z + ", " + wide + " m below, overview " + overview);
+        }
+    }
+
+    /** An answer made without a refused file is not kept, whoever is given it hears so each time, and it is made anew once files come. */
+    @Test void whatWasJudgedWithoutTheLandCoverIsToldAndMadeAnew() throws IOException {
+        BridgeWater.Cover drawn = drawn(river(12));
+        int[] arrivals = {3}, asked = {0};
+        boolean[] refused = {true};
+        List<Integer> told = new java.util.ArrayList<>();
+        BridgeWater bridges = new BridgeWater((latitude, longitude, overview) -> {
+            asked[0]++;
+            if (refused[0]) throw new io.earthplatform.geography.RefusedDataException("refused");
+            return drawn.code(latitude, longitude, overview);
+        }, RoadlessGroundTest.map(folder, bridge("motorway", 0)), RoadlessGroundTest.tiles((x, z) -> 5), () -> arrivals[0], told::add);
+        for (int k = 1; k <= 3; k++) {
+            assertFalse(bridges.opens(lat(0), lon(0), 0));
+            assertEquals(java.util.Collections.nCopies(k, 3), told);
+        }
+        assertTrue(asked[0] < 10, "a refused place is not looked at again and again: " + asked[0]);
+        assertFalse(bridges.mayOpen(lat(0), lon(0), 0));
+        assertEquals(4, told.size(), "the quick look tells it too");
+        // Something came, but not this: told anew with the new number.
+        arrivals[0] = 4;
+        assertFalse(bridges.opens(lat(0), lon(0), 0));
+        assertEquals(4, told.get(4));
+        arrivals[0] = 5;
+        refused[0] = false;
+        assertTrue(bridges.mayOpen(lat(0), lon(0), 0));
+        for (int overview = 0; overview <= BridgeWater.LAST_OVERVIEW; overview++) assertTrue(drawn.code(lat(0), lon(0), overview) == WATER || bridges.opens(lat(0), lon(0), overview), "overview " + overview);
+        assertEquals(5, told.size());
+        // What was made with everything there is stays, whatever comes or goes.
+        arrivals[0] = 6;
+        refused[0] = true;
+        assertTrue(bridges.opens(lat(0), lon(0), 0));
+        assertEquals(5, told.size());
+    }
+
+    /** The road over a lock at the end of a sea dyke, whose canal and chambers the map gives no lake's name: the lake lies past them. */
+    @Test void aLockBetweenTheSeaAndALakeStaysShut() throws IOException {
+        byte[] sea = named("ocean", 0, -400, -3000, 400, 0), canal = named("river", 9, -60, 0, 60, 140), lake = named("lake", 7, -900, 150, 900, 900), pond = named("lake", 8, -50, 150, 50, 230);
+        RoadlessGroundTest.Place codes = (x, z) -> Math.abs(z) < 12 ? BUILT : z < 0 || Math.abs(x) < 60 && z < 140 || z > 150 ? WATER : GRASS;
+        BridgeWater.Cover raw = drawn(codes);
+        for (boolean lock : new boolean[] {true, false}) {
+            BridgeWater bridges = new BridgeWater(raw, RoadlessGroundTest.map(folder.resolve("lock" + lock), sea, canal, lock ? lake : pond, RoadlessGroundTest.road("bridge", "motorway", -80, 0, 80, 0)), RoadlessGroundTest.tiles((x, z) -> 1));
+            for (int overview = 0; overview <= BridgeWater.LAST_OVERVIEW; overview++) assertEquals(lock || raw.code(lat(0), lon(0), overview) == WATER, !bridges.opens(lat(0), lon(0), overview), "overview " + overview);
+        }
+    }
+
+    private static byte[] named(String kind, int id, double west, double north, double east, double south) {
+        int w = RoadlessGroundTest.unit(west), n = RoadlessGroundTest.unit(north), e = RoadlessGroundTest.unit(east), s = RoadlessGroundTest.unit(south);
+        return CityFixture.water(kind, id, w, n, e, n, e, s, w, s);
+    }
 }

@@ -28,6 +28,9 @@ class RoadMapTest {
     /** Tiles, as x/y, whose answer is held back or refused. */
     private final Set<String> silent = ConcurrentHashMap.newKeySet(), refused = ConcurrentHashMap.newKeySet();
     private final AtomicInteger served = new AtomicInteger();
+    /** Milliseconds each tile takes, and the names the requests give themselves. */
+    private volatile int slowness;
+    private final Set<String> agents = ConcurrentHashMap.newKeySet();
 
     @BeforeEach void start() throws IOException {
         server = LocalServers.create();
@@ -38,6 +41,8 @@ class RoadMapTest {
             String path = exchange.getRequestURI().getPath();
             byte[] body = path.endsWith("latest") ? ("{\"tiles\":[\"" + planet + "20260101_000000_pt/{z}/{x}/{y}.pbf\"]}").getBytes(StandardCharsets.UTF_8) : road;
             String tile = path.replaceAll(".*/12/", "").replace(".pbf", "");
+            agents.add(exchange.getRequestHeaders().getFirst("User-Agent"));
+            try { if (!path.endsWith("latest")) Thread.sleep(slowness); } catch (InterruptedException stop) { }
             for (int k = 0; k < 100 && silent.contains(tile); k++) {
                 try { Thread.sleep(50); } catch (InterruptedException stop) { break; }
             }
@@ -104,6 +109,48 @@ class RoadMapTest {
         assertFalse(Files.exists(file(X, Y)));
         refused.clear();
         assertEquals(1, open(6000).at(X, Y).lines.size());
+    }
+
+    /** A line that is slow but works loses no tile, however long one waits for its turn behind others. */
+    @Test void aTileWaitingItsTurnIsNotGivenUp() throws Exception {
+        slowness = 450;
+        RoadMap map = open(1000);
+        long begun = System.nanoTime();
+        // Forty at four a time are over four seconds of transfers, where one is waited for a second.
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<java.util.concurrent.Future<RoadLines>> all = new java.util.ArrayList<>();
+            for (int k = 0; k < 40; k++) {
+                int x = X + k % 8, y = Y + k / 8;
+                all.add(pool.submit(() -> map.at(x, y)));
+            }
+            for (var one : all) assertEquals(1, one.get().lines.size());
+        }
+        assertTrue((System.nanoTime() - begun) / 1_000_000 > 2000, "they did wait their turn");
+        assertFalse(map.lacksAny());
+    }
+
+    /** And one that is dead is given up as soon as ever, those behind it with it. */
+    @Test void aDeadLineHoldsUpNobodyForLong() throws Exception {
+        for (int k = 0; k < 24; k++) silent.add(X + k % 8 + "/" + (Y + k / 8));
+        RoadMap map = open(700);
+        long begun = System.nanoTime();
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<java.util.concurrent.Future<RoadLines>> all = new java.util.ArrayList<>();
+            for (int k = 0; k < 24; k++) {
+                int x = X + k % 8, y = Y + k / 8;
+                all.add(pool.submit(() -> map.at(x, y)));
+            }
+            for (var one : all) assertSame(RoadLines.NONE, one.get());
+        }
+        long took = (System.nanoTime() - begun) / 1_000_000;
+        assertTrue(took < 4000, "took " + took + " ms");
+        silent.clear();
+    }
+
+    /** The requests say what they are for, and nothing of who asks. */
+    @Test void theRequestsNameTheRoads() {
+        open(6000).at(X, Y);
+        assertEquals(Set.of("EarthPlatform-Roads/1"), agents);
     }
 
     @Test void roadsOfNeighbouringTilesComeOnceEach() {

@@ -33,9 +33,15 @@ class RoadlessGroundTest {
     static int unit(double metres) { return (int) Math.round(2048 + metres / METRES * 4096); }
 
     /** The map of a world that has the roads given in the tests' tile and none round it. */
-    static RoadMap map(Path world, byte[]... roads) throws IOException {
-        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++)
-            CityFixture.writeRoads(world, X + x, Y + y, x == 0 && y == 0 ? CityFixture.join(roads) : new byte[0]);
+    static RoadMap map(Path world, byte[]... roads) throws IOException { return map(world, new int[0][], roads); }
+
+    /** The same with houses, in the units of the tile. */
+    static RoadMap map(Path world, int[][] houses, byte[]... roads) throws IOException {
+        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+            boolean middle = x == 0 && y == 0;
+            CityFixture.writeRoads(world, X + x, Y + y, middle ? CityFixture.join(roads) : new byte[0]);
+            CityFixture.writeHouses(world, X + x, Y + y, middle ? houses : new int[0][]);
+        }
         return new RoadMap(world, false);
     }
 
@@ -177,6 +183,59 @@ class RoadlessGroundTest {
         Place lake = (x, z) -> z < -10 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP;
         for (String brunnel : List.of("bridge", "")) untouched(dam, lake, map(road(brunnel, "secondary", -2000, 0, 2000, 0)));
         assertTrue(found(dam, lake, map(road("bridge", "secondary", -2000, 0, 2000, 0))).dams > 0);
+    }
+
+    /** Reservoirs below the sea's level, as in the Jordan valley or a Dutch polder, are held as any other. */
+    @Test void aDamBelowTheSeasLevelStays() throws IOException {
+        for (double sea : new double[] {-390, -8}) {
+            Place dam = (x, z) -> z < -10 ? sea : z < 10 ? sea + 4 : Math.max(sea - 15.5, sea + 4 - 2 * (z - 10));
+            Place lake = (x, z) -> z < -10 || z > 25 && z < 60 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP;
+            for (String brunnel : List.of("bridge", "")) untouched(dam, lake, map(road(brunnel, "secondary", -2000, 0, 2000, 0)));
+            assertTrue(found(dam, lake, map(road("bridge", "secondary", -2000, 0, 2000, 0))).dams > 0);
+        }
+    }
+
+    /** All grounds of a world share one memory, whose limit holds for them together. */
+    @Test void theMemoryIsOneAndLimited() throws IOException {
+        Place heights = (x, z) -> 20 + bank(z, 8, 6), higher = (x, z) -> 120 + bank(z, 8, 6);
+        RoadlessGround one = new RoadlessGround(tiles(heights), map(road("", "motorway", -2000, 0, 2000, 0)), cover(DRY), 3), other = one.of(tiles(higher));
+        for (int zoom = 13; zoom <= 15; zoom++) for (int k = -1; k <= 0; k++) {
+            int tx = (X * 2 + 1 << zoom - 13) + k, ty = (Y * 2 + 1 << zoom - 13);
+            float[] low = one.tile(zoom, tx, ty), high = other.tile(zoom, tx, ty);
+            assertEquals(20, low[128 * 256 + 128], 1);
+            assertEquals(120, high[128 * 256 + 128], 1, "each its own");
+            assertSame(high, other.tile(zoom, tx, ty));
+            assertTrue(one.kept() <= 3 && one.kept() == other.kept(), "kept " + one.kept());
+        }
+        assertEquals(3, one.kept());
+    }
+
+    /** Where the land cover is refused the roads stay for now; that is told each time, not kept, and made anew once files come. */
+    @Test void whatWasMadeWithoutTheLandCoverIsToldAndMadeAnew() throws IOException {
+        Place heights = (x, z) -> 20 + bank(z, 8, 6);
+        int[] arrivals = {1};
+        boolean[] refused = {true};
+        List<Integer> told = new ArrayList<>();
+        BareEarth.Cover dry = cover(DRY);
+        RoadlessGround ground = new RoadlessGround(tiles(heights), map(road("", "motorway", -2000, 0, 2000, 0)), (latitude, longitude) -> {
+            if (refused[0]) throw new io.earthplatform.geography.RefusedDataException("refused");
+            return dry.code(latitude, longitude);
+        }, () -> arrivals[0], told::add);
+        for (int k = 1; k <= 2; k++) {
+            assertEquals(26, height(ground, 14, 100, 2), 0.5);
+            assertFalse(ground.lasting());
+            assertEquals(java.util.Collections.nCopies(k, 1), told);
+        }
+        assertEquals(20, height(ground, 14, 100, 900), 0.1);
+        arrivals[0] = 2;
+        refused[0] = false;
+        assertEquals(20, height(ground, 14, 100, 2), 0.5);
+        assertTrue(ground.lasting());
+        int count = told.size();
+        refused[0] = true;
+        arrivals[0] = 3;
+        assertEquals(20, height(ground, 14, 100, 2), 0.5);
+        assertEquals(count, told.size());
     }
 
     @Test void tunnelsLanesAndPlacesWithoutRoadsStayToTheBit() throws IOException {
