@@ -9,7 +9,8 @@ import java.util.function.Supplier;
  * {@link Landmarks#ID}, or saved worlds would no longer match their own ground.
  *
  * @param bearing  where it faces, in degrees clockwise from true north: its model's z axis
- * @param reach    how far the model and the mapped buildings it takes the place of go from its middle, in metres
+ * @param reach    how far the model and the mapped buildings it takes the place of go from its middle, in metres. Nothing of
+ *                 it may lie further out: it is not asked for there
  * @param model    the whole of it, from its foot on the ground up
  * @param claim    which mapped buildings it takes the place of
  */
@@ -18,16 +19,29 @@ record Landmark(String id, double latitude, double longitude, double bearing, Fo
     /** What the foot of a model stands on. */
     enum Footing {
         /** Sea level: the model has its own ground. */
-        SEA,
+        SEA(true),
         /** The highest ground near its coordinates. The peaks of elevation data can lie some way off from the real ones. */
-        SUMMIT,
+        SUMMIT(false),
         /** The ground at its coordinates. Where that falls away round it, its walls go down to it. */
-        GROUND
+        GROUND(false),
+        /** The same, but it is the model's height 0 that is level with that ground, and the model goes on below it, down a cliff. */
+        LEDGE(false),
+        /**
+         * The middle height of the ground in a ring {@link Landmark#RING} round it: for what the elevation data has a part of,
+         * so that the ground at its own coordinates is no guide.
+         */
+        LEVEL(true);
+
+        /** Whether ground that lies higher than a landmark is cut away for it. Elsewhere it stays, and covers that part. */
+        final boolean cuts;
+        Footing(boolean cuts) { this.cuts = cuts; }
     }
 
     /** Whether a mapped building makes way, from the middle of its outline in the model's metres. */
     @FunctionalInterface interface Claim { boolean takes(double x, double z); }
 
+    /** How far out a {@link Footing#LEVEL} asks for the ground, in metres. */
+    static final int RING = 165;
     /** How far from its coordinates a {@link Footing#SUMMIT} is looked for, in metres. */
     static final int SUMMIT_REACH = 160;
     /**
@@ -46,8 +60,44 @@ record Landmark(String id, double latitude, double longitude, double bearing, Fo
                     once(ChristTheRedeemerModel::whole), (x, z) -> Math.hypot(x, z) < 14),
             // Its two halls differ in direction, so the model is laid out by the compass.
             new Landmark("sydney-opera-house", -33.8568, 151.2153, 0, Footing.SEA, 200,
-                    once(SydneyOperaHouseModel::whole), SydneyOperaHouseModel::belongs)
+                    once(SydneyOperaHouseModel::whole), SydneyOperaHouseModel::belongs),
+            // Every stone is laid out by the compass.
+            new Landmark("stonehenge", 51.17886, -1.8262, 0, Footing.GROUND, 82,
+                    once(StonehengeModel::whole), (x, z) -> Math.hypot(x, z) < 20),
+            // Inland, with their backs to the sea. The middle and the direction are those of the platform in OpenStreetMap.
+            new Landmark("ahu-tongariki", -27.12598, -109.27707, 304, Footing.GROUND, 90,
+                    once(AhuTongarikiModel::whole), (x, z) -> false),
+            // The place is on the ridge behind the heads, where the elevation data has it.
+            new Landmark("mount-rushmore", 43.878902, -103.459249, 118, Footing.LEDGE, 60,
+                    once(MountRushmoreModel::whole), (x, z) -> false),
+            // Nine that stand side by side, each on its own piece of the slope.
+            letter(1, 'H', 34.134029, -118.322164, 179, 9.7),
+            letter(2, 'O', 34.134000, -118.322025, 184, 7.6),
+            letter(3, 'L', 34.134022, -118.321890, 172, 9.2),
+            letter(4, 'L', 34.134036, -118.321789, 171, 7.4),
+            letter(5, 'Y', 34.134048, -118.321688, 171, 9.2),
+            letter(6, 'W', 34.134091, -118.321556, 171, 11.0),
+            letter(7, 'O', 34.134105, -118.321419, 178, 9.6),
+            letter(8, 'O', 34.134124, -118.321282, 174, 8.8),
+            letter(9, 'D', 34.134084, -118.321122, 182, 8.5),
+            // Its legs are at the corners of a square whose sides OpenStreetMap has at 33.5 and 123.5 degrees.
+            new Landmark("tokyo-tower", 35.658592, 139.745452, 123.5, Footing.GROUND, 70,
+                    // Its own parts: those up the middle, and those that follow a leg. Others stand just outside.
+                    once(TokyoTowerModel::whole), (x, z) -> Math.hypot(x, z) < 30 || Math.abs(Math.abs(x)-Math.abs(z)) < 14 && Math.hypot(x, z) < 66),
+            new Landmark("pyramid-of-khufu", 29.979173, 31.134216, 0, Footing.GROUND, 166,
+                    once(GizaModel::khufu), (x, z) -> Math.hypot(x, z) < 15),
+            // The elevation data still has a part of this one, up to 19 m high along its south side.
+            new Landmark("pyramid-of-khafre", 29.975989, 31.130733, 0, Footing.LEVEL, 192,
+                    // With the small ruin before that side, which the map has too.
+                    once(GizaModel::khafre), (x, z) -> Math.hypot(x, z) < 15 || Math.hypot(x-1.5, z+146) < 8),
+            new Landmark("pyramid-of-menkaure", 29.972509, 31.128261, 0, Footing.GROUND, 76,
+                    once(GizaModel::menkaure), (x, z) -> Math.hypot(x, z) < 15)
     );
+
+    private static Landmark letter(int place, char letter, double latitude, double longitude, double bearing, double wide) {
+        return new Landmark("hollywood-sign-" + place, latitude, longitude, bearing, Footing.GROUND, 9,
+                once(() -> HollywoodSignModel.letter(letter, wide)), (x, z) -> Math.hypot(x, z) < 5);
+    }
 
     /** Models are the same for every world, and only made once somebody comes near. */
     private static Supplier<LandmarkModel> once(Supplier<LandmarkModel> maker) {

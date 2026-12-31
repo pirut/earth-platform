@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.minecraft.cubic.CubicSettings;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
@@ -44,7 +45,13 @@ class LandmarkBench {
         folder.set(null, CACHE);
         Files.createDirectories(OUT);
         String only = System.getenv().getOrDefault("EARTH_LANDMARK_ONLY", "");
-        for (Landmark mark : Landmark.ALL) if (mark.id().contains(only)) {
+        for (Group group : GROUPS) if (group.id.contains(only)) {
+            Landmark mark = named(group.anchor);
+            Path world = Files.createTempDirectory(CACHE, "landmark-world");
+            CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true);
+            sheets(group, real((CityEarthGenerator) CubicSettings.open(world, 1234L, biomes)));
+        }
+        for (Landmark mark : Landmark.ALL.subList(0, 3)) if (mark.id().contains(only)) {
             Path world = Files.createTempDirectory(CACHE, "landmark-world");
             CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true);
             sheets(mark, (CityEarthGenerator) CubicSettings.open(world, 1234L, biomes));
@@ -101,6 +108,133 @@ class LandmarkBench {
             }
             System.out.printf("%s: model made once in %.0f ms, %d kB; laid out in blocks once a world in %.0f ms; then %.3f ms for a chunk in its middle%n", mark.id(), made, (model.runs()*3 + model.nx*model.nz*4)/1024, laid, best);
         }
+    }
+
+    /** Where a picture is taken from, and what it looks at: metres to the right of a landmark, over its foot and ahead of it. */
+    record Shot(String title, String of, double bearing, double above, double zoom, double right, double up, double ahead) {}
+    /** What is drawn on one set of sheets. */
+    record Group(String id, String anchor, int reach, List<Shot> near, List<Shot> close, Shot far, int farReach) {}
+    /** Where the drawings get their blocks from. */
+    interface Source {
+        GlobeProjection grid();
+        int ground(int x, int z) throws Exception;
+        Volume near(int x0, int z0, int wide, int low, int high) throws Exception;
+        Volume far(int level, int x0, int z0, int wide, int low, int high) throws Exception;
+    }
+
+    static final List<Group> GROUPS = List.of(
+            new Group("stonehenge", "stonehenge", 84, List.of(
+                    new Shot("From the northeast, where the horseshoe is open", "stonehenge", 50, 4, 19, 0, 4, 0), new Shot("From the south", "stonehenge", 180, 4, 19, 0, 4, 0),
+                    new Shot("From above", "stonehenge", 0, 89.9, 18, 0, 3, 0), new Shot("At an angle", "stonehenge", 85, 28, 18, 0, 2, 0)), List.of(
+                    new Shot("The lintels of the ring", "stonehenge", 50, 2, 42, 7, 3, 10), new Shot("The trilithons, from inside the open end", "stonehenge", 40, 14, 34, 0, 3, -2),
+                    new Shot("From the visitors' path in the west", "stonehenge", 280, 8, 24, 0, 3, 0), new Shot("With the Heel Stone, from the southeast", "stonehenge", 140, 22, 8, 26, 2, 20)),
+                    new Shot("", "stonehenge", 60, 6, 10, 0, 4, 0), 60),
+            new Group("ahu-tongariki", "ahu-tongariki", 96, List.of(
+                    new Shot("Front, from the land", "ahu-tongariki", 304, 3, 7.6, 0, 6, 0), new Shot("From the sea", "ahu-tongariki", 124, 6, 7.6, 0, 6, 0),
+                    new Shot("From above", "ahu-tongariki", 304, 89.9, 7.6, 0, 6, 4), new Shot("At an angle", "ahu-tongariki", 264, 16, 7.6, 0, 6, 0)), List.of(
+                    new Shot("The one with the topknot", "ahu-tongariki", 304, 2, 32, -28, 9, 0), new Shot("The tallest", "ahu-tongariki", 304, 2, 32, 11, 9, 0),
+                    new Shot("Along the row", "ahu-tongariki", 344, 8, 24, 14, 8, 0), new Shot("Their backs", "ahu-tongariki", 134, 6, 24, 0, 7, 0)),
+                    new Shot("", "ahu-tongariki", 294, 5, 4.4, 0, 6, 0), 110),
+            new Group("mount-rushmore", "mount-rushmore", 90, List.of(
+                    new Shot("Front", "mount-rushmore", 118, 0, 9, -11, -20, 15), new Shot("From the terrace below", "mount-rushmore", 128, -14, 9, -11, -20, 15),
+                    new Shot("From above", "mount-rushmore", 118, 89.9, 8, -11, -15, 15), new Shot("At an angle, wider", "mount-rushmore", 85, 14, 5, -11, -25, 15)), List.of(
+                    new Shot("Washington", "mount-rushmore", 124, 0, 30, 10.5, -16, 25), new Shot("Jefferson", "mount-rushmore", 130, 0, 30, -3.5, -17, 20),
+                    new Shot("Roosevelt", "mount-rushmore", 118, 0, 30, -17.5, -18, 15), new Shot("Lincoln", "mount-rushmore", 102, 0, 30, -33, -17, 18)),
+                    new Shot("", "mount-rushmore", 110, 2, 5, -11, -22, 15), 110),
+            new Group("hollywood-sign", "hollywood-sign-6", 78, List.of(
+                    new Shot("Front, from the city", "hollywood-sign-6", 173, 4, 6.2, 8, 6, 0), new Shot("From above", "hollywood-sign-6", 173, 89.9, 6.2, 8, 6, 0),
+                    new Shot("From the southeast", "hollywood-sign-6", 135, 14, 6.2, 8, 6, 0), new Shot("From the ridge behind", "hollywood-sign-6", 340, 30, 6.2, 8, 6, 0)), List.of(
+                    new Shot("H O L", "hollywood-sign-2", 173, 2, 21, 0, 8, 0), new Shot("L Y W", "hollywood-sign-5", 173, 2, 21, 0, 8, 0),
+                    new Shot("O O D", "hollywood-sign-8", 173, 2, 21, 0, 8, 0), new Shot("Along the slope", "hollywood-sign-3", 215, 10, 17, 0, 8, 0)),
+                    new Shot("", "hollywood-sign-6", 165, 4, 3.9, 8, 6, 0), 110),
+            new Group("tokyo-tower", "tokyo-tower", 90, List.of(
+                    new Shot("Front", "tokyo-tower", 123.5, 1, 2.05, 0, 165, 0), new Shot("Over a corner", "tokyo-tower", 78.5, 1, 2.05, 0, 165, 0),
+                    new Shot("The legs", "tokyo-tower", 140, 8, 6, 0, 52, 0), new Shot("At an angle, from above", "tokyo-tower", 160, 30, 2.1, 0, 150, 0)), List.of(
+                    new Shot("The main deck", "tokyo-tower", 135, 6, 13, 0, 122, 0), new Shot("The top deck", "tokyo-tower", 135, 6, 13, 0, 224, 0),
+                    new Shot("The foot, from the street", "tokyo-tower", 100, 4, 7, 0, 30, 0), new Shot("The mast", "tokyo-tower", 135, 3, 7, 0, 290, 0)),
+                    new Shot("", "tokyo-tower", 110, 3, 1.35, 0, 160, 0), 120),
+            new Group("pyramids-of-giza", "pyramid-of-khafre", 180, List.of(
+                    new Shot("Khufu's, from the southeast", "pyramid-of-khufu", 130, 8, 2.5, 0, 55, 0), new Shot("Khafre's, from the southeast", "pyramid-of-khafre", 130, 8, 2.5, 0, 55, 0),
+                    new Shot("Khafre's, from the south, high", "pyramid-of-khafre", 185, 30, 2.1, 0, 40, -20), new Shot("Menkaure's, from the northeast", "pyramid-of-menkaure", 25, 10, 4.6, 0, 25, 0)), List.of(
+                    new Shot("The casing on the tip of Khafre's", "pyramid-of-khafre", 150, 8, 9, 0, 108, 0), new Shot("The ways into Khufu's, on the north side", "pyramid-of-khufu", 5, 10, 16, -6, 16, 100),
+                    new Shot("The flat top of Khufu's", "pyramid-of-khufu", 140, 25, 14, 0, 128, 0), new Shot("Khafre's south side", "pyramid-of-khafre", 215, 14, 4, 0, 20, -100)),
+                    new Shot("", "pyramid-of-khafre", 150, 9, .56, -30, 50, 0), 520));
+
+    static Landmark named(String id) { return Landmark.ALL.stream().filter(mark -> mark.id().equals(id)).findFirst().orElseThrow(); }
+
+    private static Source real(CityEarthGenerator city) {
+        return new Source() {
+            @Override public GlobeProjection grid() { return city.grid(); }
+            @Override public int ground(int x, int z) throws Exception { return patiently(() -> city.surfaceY(x, z)); }
+            @Override public Volume near(int x0, int z0, int wide, int low, int high) throws Exception { return LandmarkBench.near(city, x0, z0, wide, low, high); }
+            @Override public Volume far(int level, int x0, int z0, int wide, int low, int high) throws Exception { return LandmarkBench.far(city, level, x0, z0, wide, low, high); }
+        };
+    }
+
+    /** The block a landmark's height 0 is level with. */
+    private static int foot(Source from, Landmark mark, int x, int z) {
+        Landmarks.Stamp stamp = new Landmarks(from.grid(), EarthGenerator.SEA, List.of(mark)).stamp(x-8, z-8, 1, (bx, bz) -> {
+            try { return from.ground(bx, bz); } catch (Exception failure) { throw new IllegalStateException(failure); }
+        });
+        LandmarkModel model = mark.model().get();
+        Landmarks.Column column = stamp.cells[8*16 + 8];
+        for (Landmarks.Column c : stamp.cells) if (c != null && (column == null || c.top > column.top)) column = c;
+        // The highest of a model is not always in its middle.
+        int highest = 0;
+        for (int i = 0; i < 256; i++) {
+            int[] pile = new int[(model.rows+1)*(model.matters.size()+1)];
+            int c = model.column((i & 15)-8, (i >> 4)-8);
+            if (c >= 0) model.pile(c, pile);
+            for (int k = 0; k < pile.length; k++) if (pile[k] != 0) highest = Math.max(highest, k/(model.matters.size()+1)/2);
+        }
+        return column.top - highest - (int) model.floor;
+    }
+
+    static void sheets(Group group, Source from) throws Exception {
+        Volume made = null;
+        String of = "";
+        int x = 0, z = 0, foot = 0;
+        for (String kind : List.of("near", "close")) {
+            BufferedImage[] shots = new BufferedImage[4];
+            for (int i = 0; i < 4; i++) {
+                Shot s = (kind.equals("near") ? group.near : group.close).get(i);
+                Landmark mark = named(s.of);
+                if (!s.of.equals(of)) {
+                    made = null;
+                    double[] at = from.grid().toBlock(mark.latitude(), mark.longitude());
+                    x = (int) Math.floor(at[0]);
+                    z = (int) Math.floor(at[1]);
+                    foot = foot(from, mark, x, z);
+                    LandmarkModel model = mark.model().get();
+                    int slope = mark.footing() == Landmark.Footing.LEDGE ? 40 : group.id.startsWith("holly") ? 60 : 25;
+                    made = from.near(x-group.reach, z-group.reach, 2*group.reach, foot + (int) model.floor - slope, foot + (int) model.top + (slope > 25 ? slope : 6));
+                    System.out.printf("%s: height 0 at y %d%n", s.of, foot);
+                    of = s.of;
+                }
+                shots[i] = shot(made, s, mark, x, foot, z, 1, 720, s.title);
+            }
+            sheet(group.id, kind, List.of(shots), 2);
+        }
+        made = null;
+        Landmark mark = named(group.far.of);
+        double[] at = from.grid().toBlock(mark.latitude(), mark.longitude());
+        x = (int) Math.floor(at[0]);
+        z = (int) Math.floor(at[1]);
+        foot = foot(from, mark, x, z);
+        LandmarkModel model = mark.model().get();
+        List<BufferedImage> far = new ArrayList<>();
+        for (int level = 1; level <= 6; level++) {
+            int wide = Math.max(group.farReach*2, 40 << level);
+            Volume v = from.far(level, x-wide/2, z-wide/2, wide, foot + (int) model.floor - 60, foot + (int) model.top + Math.max(60, 4 << level));
+            double back = level < 5 ? 1 : level < 6 ? 1.5 : 2.4;
+            far.add(shot(v, group.far, mark, x, foot, z, 1/back, 480, "Level " + level + ", " + (1 << level) + " m voxels, seen from " + Math.round((370 << (level-1))/100.0)/10.0 + " km on"));
+        }
+        sheet(group.id, "far", far, 3);
+    }
+
+    private static BufferedImage shot(Volume v, Shot s, Landmark mark, int x, int foot, int z, double zoom, int size, String title) {
+        double turn = Math.toRadians(mark.bearing()), sin = Math.sin(turn), cos = Math.cos(turn);
+        return shot(v, x + s.right*cos + s.ahead*sin, foot + s.up, z + s.right*sin - s.ahead*cos, s.bearing, s.above, s.zoom*zoom, size, title);
     }
 
     private static void sheets(Landmark mark, CityEarthGenerator city) throws Exception {
@@ -320,16 +454,17 @@ class LandmarkBench {
         });
     }
 
-    static void sheet(Landmark mark, String kind, List<BufferedImage> shots, int across) throws Exception {
+    static void sheet(Landmark mark, String kind, List<BufferedImage> shots, int across) throws Exception { sheet(mark.id(), kind, shots, across); }
+    static void sheet(String id, String kind, List<BufferedImage> shots, int across) throws Exception {
         int size = shots.getFirst().getWidth(), rows = Math.ceilDiv(shots.size(), across), band = 28;
         BufferedImage sheet = new BufferedImage(size*across, size*rows + band, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = sheet.createGraphics();
         g.setColor(Color.WHITE);
         g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
-        g.drawString(mark.id() + ": offline drawing of the generated " + (kind.equals("far") ? "far voxels" : "blocks") + ", each in the mean colour of its texture. Not a screenshot.", 8, 19);
+        g.drawString(id + ": offline drawing of the generated " + (kind.equals("far") ? "far voxels" : "blocks") + ", each in the mean colour of its texture. Not a screenshot.", 8, 19);
         for (int i = 0; i < shots.size(); i++) g.drawImage(shots.get(i), i%across*size, band + i/across*size, null);
         g.dispose();
-        Path file = OUT.resolve(mark.id() + "-" + kind + ".png");
+        Path file = OUT.resolve(id + "-" + kind + ".png");
         ImageIO.write(sheet, "png", file.toFile());
         System.out.println("Drew " + file);
     }
