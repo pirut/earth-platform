@@ -770,18 +770,32 @@ final class StoreyMaker {
         // Everybody looks at the altar.
         Side front = along ? door % width * 2 > x0 + x1 ? Side.WEST : Side.EAST : door / width * 2 > z0 + z1 ? Side.NORTH : Side.SOUTH;
         int end = front == Side.WEST ? x0 : front == Side.EAST ? x1 : front == Side.NORTH ? z0 : z1;
-        int middle = along ? (z0 + z1) / 2 : (x0 + x1) / 2, seen = Math.clamp(along ? x1 - x0 : z1 - z0, 1, 200);
+        int seen = Math.clamp(along ? x1 - x0 : z1 - z0, 1, 200);
         int inward = front == Side.WEST || front == Side.NORTH ? 1 : -1;
         for (int k = 2; k < 14; k++) {
-            int at = end + inward * k;
+            int at = end + inward * k, middle = middle(along, at);
             if (along ? place(at, middle - 1, front.opposite(), 3, 1, StoreyMaker::altar) : place(middle - 1, at, front.opposite(), 3, 1, StoreyMaker::altar)) { end = at; break; }
         }
         for (int k = 4; k < seen - 2; k += 2) for (int side = -1; side <= 1; side += 2) for (int wide = 6; wide >= 2; wide -= 2) {
-            int at = end + inward * k, from = side < 0 ? middle - 1 - wide : middle + 2, each = wide;
+            int at = end + inward * k, middle = middle(along, at), from = side < 0 ? middle - 1 - wide : middle + 2, each = wide;
             Group bench = s -> { for (int c = 0; c < each; c++) s.put(Furniture.CHAIR, c, 0, 0, OUT); };
             if (along ? place(at, from, front, wide, 1, bench) : place(from, at, front, wide, 1, bench)) break;
         }
         plants(150);
+    }
+
+    /** The middle of the nave where a line crosses it, as few churches stand along the grid. */
+    private int middle(boolean along, int line) {
+        int most = 0, middle = 0, run = 0, lines = along ? width : p.depth(), across = along ? p.depth() : width;
+        if (line < 0 || line >= lines) return 0;
+        for (int k = 0; k < across; k++) {
+            run = in[along ? k * width + line : line * width + k] == HomeShape.INSIDE ? run + 1 : 0;
+            if (run > most) {
+                most = run;
+                middle = k - run / 2;
+            }
+        }
+        return middle;
     }
 
     private static void altar(Spot s) {

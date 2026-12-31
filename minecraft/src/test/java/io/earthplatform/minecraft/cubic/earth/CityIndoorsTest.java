@@ -283,6 +283,12 @@ class CityIndoorsTest {
         Walk church = new Walk(nave);
         assertEquals(1, church.floors("church").size(), "no storeys in a church");
         assertTrue(church.count(b -> b instanceof StairBlock) > 40, "benches");
+        assertEquals(2, church.count(b -> b == Blocks.CANDLE), "an altar");
+        // Benches follow the nave where that stands at an angle, up to the altar.
+        town = new Town();
+        church = new Walk(town.add(3, CityUse.WORSHIP, 16, turned(box(0, 0, 80, 14), 15)));
+        assertEquals(2, church.count(b -> b == Blocks.CANDLE), "an altar");
+        assertTrue(church.count(b -> b instanceof StairBlock) > 200, "benches");
     }
 
     /** What stands on another part of the same building is reached by the stairs of that one, whatever height it starts at. */
