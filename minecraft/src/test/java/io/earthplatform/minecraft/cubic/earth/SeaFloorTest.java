@@ -45,7 +45,7 @@ class SeaFloorTest {
             @Override public boolean deepSea(double x, double z, double half) {
                 for (double px = x - half; px <= x + half; px += 32) for (double pz = z - half; pz <= z + half; pz += 32) {
                     double depth = coarse.applyAsDouble(px, pz);
-                    if (!(depth > SeaFloor.DEEP) || fine.applyAsDouble(px, pz) != depth || land.at(px, pz)) return false;
+                    if (!SeaFloor.plain(depth, 0, 100) || fine.applyAsDouble(px, pz) != depth || land.at(px, pz)) return false;
                 }
                 return true;
             }
@@ -126,7 +126,7 @@ class SeaFloorTest {
         assertFalse(sea((x, z) -> 80, (x, z) -> 80, (x, z) -> Math.hypot(x - 8400, z - 3000) < 60, 8).deep(100, 100, new SeaFloor.Spot()), "an islet past the square whose shore reaches into it");
         assertFalse(sea((x, z) -> 30, (x, z) -> x < 3000 ? 50 : 30, NONE, 8).deep(100, 100, new SeaFloor.Spot()), "a survey near ground takes");
         assertFalse(sea((x, z) -> 80, (x, z) -> x < 3000 ? 0.2 : 80, NONE, 8).deep(100, 100, new SeaFloor.Spot()), "the sea's surface in the finer tiles");
-        assertFalse(sea((x, z) -> 12, (x, z) -> 12, NONE, 8).deep(100, 100, new SeaFloor.Spot()), "shallow");
+        assertFalse(sea((x, z) -> 9, (x, z) -> 9, NONE, 8).deep(100, 100, new SeaFloor.Spot()), "shallow");
     }
 
     @Test

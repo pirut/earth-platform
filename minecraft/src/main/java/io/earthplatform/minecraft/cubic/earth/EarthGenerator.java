@@ -772,7 +772,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 return water;
             }
             @Override public double cap(int cx, int cz) { return wideDepthCap(cx, cz); }
-            @Override public boolean deepSea(double x, double z, double half) { return EarthGenerator.this.deepSea(floor, detail, x, z, half); }
+            @Override public boolean deepSea(double x, double z, double half) { return EarthGenerator.this.deepSea(composite, coarse, fine, x, z, half); }
             @Override public long lackMark() { return EarthGenerator.this.lackMark(); }
             @Override @Nullable public java.util.function.BooleanSupplier lackedSince(long mark) { return EarthGenerator.this.lackedSince(mark); }
         });
@@ -794,15 +794,21 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** {@link SeaFloor.World#deepSea}, from every pixel of the bathymetry, the finer tiles and the land cover's overview there. */
-    private boolean deepSea(GlobalElevation floor, GlobalElevation detail, double x, double z, double half) {
+    private boolean deepSea(GlobalElevation.Tiles composite, int coarse, int fine, double x, double z, double half) {
         List<GeoBox> boxes = geoBoxes(x, z, half);
         for (GeoBox box : boxes) {
             if (Math.abs(box.minLat()) > 85 || Math.abs(box.maxLat()) > 85) return false;
-            int left = pixelX(box.minLon(), floor.zoom()) - 2, right = pixelX(box.maxLon(), floor.zoom()) + 2;
-            int top = pixelY(box.maxLat(), floor.zoom()) - 2, bottom = pixelY(box.minLat(), floor.zoom()) + 2;
-            for (int j = top; j <= bottom; j++) for (int i = left; i <= right; i++) {
-                float at = floor.rawPixel(i, j);
-                if (!(at < -SeaFloor.DEEP) || Math.abs(floor.rawPixel(i - 1, j) + floor.rawPixel(i + 1, j) + floor.rawPixel(i, j - 1) + floor.rawPixel(i, j + 1) - 4 * at) > SeaFloor.BEND) return false;
+            int[] in = pixels(box, coarse, 3);
+            int wide = in[2] - in[0] + 1, high = in[3] - in[1] + 1;
+            float[] at = new float[wide * high];
+            eachRow(composite, coarse, in, (values, from, count, row, column) -> {
+                System.arraycopy(values, from, at, row * wide + column, count);
+                return true;
+            });
+            double pixel = 2 * half / (high - 6);
+            for (int j = 1; j < high - 1; j++) for (int i = 1; i < wide - 1; i++) {
+                int k = j * wide + i;
+                if (!SeaFloor.plain(-at[k], Math.abs(at[k - 1] + at[k + 1] + at[k - wide] + at[k + wide] - 4 * at[k]), pixel)) return false;
             }
         }
         int asOf = mapArrivals.getAsInt();
@@ -814,13 +820,33 @@ public class EarthGenerator extends SurfaceGenerator {
                 lacksMap(asOf);
                 return false;
             }
-            if (detail == floor) continue;
             // Where the finer tiles have no depths of their own they read exactly 0.
-            int left = pixelX(box.minLon(), detail.zoom()) - 2, right = pixelX(box.maxLon(), detail.zoom()) + 2;
-            int top = pixelY(box.maxLat(), detail.zoom()) - 2, bottom = pixelY(box.minLat(), detail.zoom()) + 2;
-            for (int j = top; j <= bottom; j++) for (int i = left; i <= right; i++) if (detail.rawPixel(i, j) != 0) return false;
+            if (fine != coarse && !eachRow(composite, fine, pixels(box, fine, 2), (values, from, count, row, column) -> {
+                for (int k = from; k < from + count; k++) if (values[k] != 0) return false;
+                return true;
+            })) return false;
         }
         return !boxes.isEmpty();
+    }
+
+    /** The pixels of a zoom an area touches and {@code more} each way: the first column and row, and the last. */
+    private static int[] pixels(GeoBox box, int zoom, int more) {
+        return new int[] {pixelX(box.minLon(), zoom) - more, pixelY(box.maxLat(), zoom) - more, pixelX(box.maxLon(), zoom) + more, pixelY(box.minLat(), zoom) + more};
+    }
+
+    /** Part of a row of pixels in one tile, and where in the area it lies. */
+    private interface PixelRow { boolean read(float[] values, int from, int count, int row, int column); }
+
+    /** Reads the pixels of an area tile by tile, for as long as {@code each} says so. */
+    private static boolean eachRow(GlobalElevation.Tiles tiles, int zoom, int[] in, PixelRow each) {
+        int size = TerrariumTileSource.TILE_SIZE;
+        for (int ty = Math.floorDiv(in[1], size); ty <= Math.floorDiv(in[3], size); ty++) for (int tx = Math.floorDiv(in[0], size); tx <= Math.floorDiv(in[2], size); tx++) {
+            float[] values = tiles.tile(zoom, Math.floorMod(tx, 1 << zoom), ty);
+            int left = Math.max(in[0], tx * size), right = Math.min(in[2], tx * size + size - 1);
+            for (int y = Math.max(in[1], ty * size); y <= Math.min(in[3], ty * size + size - 1); y++)
+                if (!each.read(values, (y - ty * size) * size + left - tx * size, right - left + 1, y - in[1], left - in[0])) return false;
+        }
+        return true;
     }
 
     private static int pixelX(double longitude, int zoom) { return Mth.floor(MercatorGrid.UNIT.pixelX(MercatorGrid.UNIT.blockX(new GeoPoint(0, longitude)), zoom)); }

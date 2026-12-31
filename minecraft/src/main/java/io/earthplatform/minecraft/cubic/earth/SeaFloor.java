@@ -45,8 +45,8 @@ final class SeaFloor {
         /** The most, in blocks, that water in a cell lies deep for the country round it. */
         double cap(int cx, int cz);
         /**
-         * Whether a square, by its middle and half its side, holds nothing but the {@link #coarse} bathymetry of deep sea: more than
-         * {@link #DEEP} metres and without bends everywhere, no land, and no finer depths.
+         * Whether a square, by its middle and half its side, holds nothing but the {@link #coarse} bathymetry of deep sea: deep and
+         * {@link #plain} at every pixel, no land, and no finer depths.
          */
         boolean deepSea(double x, double z, double half);
         /** A mark on what this thread has lacked so far, and the test of whether what it made since may still be used, or null if it lacked nothing. */
@@ -483,8 +483,20 @@ final class SeaFloor {
     static double uneven(double floor) { return Math.min(1, 0.15 + 0.12 * Math.max(0, floor - 1)) * Mth.clamp((UNSEEN - floor) / 10, 0, 1); }
     /** Depth from which nobody sees a block more or less. */
     private static final double UNSEEN = 40;
-    /** Depth, in metres, all of a square has to have to be deep sea, and the most a pixel may lie off the plane of the four round it, all four together. */
-    static final double DEEP = 20, BEND = 2;
+    /** Depth, in metres, from which water is deep sea: deeper than any that lies as deep as water the bathymetry does not know ({@link #UNKNOWN}). */
+    static final double DEEP = 10;
+
+    /**
+     * Whether the bathymetry at a pixel is that of deep sea, whose floor the lattice has as the bathymetry itself has it.
+     *
+     * @param bend  how far the four pixels beside it, all together, lie off four times its own depth
+     * @param pixel blocks from one pixel to the next
+     */
+    static boolean plain(double depth, double bend, double pixel) {
+        // The spline rounds a floor off by an eighth of the points' distance squared times its bend: less than half a block here.
+        // And no depth that bends by so little of itself is a pit.
+        return depth > DEEP && bend <= Math.min(depth / 10, 0.4 * 8 * pixel * pixel / (STEP * STEP));
+    }
 
     /** The floor's block depth, with a little natural unevenness, so that no line of equal depth runs smooth and crisp. */
     static int depth(double floor, double uneven, double broad, double fine) {
