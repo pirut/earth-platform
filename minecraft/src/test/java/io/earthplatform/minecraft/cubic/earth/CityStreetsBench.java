@@ -206,7 +206,7 @@ class CityStreetsBench {
         int columns, green, rough, shared;
     }
 
-    static void measure(Town town, String name) {
+    static void measure(Town town, String name) throws Exception {
         Tally all = new Tally();
         Map<Road, Road> roads = new HashMap<>();
         for (int z = 0; z < SIDE; z += 64) for (int x = 0; x < SIDE; x += 64)
@@ -329,6 +329,9 @@ class CityStreetsBench {
             }
         }
         crossings(town, roads.keySet(), name);
+        var plan = CityEarthGenerator.class.getDeclaredMethod("plan", int.class, int.class);
+        plan.setAccessible(true);
+        decks((cx, cz) -> (CityPlan) plan.invoke(town.city, cx, cz), roads.keySet(), town.x0, town.z0, SIDE, name + " " + TAG);
         String mix = all.between.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(6)
                 .map(e -> e.getKey() + " " + Math.round(100.0 * e.getValue() / Math.max(1, all.columns)) + "%").reduce((a, b) -> a + ", " + b).orElse("");
         double n = Math.max(1, all.samples), run = Math.max(1, all.run);
@@ -433,6 +436,74 @@ class CityStreetsBench {
         }
         java.util.Collections.sort(clear);
         System.out.println("| " + name + " " + TAG + " | streets under bridges: " + clear.size() + ", least blocks of air over them " + clear + " |");
+    }
+
+    interface Plans { CityPlan at(int cx, int cz) throws Exception; }
+
+    private static Object get(Object of, String name) throws ReflectiveOperationException {
+        var field = of.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(of);
+    }
+
+    /** Where streets meet the ends of bridges, and the room between a deck and a carriageway below it, from the layouts. */
+    static void decks(Plans plans, Iterable<Road> roads, int x0, int z0, int side, String name) throws Exception {
+        boolean verbose = "1".equals(System.getenv("EARTH_STREETS_VERBOSE"));
+        CityPlan.Cell[] cells = new CityPlan.Cell[side * side];
+        for (int cz = 0; cz < side / 16; cz++) for (int cx = 0; cx < side / 16; cx++) {
+            CityPlan plan = plans.at((x0 >> 4) + cx, (z0 >> 4) + cz);
+            for (int i = 0; i < 256; i++) cells[(cz * 16 + (i >> 4)) * side + cx * 16 + (i & 15)] = plan.cells[i];
+        }
+        Map<List<Double>, Road> ends = new HashMap<>();
+        for (Road r : roads) if (r.bridge()) for (int e = 0; e < 2; e++)
+            if ((e == 0 ? r.before() : r.after()) < .01) ends.put(e == 0 ? List.of(r.x(), r.z()) : List.of(r.endX(), r.endZ()), r);
+        int met = 0, steps = 0, railed = 0, under = 0, tight = 0, away = 0;
+        double most = 0;
+        for (Road r : roads) if (!r.bridge() && r.layer() >= 0) for (int e = 0; e < 2; e++) {
+            double x = e == 0 ? r.x() : r.endX(), z = e == 0 ? r.z() : r.endZ(), length = Math.hypot(r.endX() - r.x(), r.endZ() - r.z());
+            if (length < 1 || !ends.containsKey(List.of(x, z))) continue;
+            double dx = (r.endX() - r.x()) / length * (e == 0 ? 1 : -1), dz = (r.endZ() - r.z()) / length * (e == 0 ? 1 : -1);
+            int deck = Integer.MIN_VALUE;
+            boolean rail = false;
+            // Out along the street, to the first column that is only its own.
+            for (double t = 0; t <= length; t += .5) {
+                int cx = (int) Math.floor(x + t * dx) - x0, cz = (int) Math.floor(z + t * dz) - z0;
+                if (cx < 0 || cz < 0 || cx >= side || cz >= side) break;
+                CityPlan.Cell cell = cells[cz * side + cx];
+                if (cell == null || get(cell, "parts") != null || get(cell, "suspension") != null) break;
+                Object bridge = get(cell, "bridge");
+                if (bridge != null) {
+                    deck = 2 * (int) get(cell, "deck");
+                    var post = bridge.getClass().getDeclaredMethod("post");
+                    post.setAccessible(true);
+                    rail |= (boolean) post.invoke(bridge);
+                    continue;
+                }
+                if (deck == Integer.MIN_VALUE || get(cell, "road") == null) break;
+                double step = Math.abs(deck - 2 * (int) get(cell, "roadY") - ((boolean) get(cell, "roadSlab") ? 1 : 0)) / 2.0;
+                met++;
+                if (rail) railed++;
+                if (step > 1) {
+                    steps++;
+                    if (verbose) System.out.printf(Locale.ROOT, "   step %.1f at %d %d: %s to %s%n", step, cx + x0, cz + z0, ends.get(List.of(x, z)).kind(), r.kind());
+                }
+                most = Math.max(most, step);
+                break;
+            }
+        }
+        for (int i = 0; i < cells.length; i++) {
+            if (cells[i] == null || get(cells[i], "bridge") == null || get(cells[i], "road") == null) continue;
+            Object street = get(cells[i], "road");
+            if ((double) get(street, "distance") > (double) get(street, "radius")) continue;
+            int air = (int) get(cells[i], "deck") - 2 - (int) get(cells[i], "roadY") - ((boolean) get(cells[i], "roadSlab") ? 1 : 0);
+            under++;
+            if (air >= 3) continue;
+            tight++;
+            double x = x0 + i % side + .5, z = z0 + i / side + .5;
+            if (ends.keySet().stream().noneMatch(end -> Math.hypot(end.getFirst() - x, end.getLast() - z) < 15)) away++;
+        }
+        System.out.printf(Locale.ROOT, "| %s | streets that meet a bridge's end: %d, with a step over one block: %d, highest %.1f, with railings across: %d"
+                + " | carriageway columns under a deck: %d, with less than 3 blocks of air: %d, of those over 15 blocks from a bridge's end: %d |%n", name, met, steps, most, railed, under, tight, away);
     }
 
     private static boolean crossed(Iterable<Road> roads, Road road, double x, double z) {

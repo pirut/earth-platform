@@ -16,7 +16,7 @@ final class CityRoads {
     final boolean oneWay, ramp, expressway, urban, leftDriving, sidewalk, marked;
     final double radius, extent, travelRadius, laneWidth, scale;
     private final double innerShoulder, outerShoulder;
-    private final boolean asymmetricShoulders, bridge;
+    private final boolean asymmetricShoulders;
     private final int innerSign;
     private final Block surface;
     /** Blocks of pavement or railing past the carriageway. */
@@ -27,7 +27,6 @@ final class CityRoads {
 
     private CityRoads(Road road, int rank, double metresPerBlock, @Nullable CityStreets.Section section) {
         this.section = section;
-        bridge = road.bridge();
         RoadInfo info = road.info();
         String country = info == null || info.country() == null ? "" : info.country();
         standard = standard(country);
@@ -157,7 +156,7 @@ final class CityRoads {
 
     Block paving(double distance, double side, double along, double dx, double dz, boolean junction, int voxel) {
         // The gutter is a single row, which would only speckle distant voxels.
-        if (section != null && distance > radius && !bridge) return section.gutter() != null && voxel == 1
+        if (section != null && distance > radius) return section.gutter() != null && voxel == 1
                 && distance <= radius + (section.gutter() == POLISHED_ANDESITE ? Math.min(.85, .6 / scale) : 1) ? section.gutter() : section.beside(distance, side, radius);
         if (distance > radius) return sidewalk && distance < radius + Math.min(.85, .6 / scale)
                 ? POLISHED_ANDESITE : SMOOTH_STONE;
