@@ -128,7 +128,12 @@ public final class CitySource {
 
     /** With {@code uses}, also reads the map's points of interest and land use for {@link Building#use()}. */
     public CitySource(Path world, GlobeProjection projection, boolean online, RegionLookup regions, boolean uses) {
-        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online, uses), projection, true, uses, regions);
+        this(world, projection, online, regions, uses, false);
+    }
+
+    /** With {@code ruins} as well as {@code uses}, a building the map marks as one can have the use {@link CityUse#RUINS}. */
+    public CitySource(Path world, GlobeProjection projection, boolean online, RegionLookup regions, boolean uses, boolean ruins) {
+        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online, uses, uses && ruins), projection, true, uses, regions);
     }
 
     CitySource(CityTiles tiles, GlobeProjection projection) {
@@ -495,8 +500,18 @@ public final class CitySource {
             }
             double scale = projection.groundMetresPerBlock((west + east) / 2, (north + south) / 2);
             long squareMetres = Math.round(areaSize(outline) / 2 * scale * scale);
-            return whole.withUse(CityUses.of(copies.stream().map(c -> new CityUses.Piece(c.tx, c.ty, c.lot.raw.rings(), c.uses)).toList(),
-                    squareMetres, whole.height, whole.base));
+            var pieces = copies.stream().map(c -> new CityUses.Piece(c.tx, c.ty, c.lot.raw.rings(), c.uses)).toList();
+            CityUse use = CityUses.of(pieces, squareMetres, whole.height, whole.base, whole.base == 0 && whole.height <= CityUse.TALLEST_RUIN);
+            // The roof of a temple, mapped as a part of its own, needs what is under it.
+            if (use == CityUse.RUINS && copies.stream().anyMatch(this::carries)) use = CityUses.of(pieces, squareMetres, whole.height, whole.base, false);
+            return whole.withUse(use);
+        }
+
+        /** Whether a raised part of a building is mapped over a copy. */
+        private boolean carries(Copy copy) {
+            for (var part : tiles.at(copy.tx, copy.ty).tile().buildings)
+                if (part.base() > 0 && over(part, copy.lot.raw)) return true;
+            return false;
         }
 
         /** Every copy of a building in the tiles about it, itself first, found over the edges each copy crosses. */
@@ -698,12 +713,23 @@ public final class CitySource {
 
     /** Whether two buildings of one tile stand on each other. Pieces that are alike and lap over are one, as within an edition. */
     private static boolean stacked(CityTile.Building a, CityTile.Building b) {
-        if (change(a, b) == 0) return false;
+        return change(a, b) != 0 && shares(a, b, false);
+    }
+
+    /** Whether some of a part lies over the ground of a building in the same tile, courtyards of either left out. */
+    private static boolean over(CityTile.Building part, CityTile.Building under) {
+        int[] p = reach(part), q = reach(under);
+        return p[0] < q[2] && q[0] < p[2] && p[1] < q[3] && q[1] < p[3] && shares(part, under, true);
+    }
+
+    /** @param half whether half of the first is enough too, however thin that is */
+    private static boolean shares(CityTile.Building a, CityTile.Building b, boolean half) {
         Area shared = area(shifted(a, 0, 0));
+        double all = half ? size(shared) : 0;
         shared.intersect(area(shifted(b, 0, 0)));
         Rectangle2D box = shared.getBounds2D();
         // More than the rounding of a wall.
-        return size(shared) > 2 * SLIVER * Math.hypot(box.getWidth(), box.getHeight());
+        return half && all > 0 && 2 * size(shared) >= all || size(shared) > 2 * SLIVER * Math.hypot(box.getWidth(), box.getHeight());
     }
 
     /** Anything thinner in a tile's grid, some 60 cm a unit, can be nothing but rounding. */

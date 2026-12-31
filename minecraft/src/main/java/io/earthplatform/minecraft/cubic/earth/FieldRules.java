@@ -680,7 +680,7 @@ final class FieldRules {
 
     private static Surface topped(Surface made, BlockState top) {
         return new Surface(made.biome(), top, made.under(), made.trees(), made.spruce(), made.birch(), made.grass(), made.flowers(),
-                made.ferns(), made.broadleaf(), made.scrub());
+                made.ferns(), made.broadleaf(), made.scrub(), made.stand());
     }
 
     /** Before each surface is decided: what an earlier one stood on grass says nothing of it, though it be at the same column. */
