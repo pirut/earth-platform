@@ -70,9 +70,12 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      * generator marks with it a column of a lake or river that has a floe on it.
      */
     public record Surface(Holder<Biome> biome, BlockState top, BlockState under, int trees, int spruce, int birch,
-                          int grass, int flowers, boolean ferns, Tree broadleaf, boolean scrub) {
+                          int grass, int flowers, boolean ferns, Tree broadleaf, boolean scrub, int stand) {
         public Surface(Holder<Biome> biome, BlockState top, BlockState under, int trees, int spruce, int birch, int grass, int flowers, boolean ferns) {
             this(biome, top, under, trees, spruce, birch, grass, flowers, ferns, Tree.OAK, false);
+        }
+        public Surface(Holder<Biome> biome, BlockState top, BlockState under, int trees, int spruce, int birch, int grass, int flowers, boolean ferns, Tree broadleaf, boolean scrub) {
+            this(biome, top, under, trees, spruce, birch, grass, flowers, ferns, broadleaf, scrub, 0);
         }
         public Surface(Holder<Biome> biome, BlockState top, BlockState under, int trees, int spruce, int birch, int grass, int flowers, boolean ferns, Tree broadleaf) {
             this(biome, top, under, trees, spruce, birch, grass, flowers, ferns, broadleaf, false);
@@ -256,6 +259,31 @@ public abstract class SurfaceGenerator implements CubeGenerator {
 
     /** Whether palms that other mods add to a biome may grow at a column; true unless the generator knows it is too cold. */
     protected boolean palmsGrow(int x, int z, int y) { return true; }
+
+    /**
+     * Whether a generator has set one tree at this column itself, rather than leaving it to the trees' chances.
+     * Only such a column is asked {@link #certainTree}; answering true skips the early tests of its roll.
+     */
+    protected boolean certainColumn(int x, int z) { return false; }
+
+    /**
+     * Whether a surface carries a tree that always stands: on a {@link #certainColumn} it is planted whatever its
+     * cover and the forest's height say, and far terrain draws every voxel of it as crown. A surface's {@code stand}
+     * is the generator's own mark for telling such surfaces. Soil, water and footing are checked as for any tree.
+     */
+    protected boolean certainTree(Surface surface) { return false; }
+
+    /** A kind's planting attempts in a chunk at full cover, as tree placement and far crowns count them. */
+    public static int attempts(Tree kind) { return Trees.full(kind); }
+
+    /**
+     * How many blocks above its ground the tree planted at a column would stand, were the forest there {@code canopy}
+     * blocks tall (-1 for unknown): the shape tree placement would choose for this kind and {@code roll}, without the
+     * tests of where trees may stand. -1 where no tree of the kind grows. For {@link #crownHeight}.
+     */
+    protected final int plantedHeight(Surface surface, Tree kind, int x, int ground, int z, long roll, int canopy) {
+        return vegetation.treeHeight(surface, kind, x, ground, z, roll, canopy);
+    }
 
     /** Whether custom regional tree shapes are grown where the world chooses them, rather than vanilla shapes alone. */
     protected boolean customTrees() { return false; }
@@ -747,7 +775,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      * Blocks a far forest's top stands above its ground at one voxel: about the height of that kind of tree, varied from
      * voxel to voxel. A generator that plants trees of its own heights on a surface answers with those, so near and far join.
      */
-    protected int crownHeight(Surface surface, BlockState leaves, int wx, int wz, int voxel) {
+    protected int crownHeight(Surface surface, BlockState leaves, int wx, int ground, int wz, int voxel) {
         int roll = (int) Math.floorMod(mix(wx, 0x43524F574EL, wz) >>> 20, 100);
         Block block = leaves.getBlock();
         if (block == Blocks.JUNGLE_LEAVES) return 7 + roll % 8;
@@ -899,7 +927,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 BlockState leaves = water[g] > h ? null : canopy(surface, wx, wz, v);
                 if (leaves != null) {
                     top[cell] = leaves;
-                    lift[cell] = crownHeight(surface, leaves, wx, wz, v);
+                    lift[cell] = crownHeight(surface, leaves, wx, h, wz, v);
                 }
             } else if (preview && water[g] <= h) {
                 // A quick stand-in rasterises no trees: forests stand as the crowns the 8-block level draws, one to
@@ -907,7 +935,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 int sx = (wx & ~7) + 4, sz = (wz & ~7) + 4;
                 crown[cell] = canopy(surface, sx, sz, 8);
                 if (crown[cell] != null) {
-                    tall[cell] = crownHeight(surface, crown[cell], sx, sz, 8);
+                    tall[cell] = crownHeight(surface, crown[cell], sx, h, sz, 8);
                     max = Math.max(max, h + Math.max(v, tall[cell]));
                 }
             }
@@ -1240,7 +1268,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     private BlockState canopy(Surface surface, int wx, int wz, int v) {
         if (surface.top() != GRASS && surface.top() != MUD && !surface.top().is(Blocks.PODZOL) || surface.trees() <= 0) return null;
-        int trees = Trees.effectiveTrees(surface.trees(), farCanopy(wx, wz, v));
+        boolean certain = certainTree(surface);
+        int trees = certain ? surface.trees() : Trees.effectiveTrees(surface.trees(), farCanopy(wx, wz, v));
         if (trees <= 0) return null;
         long r = mix(wx, v, wz);
         Tree kind = surface.tree((int) Math.floorMod(r >>> 24, 10));
@@ -1251,7 +1280,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         // forests turn paler and browner past the last standing crowns.
         int attempts = trees * Trees.full(kind);
         int covered = v <= 8 ? attempts * 3 / 4 : (int) (1000 * (1 - Math.exp(-attempts / 25600.0 * 80)));
-        if (Math.floorMod(r, 1000) >= Math.min(950, covered)) return null;
+        if (!certain && Math.floorMod(r, 1000) >= Math.min(950, covered)) return null;
         // Where snow falls it lies on most crowns, as it does on the trees nearer.
         return Trees.snowy(surface) && Math.floorMod(r >>> 40, 3) != 0 ? SNOW_BLOCK : Vegetation.leaves(kind);
     }

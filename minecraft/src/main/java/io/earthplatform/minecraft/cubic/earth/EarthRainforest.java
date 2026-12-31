@@ -2,14 +2,15 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Tree;
-import java.util.Arrays;
-import java.util.function.IntBinaryOperator;
 
 /**
  * Forest v2's lowland rainforest canopy, from above a rough quilt of separate crowns: the ground is parted into cells of
  * about {@value #CELL} blocks, each with one point that holds one crown. A cell's crown is small, of the main canopy,
  * an emergent well above it, or missing, and has its own green; under the crowns stands a thin understorey. The same
  * cells answer for the trees up close and for the far crowns, so the two join.
+ *
+ * <p>A column says what it is of a cell in its surface's {@link Surface#stand}, which nothing else sets, and keeps the
+ * forest's own ground plants.
  */
 final class EarthRainforest {
     enum Crown { GAP, SMALL, CANOPY, EMERGENT }
@@ -17,76 +18,47 @@ final class EarthRainforest {
     static final int CELL = 9;
     /** How far a cell's point keeps from its edges, so two points never touch. */
     private static final int INSET = 1;
-    /** A surface's flower chance that says it is a rainforest cell's; its grass chance then says which part of one. */
-    private static final int MARK = 337;
-    /** A column between the cells' points: the understorey, and as the crowns' class marks, {@value #FIRST} on. */
-    private static final int UNDER = 306, FIRST = 310;
-    /** Tree attempts a chunk the understorey has, and a gap's scrub. */
-    private static final int UNDER_ATTEMPTS = 1300, GAP_ATTEMPTS = 400;
-    /** The most trees of a surface, so a point whose kind rarely plants still gets its crown. */
-    private static final int FAR_TREES = 150;
+    /** Set in a surface's mark between the cells' points, where only the understorey grows. */
+    private static final int UNDER = 8;
+    /** The most trees of the understorey's surface and of a gap's: enough for the floor to stay shaded. */
+    private static final int UNDER_TREES = 54, GAP_TREES = 50;
 
-    /** A cell's crown: its column, class and leaves. */
+    /** A cell's crown: its point's column, class and leaves. */
     record Cell(int x, int z, Crown crown, Tree leaves) {}
-
-    private static final int CACHE = 1 << 10;
-
-    private static final class Cache {
-        long seed;
-        final long[] keys = new long[CACHE];
-        final Cell[] cells = new Cell[CACHE];
-    }
-
-    private static final ThreadLocal<Cache> CACHES = ThreadLocal.withInitial(Cache::new);
 
     private EarthRainforest() {}
 
-    /**
-     * The cell a column belongs to: that of the nearest point of the nine round it.
-     *
-     * @param roll a column's tree roll, in 65536ths: a cell's point is the inner column with the lowest, which the
-     *             planter is surest to take.
-     */
-    static Cell at(long seed, int x, int z, IntBinaryOperator roll) {
-        Cache cache = CACHES.get();
-        if (cache.seed != seed) {
-            cache.seed = seed;
-            Arrays.fill(cache.cells, null);
-        }
-        int cx = Math.floorDiv(x, CELL), cz = Math.floorDiv(z, CELL);
-        Cell nearest = null;
-        int best = Integer.MAX_VALUE;
+    /** The cell a column belongs to: that of the nearest point of the nine round it. */
+    static Cell at(long seed, int x, int z) {
+        int cx = Math.floorDiv(x, CELL), cz = Math.floorDiv(z, CELL), nx = 0, nz = 0, best = Integer.MAX_VALUE;
         for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
-            Cell cell = cell(cache, seed, cx + dx, cz + dz, roll);
-            int off = (cell.x - x) * (cell.x - x) + (cell.z - z) * (cell.z - z);
-            if (off < best) {
-                best = off;
-                nearest = cell;
+            long hash = hash(seed, cx + dx, cz + dz);
+            int ax = point(cx + dx, hash >>> 32) - x, az = point(cz + dz, hash >>> 44) - z;
+            if (ax * ax + az * az < best) {
+                best = ax * ax + az * az;
+                nx = cx + dx;
+                nz = cz + dz;
             }
         }
-        return nearest;
+        long hash = hash(seed, nx, nz);
+        return new Cell(point(nx, hash >>> 32), point(nz, hash >>> 44), crown((int) Math.floorMod(hash, 100)),
+                leaves((int) Math.floorMod(hash >>> 16, 100)));
     }
 
-    private static Cell cell(Cache cache, long seed, int cx, int cz, IntBinaryOperator roll) {
-        long key = (long) cx << 32 | cz & 0xFFFFFFFFL;
-        int slot = (cx & 31) << 5 | cz & 31;
-        Cell cell = cache.cells[slot];
-        if (cell != null && cache.keys[slot] == key) return cell;
-        int px = 0, pz = 0, low = Integer.MAX_VALUE;
-        for (int z = cz * CELL + INSET; z < (cz + 1) * CELL - INSET; z++)
-            for (int x = cx * CELL + INSET; x < (cx + 1) * CELL - INSET; x++) {
-                int at = roll.applyAsInt(x, z);
-                if (at < low) {
-                    low = at;
-                    px = x;
-                    pz = z;
-                }
-            }
-        long hash = it.unimi.dsi.fastutil.HashCommon.mix(it.unimi.dsi.fastutil.HashCommon.mix(seed ^ 0x43414E4FL) + key);
-        cell = new Cell(px, pz, crown((int) Math.floorMod(hash, 100)), leaves((int) Math.floorMod(hash >>> 24, 100)));
-        cache.keys[slot] = key;
-        cache.cells[slot] = cell;
-        return cell;
+    /** Whether a column is a cell's point with a crown to hold, were it rainforest. */
+    static boolean point(long seed, int x, int z) {
+        int cx = Math.floorDiv(x, CELL), cz = Math.floorDiv(z, CELL);
+        long hash = hash(seed, cx, cz);
+        return x == point(cx, hash >>> 32) && z == point(cz, hash >>> 44) && crown((int) Math.floorMod(hash, 100)) != Crown.GAP;
+    }
+
+    private static long hash(long seed, int cx, int cz) {
+        return it.unimi.dsi.fastutil.HashCommon.mix(
+                it.unimi.dsi.fastutil.HashCommon.mix(seed ^ 0x43414E4FL) + ((long) cx << 32 | cz & 0xFFFFFFFFL));
+    }
+
+    private static int point(int cell, long roll) {
+        return cell * CELL + INSET + (int) Math.floorMod(roll & 0xFFF, (long) (CELL - 2 * INSET));
     }
 
     static Crown crown(int roll) {
@@ -102,55 +74,32 @@ final class EarthRainforest {
     /**
      * A rainforest surface as one column of a cell has it.
      *
-     * @param wide  whether the surface is asked for a far voxel or a stand-in, which plant no understorey.
-     * @param low   whether the place's measured canopy is too low for the taller crowns.
-     * @param roll  the column's own tree roll, in 65536ths.
+     * @param wide whether the surface is asked for a far voxel or a stand-in, which plant no understorey.
+     * @param low  whether the place's measured canopy is too low for the taller crowns.
      */
-    static Surface column(Surface surface, Cell cell, int x, int z, boolean wide, boolean low, int roll) {
+    static Surface column(Surface surface, Cell cell, int x, int z, boolean wide, boolean low) {
         Crown crown = low && cell.crown != Crown.GAP ? Crown.SMALL : cell.crown;
-        boolean point = x == cell.x && z == cell.z && crown != Crown.GAP;
+        boolean whole = wide || x == cell.x && z == cell.z && crown != Crown.GAP;
         Tree kind;
-        int trees, part;
-        if (wide) {
+        int trees;
+        if (whole) {
             // A gap seen from afar is shadowed scrub, not bright grass between the crowns.
             kind = crown == Crown.GAP ? Tree.DARK_OAK : cell.leaves;
-            trees = FAR_TREES;
-            part = FIRST + crown.ordinal();
-        } else if (point) {
-            kind = cell.leaves;
-            trees = roll * 100 / (256 * full(kind)) + 2;
-            part = FIRST + crown.ordinal();
+            trees = Math.max(11, surface.trees());
         } else {
-            kind = Tree.JUNGLE;
-            trees = (crown == Crown.GAP ? GAP_ATTEMPTS : UNDER_ATTEMPTS) / full(kind);
-            part = UNDER;
+            // A gap's scrub is azaleas, which take few of their attempts: thin, over a floor still shaded.
+            kind = crown == Crown.GAP ? Tree.AZALEA : Tree.JUNGLE;
+            trees = Math.min(surface.trees(), crown == Crown.GAP ? GAP_TREES : UNDER_TREES);
         }
-        return new Surface(surface.biome(), surface.top(), surface.under(), trees, 0, 0, part, MARK, surface.ferns(), kind, surface.scrub());
+        return new Surface(surface.biome(), surface.top(), surface.under(), trees, 0, 0, surface.grass(), surface.flowers(),
+                surface.ferns(), kind, surface.scrub(), 1 + crown.ordinal() | (whole ? 0 : UNDER));
     }
 
-    /** The planter's attempts per 100 trees of a kind, as {@code Trees.full}. */
-    static int full(Tree kind) {
-        return switch (kind) {
-            case JUNGLE -> 24;
-            case DARK_OAK, MANGROVE -> 12;
-            case CHERRY -> 8;
-            case AZALEA -> 6;
-            default -> 9;
-        };
-    }
+    static boolean marked(Surface surface) { return surface.stand() != 0; }
 
-    static boolean marked(Surface surface) { return surface.flowers() == MARK && surface.grass() >= UNDER && surface.grass() < FIRST + 4; }
+    /** Whether a marked surface holds a crown, rather than the understorey between the points. */
+    static boolean whole(Surface surface) { return surface.stand() != 0 && (surface.stand() & UNDER) == 0; }
 
     /** The crown a marked surface's column is to grow or show, or null for the understorey between the points. */
-    static Crown part(Surface surface) { return surface.grass() < FIRST ? null : Crown.values()[surface.grass() - FIRST]; }
-
-    /** Blocks a far crown stands above its ground, as tall as the tree up close, varied by {@code roll} in 100. */
-    static int height(Crown crown, int roll) {
-        return switch (crown) {
-            case GAP -> 3 + roll % 4;
-            case SMALL -> 12 + roll % 5;
-            case CANOPY -> 18 + roll % 7;
-            case EMERGENT -> 28 + roll % 5;
-        };
-    }
+    static Crown part(Surface surface) { return whole(surface) ? Crown.values()[surface.stand() - 1] : null; }
 }

@@ -63,7 +63,8 @@ class FarDownsampleTest {
     @Test void smallPlantsStandAsNoBlockFromAfar() {
         var grass = Blocks.GRASS_BLOCK.defaultBlockState();
         for (var plant : new net.minecraft.world.level.block.Block[] {Blocks.AZURE_BLUET, Blocks.OXEYE_DAISY, Blocks.POPPY, Blocks.ALLIUM,
-                Blocks.SHORT_GRASS, Blocks.TALL_GRASS, Blocks.FERN, Blocks.DEAD_BUSH, Blocks.OAK_SAPLING, Blocks.WHEAT, Blocks.BROWN_MUSHROOM, Blocks.SUGAR_CANE}) {
+                Blocks.SHORT_GRASS, Blocks.TALL_GRASS, Blocks.FERN, Blocks.DEAD_BUSH, Blocks.OAK_SAPLING, Blocks.WHEAT, Blocks.BROWN_MUSHROOM, Blocks.SUGAR_CANE,
+                Blocks.VINE, Blocks.GLOW_LICHEN, Blocks.MOSS_CARPET, Blocks.CAVE_VINES, Blocks.CAVE_VINES_PLANT, Blocks.HANGING_ROOTS, Blocks.BAMBOO_SAPLING}) {
             assertEquals(Blocks.AIR.defaultBlockState(), FarServer.blockVoxel(plant.defaultBlockState()), plant.toString());
             for (int size : new int[] {2, 4, 8}) {
                 // Ground up to the middle of the box, and the plant on every column of it: the ground still shows.

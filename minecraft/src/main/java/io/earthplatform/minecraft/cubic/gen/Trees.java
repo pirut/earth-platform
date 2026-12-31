@@ -399,20 +399,23 @@ final class Trees {
             long r = gen.mix(x, 0x54524545L, z);
             // Chances in 65536ths: cover percent x attempts per chunk x 256 / 100, so most columns stop here.
             int roll = (int) (r & 0xFFFF);
-            if (roll >= 150 * MOST * 256 / 100) continue;
+            boolean point = gen.certainColumn(x, z);
+            if (!point && roll >= 150 * MOST * 256 / 100) continue;
             long gw = gen.groundAndWater(x, z);
             int h = (int) (gw >> 32), water = (int) gw;
             if (!colCached) {
                 int maxRoll = gen.maxTreeRoll(x, z, h, water);
-                if (maxRoll >= 0 && roll >= maxRoll) continue;
+                if (!point && maxRoll >= 0 && roll >= maxRoll) continue;
             }
             Surface surface = gen.treeCoverAt(x, z, h, water);
             if (surface.trees() <= 0) continue;
             Tree kind = surface.tree((int) Math.floorMod(r >>> 16, 10));
-            // Cheap pre-filter before gen.canopy(x, z): effectiveTrees never exceeds surface.trees().
-            if (roll >= surface.trees() * full(kind) * 256 / 100) continue;
-            int effective = effectiveTrees(surface.trees(), gen.canopy(x, z));
-            if (effective <= 0 || roll >= effective * full(kind) * 256 / 100) continue;
+            if (!point || !gen.certainTree(surface)) {
+                // Cheap pre-filter before gen.canopy(x, z): effectiveTrees never exceeds surface.trees().
+                if (roll >= surface.trees() * full(kind) * 256 / 100) continue;
+                int effective = effectiveTrees(surface.trees(), gen.canopy(x, z));
+                if (effective <= 0 || roll >= effective * full(kind) * 256 / 100) continue;
+            }
             boolean named = gen.onlyNamedTrees(x, z);
             if (!named && ModdedBiomes.isModdedBiome(surface.biome())) {
                 Planted nativeTree = nativeTree(surface, x, h, z, water, r);
@@ -463,14 +466,64 @@ final class Trees {
         int canopy = gen.canopy(x, z);
         if (canopy < 0) return new Planted(x, y, z, grown[first], turn, r, snow, aquatic);
         long more = gen.mix(x, 0x54414C4CL, z);
-        int want = (int) Math.round(canopy * (0.75 + 0.25 * ((more & 0xFFFF) / 65536.0)));
+        int want = wanted(canopy, more);
+        TreeShape best = nearest(grown, first, more, want);
+        return new Planted(x, y, z, best, turn, r, snow, lift(best, want, stretch), aquatic);
+    }
+
+    private static int wanted(int canopy, long more) {
+        return (int) Math.round(canopy * (0.75 + 0.25 * ((more & 0xFFFF) / 65536.0)));
+    }
+
+    /** The nearest to {@code want} blocks tall of the {@value #CHOICES} shapes the hash draws. */
+    private static TreeShape nearest(TreeShape[] grown, int first, long more, int want) {
         TreeShape best = grown[first];
         for (int k = 1; k < CHOICES; k++) {
             TreeShape other = grown[(int) Math.floorMod(more >>> 16 * k, grown.length)];
             if (Math.abs(other.height() - want) < Math.abs(best.height() - want)) best = other;
         }
+        return best;
+    }
+
+    /** The blocks of trunk a shorter tree gains toward {@code want}. */
+    private static int lift(TreeShape best, int want, boolean stretch) {
         int lift = stretch && best.stretches() ? Math.max(0, Math.min(want, TALLEST - 1) - best.height()) : 0;
-        return new Planted(x, y, z, best, turn, r, snow, Math.min(lift, Math.max(2, best.height() * 3 / 5)), aquatic);
+        return Math.min(lift, Math.max(2, best.height() * 3 / 5));
+    }
+
+    /** How high the tree {@link #sized} would make for a forest of {@code canopy} blocks stands; see SurfaceGenerator#plantedHeight. */
+    int height(Surface surface, Tree kind, int x, int ground, int z, long r, int canopy) {
+        TreeShape[] grown = null;
+        boolean stretch = true;
+        boolean named = gen.onlyNamedTrees(x, z);
+        if (!named && ModdedBiomes.isModdedBiome(surface.biome())) {
+            Additions here = nativeTrees(surface.biome());
+            if (here.trees.length > 0) {
+                if (here.perChunk <= 0) return -1;
+                Added chosen = chosen(here, r);
+                grown = shapes(chosen.feature, chosen.soil);
+            }
+        }
+        if (grown == null) {
+            RegionalTrees.Species regional = gen.customTrees() ? gen.regionalTree(x, z, ground, surface, kind, r) : null;
+            if (regional != null) {
+                grown = gen.regionalLeavesByKind() ? RegionalTrees.shapes(regional, kind) : RegionalTrees.shapes(regional);
+                stretch = false;
+            } else {
+                Pick pick = pick(surface.biome(), kind);
+                if (named) pick = named(pick, kind);
+                ConfiguredFeature<?, ?> feature = pick.choose(RandomSource.create(r));
+                if (feature == null) return -1;
+                grown = shapes(feature);
+            }
+        }
+        if (grown.length == 0) return -1;
+        int first = (int) Math.floorMod(r >>> 24, grown.length);
+        if (canopy < 0) return grown[first].height();
+        long more = gen.mix(x, 0x54414C4CL, z);
+        int want = wanted(canopy, more);
+        TreeShape best = nearest(grown, first, more, want);
+        return best.height() + lift(best, want, stretch);
     }
 
     /** Deepest water a tree family or wetland biome can root in (0 for dry-land trees). */
@@ -660,15 +713,20 @@ final class Trees {
      * Biome modifiers (NeoForge's add_features) and data packs both land in the biome's own list.
      */
     /** Picks and grows a modded biome's own tree feature at (x, h, z), respecting land-cover density, depth and soil. */
+    /** The one of a modded biome's trees a roll picks, each by its share. */
+    private static Added chosen(Additions here, long r) {
+        float pick = RandomSource.create(r).nextFloat() * here.perChunk, at = 0;
+        for (Added tree : here.trees) {
+            at += tree.perChunk;
+            if (pick < at) return tree;
+        }
+        return here.trees[here.trees.length - 1];
+    }
+
     @Nullable private Planted nativeTree(Surface surface, int x, int h, int z, int water, long r) {
         Additions here = nativeTrees(surface.biome());
         if (here.trees.length == 0 || here.perChunk <= 0) return null;
-        float pick = RandomSource.create(r).nextFloat() * here.perChunk, at = 0;
-        Added chosen = here.trees[here.trees.length - 1];
-        for (Added tree : here.trees) {
-            at += tree.perChunk;
-            if (pick < at) { chosen = tree; break; }
-        }
+        Added chosen = chosen(here, r);
         if (chosen.palm && !gen.palmsGrow(x, z, h)) return null;
         int deepest = Math.max(chosen.deepest, ModdedBiomes.isWetland(surface.biome()) ? 2 : 0);
         if (deepest <= 0) {

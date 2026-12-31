@@ -1669,18 +1669,27 @@ public final class FarServer {
      * falling water (level 8) as half full and left gaps down every waterfall. Waterlogged blocks stay as they are.
      */
     static BlockState blockVoxel(BlockState saved) {
+        if (saved.isAir()) return saved;
         if (smallPlant(saved)) return AIR;
         return saved.getBlock() == net.minecraft.world.level.block.Blocks.WATER ? net.minecraft.world.level.block.Blocks.WATER.defaultBlockState() : saved;
     }
 
     /**
-     * A flower, grass tuft, sapling, crop, sugar cane or other plant one can walk through and that holds no water. A far
+     * A flower, grass tuft, sapling, crop, sugar cane, vine, moss carpet or other growth one can walk through and that
+     * holds no water. A far
      * voxel is drawn as a whole cube, so each would stand as a block of its own colour: meadows seen from above were
      * grids of cubes wherever saved cubes had been folded in. Shrubs with a body, such as azaleas, are not among them.
      */
     static boolean smallPlant(BlockState state) {
+        if (state.isAir()) return false;
         Block block = state.getBlock();
-        return (block instanceof BushBlock && !(block instanceof AzaleaBlock) || block instanceof SugarCaneBlock)
+        // Moss carpet and bamboo shoots are no plants by their classes, and both are thin.
+        if (block == net.minecraft.world.level.block.Blocks.MOSS_CARPET || block == net.minecraft.world.level.block.Blocks.BAMBOO_SAPLING) return true;
+        return (block instanceof BushBlock && !(block instanceof AzaleaBlock) || block instanceof SugarCaneBlock
+                || block instanceof net.minecraft.world.level.block.VineBlock || block instanceof net.minecraft.world.level.block.GlowLichenBlock
+                // Cave vines and the Nether's weeping and twisting vines.
+                || block instanceof net.minecraft.world.level.block.GrowingPlantBlock
+                || block instanceof net.minecraft.world.level.block.HangingRootsBlock)
                 && !state.blocksMotion() && state.getFluidState().isEmpty();
     }
 
