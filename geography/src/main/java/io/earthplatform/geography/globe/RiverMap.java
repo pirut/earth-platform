@@ -351,6 +351,8 @@ public final class RiverMap {
 
     /** Traces every square an area needs, several at a time, so later reads never wait. */
     public void prefetch(double south, double west, double north, double east) {
+        // Across the date line the east lies west of the west.
+        if (east < west) east += 360;
         int r0 = (int) Math.floor((SurfaceWaterSource.NORTH - Math.min(SurfaceWaterSource.NORTH, north)) * SurfaceWaterSource.PIXELS_PER_DEGREE) / TILE;
         int r1 = (int) Math.floor((SurfaceWaterSource.NORTH - Math.max(SurfaceWaterSource.SOUTH, south)) * SurfaceWaterSource.PIXELS_PER_DEGREE) / TILE;
         int c0 = (int) Math.floor((west + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE) / TILE, c1 = (int) Math.floor((east + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE) / TILE;

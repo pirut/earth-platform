@@ -271,6 +271,8 @@ public final class WorldCoverSource implements AutoCloseable {
 
     /** Loads every block an area needs at an overview, several at a time, so later reads never wait. */
     public void prefetch(double south, double west, double north, double east, int overview) {
+        // Across the date line the east lies west of the west.
+        if (east < west) east += 360;
         double step = 1024.0 * (1 << overview) / PIXELS_PER_DEGREE;
         List<double[]> points = new ArrayList<>();
         for (double lat = Math.max(-89.99, south); lat <= Math.min(89.99, north) + step; lat += step)
