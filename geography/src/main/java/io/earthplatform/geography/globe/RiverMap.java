@@ -113,10 +113,11 @@ public final class RiverMap {
         int cursor;
     }
 
-    /** One traced square: strength per pixel (0 to 255), cell maxima, optional drainage-backing bitset, and whether every file it takes was read. */
-    private record Traced(long key, byte[] strength, byte[] cells, long[] drained, boolean certain) {
-        Traced(long key, byte[] strength, byte[] cells) { this(key, strength, cells, null); }
-        Traced(long key, byte[] strength, byte[] cells, long[] drained) { this(key, strength, cells, drained, true); }
+    /** One traced square: strength per pixel (0 to 255), cell maxima, and optional drainage-backing bitset. */
+    private record Traced(long key, byte[] strength, byte[] cells, long[] drained) {
+        Traced(long key, byte[] strength, byte[] cells) {
+            this(key, strength, cells, null);
+        }
     }
 
     public RiverMap(SurfaceWaterSource source, int maxTiles) {
@@ -169,20 +170,6 @@ public final class RiverMap {
         if (bits == null) return false;
         int k = (row % TILE) * TILE + column % TILE;
         return (bits[k >>> 6] >>> (k & 63) & 1L) != 0;
-    }
-
-    /**
-     * Whether what {@link #strength} and {@link #drained} say at a latitude and longitude comes from every file it takes. Where
-     * a server refused one, its part reads dry.
-     */
-    public boolean certain(double latitude, double longitude) {
-        double fx = (longitude + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE - 0.5, fy = (SurfaceWaterSource.NORTH - latitude) * SurfaceWaterSource.PIXELS_PER_DEGREE - 0.5;
-        if (!Double.isFinite(fx) || !Double.isFinite(fy)) return true;
-        int x = (int) Math.floor(fx), y = (int) Math.floor(fy);
-        // The corners of the pixels a strength is read from.
-        for (int j = -1; j <= 2; j += 3) for (int i = -1; i <= 2; i += 3)
-            if (y + j >= 0 && y + j < SurfaceWaterSource.DOWN && !traced(x + i, y + j).certain) return false;
-        return true;
     }
 
     /** River strength, 0 to 1, at a latitude and longitude. */
@@ -525,7 +512,7 @@ public final class RiverMap {
         }
         if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while tracing rivers");
         // Both sources must agree. A narrow stream may be invisible in the satellite data.
-        if (occurrence == null && streamValues == null) return new Traced(key, DRY_PIXELS, DRY_CELLS, null, inputs.clean);
+        if (occurrence == null && streamValues == null) return new Traced(key, DRY_PIXELS, DRY_CELLS);
         float[] strength = trace(occurrence, streamValues, span, originX, originY, globalJoin);
         byte[] out = new byte[TILE * TILE], cells = new byte[(TILE / CELL) * (TILE / CELL)];
         for (int j = 0; j < TILE; j++) for (int i = 0; i < TILE; i++) {
@@ -535,8 +522,8 @@ public final class RiverMap {
             if (value > (cells[cell] & 0xFF)) cells[cell] = (byte) value;
         }
         long[] drainedBits = packDrained(streamValues, span, margin);
-        if (drainedBits == null && Arrays.equals(cells, DRY_CELLS)) return new Traced(key, DRY_PIXELS, DRY_CELLS, null, inputs.clean);
-        return new Traced(key, out, cells, drainedBits, inputs.clean);
+        if (drainedBits == null && Arrays.equals(cells, DRY_CELLS)) return new Traced(key, DRY_PIXELS, DRY_CELLS);
+        return new Traced(key, out, cells, drainedBits);
     }
 
     /** Packs drainage stream presence (dilated by {@value #SNAP} pixels) into the interior tile bitset, or null when dry. */

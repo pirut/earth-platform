@@ -331,6 +331,57 @@ class SlopeWaterTest {
     }
 
     @Test
+    void aNarrowStreamInACellWhoseMiddleIsInShadowStays() {
+        // The shadow ends at z = 68, the middle of its last cells, and a stream in the sun runs at z = 70 and 71.
+        Country left = left(BESIDE);
+        At stream = (x, z) -> (z == 70 || z == 71) && x > 100 && x < 400, before = left.water;
+        left.water = (x, z) -> before.at(x, z) || stream.at(x, z);
+        SlopeWater both = new SlopeWater(left, new Country().cover());
+        for (int x = 240; x < 396; x++) {
+            assertTrue(both.mountainside(x, 68, 1));
+            for (int size = 1; size <= 8; size *= 2) for (int z = 70; z <= 71; z++) assertFalse(both.mountainside(x, z, size), "at " + x + ", " + z + " of " + size);
+        }
+    }
+
+    @Test
+    void aShadowGoesNoFartherThanItsOwnPartsAre() {
+        for (int dry : new int[] {5, 6}) {
+            // Cells 4 m across, the wall so many dry ones off.
+            Country wall = new Country(), left = new Country();
+            wall.scale = left.scale = 0.5;
+            wall.wet = (x, z) -> x < 0 && x > -600 && Math.abs(z) < 300;
+            left.wet = (x, z) -> x >= dry * 8 && x < dry * 8 + 32 && Math.abs(z) < 100;
+            left.water = (x, z) -> left.wet.at(x, z) || wall.wet.at(x, z);
+            assertTrue(wall.cover().mountainside(-300, 0, 1));
+            assertEquals(dry == 5, new SlopeWater(left, wall.cover()).mountainside(dry * 8 + 4, 4, 1), dry + " dry cells");
+        }
+        for (double scale : new double[] {3.5, 4}) {
+            // A stream past one dry cell of 28 or 32 m: more than a pixel parts it from the shadow.
+            Country wall = new Country(), left = new Country();
+            wall.scale = left.scale = scale;
+            wall.wet = (x, z) -> x < 0 && x >= -80 && Math.abs(z) < 48;
+            left.wet = (x, z) -> x >= 0 && x < 24 && Math.abs(z) < 24;
+            left.stream = (x, z) -> x >= 32 && x < 48 && Math.abs(z) < 24;
+            left.water = (x, z) -> left.wet.at(x, z) || wall.wet.at(x, z) || left.stream.at(x, z);
+            assertTrue(wall.cover().mountainside(-40, 0, 1));
+            assertEquals(scale == 4, new SlopeWater(left, wall.cover()).mountainside(12, 4, 1), "cells of " + 8 * scale + " m");
+        }
+    }
+
+    @Test
+    void waterThatStaysBesideTheMountainsideKeepsTheColumnsOfItsCells() {
+        for (boolean open : new boolean[] {true, false}) {
+            Country wall = new Country(), left = new Country();
+            wall.wet = (x, z) -> x >= 3 && x < 300 && Math.abs(z) < 150;
+            // Columns at the edge of a cell whose middle is the mountainside's, and under open sky beside it water neither tells.
+            left.wet = (x, z) -> x >= 0 && x < 3 && Math.abs(z) < 150;
+            left.water = (x, z) -> left.wet.at(x, z) || wall.wet.at(x, z) || open && x >= -40 && x < 0 && Math.abs(z) < 150;
+            assertTrue(wall.cover().mountainside(100, 0, 1));
+            assertEquals(!open, new SlopeWater(left, wall.cover()).mountainside(1, 4, 1));
+        }
+    }
+
+    @Test
     void aStreamAcrossAGapOrACornerRunsThroughWaterInShadow() {
         for (boolean drained : new boolean[] {true, false}) for (int gap : new int[] {8, 16, 24}) {
             Country gorge = left((x, z) -> x > 37 && x < 500 && Math.abs(z + 21) < 20);

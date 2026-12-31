@@ -224,6 +224,8 @@ final class LakeLevels {
     private static final double NEARBY = 30, LEADS = 100;
     /** Metres a bay's mouth is wide at least, and metres its ground climbs in each as it goes back. */
     private static final double MOUTH = 60, STEEP = 0.1;
+    /** Most cells of rivers followed from a stretch to learn whether they lead on. */
+    private static final int MOST_LED = 1024;
     /** The most cells of a speck at a lake's edge, which may lie low where the land goes on falling. */
     private static final int SPECK = 4;
     /** How far off a pool the ground under narrower water may read and the water still be the pool's, in metres. */
@@ -1225,7 +1227,8 @@ final class LakeLevels {
 
         /**
          * Whether water goes on from a stretch, over {@value #NEARBY} metres of dry land at most: any of the lakes' map that is neither
-         * its own nor its lake's nor only a scrap, or a river of the other map that gets {@value #LEADS} metres clear of both before it comes to the lake.
+         * its own nor its lake's nor only a scrap, or a river of the other map that gets {@value #LEADS} metres clear of both, or to such other water, before it comes to the lake.
+         * One followed over {@value #MOST_LED} cells is taken to lead on.
          */
         private boolean leadsOn(IntArrayList cells, Pool lake, double span) {
             int reach = nearby(span), far = (int) Math.min(LEADS / span, 64);
@@ -1241,8 +1244,10 @@ final class LakeLevels {
                     else if (greater(body, cx, cz)) return true;
                 }
             }
+            int met = rivers.size();
             for (int head = 0; head < rivers.size(); head++) {
                 int rx = (int) (rivers.getLong(head) >> 32), rz = (int) rivers.getLong(head);
+                if (head >= MOST_LED) return true;
                 boolean clear = true, back = false;
                 for (int j = -far; j <= far && !back; j++) for (int i = -far; i <= far && !back; i++) {
                     int other = index(rx + i, rz + j);
@@ -1251,9 +1256,17 @@ final class LakeLevels {
                     back = settled[other] == lake && Math.abs(i) <= reach && Math.abs(j) <= reach;
                 }
                 if (clear) return true;
-                if (back) continue;
-                for (int j = -reach; j <= reach; j++) for (int i = -reach; i <= reach; i++)
-                    if (asked.add(place(rx + i, rz + j)) && index(rx + i, rz + j) < 0 && river(rx + i, rz + j)) rivers.add(place(rx + i, rz + j));
+                // One that comes to the lake is followed no farther, for along the shore any other river begins; but where it meets this water too it may go its own way.
+                if (back && head >= met) continue;
+                for (int j = -reach; j <= reach; j++) for (int i = -reach; i <= reach; i++) {
+                    int cx = rx + i, cz = rz + j, other = index(cx, cz);
+                    if (other >= 0) {
+                        if (settled[other] != lake && !own.contains(other)) return true;
+                    } else if (asked.add(place(cx, cz))) {
+                        if (body.cell(cx, cz) == 0) { if (river(cx, cz)) rivers.add(place(cx, cz)); }
+                        else if (greater(body, cx, cz)) return true;
+                    }
+                }
             }
             return false;
         }

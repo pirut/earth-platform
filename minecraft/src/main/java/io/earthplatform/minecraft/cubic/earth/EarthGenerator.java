@@ -3680,12 +3680,12 @@ public class EarthGenerator extends SurfaceGenerator {
         @Override public boolean stream(int x, int z) { return drainedAt(x, z, 1); }
 
         /**
-         * Whether only the river map has water there. Asked past what the generator remembers, once the land cover is certain and
-         * no file was refused where the rivers were traced: that reads dry, and dry would be kept.
+         * Whether only the river map has water there. Asked past what the generator remembers, once the land cover is certain. A river
+         * whose file was refused is not on that map for the whole session, in the ground as here, so what is judged without it is kept.
          */
         boolean river(int x, int z) {
             int code = code(x, z);
-            return code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA && certainRivers(x, z) && coverAt(x, z, 1) == RIVER;
+            return code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA && rivers != null && coverAt(x, z, 1) == RIVER;
         }
 
         @Override public int arrivals() { return mapArrivals.getAsInt(); }
@@ -3725,7 +3725,7 @@ public class EarthGenerator extends SurfaceGenerator {
         @Override public double metresPerBlock(int x, int z) { return land.metresPerBlock(x, z); }
         @Override public boolean shaded(int x, int z) { return land.shaded(x, z); }
         @Override public boolean seenWet(int x, int z) { return land.seenWet(x, z); }
-        @Override public boolean stream(int x, int z) { return certainRivers(x, z) && land.stream(x, z); }
+        @Override public boolean stream(int x, int z) { return land.stream(x, z); }
         @Override public int arrivals() { return land.arrivals(); }
         @Override public boolean reservoir(int x, int z) { return land.wet(x, z) && land.reservoir(x, z); }
     }
@@ -3767,13 +3767,6 @@ public class EarthGenerator extends SurfaceGenerator {
             lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
             return null;
         }
-    }
-
-    /** Whether the world has rivers. Throws where a file they are traced from at a column was refused: that reads dry, which must not be kept. */
-    private boolean certainRivers(int x, int z) {
-        GeoPoint point = rivers == null ? null : warpedCoverPoint(x, z, 1);
-        if (point != null && !rivers.certain(point.latitude(), point.longitude())) throw new RefusedDataException("A file the rivers here are traced from was refused");
-        return point != null;
     }
 
     /** How many files of the land cover and the surface water record their servers refused have since been answered for. Holds no generator. */

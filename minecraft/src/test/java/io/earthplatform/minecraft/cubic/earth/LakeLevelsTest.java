@@ -1141,6 +1141,52 @@ class LakeLevelsTest {
     }
 
     @Test
+    void aRiverOfTheOtherMapThatJoinsMoreWaterToAReachLeadsOn() {
+        Wet reach = (x, z) -> x > -90 && x <= 30 && Math.abs(z) < 56, lake = circle(300, 0, 300);
+        for (int gap : new int[] {24, 40, 56, 80, 96, 160}) for (boolean joined : new boolean[] {true, false}) {
+            Wet beyond = (x, z) -> x <= -96 - gap && x > -700 && Math.abs(z) < 28;
+            LakeLevels.WaterMap map = new LakeLevels.WaterMap() {
+                @Override public Water at(int x, int z) { return lake.at(x, z) || reach.at(x, z) || beyond.at(x, z) ? Water.LAKE : Water.NONE; }
+                @Override public boolean river(int x, int z) { return joined && x <= -90 && x > -110 - gap && Math.abs(z) < 28; }
+            };
+            LakeLevels.Inlet inlet = new LakeLevels(map, (x, z) -> lake.at(x, z) ? 964 : 966 - 0.3 * Math.min(x, 0)).at(-60, 0).inlet();
+            assertEquals(!joined && gap > 24, inlet != null, "a gap of " + gap + ", joined " + joined);
+        }
+    }
+
+    @Test
+    void aRiverThatComesInBesideTheLakesCornerLeadsOn() {
+        // All of it that lies by the bay lies as near the lake, and from there it goes away from both.
+        Wet reach = (x, z) -> x > -90 && x <= 30 && Math.abs(z) < 56, lake = circle(300, 0, 300);
+        for (int far : new int[] {110, 700}) {
+            LakeLevels.WaterMap map = new LakeLevels.WaterMap() {
+                @Override public Water at(int x, int z) { return lake.at(x, z) || reach.at(x, z) ? Water.LAKE : Water.NONE; }
+                @Override public boolean river(int x, int z) { return x > -32 && x < -8 && z > 56 && z < far; }
+            };
+            LakeLevels.Inlet inlet = new LakeLevels(map, (x, z) -> lake.at(x, z) ? 964 : 966 - 0.3 * Math.min(x, 0)).at(-60, 0).inlet();
+            assertEquals(far == 110, inlet != null, "as far as " + far);
+        }
+    }
+
+    @Test
+    void aRiverAlongALakesShoreIsFollowedOnlySoFar() {
+        // It never gets 100 m off the lake, nor to it. In doubt the water by the shore is no bay.
+        Wet reach = (x, z) -> x > -90 && x <= 30 && Math.abs(z) < 56, lake = (x, z) -> x > 0 && x < 800 && Math.abs(z) < 3000;
+        for (int along : new int[] {400, 2900}) {
+            int[] asked = {0};
+            LakeLevels.WaterMap map = new LakeLevels.WaterMap() {
+                @Override public Water at(int x, int z) { return lake.at(x, z) || reach.at(x, z) ? Water.LAKE : Water.NONE; }
+                @Override public boolean river(int x, int z) {
+                    asked[0]++;
+                    return x > -88 && x < -48 && Math.abs(z) < along;
+                }
+            };
+            assertEquals(along == 400, new LakeLevels(map, (x, z) -> lake.at(x, z) ? 964 : 966 - 0.3 * Math.min(x, 0)).at(-60, 0).inlet() != null, "for " + along);
+            assertTrue(asked[0] < 16_000, "asked " + asked[0]);
+        }
+    }
+
+    @Test
     void aBaysAnswerIsSharedAndAsksFewColumns() {
         Wet bay = (x, z) -> x > -90 && x <= 40 && Math.abs(z) < 130;
         LakeLevels levels = bay(bay, (x, z) -> 966 - 0.3 * Math.min(x, 0));

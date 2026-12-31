@@ -183,12 +183,15 @@ final class SlopeWater {
     /**
      * Whether the water at a column, or in a voxel {@code size} blocks across with this column in its middle, is a
      * mountainside. The nearest cell of water answers, of two as near the first in reading order. Where this one is asked
-     * about some water only, that is the nearest cell with any, so that no other water takes the answer of a shadow near it, and one the first has judged has its answer.
+     * about some water only, that is the nearest cell with any, and a column that is none of that water is no mountainside: no other
+     * water, narrow as it may be, takes the answer of a shadow about it. What the first has judged has its answer.
      */
     boolean mountainside(int x, int z, int size) {
         int cx = Math.floorDiv(x, CELL), cz = Math.floorDiv(z, CELL);
-        if (wet(cx, cz)) return cell(cx, cz);
+        boolean judged = wet(cx, cz);
+        if (judged && !cell(cx, cz)) return false;
         if (first != null && size <= CELL && !site.wet(x, z)) return false;
+        if (judged) return true;
         if (first != null && any(cx, cz)) return shadow(cx, cz);
         int reach = Math.max(2, size / 2 / CELL + 1), best = Integer.MAX_VALUE, bx = 0, bz = 0;
         for (int j = -reach; j <= reach; j++) for (int i = -reach; i <= reach; i++) {
@@ -218,7 +221,7 @@ final class SlopeWater {
     private boolean shadow(int cx, int cz) {
         if (wet(cx, cz)) return cell(cx, cz);
         if (first == null || !first.slope(cx, cz)) return false;
-        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) if (wet(cx + i, cz + j) && !cell(cx + i, cz + j)) return false;
+        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) if (any(cx + i, cz + j) && !slope(cx + i, cz + j) && !first.slope(cx + i, cz + j)) return false;
         return true;
     }
 
@@ -399,7 +402,10 @@ final class SlopeWater {
     }
 
     /** Whether two cells so many apart are followed as one body: those side by side, and any over {@link #PIXEL} metres. The same from either. */
-    private boolean near(long a, long b, int apart) { return apart == 1 || apart > 1 && apart * (span(a) + span(b)) / 2 <= PIXEL; }
+    private boolean near(long a, long b, int apart) { return apart == 1 || spanned(a, b, apart); }
+
+    /** Whether so many cells, as large as two are on average, are no more than {@link #PIXEL} metres. */
+    private boolean spanned(long a, long b, int cells) { return cells * (span(a) + span(b)) / 2 <= PIXEL; }
 
     /**
      * Whether a level pool, large enough for its body to stay, fills the square that begins at a cell. The squares are fixed
@@ -460,11 +466,11 @@ final class SlopeWater {
             for (int j = -GAP - 1; j <= GAP + 1; j++) for (int i = -GAP - 1; i <= GAP + 1; i++) {
                 int nx = x(at) + i, nz = z(at) + j, apart = Math.max(Math.abs(i), Math.abs(j));
                 // Between two cells so many apart lies one less of dry land.
-                if (apart == 0 || !near(at, key(nx, nz), apart - 1) && apart > 1 || in.contains(key(nx, nz)) || !any(nx, nz)) continue;
+                if (apart == 0 || in.contains(key(nx, nz)) || !any(nx, nz) || apart > 1 && !spanned(at, key(nx, nz), apart - 1)) continue;
                 // A stream that comes as near as this body's own parts do runs through it, though a mountainside has it too.
                 if (site.stream(middle(nx), middle(nz)) || site.seenWet(middle(nx), middle(nz))) return false;
                 boolean mountainside = first.slope(nx, nz);
-                slope |= mountainside && near(at, key(nx, nz), apart);
+                slope |= mountainside && apart <= GAP && near(at, key(nx, nz), apart);
                 touches |= !mountainside && apart == 1;
             }
             if (slope) beside++;

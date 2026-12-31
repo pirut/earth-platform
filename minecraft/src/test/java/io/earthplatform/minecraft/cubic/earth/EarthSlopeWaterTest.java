@@ -12,6 +12,7 @@ import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.RefusedDataException;
 import io.earthplatform.geography.globe.Drainage;
+import io.earthplatform.geography.globe.GlobalElevation;
 import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.RiverMap;
@@ -165,27 +166,60 @@ class EarthSlopeWaterTest {
         } finally { server.stop(0); }
     }
 
+    /** The shaded body on the land cover, and beside it a strip too narrow to be told for a mountainside by itself. */
+    private static final IntBinaryOperator STRIP = (x, z) -> WATER.applyAsInt(x, z) == WorldCoverSource.WATER || x >= 140 && x < 172 && Math.abs(z) < 200 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+
     @Test
-    void riversTracedWithoutARefusedFileAreNotKeptAsDry() throws Exception {
-        int[] status = {403};
-        HttpServer server = answering(status);
-        try (SyntheticWorld world = new SyntheticWorld(SHADED, WEST); SurfaceWaterSource source = record(server); SurfaceWaterSource traced = record(server, false); SurfaceWaterSource fresh = record(server)) {
-            Field field = EarthGenerator.class.getDeclaredField("bothSlopes");
-            field.setAccessible(true);
-            RiverMap without = new RiverMap(traced, null, 64);
-            GeoPoint home = world.generator.grid().tryGeographic(world.homeX, world.homeZ);
-            SlopeWater slopes = (SlopeWater) field.get(generator(world, without, source));
-            assertThrows(RefusedDataException.class, () -> slopes.mountainside(world.homeX + 64, world.homeZ, 1));
-            assertEquals(0, slopes.held());
-            assertFalse(without.certain(home.latitude(), home.longitude()));
-            // The server says there is no such file: then there are no rivers, and that is kept.
-            status[0] = 404;
-            RiverMap with = new RiverMap(fresh, null, 64);
-            assertTrue(with.certain(home.latitude(), home.longitude()));
-            SlopeWater kept = (SlopeWater) field.get(generator(world, with, fresh));
-            assertFalse(kept.mountainside(world.homeX + 64, world.homeZ, 1));
-            assertTrue(kept.held() > 0);
-        } finally { server.stop(0); }
+    void aRiverRefusedForTheSessionLeavesNothingLackingOnceTheRecordHasCome(@TempDir Path folder) throws Exception {
+        try (SyntheticWorld world = scaled(36.2, 1, SHADED, STRIP); SurfaceWaterServer server = new SurfaceWaterServer();
+             SurfaceWaterSource source = server.source(folder.resolve("water"), true); SurfaceWaterSource traced = server.source(folder.resolve("water"), false)) {
+            EarthGenerator generator = generator(world, new RiverMap(traced, null, 64, true, folder.resolve("rivers"), "test"), source);
+            int chunkX = world.homeX + 156 >> 4, chunkZ = world.homeZ >> 4;
+            assertTrue(wet(columns(world, generator, inOrder(), false)) > BODY / 2, "as the older rules have it");
+            for (int round = 0; round < 2; round++) {
+                for (int level = 1; level <= 4; level++) {
+                    FarColumn far = new FarColumn();
+                    generator.farColumn(level, chunkX >> level, chunkZ >> level, far);
+                    assertEquals(round == 0, far.provisional, "level " + level + ", round " + round);
+                    assertEquals(round == 1, generator.farDataReady(level, chunkX >> level, chunkZ >> level), "level " + level + ", round " + round);
+                }
+                if (round > 0) break;
+                // The server recovers. The rivers' source has the file for dry still, and the record asks again.
+                server.status = 206;
+                SurfaceWaterServer.forget(traced);
+                SurfaceWaterServer.forget(source);
+                SurfaceWaterServer.fetch(source);
+            }
+            long mark = generator.lackMark();
+            assertEquals(0, wet(columns(world, generator, inOrder(), false)), "the body and the strip beside it");
+            assertEquals(null, generator.lackedSince(mark));
+            generator.shedCaches();
+            assertEquals(0, wet(columns(world, generator, inOrder(), true)), "judged again in the same session");
+        }
+    }
+
+    @Test
+    void elevationMendedWithoutItsNeighbourSwitchesNoVerdictOff(@TempDir Path folder) throws Exception {
+        try (SyntheticWorld world = scaled(36.2, 1, SHADED, STRIP); SurfaceWaterServer server = new SurfaceWaterServer()) {
+            server.status = 206;
+            try (SurfaceWaterSource source = server.source(folder, true); SurfaceWaterSource traced = server.source(folder, false)) {
+                int[] mended = {0};
+                GlobalElevation.Tiles unclean = new GlobalElevation.Tiles() {
+                    @Override public float[] tile(int zoom, int x, int y) { return world.tiles.tile(zoom, x, y); }
+                    @Override public GlobalElevation.Reading reading(int zoom, int x, int y) {
+                        mended[0]++;
+                        return new GlobalElevation.Reading(tile(zoom, x, y), false);
+                    }
+                };
+                EarthGenerator generator = generator(world, new RiverMap(traced, new Drainage(unclean, null, 4), 64), source);
+                long mark = generator.lackMark();
+                int[] all = columns(world, generator, inOrder(), false);
+                assertTrue(mended[0] > 0);
+                assertEquals(null, generator.lackedSince(mark));
+                assertArrayEquals(columns(world, generator(world, new RiverMap(traced, new Drainage(world.tiles, null, 4), 64), source), inOrder(), true), all, "as with clean tiles");
+                assertTrue(wet(all) < BODY / 10, "land but for its streams: " + wet(all));
+            }
+        }
     }
 
     /** A lake at 500 m whose western bay the survey reads up its bank, as far as x = -130. */
