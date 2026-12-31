@@ -7,6 +7,8 @@ import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
+import javax.annotation.Nullable;
 import net.minecraft.util.Mth;
 
 /**
@@ -43,6 +45,14 @@ final class EarthDocks {
         boolean beside(int x, int z);
         /** Throws, as for any missing data, if the land cover of a rectangle is unknown because its server refused it. */
         void known(int x0, int z0, int x1, int z1);
+        /** As {@link io.earthplatform.minecraft.cubic.gen.SurfaceGenerator}'s: a mark on what this thread has lacked, and the test of what it made since. */
+        default long lackMark() { return 0; }
+        @Nullable default BooleanSupplier lackedSince(long mark) { return null; }
+    }
+
+    /** A tile's points, and where some of its water was placed for want of data, the test of whether it may still be used. */
+    private record Tile(byte[] steps, @Nullable BooleanSupplier good) {
+        boolean stands() { return good == null || good.getAsBoolean(); }
     }
 
     /** Added to the level of a lake that has one of its own. */
@@ -77,8 +87,8 @@ final class EarthDocks {
     private final World world;
     /** By tile, the steps from the sea at each point, {@link #FAR} on land and beyond reach; then how high a lake near lets it
      * stand; then the steps from water that has the sea's level only for lying beside it. */
-    private final HydroCache<byte[]> tiles = new HydroCache<>(256);
-    private final ConcurrentHashMap<Long, CompletableFuture<byte[]>> inFlight = new ConcurrentHashMap<>();
+    private final HydroCache<Tile> tiles = new HydroCache<>(256);
+    private final ConcurrentHashMap<Long, CompletableFuture<Tile>> inFlight = new ConcurrentHashMap<>();
 
     EarthDocks(World world) { this.world = world; }
 
@@ -135,14 +145,20 @@ final class EarthDocks {
 
     private byte[] tile(int tx, int tz) {
         long key = HashCommon.mix((long) tx << 32 | tz & 0xFFFFFFFFL);
-        byte[] known = tiles.get(key);
-        return known != null ? known : EarthGenerator.singleFlight(inFlight, key, () -> {
-            byte[] again = tiles.get(key);
-            if (again != null) return again;
-            byte[] made = new Reading(tx, tz).read();
-            tiles.put(key, made);
-            return made;
+        Tile known = tiles.get(key);
+        if (known != null && known.stands()) return known.steps;
+        Tile made = EarthGenerator.singleFlight(inFlight, key, () -> {
+            Tile again = tiles.get(key);
+            if (again != null && again.stands()) return again;
+            long mark = world.lackMark();
+            byte[] steps = new Reading(tx, tz).read();
+            Tile fresh = new Tile(steps, world.lackedSince(mark));
+            tiles.put(key, fresh);
+            return fresh;
         });
+        // Asked for its own sake: it notes that what this thread is making lacks the data too.
+        if (made.good != null) made.good.getAsBoolean();
+        return made.steps;
     }
 
     /** One tile being made: points round it that a way of full length can come from. */

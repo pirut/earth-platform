@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.RefusedDataException;
 import io.earthplatform.geography.globe.BteDymaxionProjection;
 import io.earthplatform.geography.globe.DataWaits;
 import io.earthplatform.geography.globe.GlobalElevation;
@@ -489,6 +490,41 @@ class EarthShoreV2Test {
                 assertTrue(out[0] < SEA);
             }
             assertTrue(raised > 40, "the drawn dock should stand over v1's sea: " + raised);
+        }
+    }
+
+    /** A filtered network refuses the land cover for as long as it lasts: the ground is made without docks until the file comes. */
+    @Test
+    void whereTheLandCoverIsRefusedTheGroundIsMadeWithoutDocks() throws Exception {
+        int[] row = {0};
+        IntBinaryOperator cover = (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA
+                : x > 0 || Math.abs(z - row[0]) < 14 && x > -900 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP;
+        try (SyntheticWorld world = world((x, z) -> x > 0 ? -3 : 6, cover, true)) {
+            row[0] = -Math.floorMod(world.homeZ, EarthDocks.SAMPLE);
+            var generator = world.generator;
+            generator.enableHydrologyV4();
+            AtomicBoolean refused = new AtomicBoolean(true);
+            EarthDocks.World real = generator.dockWorld();
+            var docks = EarthGenerator.class.getDeclaredField("docks");
+            docks.setAccessible(true);
+            docks.set(generator, new EarthDocks(new EarthDocks.World() {
+                @Override public int cover(int x, int z) { return real.cover(x, z); }
+                @Override public boolean sea(int sx, int sz) { return real.sea(sx, sz); }
+                @Override public int level(int x, int z) { return real.level(x, z); }
+                @Override public boolean beside(int x, int z) { return real.beside(x, z); }
+                @Override public void known(int x0, int z0, int x1, int z1) { if (refused.get()) throw new RefusedDataException("refused"); }
+            }));
+            int x = world.homeX - 500, z = world.homeZ + row[0];
+            int[] out = new int[2];
+            long mark = generator.lackMark();
+            generator.ground(x, z, out);
+            assertTrue(out[1] > SEA, "the older rules place the water: " + out[1]);
+            assertTrue(!generator.harbour(x, z));
+            assertTrue(generator.lackedSince(mark) != null, "and the ground is known to lack the file");
+            refused.set(false);
+            generator.ground(x, z, out);
+            assertEquals(SEA, out[1]);
+            assertTrue(generator.harbour(x, z));
         }
     }
 

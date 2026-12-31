@@ -10,6 +10,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntBinaryOperator;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -148,6 +150,31 @@ class EarthDocksTest {
         }));
         assertThrows(RuntimeException.class, () -> docks.slack(-300, 20, false));
         down.set(false);
+        assertEquals(0, docks.slack(-300, 20, false));
+    }
+
+    /** Water placed for want of data makes no answer that outlives it, for whoever asks. */
+    @Test
+    void whatWasLackingIsMadeAnewOnceItIsThere() {
+        AtomicBoolean lacking = new AtomicBoolean(true);
+        AtomicInteger noted = new AtomicInteger();
+        EarthDocks.World map = world((x, z) -> x >= 0 || z >= 0 && z < WIDE ? WET : TOWN);
+        EarthDocks docks = new EarthDocks(new EarthDocks.World() {
+            @Override public int cover(int x, int z) { return map.cover(x, z); }
+            @Override public boolean sea(int sx, int sz) { return map.sea(sx, sz); }
+            @Override public int level(int x, int z) { return lacking.get() && x < 0 ? 20 : map.level(x, z); }
+            @Override public boolean beside(int x, int z) { return map.beside(x, z); }
+            @Override public void known(int x0, int z0, int x1, int z1) {}
+            @Override public BooleanSupplier lackedSince(long mark) {
+                if (!lacking.get()) return null;
+                return () -> { noted.incrementAndGet(); return lacking.get(); };
+            }
+        });
+        assertTrue(docks.slack(-300, 20, false) > 0);
+        int once = noted.get();
+        assertTrue(once > 0 && docks.slack(-300, 20, false) > 0 && noted.get() > once, "each who asks hears that it lacks data");
+        lacking.set(false);
+        assertEquals(0, docks.slack(-300, 20, false));
         assertEquals(0, docks.slack(-300, 20, false));
     }
 

@@ -1210,7 +1210,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // So does the ground right beside a dock, whose water stands at the harbour's level.
         EarthDocks harbour = y < SEA && cover != null ? docks(voxel) : null;
         if (harbour != null) {
-            int slack = harbour.beside(x, z);
+            int slack = askDocks(harbour, x, z, DOCK_BESIDE);
             if (slack < SEA - y) y = SEA - slack;
         }
         // Land under a reservoir newer than the survey, which its water closes round, is the reservoir's bed; and
@@ -1300,14 +1300,37 @@ public class EarthGenerator extends SurfaceGenerator {
     private int docked(int x, int z, int voxel, int surface) {
         EarthDocks docks = surface == SEA ? null : docks(voxel);
         if (docks == null) return surface;
-        int slack = docks.slack(x, z, surface > SEA);
+        int slack = askDocks(docks, x, z, surface > SEA ? DOCK_OVER : DOCK_UNDER);
         return slack >= Math.abs(surface - SEA) ? surface : surface > SEA ? SEA + slack : SEA - slack;
     }
 
     /** Whether shallow water at the sea's level is a harbour's: joined by water to the sea ({@link EarthDocks#joined}). */
     public boolean harbour(int x, int z) {
         EarthDocks docks = docks(1);
-        return docks != null && docks.joined(x, z);
+        return docks != null && askDocks(docks, x, z, DOCK_JOINED) != 0;
+    }
+
+    /** What {@link #askDocks} asks: the slack over and under the sea's level and beside the water, and whether it is joined to the sea. */
+    private static final int DOCK_OVER = 0, DOCK_UNDER = 1, DOCK_BESIDE = 2, DOCK_JOINED = 3;
+
+    /**
+     * An answer of the docks. Where a server refused the land cover to tell by there are none, for now, as with
+     * {@link #shadedSlope}: the older rules place the water, and it is made anew once the file has come.
+     */
+    private int askDocks(EarthDocks docks, int x, int z, int what) {
+        int asOf = mapArrivals.getAsInt();
+        try {
+            return switch (what) {
+                case DOCK_BESIDE -> docks.beside(x, z);
+                case DOCK_JOINED -> docks.joined(x, z) ? 1 : 0;
+                default -> docks.slack(x, z, what == DOCK_OVER);
+            };
+        } catch (RefusedDataException refused) {
+            // Only worlds that hear of files that come can make their ground anew.
+            if (coverSlopes == null || Thread.currentThread().isInterrupted()) throw refused;
+            lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
+            return what == DOCK_JOINED ? 0 : Integer.MAX_VALUE;
+        }
     }
 
     /** What {@link EarthDocks} needs of this world. */
@@ -1321,6 +1344,8 @@ public class EarthGenerator extends SurfaceGenerator {
                 return held != DRY ? EarthDocks.HELD + held - SEA : waterSurface(elevation(zoom(1), 1), x, z, 1) - SEA;
             }
             @Override public boolean beside(int x, int z) { return besideSea(x, z); }
+            @Override public long lackMark() { return EarthGenerator.this.lackMark(); }
+            @Override public java.util.function.BooleanSupplier lackedSince(long mark) { return EarthGenerator.this.lackedSince(mark); }
             @Override public void known(int x0, int z0, int x1, int z1) {
                 for (int k = 0; k < 9; k++) {
                     GeoPoint point = grid.tryGeographic(x0 + (x1 - x0) * (k % 3) / 2.0, z0 + (z1 - z0) * (k / 3) / 2.0);
