@@ -8,6 +8,7 @@ import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryPoolMXBean;
+import java.lang.management.ThreadMXBean;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -21,6 +22,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -32,16 +34,23 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
  *
  * <p>Off unless asked for: {@code EARTH_TRAVEL=<cache dir>}. {@code EARTH_TRAVEL_WARM=1} downloads what is needed, without
  * it the run is offline. {@code EARTH_TRAVEL_FAR} columns a level (120), {@code EARTH_TRAVEL_REST} seconds of quiet (17).
+ * {@code EARTH_TRAVEL_CITY=1} goes round New York's harbour in a world with cities instead. {@code EARTH_TRAVEL_DUMP=<file>}
+ * writes this process's heap there at the end.
  */
 class TravelMemoryBench {
     private record Place(String name, double latitude, double longitude) {}
 
     private static final List<Place> PLACES = List.of(new Place("Civetta", 46.38, 12.05), new Place("Fiordland", -44.67, 167.93),
             new Place("Amazon", -3.4653, -62.2159), new Place("Blue Mountains", -33.73, 150.31), new Place("Olympic", 47.80, -123.90));
+    private static final List<Place> HARBOUR = List.of(new Place("Liberty Island", 40.6892, -74.0445), new Place("Battery Park", 40.7033, -74.0170),
+            new Place("Brooklyn Bridge", 40.7061, -73.9969), new Place("Midtown", 40.7549, -73.9840));
+    private static final ThreadMXBean CPU = ManagementFactory.getThreadMXBean();
 
     @Test
     @EnabledIfEnvironmentVariable(named = "EARTH_TRAVEL", matches = ".+")
     void travel() throws Exception {
+        boolean city = "1".equals(System.getenv("EARTH_TRAVEL_CITY"));
+        List<Place> places = city ? HARBOUR : PLACES;
         boolean warm = "1".equals(System.getenv("EARTH_TRAVEL_WARM"));
         int each = Integer.parseInt(System.getenv().getOrDefault("EARTH_TRAVEL_FAR", "120"));
         long rest = Long.parseLong(System.getenv().getOrDefault("EARTH_TRAVEL_REST", "17")) * 1000;
@@ -53,7 +62,7 @@ class TravelMemoryBench {
         Deque<Runnable> running = new ArrayDeque<>();
         try (BenchSources sources = new BenchSources(!warm)) {
             BenchSupport.Game game = BenchSupport.game(true);
-            CubicSettings.pinEarth(folder, EarthSettings.at(PLACES.get(0).latitude, PLACES.get(0).longitude), "", false);
+            CubicSettings.pinEarth(folder, EarthSettings.at(places.get(0).latitude, places.get(0).longitude), "", city);
             EarthGenerator gen = (EarthGenerator) CubicSettings.open(folder, 1234L, game.biomes());
             running.push(gen::detach);
             int cores = Runtime.getRuntime().availableProcessors(), busy = BenchSupport.farBusy(cores), most = BenchSupport.farMost(busy);
@@ -64,7 +73,9 @@ class TravelMemoryBench {
             System.out.printf(Locale.ROOT, "TRAVEL %d cores, far %d to %d, heap %d MB; at the start %d MB%n", cores, busy, most,
                     Runtime.getRuntime().maxMemory() >> 20, collected());
             double total = 0;
-            for (Place place : PLACES) {
+            AtomicLong cpu = new AtomicLong();
+            for (Place place : places) {
+                long cpuBefore = cpu.get();
                 int[] home = gen.block(place.latitude, place.longitude);
                 long t0 = System.nanoTime();
                 gen.prepare(home[0], home[1]);
@@ -74,7 +85,12 @@ class TravelMemoryBench {
                 int cy = gen.surfaceY(home[0], home[1]) + 2 >> 4;
                 for (int x = -5; x <= 5; x++) for (int z = -5; z <= 5; z++) for (int y = -3; y <= 3; y++) {
                     int cx = (home[0] >> 4) + x, cz = (home[1] >> 4) + z, up = cy + y;
-                    near.add(cubes.submit(() -> CubeCodec.sectionBytes(gen.generate(cx, up, cz))));
+                    near.add(cubes.submit(() -> {
+                        long began = CPU.getCurrentThreadCpuTime();
+                        byte[] cube = CubeCodec.sectionBytes(gen.generate(cx, up, cz));
+                        cpu.addAndGet(CPU.getCurrentThreadCpuTime() - began);
+                        return cube;
+                    }));
                 }
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 for (Future<byte[]> cube : near) digest.update(cube.get());
@@ -92,8 +108,10 @@ class TravelMemoryBench {
                     for (int i = 0; i < Math.min(each, keys.size()); i++) {
                         long key = keys.getLong(i);
                         FutureTask<FarColumn> task = new FutureTask<>(() -> {
+                            long began = CPU.getCurrentThreadCpuTime();
                             FarColumn column = new FarColumn();
                             gen.farColumnCompact(Far.level(key), Far.x(key), Far.z(key), column);
+                            cpu.addAndGet(CPU.getCurrentThreadCpuTime() - began);
                             return column;
                         });
                         far.execute(task);
@@ -107,10 +125,13 @@ class TravelMemoryBench {
                 columns.clear();
                 Thread.sleep(rest);
                 total += cubed + distant;
-                System.out.printf(Locale.ROOT, "TRAVEL %-14s prepare %6.0f ms, %d cubes %6.0f ms, %d far columns %6.0f ms; in use after it %5d MB; %s%n", place.name,
-                        prepared, 11 * 11 * 7, cubed, made, distant, collected(), HexFormat.of().formatHex(digest.digest(), 0, 8));
+                System.out.printf(Locale.ROOT, "TRAVEL %-14s prepare %6.0f ms, %d cubes %6.0f ms, %d far columns %6.0f ms, processor %6.0f ms; in use after it %5d MB; %s%n", place.name,
+                        prepared, 11 * 11 * 7, cubed, made, distant, (cpu.get() - cpuBefore) / 1e6, collected(), HexFormat.of().formatHex(digest.digest(), 0, 8));
             }
-            System.out.printf(Locale.ROOT, "TRAVEL making all places %.0f ms%n", total);
+            System.out.printf(Locale.ROOT, "TRAVEL making all places %.0f ms, processor %.0f ms%n", total, cpu.get() / 1e6);
+            String dump = System.getenv("EARTH_TRAVEL_DUMP");
+            if (dump != null) ManagementFactory.getPlatformMBeanServer().invoke(new javax.management.ObjectName("com.sun.management:type=HotSpotDiagnostic"),
+                    "dumpHeap", new Object[] {dump, true}, new String[] {"java.lang.String", "boolean"});
             sources.check();
         } finally {
             running.forEach(Runnable::run);
