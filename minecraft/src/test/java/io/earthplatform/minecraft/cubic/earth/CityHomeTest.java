@@ -138,7 +138,7 @@ class CityHomeTest {
                 // The same door from close by, zoomed in and in the finest far level.
                 var slice = home.sample(front.x + .5, front.z + .5, 1);
                 for (int h = 1; h <= 2; h++) for (CitySampling view : CitySampling.values()) {
-                    BlockState state = slice.state(home.bottom + h, 1, view);
+                    BlockState state = slice.state(home.bottom() + h, 1, view);
                     assertInstanceOf(DoorBlock.class, state.getBlock());
                     assertEquals(front.out.getOpposite(), state.getValue(DoorBlock.FACING));
                     assertEquals(h == 2, state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER);
@@ -164,7 +164,7 @@ class CityHomeTest {
             town.road(-40, -14, 60, -14, "residential");
             if (!home.home || home.rooms().plan == null) continue;
             var plan = home.rooms().plan;
-            int above = home.bottom + plan.floors() * home.storey;
+            int above = home.bottom() + plan.floors() * home.storey;
             if (above + home.storey <= home.top) attics++;
             for (int z = -14; z < 26; z++) for (int x = -14; x < 26; x++) {
                 var slice = home.sample(x + .5, z + .5, 1);
@@ -197,7 +197,7 @@ class CityHomeTest {
         assertNull(home.rooms().plan);
         assertEquals(1, asked[0], "not tried again for every block");
         var slice = home.sample(6.5, 5.5, 1);
-        for (int y = home.bottom; y <= home.top; y++) assertEquals(slice.shell(y), slice.state(y, 1, CitySampling.NEAR));
+        for (int y = home.bottom(); y <= home.top; y++) assertEquals(slice.shell(y), slice.state(y, 1, CitySampling.NEAR));
 
         Town blind = new Town() {
             @Override public CitySource.Features nearby(int x0, int z0, int width) { throw new IllegalStateException("a bug"); }
@@ -261,7 +261,7 @@ class CityHomeTest {
         /** Checks that every bed and door of a home has its other half, and counts the halves of beds. */
         int wholeBeds(CityBuilding home) {
             int beds = 0;
-            for (int y = home.bottom; y <= home.top; y++) for (int z = (int) Math.floor(home.minZ); z <= home.maxZ; z++) for (int x = (int) Math.floor(home.minX); x <= home.maxX; x++) {
+            for (int y = home.bottom(); y <= home.top; y++) for (int z = (int) Math.floor(home.minZ); z <= home.maxZ; z++) for (int x = (int) Math.floor(home.minX); x <= home.maxX; x++) {
                 BlockState state = at(x, y, z);
                 if (state.getBlock() instanceof BedBlock) {
                     boolean head = state.getValue(BedBlock.PART) == BedPart.HEAD;
@@ -358,10 +358,10 @@ class CityHomeTest {
                 assertNotNull(front, "home " + home.id);
                 if (!plan.furnished()) continue;
                 furnished++;
-                assertInstanceOf(DoorBlock.class, world.at(front.x, home.bottom + 1, front.z).getBlock());
-                var reached = world.walk(home, front.x, home.bottom + 1, front.z);
+                assertInstanceOf(DoorBlock.class, world.at(front.x, home.bottom() + 1, front.z).getBlock());
+                var reached = world.walk(home, front.x, home.bottom() + 1, front.z);
                 for (int f = 0; f < plan.floors(); f++) {
-                    int y = home.bottom + f * home.storey + 1, open = 0, got = 0;
+                    int y = home.bottom() + f * home.storey + 1, open = 0, got = 0;
                     for (int z = (int) home.minZ; z <= home.maxZ; z++) for (int x = (int) home.minX; x <= home.maxX; x++) {
                         if (plan.room(x, f, z) == null || !world.stand(x, y, z)) continue;
                         open++;
@@ -370,7 +370,7 @@ class CityHomeTest {
                     assertTrue(open > 0 && got >= open * .9, "home " + home.id + " floor " + f + ": " + got + " of " + open);
                 }
                 beds += world.wholeBeds(home);
-                for (int y = home.bottom; y <= home.top; y++) for (int z = (int) home.minZ; z <= home.maxZ; z++) for (int x = (int) home.minX; x <= home.maxX; x++) {
+                for (int y = home.bottom(); y <= home.top; y++) for (int z = (int) home.minZ; z <= home.maxZ; z++) for (int x = (int) home.minX; x <= home.maxX; x++) {
                     BlockState state = world.at(x, y, z);
                     if (!state.hasBlockEntity()) continue;
                     int px = x, py = y, pz = z;
@@ -402,7 +402,7 @@ class CityHomeTest {
                     // The sill under a window upstairs: the first block over a floor of an outer wall, in the wall's own block.
                     if (homes.stream().anyMatch(home -> {
                         var column = home.column(x + .5, z + .5, 1);
-                        return column != null && column.edge() && y > home.bottom + home.storey && (y - home.bottom) % home.storey == 1 && now.is(home.wall);
+                        return column != null && column.edge() && y > home.bottom() + home.storey && (y - home.bottom()) % home.storey == 1 && now.is(home.wall);
                     })) sills[0]++;
                     else changed.put(new BlockPos(x, y, z), now);
                 }
@@ -415,13 +415,13 @@ class CityHomeTest {
                 assertTrue(homes.stream().anyMatch(home -> {
                     // A bit of wall that closes a gap beside the door stands on a floor block of its own. The doorway of
                     // older styles, with a beam at height 3, is plain wall now.
-                    int h = pos.getY() - home.bottom;
+                    int h = pos.getY() - home.bottom();
                     return home.column(x + .5, z + .5, 1) != null ? h >= 1 && h <= 3
                             : h <= 2 && home.sample(x + .5, z + .5, 1) != null;
-                }), pos + " " + state + homes.stream().filter(b -> b.column(x + .5, z + .5, 1) != null).map(b -> " in home from " + b.bottom + " to " + b.top + ", storeys of " + b.storey + ", " + b.wall + b.column(x + .5, z + .5, 1)).toList());
+                }), pos + " " + state + homes.stream().filter(b -> b.column(x + .5, z + .5, 1) != null).map(b -> " in home from " + b.bottom() + " to " + b.top + ", storeys of " + b.storey + ", " + b.wall + b.column(x + .5, z + .5, 1)).toList());
                 // Rooms are for near cubes only, and so is their finish on the wall between two homes, where nobody outside sees it.
                 if (homes.stream().noneMatch(home -> home.rooms().plan.inside(x, z) || home.sample(x + .5, z + .5, 1) != null && home.sample(x + .5, z + .5, 1).door() == 0
-                        && HomeCell.element(home.rooms().plan.at(x, 0, pos.getY() - home.bottom, z)) == Element.WALL))
+                        && HomeCell.element(home.rooms().plan.at(x, 0, pos.getY() - home.bottom(), z)) == Element.WALL))
                     assertSame(state, near.at(x, pos.getY(), z), "near and zoomed doors differ at " + pos);
                 if (state.getBlock() instanceof DoorBlock) doors.add(state.getBlock());
             });
@@ -455,7 +455,7 @@ class CityHomeTest {
                 for (int cx = 0; cx <= 9; cx++) for (int cz = 0; cz <= 6; cz++) city.generateZoom(cx, 5, cz);
                 for (CityBuilding home : CityStyleFixtureTest.buildings(city)) {
                     if (!home.home) continue;
-                    if (home.stoop > 0) stoops++;
+                    if (home.stoop() > 0) stoops++;
                     String name = "home " + home.id + " on " + slope[0] + ", " + slope[1];
                     Front front = Front.of(home);
                     if (front == null) {
@@ -467,7 +467,7 @@ class CityHomeTest {
                     if (porch.built()) steps++;
                     for (int k = 0; porch.built() && k < porch.length(); k++)
                         assertSame(porch.block(k), world.at(porch.x(k), porch.y(k), porch.z(k)), name);
-                    int hallX = front.x - front.out.getStepX(), hallZ = front.z - front.out.getStepZ(), y = home.bottom + 1;
+                    int hallX = front.x - front.out.getStepX(), hallZ = front.z - front.out.getStepZ(), y = home.bottom() + 1;
                     // From the street, not from the door: the way out has to be there as well.
                     var reached = world.wander(front.x, y, front.z, 40);
                     var street = reached.stream().filter(p -> city.carriageway(p.get(0), p.get(2)) && home.column(p.get(0) + .5, p.get(2) + .5, 1) == null)
@@ -479,7 +479,7 @@ class CityHomeTest {
                     if (!plan.furnished()) continue;
                     // And on up the stairs, to nearly every block of every storey.
                     for (int f = 0; f < plan.floors(); f++) {
-                        int feet = home.bottom + f * home.storey + 1, open = 0, got = 0;
+                        int feet = home.bottom() + f * home.storey + 1, open = 0, got = 0;
                         for (int z = (int) home.minZ; z <= home.maxZ; z++) for (int x = (int) home.minX; x <= home.maxX; x++) {
                             if (plan.room(x, f, z) == null || !world.stand(x, feet, z)) continue;
                             open++;
@@ -509,7 +509,7 @@ class CityHomeTest {
             CityEarthGenerator city = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
             World world = new World(city);
             for (int cx = 0; cx <= 7; cx++) for (int cz = 0; cz <= 3; cz++) world.near(List.of(cx, 5, cz));
-            List<CityBuilding> all = CityStyleFixtureTest.buildings(city), parts = all.stream().filter(b -> b.ground < b.bottom).toList();
+            List<CityBuilding> all = CityStyleFixtureTest.buildings(city), parts = all.stream().filter(b -> b.ground < b.bottom()).toList();
             assertEquals(2, parts.size());
             int homes = 0, beds = 0, covered = 0;
             for (CityBuilding home : all) {
@@ -519,7 +519,7 @@ class CityHomeTest {
                 beds += world.wholeBeds(home);
                 for (int z = (int) home.minZ; z <= home.maxZ; z++) for (int x = (int) home.minX; x <= home.maxX; x++) {
                     int px = x, pz = z;
-                    if (parts.stream().anyMatch(part -> part.bottom <= home.top && part.column(px + .5, pz + .5, 1) != null)) {
+                    if (parts.stream().anyMatch(part -> part.bottom() <= home.top && part.column(px + .5, pz + .5, 1) != null)) {
                         covered++;
                         assertFalse(home.rooms().plan.inside(x, z), "a room under a part that cuts through it");
                     }
@@ -641,7 +641,7 @@ class CityHomeTest {
                     if (column == null || home.column(x + .5, z + .5, 1) != null) continue;
                     walls++;
                     if (x >> 6 > (int) Math.floor(home.maxX) >> 6) across++;
-                    assertSame(column.shell(home.bottom + 1), world.at(x, home.bottom + 1, z), "beside the door of " + home.id);
+                    assertSame(column.shell(home.bottom() + 1), world.at(x, home.bottom() + 1, z), "beside the door of " + home.id);
                 }
                 CityHome.Porch porch = home.porch();
                 for (int k = 0; porch.built() && k < porch.length(); k++) {
@@ -900,14 +900,14 @@ class CityHomeTest {
                 if (home.rooms().plan.inside(x, z) || slice.door() != 0) continue;
                 boolean seen = z == 0 || z == 11 || x == 0 || x == 27;
                 for (int h = 1; h < home.storey; h++) {
-                    BlockState shell = slice.shell(home.bottom + h), state = slice.state(home.bottom + h, 1, CitySampling.NEAR);
+                    BlockState shell = slice.shell(home.bottom() + h), state = slice.state(home.bottom() + h, 1, CitySampling.NEAR);
                     // Nothing changes on a block that anybody can see from the street.
                     if (seen) {
                         assertEquals(shell, state, "the outside changed at " + x + ", " + z);
                         outer++;
                     } else if (state != shell) inner++;
                 }
-                assertEquals(slice.shell(home.bottom), slice.state(home.bottom, 1, CitySampling.NEAR));
+                assertEquals(slice.shell(home.bottom()), slice.state(home.bottom(), 1, CitySampling.NEAR));
                 assertEquals(slice.shell(home.top), slice.state(home.top, 1, CitySampling.NEAR));
             }
         }
@@ -947,8 +947,8 @@ class CityHomeTest {
             for (int z = 0; z < 13; z++) for (int x = 0; x < 11; x++) {
                 var slice = home.sample(x + .5, z + .5, 1);
                 if (!slice.edge()) continue;
-                for (int floor = 0; home.bottom + (floor + 1) * home.storey < home.top - 3; floor++) for (int h = 1; h < home.storey; h++) {
-                    int y = home.bottom + floor * home.storey + h;
+                for (int floor = 0; home.bottom() + (floor + 1) * home.storey < home.top - 3; floor++) for (int h = 1; h < home.storey; h++) {
+                    int y = home.bottom() + floor * home.storey + h;
                     boolean glass = slice.state(y, 1, CitySampling.NEAR).is(home.glazing());
                     // The rooms change nothing about it, and nor does looking from far away at full size.
                     assertEquals(glass, slice.shell(y).is(home.glazing()));
@@ -982,8 +982,8 @@ class CityHomeTest {
             for (int z = (int) Math.floor(home.minZ); z <= home.maxZ; z++) for (int x = (int) Math.floor(home.minX); x <= home.maxX; x++) {
                 var slice = home.sample(x + .5, z + .5, 1);
                 if (slice == null || slice.closing()) continue;
-                for (int f = 0; home.bottom + f * home.storey < slice.roof(); f++) {
-                    BlockState state = slice.state(home.bottom + f * home.storey, 1, CitySampling.NEAR);
+                for (int f = 0; home.bottom() + f * home.storey < slice.roof(); f++) {
+                    BlockState state = slice.state(home.bottom() + f * home.storey, 1, CitySampling.NEAR);
                     if (plan != null && f < plan.floors() && HomeCell.element(plan.at(x, f, 0, z)) == Element.OPENING) {
                         boolean flight = false;
                         // Over the flight, and over the block in front of its first step.

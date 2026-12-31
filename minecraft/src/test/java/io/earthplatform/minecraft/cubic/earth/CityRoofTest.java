@@ -316,7 +316,7 @@ class CityRoofTest {
             var plan = home.rooms().plan;
             assertNotNull(plan);
             assertTrue(plan.floors() >= 1);
-            int above = home.bottom + plan.floors() * home.storey, doors = 0;
+            int above = home.bottom() + plan.floors() * home.storey, doors = 0;
             for (int z = -14; z < 26; z++) for (int x = -14; x < 26; x++) {
                 if (HomeCell.element(home.door().at(x, 0, 1, z)) == Element.DOOR) doors++;
                 var slice = home.sample(x + .5, z + .5, 1);
@@ -342,7 +342,7 @@ class CityRoofTest {
             int storeys = walls / 3;
             assertEquals(storeys <= 3, b.house, storeys + " storeys, " + b.height + " high");
             if (storeys == 3) three++;
-            if (b.home) assertEquals(storeys, (Math.min(b.top, b.top - b.rise) - b.bottom) / b.storey, "storeys that fit");
+            if (b.home) assertEquals(storeys, (Math.min(b.top, b.top - b.rise) - b.bottom()) / b.storey, "storeys that fit");
         }
         assertTrue(three > 100, "houses of three storeys " + three);
     }
@@ -387,7 +387,7 @@ class CityRoofTest {
                 slopes++;
                 String what = height + " m high, " + depth + " deep, roof " + b.rise;
                 assertTrue(b.rise >= 1, "still a roof");
-                assertTrue((b.top - b.rise - b.bottom) / b.storey >= whole, what);
+                assertTrue((b.top - b.rise - b.bottom()) / b.storey >= whole, what);
                 if (b.home && b.rooms().plan != null) assertTrue(b.rooms().plan.floors() >= whole, what);
             }
             assertTrue(slopes > 0 || kit.houses() < 20 || height > kit.tallest() + 3, "pitched roofs " + slopes);
@@ -455,6 +455,9 @@ class CityRoofTest {
                 var plain = new io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface(EarthShorelineTest.biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS),
                         Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 0, 0, 0, 0, 0, false);
                 List<BlockState> desert = java.util.Arrays.asList(CityHorizon.tops(CityRoofKit.DESERT));
+                List<BlockState> walls = new ArrayList<>(java.util.Arrays.asList(CityFront.unders(CityFront.DESERT)));
+                // Downtown is the same everywhere.
+                for (Block block : new Block[]{Blocks.CLAY, Blocks.WHITE_CONCRETE, Blocks.LIGHT_GRAY_CONCRETE, Blocks.POLISHED_ANDESITE}) walls.add(block.defaultBlockState());
                 int roofs = 0;
                 for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) {
                     int x = x0 + (i << level) + (1 << level >> 1), z = z0 + (j << level) + (1 << level >> 1);
@@ -464,6 +467,7 @@ class CityRoofTest {
                     if (made == plain) continue;
                     roofs++;
                     assertTrue(desert.contains(made.top()), "the roofs of the place: " + made.top());
+                    assertTrue(walls.contains(made.under()), "the walls of the place: " + made.under());
                 }
                 assertEquals(built, roofs > 100);
                 assertTrue(built ? asked[0] > 0 && (edge || asked[0] == 1) : asked[0] == 0, asked[0] + " times asked");

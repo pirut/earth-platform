@@ -70,8 +70,9 @@ All else is a rule:
 | Where | Usual walls | One in ten |
 | --- | --- | --- |
 | The Netherlands, Belgium, Britain, Ireland | brick, red to brown | white or cream paint, gray stone |
-| Germany and most of central and eastern Europe | cream, white and gray plaster, some with dark timber under a steep roof | ocher, pink, brick |
-| Denmark | ocher and red plaster, brick, cream | white, orange, gray |
+| Germany and most of central Europe | cream, white and gray plaster, some with dark timber under a steep roof | ocher, pink, brick |
+| Russia, Kazakhstan, Mongolia and others with northern roofs | the same plaster without timber | ocher, pink, brick |
+| Denmark | homes: ocher and red plaster, brick, cream; larger buildings: brick, cream | white, orange, gray; ocher on larger buildings |
 | Sweden, Norway, Finland | red and white boards, cream, ocher | brown boards, gray |
 | Northern France | limestone and white plaster | timber, brick |
 | The Mediterranean | cream, peach, limestone | ocher, orange, pink |
@@ -82,14 +83,16 @@ All else is a rule:
 
 `CityFront` has the whole list. Half of the buildings of a district share its usual look, four in ten have another usual one and one in ten a rare one, so neighbours differ but a street stays calm.
 
-- **Windows** stand in a grid that is centred between the corners of each wall, with a lintel over each. Larger buildings and town houses have a sill of nearly the wall's own colour. Homes have one or two panes to a window, offices more glass, and industrial halls a few wide windows above head height.
+- **Windows** stand in a grid laid out from the middle of each wall, the same from both ends, with a lintel over each. The corner blocks stay wall, and a height that is left over under the roof has no windows. A round building has its grid right round it. Larger buildings and town houses have a sill of nearly the wall's own colour. Homes have one or two panes to a window, offices more glass, and industrial halls a few wide windows above head height.
 - **Shops** have large panes at street level under a band. A building counts as one if the map says so, and so do two in five of the larger buildings without a use on the map.
-- **Town houses** are narrow homes under flat roofs in the United States and Canada. They have a cornice along the street, and plain walls against the next house. Where the map has a street close by with room before the kerb, and the ground is level, the ground floor lies two blocks up, with steps to the front door.
+- **Town houses** are narrow homes under flat roofs in the United States and Canada. They have a cornice along the street, and plain walls without windows where the next house stands, also where they rise above it. The ground floor lies two blocks up, with steps to the front door, if they fit before the whole front: a street is within 22 m and in sight, the ground is nearly level and dry, and no neighbour, road or sidewalk is in the way. Otherwise the door is level.
 - **Rooms** are planned after the front, so none is cut and each front door can be reached from the street.
 
-Towers, churches, old towers and villas on warm coasts keep the walls they had. Far levels 1–3 draw walls of the same block as close up, without windows. From level 4 on, the raised ground of a town takes the usual walls of its country.
+Towers, churches, old towers and villas on warm coasts keep the walls they had. Far levels 1–3 draw walls of the same block as close up. At level 1 blocks of flats and offices have the windows of the same grid, in a solid gray block; smaller buildings and levels 2 and 3 have none. From level 4 on, the raised ground of a town takes the usual walls of its country.
 
-Left before and right after, close up, in the street and at far level 1: Park Slope, Copenhagen, Rothenburg and Tokyo. [More places](images/fronts).
+Worlds already made with the experimental `streets-v4` get these fronts in new chunks. Chunks that are saved stay as they are, so there can be an edge between the two.
+
+Left before and right after, close up, in the street and at far levels 1 and 2: Park Slope, Copenhagen, Rothenburg and Tokyo. [More places](images/fronts).
 
 ![Park Slope, New York](images/fronts/park-slope.png)
 

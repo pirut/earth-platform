@@ -139,7 +139,27 @@ class RoofBench {
 
     /** How the walls come out: what each building's is made of, columns of another block from floor to eaves, and the mean colour close up. */
     private static long[] walls(Place place, List<CityBuilding> all, CityEarthGenerator city) {
-        long columns = 0, stripes = 0, glass = 0, blocks = 0;
+        long columns = 0, stripes = 0, glass = 0, blocks = 0, corners = 0, openCorners = 0, between = 0, openBetween = 0, outside = 0, shut = 0;
+        Map<Long, Long> stands = new HashMap<>();
+        for (CityBuilding b : all) for (int z = (int) Math.floor(b.minZ); z <= b.maxZ; z++) for (int x = (int) Math.floor(b.minX); x <= b.maxX; x++)
+            if (b.column(x+.5, z+.5, 8) != null) stands.put((long) x << 32 | z & 0xffffffffL, b.id);
+        long[] far = new long[3], farStripes = new long[3], cornices = new long[3], tops = new long[3];
+        for (int level = 0; level < 3; level++) for (CityBuilding b : all) if (!b.tower && !b.nave && !b.belfry) {
+            int v = 1 << level;
+            for (int z = Math.floorDiv((int) b.minZ, v)*v; z <= b.maxZ; z += v) for (int x = Math.floorDiv((int) b.minX, v)*v; x <= b.maxX; x += v) {
+                CityBuilding.Slice s = b.column(x + (v >> 1) + .5, z + (v >> 1) + .5, v);
+                if (s == null) continue;
+                if (b.rise == 0 && b.facade != null) { tops[level]++; if (s.state(s.roof(), v, CitySampling.FAR).is(b.facade.look().cornice())) cornices[level]++; }
+                if (!s.edge() || level == 0) continue;
+                Map<Block, Integer> up = new HashMap<>();
+                int high = 0;
+                for (int y = Math.floorDiv(b.ground, v)*v + v; y < s.eave(); y += v, high++) up.merge(s.state(y, v, CitySampling.FAR).getBlock(), 1, Integer::sum);
+                if (high < 3) continue;
+                far[level]++;
+                up.remove(b.wall);
+                for (int n : up.values()) if (n >= high*.6) { farStripes[level]++; break; }
+            }
+        }
         long[] mean = new long[4];
         int homes = 0, doors = 0, steps = 0;
         Map<String, Integer> of = new HashMap<>();
@@ -154,12 +174,13 @@ class RoofBench {
             }
             Map<Integer, List<Block[]>> faces = new HashMap<>();
             Map<Integer, Map<Block, Integer>> kinds = new HashMap<>();
+            Map<Integer, int[]> walls = new HashMap<>();
             for (int z = (int) Math.floor(b.minZ); z <= b.maxZ; z++) for (int x = (int) Math.floor(b.minX); x <= b.maxX; x++) {
                 CityBuilding.Slice s = b.column(x+.5, z+.5, 1);
-                if (s == null || !s.edge() || s.face() < 0 || s.eave() - b.bottom < 5) continue;
-                Block[] up = new Block[s.eave() - b.bottom - 1];
+                if (s == null || !s.edge() || s.face() < 0 || s.eave() - s.bottom() < 5) continue;
+                Block[] up = new Block[s.eave() - s.bottom() - 1];
                 for (int i = 0; i < up.length; i++) {
-                    BlockState state = s.shell(b.bottom + 1 + i);
+                    BlockState state = s.shell(s.bottom() + 1 + i);
                     up[i] = state.getBlock();
                     blocks++;
                     if (up[i] instanceof TransparentBlock) glass++;
@@ -168,8 +189,19 @@ class RoofBench {
                     int c = colour(state);
                     mean[0] += c >> 16 & 255; mean[1] += c >> 8 & 255; mean[2] += c & 255; mean[3]++;
                 }
+                boolean open = false;
+                for (Block block : up) open |= block instanceof TransparentBlock;
+                if (s.corner()) { corners++; if (open) openCorners++; }
+                Long next = stands.get((long) (x + s.wall().getStepX()) << 32 | (z + s.wall().getStepZ()) & 0xffffffffL);
+                boolean touches = next != null && next != b.id;
+                if (b.home && touches) { between++; if (open) openBetween++; }
+                int[] free = walls.computeIfAbsent(s.face(), k -> new int[3]);
+                free[0]++;
+                if (touches) free[1]++;
+                if (open) free[2]++;
                 faces.computeIfAbsent(s.face(), k -> new ArrayList<>()).add(up);
             }
+            for (int[] wall : walls.values()) if (wall[0] >= 5 && wall[1] < wall[0]*.5) { outside++; if (wall[2] == 0) shut++; }
             for (var face : faces.entrySet()) {
                 Block usual = kinds.get(face.getKey()).entrySet().stream().max(Map.Entry.<Block, Integer>comparingByValue().thenComparing(e -> BuiltInRegistries.BLOCK.getKey(e.getKey()).toString())).orElseThrow().getKey();
                 for (Block[] up : face.getValue()) {
@@ -182,6 +214,8 @@ class RoofBench {
         }
         String most = of.entrySet().stream().sorted(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey())).limit(9).map(e -> e.getKey() + " " + e.getValue()).collect(java.util.stream.Collectors.joining(", "));
         System.out.printf("NUMBERS walls %s: %d columns, %.1f%% stripes, %.1f%% glass; %d homes, %d with a door, %d with steps; %s%n", place.id, columns, 100.0*stripes/Math.max(1, columns), 100.0*glass/Math.max(1, blocks), homes, doors, steps, most);
+        System.out.printf("NUMBERS fronts %s: glass in %d of %d corner columns and %d of %d between homes and the next building; %d of %d walls that stand free are blank; stripes %.2f%% of level 1 and %.2f%% of level 2; cornice on %.0f%%, %.0f%% and %.0f%% of flat roofs at levels 0 to 2%n", place.id, openCorners, corners, openBetween, between, shut, outside,
+                100.0*farStripes[1]/Math.max(1, far[1]), 100.0*farStripes[2]/Math.max(1, far[2]), 100.0*cornices[0]/Math.max(1, tops[0]), 100.0*cornices[1]/Math.max(1, tops[1]), 100.0*cornices[2]/Math.max(1, tops[2]));
         return mean;
     }
 
@@ -239,7 +273,7 @@ class RoofBench {
                 if (s.edge() && s.face() >= 0) {
                     int[] seen = faces.computeIfAbsent(s.face(), k -> new int[2]);
                     seen[0]++;
-                    for (int y = b.bottom + 1; y < s.eave(); y++) if (s.shell(y).getBlock() instanceof TransparentBlock) { seen[1]++; break; }
+                    for (int y = s.bottom() + 1; y < s.eave(); y++) if (s.shell(y).getBlock() instanceof TransparentBlock) { seen[1]++; break; }
                 }
             }
             if (columns == 0) continue;

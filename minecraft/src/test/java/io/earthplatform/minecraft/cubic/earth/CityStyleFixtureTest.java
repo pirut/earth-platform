@@ -343,7 +343,7 @@ class CityStyleFixtureTest {
         private static boolean here(int x, int y, int z) { return Math.floorMod(x + 3 * y + 5 * z, 7) == 0; }
         @Override BlockState state(CityBuilding.Slice s, int y) {
             asked.incrementAndGet();
-            assertTrue(y >= s.building().bottom && s.inset() >= 0);
+            assertTrue(y >= s.building().bottom() && s.inset() >= 0);
             BlockState shell = s.shell(y);
             return shell.isAir() && here(s.x(), y, s.z())
                     ? Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING, s.wall().getOpposite()) : shell;

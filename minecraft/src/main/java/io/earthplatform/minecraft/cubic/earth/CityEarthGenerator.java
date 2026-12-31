@@ -388,17 +388,19 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     boolean regionalRoofs = true;
 
     @Override public CityRoofKit roofs(int x, int z) {
-        var p = regionalRoofs && streetCities() ? grid().tryBlockCentre(x, z) : null;
-        return p == null ? null : CityRoofKit.of(CityRegions.at(p.latitude(), p.longitude()), p.latitude(), () -> realm(x, z), () -> dry(x, z));
+        CityPlan.Looks looks = looks(x, z);
+        return looks == null ? null : looks.roofs();
     }
 
     /** Not null only in tests, which want the town houses of a place that is not on their map. */
     @Nullable CityFront.Kit onlyFronts;
 
-    @Override public CityFront.Kit fronts(int x, int z, CityRoofKit roofs) {
-        if (onlyFronts != null) return onlyFronts;
-        var p = grid().tryBlockCentre(x, z);
-        return CityFront.kit(p == null ? null : CityRegions.at(p.latitude(), p.longitude()), p == null ? 90 : p.latitude(), roofs);
+    @Override public CityPlan.Looks looks(int x, int z) {
+        var p = regionalRoofs && streetCities() ? grid().tryBlockCentre(x, z) : null;
+        if (p == null) return null;
+        String country = CityRegions.at(p.latitude(), p.longitude());
+        CityRoofKit roofs = CityRoofKit.of(country, p.latitude(), () -> realm(x, z), () -> dry(x, z));
+        return new CityPlan.Looks(roofs, onlyFronts != null ? onlyFronts : CityFront.kit(country, p.latitude(), roofs));
     }
 
     /** A fixed neighbourhood around the lot, independent of the camera, zoom and request order. */

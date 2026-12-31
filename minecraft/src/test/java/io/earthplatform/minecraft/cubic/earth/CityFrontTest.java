@@ -52,24 +52,37 @@ class CityFrontTest {
     }
 
     /** Land that rises to the south, with one street {@code street} blocks north of the front walls at z = 0. */
-    private record Land(CityFront.Kit kit, double street, double slope, List<Building> buildings) implements CityPlan.Terrain {
-        Land(CityFront.Kit kit) { this(kit, 14, 0, new ArrayList<>()); }
+    private static class Land implements CityPlan.Terrain {
+        final CityFront.Kit kit;
+        final double slope;
+        final List<Building> buildings = new ArrayList<>();
+        final List<Road> roads = new ArrayList<>();
+        Land(CityFront.Kit kit) { this(kit, 14, 0); }
+        Land(CityFront.Kit kit, double street, double slope) {
+            this.kit = kit;
+            this.slope = slope;
+            roads.add(road("residential", street, null));
+        }
         @Override public int land(int x, int z) { return 64 + (int) Math.floor(z * slope); }
         @Override public int water(int x, int z) { return -100; }
         @Override public double latitude(int x, int z) { return 52; }
         @Override public double scale(int x, int z) { return 1; }
         @Override public boolean detailedCities() { return true; }
+        @Override public boolean horizonCities() { return true; }
         @Override public boolean streetCities() { return true; }
         @Override public CityRoofKit roofs(int x, int z) { return KITS.get(kit); }
         @Override public CityFront.Kit fronts(int x, int z, CityRoofKit roofs) { return kit; }
-        @Override public CitySource.Features nearby(int x0, int z0, int width) {
-            return new CitySource.Features(buildings, List.of(new Road(-10000, -street, 10000, -street, "residential", false, false, false, 0, 0, 0)));
-        }
+        @Override public CitySource.Features nearby(int x0, int z0, int width) { return new CitySource.Features(buildings, roads); }
         CityBuilding add(long id, int height, CityUse use, String colour, double... outline) {
             Building made = new Building(id, List.of(outline), height, 0, colour == null ? "" : colour, null, use);
             buildings.add(made);
             return new CityBuilding(made, 1234, this);
         }
+    }
+
+    /** A road from west to east, so many blocks north of the fronts at z = 0. */
+    private static Road road(String kind, double north, CitySource.RoadInfo info) {
+        return new Road(-10000, -north, 10000, -north, kind, false, false, false, 0, 0, 0, info);
     }
 
     private static double[] box(double x, double z, double w, double d) { return new double[]{x, z, x + w, z, x + w, z + d, x, z + d}; }
@@ -88,25 +101,268 @@ class CityFrontTest {
     private static List<Block> column(CityBuilding b, int x) {
         var s = b.column(x + .5, b.minZ + .5, 1);
         List<Block> out = new ArrayList<>();
-        if (s != null && s.edge()) for (int y = b.bottom + 1; y < s.eave(); y++) out.add(s.shell(y).getBlock());
+        if (s != null && s.edge()) for (int y = b.bottom() + 1; y < s.eave(); y++) out.add(s.shell(y).getBlock());
         return out;
     }
 
     private static boolean glass(Block block) { return block instanceof StainedGlassBlock; }
 
-    @Test void windowsLieInAGridThatIsTheSameFromBothCorners() {
-        for (CityFront.Kit kit : KITS.keySet()) for (CityBuilding b : town(kit)) for (double length : new double[]{3, 5.5, 6, 7.3, 9, 13, 20.4, 41}) {
-            int windows = 0, last = 0;
-            for (double at = .0137; at < length; at += .05) {
-                int here = b.facade.place(at, length, false), there = b.facade.place(length - at, length, false);
-                // A place just on an edge can fall on either side.
-                if (here != b.facade.place(at + .001, length, false) || here != b.facade.place(at - .001, length, false)) continue;
-                assertEquals(here, there, length + " long, at " + at);
-                if (here == CityFront.WINDOW && last != here) windows++;
-                last = here;
-            }
-            assertEquals(Math.max(1, (int) Math.floor((length + .5) / b.facade.bay())), windows, length + " long");
+    /** A box of w by d about a point, turned by so many degrees, with its corners in one order or the other. */
+    private static double[] turned(double x, double z, double w, double d, double degrees, boolean back) {
+        double cos = Math.cos(Math.toRadians(degrees)), sin = Math.sin(Math.toRadians(degrees));
+        double[] out = new double[8];
+        for (int i = 0; i < 4; i++) {
+            double u = i == 0 || i == 3 ? -w/2 : w/2, v = i < 2 ? -d/2 : d/2;
+            int at = back ? 6 - 2*i : 2*i;
+            out[at] = x + u*cos - v*sin;
+            out[at+1] = z + u*sin + v*cos;
         }
+        return out;
+    }
+
+    private static String wall(CityBuilding b, CityBuilding.Slice s) {
+        StringBuilder out = new StringBuilder();
+        for (int y = b.bottom() + 1; y < s.eave(); y++) out.append(glass(s.shell(y).getBlock()) ? 'W' : '.');
+        return out.toString();
+    }
+
+    @Test void windowsKeepOffTheCornersWhicheverWayTheMapDrewTheHouse() {
+        int fronts = 0, blank = 0, corners = 0;
+        List<String> wrong = new ArrayList<>();
+        for (CityFront.Kit kit : List.of(CityFront.AMERICAN, CityFront.DUTCH, CityFront.GERMAN, CityFront.JAPANESE)) for (double degrees : new double[]{0, 20, 45})
+            for (int length = 3; length <= 20; length++) for (int id = 0; id < 24; id++) {
+                CityUse use = id % 3 == 0 ? CityUse.OFFICE : CityUse.HOME;
+                int height = 8 + id % 5 * 3;
+                // At 0 degrees the walls lie between blocks, so the columns are sampled at exact halves.
+                double at = length % 2 / 2.0;
+                Land land = new Land(kit);
+                CityBuilding one = land.add(id, height, use, null, turned(at, 0, length, 12, degrees, false));
+                land.buildings.clear();
+                CityBuilding two = land.add(id, height, use, null, turned(at, 0, length, 12, degrees, true));
+                if (one.facade == null) continue;
+                String what = one.facade.kind() + " " + length + " long at " + degrees + " degrees";
+                Map<Integer, int[]> walls = new HashMap<>();
+                for (int z = -20; z < 20; z++) for (int x = -20; x < 20; x++) {
+                    var s = one.column(x + .5, z + .5, 1);
+                    var t = two.column(x + .5, z + .5, 1);
+                    if (s == null || !s.edge()) continue;
+                    // The doorway of a larger building is cut out of its first longest wall.
+                    boolean doorway = s.entry() || t.entry();
+                    String here = wall(one, s);
+                    if (!doorway && !here.equals(wall(two, t))) wrong.add(what + ": " + here + " or " + wall(two, t) + " by the order of the corners");
+                    if (degrees == 0 && one.facade.look().beam() == null) {
+                        var across = one.column(2*at - x - .5, z + .5, 1);
+                        if (!doorway && !across.entry() && !here.equals(wall(one, across))) wrong.add(what + " is not the same from both ends");
+                    }
+                    if (s.corner()) {
+                        corners++;
+                        if (here.contains("W")) wrong.add(what + ": glass in the corner");
+                    }
+                    int[] seen = walls.computeIfAbsent(s.face(), k -> new int[2]);
+                    seen[0]++;
+                    if (here.contains("W")) seen[1]++;
+                }
+                for (var face : walls.values()) if (face[0] >= 3 && one.facade.kind() != CityFront.Kind.ROW) {
+                    fronts++;
+                    if (face[1] == 0) { blank++; wrong.add(what + ", " + one.height + " high: blank, " + face[0]); }
+                }
+            }
+        assertTrue(fronts > 5000 && corners > 5000, fronts + " walls, " + corners + " corner columns");
+        assertTrue(wrong.isEmpty(), blank + " of " + fronts + " walls blank, " + wrong.size() + " faults: " + new HashSet<>(wrong).stream().limit(12).toList());
+    }
+
+    /** Whether a building stands on the block next to a wall column, by its place alone. */
+    private static boolean beside(CityBuilding b, List<CityBuilding> others, CityBuilding.Slice s) {
+        double x = s.x() + .5 + s.wall().getStepX(), z = s.z() + .5 + s.wall().getStepZ();
+        return b.column(x, z, 1) == null && others.stream().anyMatch(o -> o != b && o.column(x, z, 1) != null);
+    }
+
+    @Test void theWallsBetweenTownHousesHaveNoWindows() {
+        Land land = new Land(CityFront.AMERICAN);
+        List<CityBuilding> all = new ArrayList<>();
+        // Every other house is higher, and one is not as deep.
+        for (int i = 0; i < 9; i++) for (long id = 1000 + i * 100; all.size() == i; id++) {
+            CityBuilding b = land.add(id, 11 + i % 2 * 3, CityUse.HOME, null, box(i * 6, 0, 6, i == 4 ? 10 : 14));
+            if (b.facade.kind() == CityFront.Kind.ROW) all.add(b);
+            else land.buildings.removeLast();
+        }
+        // The first ones asked for did not know their neighbours yet.
+        all.replaceAll(b -> new CityBuilding(land.buildings.stream().filter(f -> f.id() == b.id).findFirst().orElseThrow(), 1234, land));
+        int walls = 0, furnished = 0, rows = 0;
+        for (CityBuilding b : all) {
+            var plan = b.rooms().plan;
+            if (plan != null && plan.furnished()) furnished++;
+            if (b.facade.kind() == CityFront.Kind.ROW) rows++;
+            for (int z = 0; z < 14; z++) for (int x = (int) b.minX; x < b.maxX; x++) {
+                var s = b.column(x + .5, z + .5, 1);
+                if (s == null || !s.edge() || s.corner() || s.wall().getStepX() == 0 || b.facade.kind() != CityFront.Kind.ROW || !beside(b, all, s)) continue;
+                walls++;
+                for (int y = b.bottom() + 1; y <= s.roof(); y++) {
+                    assertFalse(glass(s.shell(y).getBlock()), "a window in the wall next door, " + x + " " + y + " " + z);
+                    assertFalse(glass(s.state(y, 1, CitySampling.NEAR).getBlock()), "a window in the furnished wall next door, " + x + " " + y + " " + z);
+                }
+            }
+        }
+        assertTrue(rows >= 7 && furnished >= 7 && walls > 100, rows + " town houses, " + furnished + " furnished, " + walls + " columns between them");
+        // The last house of a row, at a corner, looks out at the side street.
+        for (CityBuilding b : List.of(all.getFirst(), all.getLast())) {
+            int panes = 0;
+            for (int z = 0; z < 14; z++) {
+                var s = b.column(b == all.getFirst() ? .5 : b.maxX - .5, z + .5, 1);
+                panes += (int) wall(b, s).chars().filter(c -> c == 'W').count();
+            }
+            assertTrue(panes > 8, "a blank wall at the end of the row: " + panes);
+        }
+    }
+
+    @Test void aWindowNeverStandsBeforeACeiling() {
+        int panes = 0, stoops = 0;
+        for (CityFront.Kit kit : List.of(CityFront.AMERICAN, CityFront.DESERT, CityFront.DUTCH)) for (int height = 5; height <= 16; height++) for (int id = 0; id < 40; id++) {
+            CityBuilding b = new Land(kit).add(id, height, CityUse.HOME, null, box(id * 40, 0, 6 + id % 3, 11));
+            if (!b.home) continue;
+            var plan = b.rooms().plan;
+            if (b.stoop() > 0) stoops++;
+            for (int z = 0; z < 11; z++) for (int x = (int) b.minX; x < b.maxX; x++) {
+                var s = b.column(x + .5, z + .5, 1);
+                if (s == null || !s.edge()) continue;
+                for (int y = b.bottom() + 1; y <= s.roof(); y++) if (glass(s.shell(y).getBlock())) {
+                    panes++;
+                    if (plan != null) assertTrue((y - b.bottom()) / b.storey < plan.floors(), height + " high with a stoop of " + b.stoop() + ": a window " + (y - b.bottom()) + " up, and " + plan.floors() + " storeys");
+                }
+            }
+        }
+        assertTrue(panes > 10000 && stoops > 50, panes + " panes, " + stoops + " stoops");
+    }
+
+    @Test void aHouseWithoutRoomForStepsKeepsItsLevelDoor() {
+        for (int id = 0; id < 20; id++) {
+            // Two blocks of alley before the front, another building across it, and the street behind that one.
+            Land land = new Land(CityFront.AMERICAN);
+            land.add(1, 12, CityUse.HOME, null, box(-20, 0, 20, 15));
+            land.add(2, 12, CityUse.HOME, null, box(6, 0, 20, 15));
+            land.add(3, 12, CityUse.HOME, null, box(-20, 15, 46, 10));
+            land.add(4, 12, CityUse.OFFICE, null, box(-20, -12, 46, 10));
+            CityBuilding b = land.add(100 + id, 12, CityUse.HOME, null, box(0, 0, 6, 15));
+            if (b.roof != null) continue;
+            assertEquals(0, b.stoop(), "steps that do not fit into the alley");
+            assertTrue(b.door().any(), "a front door");
+            assertTrue(b.rooms().plan != null && b.rooms().plan.floors() == 3, "rooms");
+        }
+        // A footway is no street, and a wide road leaves no room.
+        for (String kind : new String[]{"path", "footway", "service", "track"}) {
+            Land land = new Land(CityFront.AMERICAN);
+            land.roads.set(0, road(kind, 14, null));
+            assertEquals(0, house(land, 1).stoop(), kind);
+        }
+        for (int lanes : new int[]{2, 6}) {
+            Land land = new Land(CityFront.AMERICAN);
+            land.roads.set(0, road("residential", 11, new CitySource.RoadInfo(0, false, false, lanes, 0, 0, "", "", "United States of America", true)));
+            assertEquals(lanes == 2 ? CityFront.STOOP : 0, house(land, 1).stoop(), lanes + " lanes");
+        }
+        // The sidewalk of the plan stays clear.
+        for (boolean urban : new boolean[]{false, true}) {
+            Land land = new Land(CityFront.AMERICAN);
+            land.roads.set(0, road("residential", 6.5, new CitySource.RoadInfo(0, false, false, 0, 7, 0, "", "", "", urban)));
+            assertEquals(urban ? 0 : CityFront.STOOP, house(land, 1).stoop(), "with a sidewalk: " + urban);
+        }
+        // Nor do steps stand in water, or on one side only.
+        for (int ditch : new int[]{1, 5}) {
+            Land land = new Land(CityFront.AMERICAN) {
+                @Override public int water(int x, int z) { return z == -2 && Math.floorMod(x, 40) == ditch ? 65 : -100; }
+            };
+            assertEquals(0, house(land, 1).stoop(), "a ditch at " + ditch);
+        }
+    }
+
+    @Test void roundBuildingsHaveWindowsToo() {
+        for (CityFront.Kit kit : KITS.keySet()) for (int sides = 12; sides <= 24; sides += 4) for (int id = 0; id < 6; id++) {
+            double radius = 5;
+            double[] ring = new double[2*sides];
+            for (int i = 0; i < sides; i++) {
+                ring[2*i] = radius * Math.cos(2*Math.PI*i/sides);
+                ring[2*i+1] = radius * Math.sin(2*Math.PI*i/sides);
+            }
+            CityBuilding b = new Land(kit).add(id, 12, id % 2 == 0 ? CityUse.HOME : CityUse.OFFICE, null, ring);
+            if (b.facade == null || b.facade.shop()) continue;
+            int edge = 0, open = 0;
+            for (int z = -6; z < 6; z++) for (int x = -6; x < 6; x++) {
+                var s = b.column(x + .5, z + .5, 1);
+                if (s == null || !s.edge()) continue;
+                edge++;
+                if (wall(b, s).contains("W")) open++;
+            }
+            assertTrue(open > edge * .12 && open < edge * .8, b.facade.kind() + " with " + sides + " sides: windows in " + open + " of " + edge + " columns");
+        }
+    }
+
+    @Test void theSidesOfARowArePlainFromAfarToo() {
+        for (int voxel : new int[]{1, 2, 4}) {
+            int brown = 0, all = 0;
+            for (int i = 0; i < 60; i++) {
+                CityBuilding b = new Land(CityFront.AMERICAN).add(i, 12, CityUse.HOME, null, box(i * 8, 0, 8, 16));
+                if (b.facade.kind() != CityFront.Kind.ROW) continue;
+                for (double z = voxel * .5; z < 16; z += voxel) for (double x = b.minX + voxel * .5; x < b.maxX; x += voxel) {
+                    var s = b.column(x, z, voxel);
+                    all++;
+                    if (s.state(s.roof(), voxel, CitySampling.FAR).is(b.facade.look().cornice())) brown++;
+                }
+            }
+            assertTrue(all > 0 && brown < all * .3, "voxels of " + voxel + ": a cornice on " + brown + " of " + all + " roof columns");
+        }
+    }
+
+    @Test void aHouseFarAwayNeverAsksForItsNeighbours() {
+        int[] asked = {0};
+        Land land = new Land(CityFront.AMERICAN) {
+            @Override public CitySource.Features nearby(int x0, int z0, int width) {
+                asked[0]++;
+                return super.nearby(x0, z0, width);
+            }
+        };
+        CityBuilding b = house(land, 1);
+        for (int voxel : new int[]{2, 4, 8}) for (double z = .5; z < 13; z++) for (double x = b.minX + .5; x < b.maxX; x++) {
+            var s = b.column(x, z, voxel);
+            for (int y = s.bottom(); y <= s.roof(); y++) s.state(y, voxel, CitySampling.FAR);
+        }
+        assertEquals(0, asked[0]);
+        assertEquals(CityFront.STOOP, b.stoop());
+        assertTrue(asked[0] > 0);
+    }
+
+    @Test void blocksOfFlatsAndOfficesHaveWindowsFromAStreetAway() {
+        for (CityFront.Kit kit : KITS.keySet()) for (CityUse use : new CityUse[]{CityUse.HOME, CityUse.OFFICE}) {
+            int windows = 0, all = 0, columns = 0, striped = 0;
+            for (int i = 0; i < 40; i++) {
+                CityBuilding b = new Land(kit).add(i, 18 + i % 3 * 4, use, null, box(i * 60, 0, 28, 24));
+                for (double x = b.minX + 1; x < b.maxX; x += 2) {
+                    var s = b.column(x, 1, 2);
+                    if (s == null || !s.edge()) continue;
+                    Map<Block, Integer> seen = new HashMap<>();
+                    int high = 0;
+                    for (int y = (b.bottom() / 2 + 1) * 2; y < s.eave() - 2; y += 2, high++) seen.merge(s.state(y, 2, CitySampling.FAR).getBlock(), 1, Integer::sum);
+                    int other = high - seen.getOrDefault(b.wall, 0);
+                    all += high;
+                    windows += other;
+                    columns++;
+                    for (var e : seen.entrySet()) {
+                        assertTrue(e.getKey().defaultBlockState().canOcclude(), "see-through from afar: " + e.getKey());
+                        if (e.getKey() != b.wall && e.getValue() > high * .7) striped++;
+                    }
+                }
+            }
+            assertTrue(windows > all * .08 && windows < all * .45, use + ": windows on " + windows + " of " + all);
+            assertTrue(striped < columns * .01, striped + " of " + columns + " columns in one other block");
+        }
+    }
+
+    @Test void noTimberInTheNorthAndLittleOcherInDanishBlocks() {
+        for (CityFront.Look[] set : CityFront.kit("", 55, CityRoofKit.NORTHERN).homes()) for (CityFront.Look look : set) assertNull(look.beam());
+        for (CityFront.Look look : CityFront.DANISH.blocks()[0]) assertNotSame(Blocks.YELLOW_TERRACOTTA, look.wall());
+        assertTrue(java.util.Arrays.stream(CityFront.DANISH.homes()[0]).anyMatch(look -> look.wall() == Blocks.YELLOW_TERRACOTTA));
+        long light = java.util.Arrays.stream(CityFront.AMERICAN.rows()[0]).filter(look -> look.cornice() != Blocks.BROWN_TERRACOTTA).distinct().count();
+        assertTrue(light >= 3, "town houses with a light cornice " + light);
+        for (CityFront.Kit kit : KITS.keySet()) for (CityFront.Look[][] looks : new CityFront.Look[][][]{kit.homes(), kit.blocks()})
+            for (CityFront.Look[] set : looks) for (CityFront.Look look : set) assertNotSame(Blocks.MUSHROOM_STEM, look.wall(), "shows pores inside");
     }
 
     @Test void windowsStandOverEachOtherWithoutStripesBetweenThem() {
@@ -228,8 +484,9 @@ class CityFrontTest {
             int seen = 0;
             for (CityFront.Kit kit : KITS.keySet()) for (CityBuilding b : town(kit)) for (double x = b.minX + .5; x < b.maxX; x++) {
                 var s = b.column(x, b.minZ + .5, voxel);
-                if (s == null || !s.edge() || s.eave() - b.bottom < 4) continue;
-                assertTrue(s.state(b.bottom + 2, voxel, CitySampling.FAR).is(b.wall), "voxels of " + voxel);
+                if (s == null || !s.edge() || s.eave() - b.bottom() < 4) continue;
+                if (voxel == 2 && (b.facade.kind() == CityFront.Kind.FLATS || b.facade.kind() == CityFront.Kind.OFFICE)) continue;
+                assertTrue(s.state(b.bottom() + 2, voxel, CitySampling.FAR).is(b.wall), "voxels of " + voxel);
                 seen++;
             }
             assertTrue(seen > 10000, "columns " + seen);
@@ -273,12 +530,12 @@ class CityFrontTest {
 
     @Test void stoopsStandOnlyWhereTheStepsFit() {
         for (int id = 0; id < 30; id++) {
-            assertEquals(CityFront.STOOP, house(new Land(CityFront.AMERICAN), id).stoop);
+            assertEquals(CityFront.STOOP, house(new Land(CityFront.AMERICAN), id).stoop());
             // The kerb is too close, there is no street, or the street lies lower.
-            assertEquals(0, house(new Land(CityFront.AMERICAN, 8, 0, new ArrayList<>()), id).stoop);
-            assertEquals(0, house(new Land(CityFront.AMERICAN, 40, 0, new ArrayList<>()), id).stoop);
-            assertEquals(0, house(new Land(CityFront.AMERICAN, 14, .4, new ArrayList<>()), id).stoop);
-            for (CityFront.Kit kit : KITS.keySet()) if (kit != CityFront.AMERICAN) assertEquals(0, house(new Land(kit), id).stoop);
+            assertEquals(0, house(new Land(CityFront.AMERICAN, 5, 0), id).stoop());
+            assertEquals(0, house(new Land(CityFront.AMERICAN, 40, 0), id).stoop());
+            assertEquals(0, house(new Land(CityFront.AMERICAN, 14, .4), id).stoop());
+            for (CityFront.Kit kit : KITS.keySet()) if (kit != CityFront.AMERICAN) assertEquals(0, house(new Land(kit), id).stoop());
         }
     }
 
@@ -298,16 +555,16 @@ class CityFrontTest {
             var plan = home.home ? home.rooms().plan : null;
             if (plan == null) continue;
             homes++;
-            int above = home.bottom + plan.floors() * home.storey, doors = 0;
+            int above = home.bottom() + plan.floors() * home.storey, doors = 0;
             for (int z = -10; z < 24; z++) for (int x = id * 50 - 10; x < id * 50 + 24; x++) {
                 if (HomeCell.element(home.door().at(x, 0, 1, z)) == Element.DOOR) doors++;
                 var s = home.sample(x + .5, z + .5, 1);
                 if (s != null && plan.inside(x, z)) assertTrue(above <= Math.min(s.roof(), s.eave()), "a room reaches into the roof");
             }
             assertEquals(1, doors, "front doors");
-            if (home.stoop == 0) continue;
+            if (home.stoop() == 0) continue;
             stoops++;
-            assertEquals(66, home.bottom);
+            assertEquals(66, home.bottom());
             assertTrue(home.porch().built() && home.porch().length() == CityFront.STOOP, "steps: " + home.porch().length());
         }
         assertTrue(homes > 500 && stoops > 15, homes + " homes, " + stoops + " with a stoop");

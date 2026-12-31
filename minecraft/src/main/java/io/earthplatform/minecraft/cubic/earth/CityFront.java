@@ -1,7 +1,11 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.globe.CitySource;
+import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CityUse;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import javax.annotation.Nullable;
 import net.minecraft.world.level.block.Block;
@@ -34,15 +38,18 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
     static final int PLAIN = 0, WINDOW = 1, POST = 2;
     /** Added to the place of a column in the long side of a town house, which stands against the next one. */
     static final int PARTY = 4;
+    /** Added to that at full size where the next house really stands. */
+    static final int BLIND = 8;
 
     private static final Look BRICK = new Look(BRICKS, SMOOTH_SANDSTONE, POLISHED_GRANITE, SMOOTH_QUARTZ);
     private static final Look BRICK_BROWN = new Look(BRICKS, LIGHT_GRAY_TERRACOTTA, POLISHED_GRANITE, BROWN_TERRACOTTA);
     private static final Look BRICK_WHITE = new Look(BRICKS, CALCITE, POLISHED_GRANITE, SMOOTH_QUARTZ);
     private static final Look BRICK_RED = new Look(TERRACOTTA, SMOOTH_SANDSTONE, BRICKS, SMOOTH_SANDSTONE);
-    private static final Look BRICK_RED_BROWN = new Look(TERRACOTTA, LIGHT_GRAY_TERRACOTTA, BRICKS, BROWN_TERRACOTTA);
+    private static final Look BRICK_RED_SAND = new Look(TERRACOTTA, LIGHT_GRAY_TERRACOTTA, BRICKS, SANDSTONE);
     private static final Look BRICK_DARK = new Look(MUD_BRICKS, CALCITE, PACKED_MUD, SMOOTH_QUARTZ);
     private static final Look BROWNSTONE = new Look(LIGHT_GRAY_TERRACOTTA, PACKED_MUD, POLISHED_GRANITE, BROWN_TERRACOTTA);
-    private static final Look BROWNSTONE_WARM = new Look(PACKED_MUD, LIGHT_GRAY_TERRACOTTA, MUD_BRICKS, BROWN_TERRACOTTA);
+    private static final Look BROWNSTONE_GRAY = new Look(LIGHT_GRAY_TERRACOTTA, POLISHED_ANDESITE, POLISHED_GRANITE, POLISHED_ANDESITE);
+    private static final Look BROWNSTONE_WARM = new Look(PACKED_MUD, LIGHT_GRAY_TERRACOTTA, MUD_BRICKS, MUD_BRICKS);
     private static final Look LIMESTONE = new Look(SMOOTH_SANDSTONE, CUT_SANDSTONE, SANDSTONE, CUT_SANDSTONE);
     private static final Look LIMESTONE_WHITE = new Look(SMOOTH_SANDSTONE, CALCITE, CUT_SANDSTONE, CALCITE);
     private static final Look SANDSTONES = new Look(CUT_SANDSTONE, SMOOTH_SANDSTONE, SANDSTONE, SMOOTH_SANDSTONE);
@@ -51,7 +58,7 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
     private static final Look WHITE_PAINT = new Look(WHITE_CONCRETE, SMOOTH_QUARTZ, CALCITE, SMOOTH_QUARTZ);
     private static final Look CREAM = new Look(SMOOTH_SANDSTONE, CALCITE, CUT_SANDSTONE, SMOOTH_QUARTZ);
     private static final Look PEACH = new Look(WHITE_TERRACOTTA, CALCITE, WHITE_TERRACOTTA, SMOOTH_QUARTZ);
-    private static final Look PALE_GRAY = new Look(MUSHROOM_STEM, CALCITE, MUSHROOM_STEM, POLISHED_DIORITE);
+    private static final Look PALE_GRAY = new Look(POLISHED_DIORITE, CALCITE, DIORITE, SMOOTH_STONE);
     private static final Look GRAY = new Look(LIGHT_GRAY_CONCRETE, POLISHED_DIORITE, POLISHED_ANDESITE, SMOOTH_STONE);
     private static final Look GRAY_BRICK = new Look(TUFF_BRICKS, POLISHED_ANDESITE, POLISHED_TUFF, SMOOTH_STONE);
     private static final Look TILED = new Look(CLAY, SMOOTH_STONE, CLAY, SMOOTH_STONE);
@@ -83,8 +90,10 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
             set(usual(BRICK, BRICK_WHITE, BRICK_DARK, BRICK_RED), CREAM, GRAY), null, STONE_BRICKS, true);
     static final Kit GERMAN = new Kit(set(usual(CREAM, PEACH, TIMBER, WHITE, CREAM, PALE_GRAY, TIMBER_WHITE), OCHER, PINK, BRICK),
             set(usual(CREAM, PEACH, PALE_GRAY, WHITE), BRICK, OCHER, SANDSTONES), null, STONE_BRICKS, false);
+    /** From Poland's neighbours to Mongolia: the same plaster, but no timber frames. */
+    static final Kit EASTERN = new Kit(set(usual(CREAM, PEACH, WHITE, CREAM, PALE_GRAY), OCHER, PINK, BRICK), GERMAN.blocks, null, STONE_BRICKS, false);
     static final Kit DANISH = new Kit(set(usual(OCHER, BRICK_WHITE, CREAM, RED, PEACH, BRICK_RED), WHITE, ORANGE, GRAY),
-            set(usual(BRICK_WHITE, OCHER, BRICK_RED, CREAM, PEACH), RED, WHITE, GRAY), null, STONE_BRICKS, true);
+            set(usual(BRICK_WHITE, BRICK_RED, CREAM, PEACH), RED, WHITE, GRAY, OCHER), null, STONE_BRICKS, true);
     static final Kit NORDIC = new Kit(set(usual(RED_WOOD, WHITE_PAINT, CREAM, OCHER), BROWN_WOOD, GRAY, PEACH),
             set(usual(CREAM, PEACH, OCHER, BRICK), WHITE, GRAY, RED), null, STONE_BRICKS, false);
     static final Kit BRITISH = new Kit(set(usual(BRICK_WHITE, BRICK_DARK, BRICK_RED, BRICK), WHITE, CREAM, GRAYSTONE),
@@ -95,7 +104,7 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
             set(usual(CREAM, PEACH, LIMESTONE, PEACH), OCHER, BRICK, ORANGE, WHITE), null, STONE_BRICKS, false);
     static final Kit AMERICAN = new Kit(set(usual(WHITE_PAINT, CREAM, BRICK_WHITE, GRAY, WHITE), BLUE, BRICK_DARK, OCHER, BROWN_WOOD),
             set(usual(BRICK, BRICK_BROWN, BRICK_RED, BRICK_DARK), LIMESTONE, GRAY, WHITE),
-            set(usual(BRICK_BROWN, BROWNSTONE, BRICK_RED_BROWN, BROWNSTONE_WARM, BRICK, BROWNSTONE), LIMESTONE, PALE_GRAY, BRICK_DARK), STONE_BRICKS, false);
+            set(usual(BRICK_BROWN, BROWNSTONE, BRICK_RED_SAND, BROWNSTONE_WARM, BRICK, BROWNSTONE_GRAY), LIMESTONE, PALE_GRAY, BRICK_DARK), STONE_BRICKS, false);
     static final Kit LATIN = new Kit(set(usual(WHITE_PAINT, CREAM, PEACH, WHITE), OCHER, PINK, BLUE, ORANGE),
             set(usual(CREAM, WHITE, PEACH, PALE_GRAY), BRICK, OCHER, GRAY), null, SMOOTH_STONE, false);
     static final Kit ANDEAN = new Kit(set(usual(WHITE, ADOBE, CREAM, PEACH), BRICK_RED, OCHER, BLUE),
@@ -128,7 +137,7 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
         in(MOROCCAN, "Morocco", "Western Sahara");
         OTHERS.put(CityRoofKit.RED_TILE, GERMAN);
         OTHERS.put(CityRoofKit.SLATES, FRENCH);
-        OTHERS.put(CityRoofKit.NORTHERN, GERMAN);
+        OTHERS.put(CityRoofKit.NORTHERN, EASTERN);
         OTHERS.put(CityRoofKit.SOUTHERN, MEDITERRANEAN);
         OTHERS.put(CityRoofKit.AMERICAN, AMERICAN);
         OTHERS.put(CityRoofKit.LATIN, LATIN);
@@ -194,7 +203,7 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
         long roll = hash >>> 44;
         int size = (int) Math.floorMod(roll, 3L);
         double bay = switch (kind) {
-            case ROW -> 2.1;
+            case ROW -> 2;
             case HOUSE -> look.beam != null || size == 0 ? 3.8 : 3;
             case FLATS -> use == CityUse.WORSHIP ? 5 : 3 + size * .5;
             case OFFICE -> use == CityUse.OFFICE ? 3 : 4;
@@ -214,50 +223,72 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
 
     /** How many blocks the lowest floor of a town house lies over the ground where it has a stoop: one for each step up to the door. */
     static final int STOOP = 2;
+    /** How far a street can be from the middle of a front with a stoop. */
+    private static final double STREET = 22;
 
-    /**
-     * Whether steps fit before every wall that looks at a street close by, by the map's own roads and the lie of the land: a door
-     * can be in any of them. Known from the outline alone, so it is the same whoever asks.
-     */
-    static boolean stoop(CityPlan.Terrain terrain, double[] outline, int ground, double scale) {
-        double west = Double.MAX_VALUE, north = west;
-        for (int i = 0; i < outline.length; i += 2) { west = Math.min(west, outline[i]); north = Math.min(north, outline[i+1]); }
-        var around = terrain.nearby((int) Math.floor(west) - 24, (int) Math.floor(north) - 24, 80);
-        if (around == null) return false;
-        boolean clockwise = CityBuilding.clockwise(outline), found = false;
-        for (int i = 0, j = outline.length - 2; i < outline.length; j = i, i += 2) {
-            double dx = outline[i] - outline[j], dz = outline[i+1] - outline[j+1], length = Math.hypot(dx, dz);
-            if (length < 3) continue;
-            double nx = (clockwise ? dz : -dz) / length, nz = (clockwise ? -dx : dx) / length;
-            double mx = (outline[i] + outline[j]) / 2, mz = (outline[i+1] + outline[j+1]) / 2;
-            for (var road : around.roads()) {
-                if (road.bridge() || road.layer() != 0) continue;
-                double rx = road.endX() - road.x(), rz = road.endZ() - road.z(), square = rx*rx + rz*rz;
-                if (square == 0) continue;
-                double t = Math.clamp(((mx - road.x())*rx + (mz - road.z())*rz) / square, 0, 1);
-                double wx = road.x() + t*rx - mx, wz = road.z() + t*rz - mz, far = Math.hypot(wx, wz);
-                if (far > 22 || wx*nx + wz*nz < .7*far) continue;
-                // The steps, and a block of pavement to stand on before them.
-                if (far - half(road, scale) < STOOP + 2.5) return false;
-                int land = terrain.land((int) Math.floor(mx + nx*3), (int) Math.floor(mz + nz*3));
-                if (Math.abs(land - ground) > 1) return false;
-                found = true;
-            }
-        }
-        return found;
+    /** What a town house knows of the lots round it, for full size only: the blocks its lowest floor is raised by, and what may touch its walls. */
+    record Beside(int stoop, List<CityHome.Lot> lots) {
+        static final Beside NONE = new Beside(0, List.of());
+
+        /** Whether another building stands on the block next to a wall, which then is a wall between two houses. */
+        boolean touches(double x, double z) { return CityHome.built(lots, x, z); }
     }
 
-    /** About half the width of what cars drive on, in blocks, rather too wide than too narrow. */
-    private static double half(io.earthplatform.geography.globe.CitySource.Road road, double scale) {
-        double metres = switch (road.kind()) {
-            case "motorway", "trunk", "primary" -> 9;
-            case "secondary" -> 7;
-            case "tertiary" -> 6;
-            case "minor", "residential", "living_street", "unclassified" -> 4.5;
-            case "service", "track" -> 2.5;
-            default -> 0;
-        };
-        return Math.max(metres, road.info() == null ? 0 : road.info().width() / 2) / Math.max(.25, scale);
+    /** Known from the map alone, so it is the same whoever asks. */
+    static Beside beside(CityBuilding home, double scale, boolean lived) {
+        CitySource.Features around = home.nearby(CityHome.STREET);
+        List<CityHome.Lot> lots = around.buildings().stream().map(CityHome.Lot::new).toList();
+        boolean stoop = lived && stoop(home, around, lots, scale);
+        return new Beside(stoop ? STOOP : 0, lots.stream().filter(lot -> lot.west <= home.maxX + 2 && lot.east >= home.minX - 2
+                && lot.north <= home.maxZ + 2 && lot.south >= home.minZ - 2).toList());
+    }
+
+    /**
+     * Whether steps fit before every block of the wall the front door belongs in, which has to look at a street close by: on
+     * open, nearly level ground clear of the neighbours, of water, of the paving of any road, and with room to stand before them.
+     */
+    private static boolean stoop(CityBuilding home, CitySource.Features around, List<CityHome.Lot> lots, double scale) {
+        double[] outline = home.rings.getFirst();
+        CityHome.Facing front = CityHome.street(outline, around, lots);
+        if (front.road() == null || front.away() > STREET || !CityHome.street(front.road().kind())) return false;
+        int i = front.wall(), j = i == 0 ? outline.length - 2 : i - 2;
+        double dx = outline[i] - outline[j], dz = outline[i+1] - outline[j+1], length = Math.hypot(dx, dz);
+        if (length < 3) return false;
+        dx /= length;
+        dz /= length;
+        boolean clockwise = CityBuilding.clockwise(outline);
+        double nx = clockwise ? dz : -dz, nz = clockwise ? -dx : dx;
+        List<Road> close = new ArrayList<>();
+        List<CityRoads> paved = new ArrayList<>();
+        for (Road road : around.roads()) {
+            if (road.bridge() || road.layer() != 0) continue;
+            CityRoads design = CityRoads.design(road, CityPlan.rank(road.kind()), scale);
+            if (away(road, (outline[i] + outline[j]) / 2, (outline[i+1] + outline[j+1]) / 2) > length / 2 + design.extent + 6) continue;
+            close.add(road);
+            paved.add(design);
+        }
+        int columns = (int) Math.ceil(length - 2) + 1;
+        for (int c = 0; c < columns; c++) {
+            double along = 1 + (length - 2) * c / (columns - 1);
+            int last = 0;
+            for (int k = 0; k < STOOP + 2; k++) {
+                double x = outline[j] + along*dx + (k + .5)*nx, z = outline[j+1] + along*dz + (k + .5)*nz;
+                if (CityHome.built(lots, x, z)) return false;
+                int footing = home.terrain().footing((int) Math.floor(x), (int) Math.floor(z));
+                if (footing == CityPlan.NO_FOOTING || Math.abs(footing - home.ground) > 1 || k > 0 && Math.abs(footing - last) > 1) return false;
+                last = footing;
+                // The steps keep off the sidewalk too, and people come down on something else than the carriageway.
+                for (int r = 0; r < close.size() && k <= STOOP; r++)
+                    if (away(close.get(r), x, z) < (k < STOOP ? paved.get(r).extent : paved.get(r).radius) + .5) return false;
+            }
+        }
+        return true;
+    }
+
+    private static double away(Road road, double x, double z) {
+        double dx = road.endX() - road.x(), dz = road.endZ() - road.z(), square = dx*dx + dz*dz;
+        double t = square == 0 ? 0 : Math.clamp(((x - road.x())*dx + (z - road.z())*dz) / square, 0, 1);
+        return Math.hypot(road.x() + t*dx - x, road.z() + t*dz - z);
     }
 
     private static final Map<Kit, BlockState[]> UNDERS = new java.util.concurrent.ConcurrentHashMap<>();
@@ -276,28 +307,58 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
 
     private static long mix(long district) { return CityBuilding.mix(district ^ 0x46726f6e7473L); }
 
-    /** The place of a column in the grid of its wall, which starts over at every corner. */
-    int place(double along, double length, boolean side) {
+    /**
+     * The place of a column in the grid of its wall. The grid leaves the corner blocks alone and goes by the distance from the
+     * middle of the wall, so it is the same from both ends and does not depend on which way round the map drew the outline.
+     *
+     * @param along from one end of the wall
+     * @param side  whether it is a long side of the building
+     * @param step  how far a block goes along the wall: the grid is laid by blocks, which lie further apart on a slanted wall
+     */
+    int place(double along, double length, boolean side, double step) {
+        int place = grid(Math.abs(along - length/2) / step, (length - 2) / step);
         // The corners belong to the street front, whose cornice runs from house to house.
-        return grid(along, length) + (side && kind == Kind.ROW && Math.min(along, length - along) >= 1 ? PARTY : 0);
+        return side && kind == Kind.ROW && Math.min(along, length - along) >= 1 ? PARTY + place : place;
     }
 
-    private int grid(double along, double length) {
-        if (length < 2.8) return PLAIN;
-        double wide = length / Math.max(1, Math.floor((length + .5) / bay)), at = along % wide, left = (wide - window) / 2;
-        return at >= left && at < left + window ? WINDOW : at < .5 || at >= wide - .5 ? POST : PLAIN;
+    /**
+     * @param off   blocks from the middle of a wall
+     * @param inner blocks between those at the corners
+     */
+    private int grid(double off, double inner) {
+        if (inner < .5 || off > inner/2 + NEARLY) return PLAIN;
+        // The last window may stand right beside the corner block, so only the bays between need all of their width.
+        int count = Math.max(1, (int) Math.floor((inner + 1)/bay + NEARLY));
+        double wide = (inner + 1)/count, half = Math.max(1, Math.min(window, inner))/2;
+        // With an odd number of bays there is one in the middle, else a line between two.
+        double from = off - (count % 2 == 0 ? wide/2 : 0), at = from - wide*Math.rint(from/wide);
+        // The outer edge of a window belongs to it, the inner one does not. That leaves a block of wall between any two.
+        if (at > -half + NEARLY && at <= half + NEARLY) return WINDOW;
+        double line = Math.abs(wide/2 - Math.abs(at));
+        return line < .5 - NEARLY && off < inner/2 - .5 - NEARLY ? POST : PLAIN;
     }
+
+    /** The same for a building with a round outline, whose sides are too short for a grid each: it runs right round. */
+    int round(double along, double length) {
+        double wide = length/Math.max(1, Math.floor(length/bay + NEARLY)), at = along % wide - wide/2;
+        return Math.abs(at) < Math.min(window, wide/2)/2 ? WINDOW : Math.abs(at) > wide/2 - .5 ? POST : PLAIN;
+    }
+    /** Block centres often lie just on the edge of a window. */
+    private static final double NEARLY = 1e-6;
 
     /**
      * The block of an outside wall under the eaves.
      *
-     * @param floor  blocks over the lowest floor's own
-     * @param storey blocks from one floor to the next
-     * @param below  blocks up to the eaves, or to the top of a wall under a flat roof
-     * @param flat   whether the roof is flat
-     * @param ground whether the wall stands on the ground
+     * @param floor   blocks over the lowest floor's own
+     * @param storey  blocks from one floor to the next
+     * @param storeys how many there are; what is left over them under a roof is no storey, and has no windows
+     * @param below   blocks up to the eaves, or to the top of a wall under a flat roof
+     * @param flat    whether the roof is flat
+     * @param ground  whether the wall stands on the ground
      */
-    Block wall(int place, boolean corner, int floor, int storey, int below, boolean flat, boolean ground) {
+    Block wall(int place, boolean corner, int floor, int storey, int storeys, int below, boolean flat, boolean ground) {
+        // The wall between two houses.
+        if (place >= BLIND) return look.wall;
         boolean party = place >= PARTY;
         place &= PARTY - 1;
         // A flat roof has a cornice, over a frieze on a town house, but not where the next house stands.
@@ -306,10 +367,26 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
         if (kind == Kind.HALL) return place == WINDOW && floor > 1 && below <= (flat ? 3 : 2) ? glazing : look.wall;
         int row = floor % storey;
         if (look.beam != null && floor >= storey && (row == 0 || corner || place == POST)) return look.beam;
-        if (place != WINDOW) return look.wall;
+        if (place != WINDOW || floor > storeys * storey) return look.wall;
         if (row == 0) return look.lintel;
         // Under low eaves the block at the floor is all the window there is.
         return row == 1 && below > 2 ? kind == Kind.HOUSE && storey < 4 ? look.wall : look.sill : glazing;
+    }
+
+    /**
+     * The same from a street away, in voxels of two blocks: the windows of large buildings by the same grid, in a solid block
+     * between the colour of the glass and that of the wall. Homes are plain, as their windows are smaller than a voxel.
+     */
+    Block distant(int place, int floor, int storey, int storeys, int below) {
+        return (kind == Kind.FLATS || kind == Kind.OFFICE) && place == WINDOW && floor % storey >= (storey > 3 ? storey - 2 : 2) && floor < storeys * storey && below > 1
+                ? shade(look.wall) : look.wall;
+    }
+
+    /** What a window comes to beside a wall: darker by day, but never so much that far walls turn into a pattern. */
+    private static Block shade(Block wall) {
+        if (wall == CLAY || wall == STONE_BRICKS || wall == BROWN_TERRACOTTA || wall == GRAY_CONCRETE || wall == POLISHED_BLACKSTONE) return LIGHT_GRAY_CONCRETE;
+        int c = wall.defaultMapColor().col;
+        return (c >> 16 & 255) * 299 + (c >> 8 & 255) * 587 + (c & 255) * 114 > 165000 ? CLAY : CYAN_TERRACOTTA;
     }
 
     /** The top course of a wall under a flat roof. */

@@ -26,6 +26,9 @@ import static net.minecraft.world.level.block.Blocks.*;
  * column samples the same silhouettes and street profiles at the centres of its voxels.
  */
 final class CityPlan {
+    /** What the buildings of a place are like. */
+    record Looks(CityRoofKit roofs, CityFront.Kit fronts) {}
+
     interface Terrain {
         int land(int x, int z);
         int water(int x, int z);
@@ -36,6 +39,11 @@ final class CityPlan {
         @Nullable default CityRoofKit roofs(int x, int z) { return null; }
         /** What walls and windows are like there, given what {@link #roofs} said. */
         default CityFront.Kit fronts(int x, int z, CityRoofKit roofs) { return CityFront.kit(null, 90, roofs); }
+        /** Both, for one look at where the place is. Null where there are no {@link #roofs}. */
+        @Nullable default Looks looks(int x, int z) {
+            CityRoofKit roofs = roofs(x, z);
+            return roofs == null ? null : new Looks(roofs, fronts(x, z, roofs));
+        }
         double scale(int x, int z);
         default CityBridges bridges() { return null; }
         /** Landmarks in one column of cells, or null if none is near it, or this world has none. */
@@ -106,7 +114,7 @@ final class CityPlan {
         MissingTerrainException missing = null;
         for (Cell cell : cells) if (cell != null && cell.parts != null) for (CityBuilding.Slice part : cell.parts) {
             CityBuilding building = part.building();
-            if (building.bottom > y1 || part.roof() < y0 || !asked.add(building)) continue;
+            if (part.bottom() > y1 || part.roof() < y0 || !asked.add(building)) continue;
             try { held.add(building.takeRooms()); }
             catch (MissingTerrainException pending) { missing = pending; }
         }
@@ -424,7 +432,7 @@ final class CityPlan {
         return cells[i];
     }
 
-    private static int rank(String kind) {
+    static int rank(String kind) {
         return switch (kind) {
             case "motorway" -> 8;
             case "trunk" -> 7;

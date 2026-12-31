@@ -67,10 +67,9 @@ public final class CityHorizon {
     };
 
     private static final java.util.Map<CityRoofKit, BlockState[]> TOPS = new java.util.concurrent.ConcurrentHashMap<>();
-    /** Where the kinds of roofs come from in streets-v4, and those of the column, looked up with its first roof. */
+    /** Where the kinds of roofs come from in streets-v4, and what they and the walls of the column are like, looked up with its first roof. */
     private CityPlan.Terrain roofed;
-    private CityRoofKit kit;
-    private CityFront.Kit fronts;
+    private CityPlan.Looks looks;
     private boolean looked;
     private final EarthGenerator generator;
     private CityHeightSource heights;
@@ -165,14 +164,13 @@ public final class CityHorizon {
      * One look at the middle does for a column, which is 4 km wide at most. It waits for the first roof, as it can need the
      * climate, and most columns have no roof. Where the map ends in the middle of a column each cell looks for itself.
      */
-    @Nullable private CityRoofKit kit(int x, int z) {
+    @Nullable private CityPlan.Looks looks(int x, int z) {
         if (roofed == null) return null;
         if (!looked) {
-            kit = roofed.roofs(x0 + (Far.SIZE << level >> 1), z0 + (Far.SIZE << level >> 1));
-            if (kit != null) fronts = roofed.fronts(x0 + (Far.SIZE << level >> 1), z0 + (Far.SIZE << level >> 1), kit);
+            looks = roofed.looks(x0 + (Far.SIZE << level >> 1), z0 + (Far.SIZE << level >> 1));
             looked = true;
         }
-        return kit != null ? kit : roofed.roofs(x, z);
+        return looks != null ? looks : roofed.looks(x, z);
     }
 
     static BlockState[] tops(CityRoofKit kit) {
@@ -309,9 +307,9 @@ public final class CityHorizon {
         if (slot < 0) return original;
         int roofId = roofs[slot];
         if (roofId <= 0 || roofId >= ROOF_TOP.length) return original;
-        CityRoofKit here = kit(x, z);
-        return new Surface(original.biome(), (here == null ? ROOF_TOP : tops(here))[roofId],
-                here != null && roofId == 9 ? Blocks.CLAY.defaultBlockState() : fronts != null && roofId < 9 ? CityFront.unders(fronts)[roofId] : ROOF_UNDER[roofId], 0, 0, 0, 0, 0, false);
+        CityPlan.Looks here = looks(x, z);
+        return new Surface(original.biome(), (here == null ? ROOF_TOP : tops(here.roofs()))[roofId],
+                here == null ? ROOF_UNDER[roofId] : roofId == 9 ? Blocks.CLAY.defaultBlockState() : roofId < 9 ? CityFront.unders(here.fronts())[roofId] : ROOF_UNDER[roofId], 0, 0, 0, 0, 0, false);
     }
 
     private void ensureScratch() {
