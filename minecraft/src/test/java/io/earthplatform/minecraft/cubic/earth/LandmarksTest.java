@@ -106,11 +106,13 @@ class LandmarksTest {
                     double east = flame.stream().mapToDouble(Spot::east).average().orElseThrow(), north = flame.stream().mapToDouble(Spot::north).average().orElseThrow();
                     Spot torch = new Spot(east, north, 0, null);
                     // In the right hand: to the right of a statue that looks at 147 degrees, and a little ahead.
-                    assertEquals(6.3, torch.distance(), .5 + block*.6, where);
+                    assertEquals(7.8, torch.distance(), .5 + block*.6, where);
                     assertTrue(off(torch.bearing(), 147 + 81) < 14*Math.max(1, block), where + ": " + torch);
                 } else if (mark == CHRIST) {
                     assertEquals(SEA + 4 + 38, top, where);
-                    assertEquals(38, top-low+1, where);
+                    // 30 m of him, on 8 m of pedestal, over the rock that the terraces stand on.
+                    assertEquals(SEA + 5 + ChristTheRedeemerModel.FLOOR, low, where);
+                    assertEquals(top-29, spots.stream().filter(s -> s.state.is(Blocks.SMOOTH_QUARTZ)).mapToInt(Spot::y).min().orElseThrow(), where);
                     List<Spot> hands = spots.stream().filter(s -> s.y > top-9 && s.distance() > 11).toList();
                     for (Spot hand : hands) assertTrue(Math.min(off(hand.bearing(), 171), off(hand.bearing(), 351)) < 5 + 3*block, where + ": " + hand);
                     double right = hands.stream().filter(h -> off(h.bearing(), 171) < 90).mapToDouble(Spot::distance).max().orElseThrow();
@@ -206,6 +208,13 @@ class LandmarksTest {
                     assertTrue(all.stream().filter(b -> b.y > SEA + 4 + 105).allMatch(b -> b.state.is(Blocks.SMOOTH_QUARTZ)), where);
                 }
                 case "pyramid-of-menkaure" -> pyramid(all, 102.2, 104.6, 61, top, near, where);
+                case "pyramid-g1a", "pyramid-g1b", "pyramid-g1c", "pyramid-g3a", "pyramid-g3b", "pyramid-g3c" -> {
+                    double wide = mark.id().startsWith("pyramid-g1") ? mark.id().endsWith("a") ? 45 : 46 : mark.id().endsWith("a") ? 36 : mark.id().endsWith("b") ? 32 : 30;
+                    assertEquals(wide, wide(all, Turned::right), 2*near, where);
+                    assertEquals(wide, wide(all, Turned::ahead), 2*near, where);
+                    // Lower than they were, which was 30 m and 21 to 23 m.
+                    assertTrue(top >= 10 && top <= (mark.id().startsWith("pyramid-g1") ? 18 : 20), where + ": " + top);
+                }
                 default -> {
                     assertTrue(mark.id().startsWith("hollywood-sign-"), where);
                     assertEquals(16.7, top, 1, where);
@@ -254,6 +263,189 @@ class LandmarksTest {
                 assertTrue(found > 0, mark.id() + " in " + grid.id());
             }
         }
+    }
+
+    /** Nearer than the table says no tree takes root, close by or as the leaves of a far forest. Further out the forest is as it was. */
+    @Test void noTreeStandsAgainstALandmark() throws Exception {
+        for (Landmark mark : Landmark.ALL) assertTrue(mark.open() <= mark.reach(), mark.id());
+        for (Landmark mark : List.of(CHRIST, named("stonehenge"))) try (Scene scene = new Scene(mark, (dx, dz) -> 30, WorldCoverSource.TREE_COVER)) {
+            CityEarthGenerator with = scene.city(true), without = scene.city(false);
+            int around = (int) (mark.open()/with.grid().groundMetresPerBlock(scene.x, scene.z)) + 1;
+            int wooded = 0, open = 0;
+            for (int dz = -100; dz <= 100; dz += 5) for (int dx = -100; dx <= 100; dx += 5) {
+                int x = scene.x+dx, z = scene.z+dz, y = with.surfaceY(x, z);
+                int kept = with.placementSurface(x, z, y, Integer.MIN_VALUE, 0).trees(), before = without.placementSurface(x, z, y, Integer.MIN_VALUE, 0).trees();
+                double away = Math.hypot(dx, dz)*with.grid().groundMetresPerBlock(x, z);
+                if (away < mark.open()-2) { assertEquals(0, kept, mark.id() + " " + dx + " " + dz); if (before > 0) open++; }
+                // Where the Heel Stone itself is, nothing grows either.
+                else if (away > mark.open()+2 && with.skyTopY(x, z) == y) { assertEquals(before, kept, mark.id() + " " + dx + " " + dz); if (before > 0) wooded++; }
+            }
+            assertTrue(open > 50 && wooded > 50, mark.id() + ": " + open + " places without trees now, " + wooded + " with");
+            for (int level = 1; level <= 5; level++) for (boolean preview : new boolean[] {false, true}) {
+                if (!preview && level < 3) continue;
+                int voxel = 1 << level, leaves = 0;
+                for (int z = scene.z-around; z <= scene.z+around; z += voxel) for (int x = scene.x-around; x <= scene.x+around; x += voxel) {
+                    double dx = Math.floorDiv(x, voxel)*voxel + voxel*.5 - scene.x, dz = Math.floorDiv(z, voxel)*voxel + voxel*.5 - scene.z;
+                    if (Math.hypot(dx, dz)*with.grid().groundMetresPerBlock(x, z) > mark.open()-2) continue;
+                    Drawn now = Drawn.of(with, level, x, z, preview), then = Drawn.of(without, level, x, z, preview);
+                    int cell = now.cell(x, z);
+                    assertFalse(leafy(now, cell), mark.id() + " at level " + level + (preview ? ", quick" : "") + ": " + dx + " " + dz);
+                    if (leafy(then, cell)) leaves++;
+                }
+                if (voxel*2 < mark.open()) assertTrue(leaves > 0, mark.id() + " at level " + level + (preview ? ", quick" : "") + " has no forest to begin with");
+            }
+        }
+    }
+    private static boolean leafy(Drawn drawn, int cell) { return drawn.at(cell, drawn.topRow(cell)).is(net.minecraft.tags.BlockTags.LEAVES) || drawn.at(cell, drawn.topRow(cell)).getBlock() instanceof net.minecraft.world.level.block.LeavesBlock; }
+
+    /** From afar a statue is of its own colour up to its top, not of its shade, its trim or the rock under it. */
+    @Test void farVoxelsHaveTheMainColourOfALandmark() throws Exception {
+        for (Landmark mark : FIRST) for (int level = 1; level <= 6; level++) {
+            int step = 1 << level, reach = mark == OPERA ? 120 : 24;
+            MercatorGrid grid = new MercatorGrid(EarthSettings.at(mark.latitude(), mark.longitude()).metresPerBlock());
+            double[] at = grid.toBlock(mark.latitude(), mark.longitude());
+            Landmarks marks = new Landmarks(grid, SEA, List.of(mark));
+            Set<Block> allowed = mark == LIBERTY ? Set.of(Blocks.WAXED_OXIDIZED_COPPER, Blocks.GOLD_BLOCK) : mark == CHRIST ? Set.of(Blocks.SMOOTH_QUARTZ) : Set.of(Blocks.SMOOTH_QUARTZ, Blocks.WAXED_EXPOSED_COPPER);
+            // Over the pedestal, or over the deck.
+            int over = SEA + 4 + (mark == LIBERTY ? 48 : mark == CHRIST ? 9 : 14), seen = 0;
+            for (int z = (int) at[1]-reach; z < at[1]+reach+step; z += step) for (int x = (int) at[0]-reach; x < at[0]+reach+step; x += step) {
+                int width = 16*step;
+                Landmarks.Stamp stamp = marks.distant(Math.floorDiv(x, width)*width, Math.floorDiv(z, width)*width, step, FLAT, FLAT);
+                Landmarks.Column column = stamp == null ? null : stamp.cells[(Math.floorMod(z, width)/step)*16 + Math.floorMod(x, width)/step];
+                if (column == null) continue;
+                // Whole voxels over it, down from the top.
+                for (int y = column.top; y-step+1 >= over && y >= column.low; y -= step) {
+                    BlockState state = column.state(y, CitySampling.FAR);
+                    if (state == null) continue;
+                    seen++;
+                    assertTrue(allowed.contains(state.getBlock()), mark.id() + " at level " + level + ", y " + y + ": " + state);
+                }
+                if (column.top == (mark == OPERA ? SEA+67 : SEA + 4 + (mark == LIBERTY ? 93 : 38))) {
+                    seen++;
+                    assertTrue(allowed.contains(column.state(column.top, CitySampling.FAR).getBlock()), mark.id() + " at level " + level + ", on top");
+                }
+            }
+            assertTrue(seen > 0, mark.id() + " at level " + level);
+        }
+    }
+
+    private static final CityEarthGenerator.Style STREETS = CityEarthGenerator.Style.STREETS_V4;
+
+    /** What the map calls ruins: solid tombs in the desert, broken walls elsewhere, and an ordinary building in older styles and without landmarks. */
+    @Test void ruinsAreLowAndHaveNoWindows() throws Exception {
+        for (Landmark mark : List.of(named("pyramid-g3a"), CHRIST)) {
+            boolean desert = mark != CHRIST;
+            byte[] house = square(mark, 70, 12, 12, 0);
+            try (Scene ruin = new Scene(mark, (dx, dz) -> 30, house, ruins(mark, 70)); Scene plain = new Scene(mark, (dx, dz) -> 30, house)) {
+                for (var style : CityEarthGenerator.Style.values()) for (boolean landmarks : new boolean[] {false, true}) if (style != STREETS || !landmarks)
+                    assertEquals(digests(plain.city(landmarks, style), plain.x+70, plain.z, 20, 80, 110, 4, 1), digests(ruin.city(landmarks, style), ruin.x+70, ruin.z, 20, 80, 110, 4, 1), style + ", landmarks " + landmarks);
+                CityEarthGenerator city = ruin.city(true, STREETS);
+                int stones = 0, bare = 0, high = 0;
+                for (int dz = -11; dz <= 11; dz++) for (int dx = 59; dx <= 81; dx++) {
+                    int x = ruin.x+dx, z = ruin.z+dz, ground = city.surfaceY(x, z), top = city.skyTopY(x, z);
+                    high = Math.max(high, top-ground);
+                    if (top > ground) stones++; else bare++;
+                    for (int y = ground+1; y <= top; y++) {
+                        BlockState state = cube(city, x, y, z);
+                        assertTrue(desert ? state.is(Blocks.SANDSTONE) || state.is(Blocks.CUT_SANDSTONE) : state.is(Blocks.ANDESITE) || state.is(Blocks.COBBLESTONE), dx + " " + y + " " + dz + ": " + state);
+                    }
+                }
+                assertTrue(high >= 3 && high <= 7, "" + high);
+                if (desert) assertEquals(0, bare);
+                else assertTrue(bare > 200 && stones > 30, stones + " of wall and " + bare + " of ground");
+                assertTrue(plain.city(true, STREETS).skyTopY(plain.x+70, plain.z) >= plain.surface(STREETS, 70) + 5, "without the tag it is a house");
+            }
+        }
+    }
+
+    /** Broken walls and platforms go up and down with a hillside; a tomb is one block of stone, down to the lowest ground. */
+    @Test void ruinsStandOnTheSlopeTheyAreOn() throws Exception {
+        for (Landmark mark : List.of(named("pyramid-g3a"), CHRIST)) for (int half : new int[] {15, 30}) {
+            boolean tomb = mark != CHRIST && half == 15;
+            try (Scene scene = new Scene(mark, (dx, dz) -> 100 + dx*.3, square(mark, 70, half, 5, 0), ruins(mark, 70))) {
+                CityEarthGenerator city = scene.city(true, STREETS);
+                int west = 0, east = 0, bare = 0;
+                for (int dz = -half; dz <= half; dz++) for (int dx = 70-half; dx <= 70+half; dx++) {
+                    int x = scene.x+dx, z = scene.z+dz, ground = city.surfaceY(x, z), top = city.skyTopY(x, z);
+                    if (top <= ground) { if (Math.abs(dz) < half-1 && Math.abs(dx-70) < half-1) bare++; continue; }
+                    if (dx < 70) west++; else east++;
+                    if (!tomb) assertTrue(top-ground <= 8, dx + " " + dz + ": " + (top-ground));
+                    for (int y = ground+1; y <= top; y++) {
+                        BlockState state = cube(city, x, y, z);
+                        assertTrue(mark == CHRIST ? state.is(Blocks.ANDESITE) || state.is(Blocks.COBBLESTONE) : state.is(Blocks.SANDSTONE) || state.is(Blocks.CUT_SANDSTONE), dx + " " + y + " " + dz + ": " + state);
+                    }
+                }
+                assertTrue(west > 30 && (tomb || east > 30), west + " blocks downhill, " + east + " uphill");
+                if (half == 30) assertEquals(0, bare, "a platform is solid");
+                else if (!tomb) assertTrue(bare > 400, "walls stand round open ground: " + bare);
+            }
+        }
+    }
+
+    /** A terrace round a court, as the Bayon's, is solid too, and nothing stands in the court. */
+    @Test void aLargeRuinIsSolidRoundItsCourt() throws Exception {
+        int[] court = outline(CHRIST, 70, 15), back = court.clone();
+        for (int i = 0; i < 4; i++) { back[i*2] = court[6-i*2]; back[i*2+1] = court[7-i*2]; }
+        try (Scene scene = new Scene(CHRIST, (dx, dz) -> 30, CityFixture.building(5, 0, new int[][] {outline(CHRIST, 70, 35), back}),
+                ruins(CHRIST, 45))) {
+            CityEarthGenerator city = scene.city(true, STREETS);
+            for (int dz = -33; dz < 33; dz++) for (int dx = 37; dx < 103; dx++) {
+                int in = Math.max(Math.abs(dz), Math.abs(dx-70)), up = city.skyTopY(scene.x+dx, scene.z+dz) - city.surfaceY(scene.x+dx, scene.z+dz);
+                if (in > 17) assertTrue(up >= 2 && up <= 4, dx + " " + dz + ": " + up);
+                else if (in < 13) assertEquals(0, up, dx + " " + dz);
+            }
+        }
+    }
+
+    /** Two outlines of one building count together, and only a ring inside another is a court. Far away all of it stands on the ground drawn there. */
+    @Test void aRuinOfTwoPartsIsMeasuredWhole() throws Exception {
+        try (Scene scene = new Scene(CHRIST, (dx, dz) -> 100 + dx*.3)) {
+            CityEarthGenerator city = scene.city(true, STREETS);
+            double x = scene.x + 100, z = scene.z;
+            // The second lies in the angle of the first.
+            double[] one = {x, z, x+60, z, x+60, z+20, x+20, z+20, x+20, z+60, x, z+60}, two = {x+24, z+24, x+60, z+24, x+60, z+60, x+24, z+60};
+            CityBuilding both = ruin(city, one, two), hollow = ruin(city, new double[] {x, z, x+60, z, x+60, z+60, x, z+60}, two);
+            for (double[] at : new double[][] {{10.5, 30.5}, {42.5, 42.5}}) {
+                CityBuilding.Slice middle = both.column(x + at[0], z + at[1], 1);
+                assertNotNull(middle, "a platform is solid");
+                assertTrue(middle.roof() - middle.bottom() >= 6, "and not as low as one round a court");
+            }
+            assertNull(both.column(x + 22.5, z + 40.5, 1));
+            assertNull(hollow.column(x + 42.5, z + 42.5, 1));
+            assertEquals(4, hollow.height);
+            int seen = 0;
+            for (int voxel : new int[] {2, 4, 8}) for (double at = x + voxel*1.5 + .5; at < x + 58; at += voxel) {
+                double px = Math.floor(at/voxel)*voxel + voxel/2 + .5, pz = Math.floor((z+8)/voxel)*voxel + voxel/2 + .5;
+                CityBuilding.Slice far = both.sample(px, pz, voxel);
+                assertNotNull(far);
+                assertEquals(Math.max(city.drawnLand((int) Math.floor(px), (int) Math.floor(pz), voxel), city.water((int) Math.floor(px), (int) Math.floor(pz))), far.bottom());
+                if (far.bottom() != city.land((int) Math.floor(px), (int) Math.floor(pz))) seen++;
+            }
+            assertTrue(seen > 0, "the ground drawn far away is not quite that close up");
+        }
+    }
+    private static CityBuilding ruin(CityEarthGenerator city, double[]... rings) {
+        return new CityBuilding(new io.earthplatform.geography.globe.CitySource.Building(7, List.of(rings), 5, 0, "", null, io.earthplatform.geography.globe.CityUse.RUINS), 1234L, city);
+    }
+
+    /** The belt of deserts holds Shanghai, Chengdu and Kyushu too, where it rains. */
+    @Test void onlyDryPlacesAreDesert() throws Exception {
+        try (Scene scene = new Scene(named("pyramid-g3a"), (dx, dz) -> 30)) {
+            CityEarthGenerator city = scene.city(true, STREETS);
+            double[][] places = {{29.9785, 31.1365, 1}, {25.72, 32.61, 1}, {31.23, 121.47, 0}, {30.66, 104.07, 0}, {32.8, 130.7, 0}};
+            for (double[] p : places) {
+                double[] at = scene.grid.toBlock(p[0], p[1]);
+                assertEquals(p[2] == 1, city.dry((int) at[0], (int) at[1]), p[0] + " " + p[1]);
+            }
+        }
+    }
+
+    /** A point the map has for a ruin, some metres east of a landmark. */
+    private static byte[] ruins(Landmark mark, double east) {
+        MercatorGrid grid = new MercatorGrid(EarthSettings.at(mark.latitude(), mark.longitude()).metresPerBlock());
+        double[] at = grid.toBlock(mark.latitude(), mark.longitude());
+        double px = ((at[0]+east)/grid.worldWidthBlocks() + .5)*16384, pz = (at[1]/grid.worldWidthBlocks() + .5)*16384;
+        return CityFixture.layer("poi", 1, new String[] {"class", "castle", "subclass", "ruins"}, new int[] {(int) Math.round((px - Math.floor((at[0]/grid.worldWidthBlocks() + .5)*16384))*4096), (int) Math.round((pz - Math.floor(pz))*4096)});
     }
 
     /** Directions on the real compass, which do not come from the table. */
@@ -462,9 +654,10 @@ class LandmarksTest {
         final Path map;
         final int x, z;
 
-        Scene(Landmark mark, DoubleBinaryOperator elevation, byte[]... layers) throws Exception {
+        Scene(Landmark mark, DoubleBinaryOperator elevation, byte[]... layers) throws Exception { this(mark, elevation, WorldCoverSource.GRASSLAND, layers); }
+        Scene(Landmark mark, DoubleBinaryOperator elevation, int cover, byte[]... layers) throws Exception {
             this.mark = mark;
-            land = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, mark.latitude(), mark.longitude(), elevation, (dx, dz) -> WorldCoverSource.GRASSLAND);
+            land = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, mark.latitude(), mark.longitude(), elevation, (dx, dz) -> cover);
             grid = new MercatorGrid(EarthSettings.at(mark.latitude(), mark.longitude()).metresPerBlock());
             double[] at = grid.toBlock(mark.latitude(), mark.longitude());
             x = (int) Math.floor(at[0]);
@@ -474,6 +667,7 @@ class LandmarksTest {
             for (int j = -3; j <= 3; j++) for (int i = -3; i <= 3; i++) CityFixture.write(map, tx+i, tz+j, i == 0 && j == 0 ? CityFixture.join(layers) : new byte[0]);
         }
         private int tile(double block) { return (int) Math.floor((block/grid.worldWidthBlocks() + .5)*16384); }
+        int surface(CityEarthGenerator.Style style, int dx) { return city(true, style).surfaceY(x+dx, z); }
         CityEarthGenerator city(boolean landmarks) { return city(landmarks, CityEarthGenerator.Style.HORIZON_V3); }
         CityEarthGenerator city(boolean landmarks, CityEarthGenerator.Style style) {
             CityEarthGenerator city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(mark.latitude(), mark.longitude()), land.tiles, land.cover,
@@ -488,6 +682,9 @@ class LandmarksTest {
     /** A square building on the map round a landmark's coordinates. */
     private static byte[] square(Landmark mark, double metres, int height, int base) { return square(mark, 0, metres, height, base); }
     private static byte[] square(Landmark mark, double east, double metres, int height, int base) {
+        return CityFixture.building(height, base, new int[][] {outline(mark, east, metres)});
+    }
+    private static int[] outline(Landmark mark, double east, double metres) {
         MercatorGrid grid = new MercatorGrid(EarthSettings.at(mark.latitude(), mark.longitude()).metresPerBlock());
         double[] at = grid.toBlock(mark.latitude(), mark.longitude());
         int[] out = new int[8];
@@ -497,7 +694,7 @@ class LandmarksTest {
             out[i*2] = (int) Math.round((px - Math.floor((at[0]/grid.worldWidthBlocks() + .5)*16384))*4096);
             out[i*2+1] = (int) Math.round((pz - Math.floor((at[1]/grid.worldWidthBlocks() + .5)*16384))*4096);
         }
-        return CityFixture.building(height, base, new int[][] {out});
+        return out;
     }
 
     /** What the map has on Liberty Island: a fort, and a pedestal in parts. */
@@ -816,7 +1013,7 @@ class LandmarksTest {
         MercatorGrid grid = new MercatorGrid(1);
         // As far as the models go and hardly farther, so that the last column to see one is the last to have some of it.
         for (Landmark real : Landmark.ALL) for (int step : new int[] {2, 16, 32, 64}) {
-            Landmark mark = new Landmark(real.id(), real.latitude(), real.longitude(), real.bearing(), real.footing(), real == OPERA ? 155 : real.reach(), real.model(), real.claim());
+            Landmark mark = new Landmark(real.id(), real.latitude(), real.longitude(), real.bearing(), real.footing(), real == OPERA ? 155 : real.reach(), real.open(), real.model(), real.claim());
             double[] at = grid.toBlock(mark.latitude(), mark.longitude());
             Landmarks marks = new Landmarks(grid, SEA, List.of(mark)), known = new Landmarks(grid, SEA, List.of(mark));
             Landmarks.Ground none = (x, z) -> { throw new MissingTerrainException("not yet"); };
