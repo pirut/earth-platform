@@ -79,7 +79,7 @@ final class CityBuilding {
     private static final int BALCONY = 1, GLASS = 2, MEDITERRANEAN = 3, MODERN = 4, COTTAGE = 5;
     // What is left of a building: a low solid block with sloping sides, as the tombs of a desert, broken walls, or low steps.
     private static final int MASTABA = 1, WALLS = 2, MOUND = 3;
-    /** Square metres over which a ruin without a courtyard is a platform or a pyramid, not a house that lost its roof. */
+    /** Square metres, without its courtyards, over which a ruin is a platform or a pyramid, not a house that lost its roof. */
     private static final int LARGE_RUIN = 2000;
     private static final Palette DESERT_RUIN = new Palette(SANDSTONE, CUT_SANDSTONE, SANDSTONE, SANDSTONE, SANDSTONE, SANDSTONE);
     private static final Palette RUIN = new Palette(STONE_BRICKS, COBBLESTONE, STONE_BRICKS, STONE_BRICKS, STONE_BRICKS, STONE_BRICKS);
@@ -395,10 +395,11 @@ final class CityBuilding {
         if (streets && use == CityUse.RUINS && feature.base() == 0) {
             // The map has no heights for these, only its usual ones for a house.
             boolean desert = realm == Ecoregions.PALEARCTIC && latitude > 14 && latitude < 34 && terrain.dry(x, z);
-            double covered = CityHome.area(outline), half = Math.min(depth, reach)*scale;
-            ruin = rings.size() > 1 ? WALLS : covered*scale*scale > LARGE_RUIN ? MOUND : desert && covered > .8*(hi - lo)*(to - from) ? MASTABA : WALLS;
+            double covered = 2*CityHome.area(outline), half = Math.min(depth, reach)*scale;
+            for (double[] ring : rings) covered -= CityHome.area(ring);
+            ruin = covered*scale*scale > LARGE_RUIN ? MOUND : desert && rings.size() == 1 && covered > .8*(hi - lo)*(to - from) ? MASTABA : WALLS;
             ground = bottom = Math.max(terrain.land(x, z), terrain.water(x, z));
-            height = ruin == MOUND ? half > 30 ? 8 : half > 18 ? 6 : 4 : 3 + (int) Math.floorMod(hash >>> 5, 2) + (half > 6 ? 1 : 0);
+            height = ruin == MOUND ? rings.size() > 1 ? 4 : half > 30 ? 8 : half > 18 ? 6 : 4 : 3 + (int) Math.floorMod(hash >>> 5, 2) + (half > 6 ? 1 : 0);
             top = ground + height;
             // Sandstone, the mossy stone of south Asia's temples, the lava of Mexico's, and gray stone for the rest.
             palette = desert ? DESERT_RUIN : realm == Ecoregions.INDOMALAYAN ? JUNGLE_RUIN
@@ -801,7 +802,7 @@ final class CityBuilding {
         if (ruin != MASTABA) base = Math.max(terrain.land(bx, bz), terrain.water(bx, bz));
         if (ruin == MOUND) {
             // Steps two blocks high, up to a flat top over the middle half.
-            double tread = Math.max(2, Math.min(depth, reach)/height);
+            double tread = rings.size() > 1 ? 2 : Math.max(2, Math.min(depth, reach)/height);
             roof = base + (int) Math.min(height, 2 + 2*Math.floor(distance/tread));
         } else if (ruin == MASTABA) {
             // Steep sides, and a top that has lost a course here and there.

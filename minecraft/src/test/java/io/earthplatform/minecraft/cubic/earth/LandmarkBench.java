@@ -50,7 +50,10 @@ class LandmarkBench {
         for (Group group : GROUPS) if (group.id.contains(only)) {
             Landmark mark = named(group.anchor);
             Path world = Files.createTempDirectory(CACHE, "landmark-world");
-            CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true);
+            // Only this style knows the tombs round the pyramids from houses.
+            if (group.id.endsWith("giza")) System.setProperty("earthplatform.earth.cityStyle", "streets-v4");
+            try { CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true); }
+            finally { System.clearProperty("earthplatform.earth.cityStyle"); }
             sheets(group, real((CityEarthGenerator) CubicSettings.open(world, 1234L, biomes)));
         }
         for (Landmark mark : Landmark.ALL.subList(0, 3)) if (mark.id().contains(only)) {
@@ -62,8 +65,8 @@ class LandmarkBench {
 
     /** Ruins of the map's own, in the style that draws them: where, how far round, and how close to look. */
     record Ruin(String id, double latitude, double longitude, int reach, double zoom, double above) {}
-    static final List<Ruin> RUINS = List.of(new Ruin("ruins-of-giza", 29.9780, 31.1378, 150, 2.6, 20), new Ruin("pyramid-of-the-moon", 19.69958, -98.84397, 170, 2, 18),
-            new Ruin("bayon", 13.44122, 103.85892, 120, 3, 18));
+    static final List<Ruin> RUINS = List.of(new Ruin("pyramid-of-the-moon", 19.69958, -98.84397, 170, 2, 18),
+            new Ruin("bayon", 13.44122, 103.85892, 120, 3, 18), new Ruin("delphi", 38.4824, 22.5010, 130, 2.8, 25));
 
     /** {@code EARTH_LANDMARK_RUIN} adds one as {@code id,latitude,longitude,reach,zoom,above}. */
     @Test void ruins() throws Exception {

@@ -382,6 +382,21 @@ class LandmarksTest {
         }
     }
 
+    /** A terrace round a court, as the Bayon's, is solid too, and nothing stands in the court. */
+    @Test void aLargeRuinIsSolidRoundItsCourt() throws Exception {
+        int[] court = outline(CHRIST, 70, 15), back = court.clone();
+        for (int i = 0; i < 4; i++) { back[i*2] = court[6-i*2]; back[i*2+1] = court[7-i*2]; }
+        try (Scene scene = new Scene(CHRIST, (dx, dz) -> 30, CityFixture.building(5, 0, new int[][] {outline(CHRIST, 70, 35), back}),
+                ruins(CHRIST, 45))) {
+            CityEarthGenerator city = scene.city(true, STREETS);
+            for (int dz = -33; dz < 33; dz++) for (int dx = 37; dx < 103; dx++) {
+                int in = Math.max(Math.abs(dz), Math.abs(dx-70)), up = city.skyTopY(scene.x+dx, scene.z+dz) - city.surfaceY(scene.x+dx, scene.z+dz);
+                if (in > 17) assertTrue(up >= 2 && up <= 4, dx + " " + dz + ": " + up);
+                else if (in < 13) assertEquals(0, up, dx + " " + dz);
+            }
+        }
+    }
+
     /** The belt of deserts holds Shanghai, Chengdu and Kyushu too, where it rains. */
     @Test void onlyDryPlacesAreDesert() throws Exception {
         try (Scene scene = new Scene(named("pyramid-g3a"), (dx, dz) -> 30)) {
@@ -636,6 +651,9 @@ class LandmarksTest {
     /** A square building on the map round a landmark's coordinates. */
     private static byte[] square(Landmark mark, double metres, int height, int base) { return square(mark, 0, metres, height, base); }
     private static byte[] square(Landmark mark, double east, double metres, int height, int base) {
+        return CityFixture.building(height, base, new int[][] {outline(mark, east, metres)});
+    }
+    private static int[] outline(Landmark mark, double east, double metres) {
         MercatorGrid grid = new MercatorGrid(EarthSettings.at(mark.latitude(), mark.longitude()).metresPerBlock());
         double[] at = grid.toBlock(mark.latitude(), mark.longitude());
         int[] out = new int[8];
@@ -645,7 +663,7 @@ class LandmarksTest {
             out[i*2] = (int) Math.round((px - Math.floor((at[0]/grid.worldWidthBlocks() + .5)*16384))*4096);
             out[i*2+1] = (int) Math.round((pz - Math.floor((at[1]/grid.worldWidthBlocks() + .5)*16384))*4096);
         }
-        return CityFixture.building(height, base, new int[][] {out});
+        return out;
     }
 
     /** What the map has on Liberty Island: a fort, and a pedestal in parts. */

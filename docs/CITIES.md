@@ -74,9 +74,25 @@ Measures: [English Heritage](https://www.english-heritage.org.uk/visit/places/st
 
 ### Ruins
 
-In a world with landmarks, buildings that the map has a point for as ruins (`historic=ruins` in OpenStreetMap) are not drawn as houses, wherever they are. In the desert from Morocco to Pakistan a plain solid outline becomes a mastaba, a low block of sandstone with sloping sides, 3 to 5 m high; any other outline becomes broken walls, of sandstone there and of stone bricks and cobblestone elsewhere. They have no windows and nobody lives there. A mapped building over 20 m high still stands, so it keeps its usual look. The city tiles do not say which outlines are tombs or pyramids, so a tomb without a ruins point is still drawn as a house, and other pyramids as the map has them.
+In a world with landmarks and the city style `streets-v4`, a building that the map has a point for as ruins (`historic=ruins` in OpenStreetMap) is not drawn as a house, wherever it is. Older styles do not read such points, so in the default `horizon-v3` the tombs of Giza are ordinary buildings; the pyramids and the queens' pyramids are landmarks and stand in both.
+
+- **A tomb** in the desert from Morocco to Pakistan, where under 350 mm of rain falls a year: a plain solid outline becomes a mastaba, a low block of sandstone with sloping sides, 3 to 5 m high.
+- **A platform**: an outline of over 2,000 m², its courtyards not counted, becomes solid steps of 4 to 8 m. The map has no height for these, so the Pyramid of the Moon is a low mound and not 43 m high. A very large abbey becomes one too.
+- **Broken walls**: any other outline. They follow the ground, so on a hillside each piece stands on its own spot.
+
+They are of sandstone in the desert, mossy stone bricks in south and south-east Asia, andesite in Mexico and the rest of the warm Americas, and stone bricks elsewhere. They have no windows and nobody lives there.
+
+What stands wins over a ruins point: a building over 20 m high, a part that starts above the ground, what has a part mapped over it, as a temple with its roof, and one that also holds a shop, a church, a castle, a museum, a station, a palace, a fort or a monument. The city tiles do not say which outlines are tombs or pyramids, so a tomb without a ruins point is still drawn as a house, and so is the temple in the middle of the Bayon.
+
+These drawings are of `streets-v4`:
 
 ![The queens' pyramids of Giza and the tombs round them, from four sides](images/landmarks/tombs-of-giza-near.png)
+
+![The Pyramid of the Moon at Teotihuacan](images/landmarks/pyramid-of-the-moon-near.png)
+
+![The Bayon at Angkor](images/landmarks/bayon-near.png)
+
+![Walls on the slope of Delphi](images/landmarks/delphi-near.png)
 
 ## Camera stops
 
