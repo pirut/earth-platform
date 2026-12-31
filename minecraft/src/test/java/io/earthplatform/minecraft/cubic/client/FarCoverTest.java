@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.client;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.SurfacePacketFixtures;
 import java.util.List;
 import java.util.Map;
@@ -200,6 +201,63 @@ class FarCoverTest {
         assertEquals(stone, evenCover(2, ground)[7 * 16 + 7], "the wool should be evened to stone at level 2");
         assertEquals(stone, evenCover(4, ground)[7 * 16 + 7], "the wool should be evened to stone at level 4");
         assertNull(evenCover(1, ground)[7 * 16 + 7], "level 1 keeps the wool");
+    }
+
+    /** Planks at the foot of a cliff take the look of the meadow beside them, and then not that of the cliff. */
+    @Test void whatIsBuiltIsToldFromTheGroundBeforeAnythingIsEvened() {
+        BlockState grass = Blocks.GRASS_BLOCK.defaultBlockState(), rock = Blocks.STONE.defaultBlockState();
+        BlockState[] ground = new BlockState[256];
+        for (int cell = 0; cell < 256; cell++) ground[cell] = cell >> 4 < 6 ? rock : grass;
+        int planks = 5 * 16 + 5;
+        ground[planks] = Blocks.OAK_PLANKS.defaultBlockState();
+        LevelChunkSection section = section(ground);
+        for (int cell = 0; cell < 6 * 16; cell++) if (cell != planks) for (int y = 1; y <= 3; y++) section.setBlockState(cell & 15, y, cell >> 4, rock, false);
+        section.recalcBlockCounts();
+        for (int level : new int[] {2, 3, 5}) for (BlockState[] cover : both(level, section, new char[256]))
+            assertEquals(grass, cover[planks], "level " + level);
+    }
+
+    /** A statue on a pedestal in a walled yard, a voxel wide, and beside it the same block lying on the yard. */
+    @Test void whatStandsHighOverTheGroundRoundItKeepsItsOwnMaterial() {
+        BlockState yard = Blocks.STONE_BRICKS.defaultBlockState(), statue = Blocks.WAXED_OXIDIZED_COPPER.defaultBlockState();
+        BlockState grass = Blocks.GRASS_BLOCK.defaultBlockState(), stone = Blocks.STONE.defaultBlockState();
+        int tall = 4 * 16 + 4, flat = 11 * 16 + 11, rock = 4 * 16 + 11;
+        for (int level : new int[] {2, 3, 5}) {
+            BlockState[] ground = new BlockState[256];
+            java.util.Arrays.fill(ground, yard);
+            ground[tall] = ground[flat] = statue;
+            LevelChunkSection section = section(ground);
+            for (int y = 1; y <= 3; y++) section.setBlockState(4, y, 4, statue, false);
+            section.recalcBlockCounts();
+            for (BlockState[] cover : both(level, section, new char[256])) {
+                assertEquals(statue, cover[tall], "a statue three voxels over the yard, at level " + level);
+                assertEquals(yard, cover[flat], "one that lies in the yard is still a speck, at level " + level);
+            }
+            // One voxel up, but hanging nearly as far down: level with the yard again, as a road on a slope is.
+            section = section(ground);
+            section.setBlockState(4, 1, 4, statue, false);
+            section.recalcBlockCounts();
+            char[] drops = new char[256];
+            for (BlockState[] cover : both(level, section, drops)) assertEquals(statue, cover[tall], "level " + level);
+            drops[tall] = (char) ((Far.DROP_UNIT << level) / 2);
+            for (BlockState[] cover : both(level, section, drops)) assertEquals(yard, cover[tall], "level " + level);
+            // Natural ground is evened as before, however steep.
+            java.util.Arrays.fill(ground, grass);
+            ground[rock] = stone;
+            section = section(ground);
+            for (int y = 1; y <= 3; y++) section.setBlockState(11, y, 4, stone, false);
+            section.recalcBlockCounts();
+            for (BlockState[] cover : both(level, section, new char[256])) assertEquals(grass, cover[rock], "level " + level);
+        }
+    }
+
+    /** What the helper gives, and the mesh itself. */
+    private static List<BlockState[]> both(int level, LevelChunkSection section, char[] drops) {
+        FarMesher.Job job = new FarMesher.Job(1, 1, level, 0, 0, 0, 0, new LevelChunkSection[] {section}, drops, null, null,
+                null, false, new FarLooks(), new FarFaces(), null, new float[6], new float[4]);
+        int[] rows = new int[256];
+        for (int cell = 0; cell < 256; cell++) rows[cell] = FarMesher.groundRow(job, cell & 15, cell >> 4);
+        return List.of(FarMesher.evenCover(job, rows), new FarColumnMesh(job).cover);
     }
 
     /** Grass and stone with generated blocks that are not natural ground: pumpkins, bone, cobblestone. */

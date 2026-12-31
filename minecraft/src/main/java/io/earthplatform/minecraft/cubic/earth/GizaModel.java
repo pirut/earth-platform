@@ -8,6 +8,7 @@ import net.minecraft.world.level.block.Blocks;
  * The three great pyramids of Giza as they are today: x east, z north. Khufu's is 230.3 m wide, was 146.6 m high and has lost
  * all but 138.5 m; Khafre's is 215.3 m wide and 136.4 of 143.5 m high, with its casing left on the top quarter; Menkaure's is
  * 102.2 by 104.6 m, 61 of 65 m, with granite round its foot and a breach in its north side.
+ * The queens' pyramids beside them are as wide as OpenStreetMap has them. How much is left of their height is an estimate.
  */
 final class GizaModel {
     private GizaModel() {}
@@ -69,6 +70,16 @@ final class GizaModel {
             // Seven of its sixteen courses of granite are still there, more of them by the way in.
             return y < 7 + (z > Math.abs(x) ? 5 : 0) && out > 1 - (y+2)/full - .05 ? granite : worn(x, y, z, halfX, halfZ, full) ? worn : stone;
         });
+        return b.build();
+    }
+
+    /** One of the queens' pyramids, that was {@code full} metres high and has crumbled down to {@code high}. */
+    static LandmarkModel queen(double half, double full, double high) {
+        Builder b = new Builder(-24, 24, 0, high, -24, 24);
+        int stone = b.matter(Blocks.SANDSTONE), worn = b.matter(Matter.of(Blocks.CUT_SANDSTONE, Blocks.SANDSTONE, 1));
+        // Rubble has rounded its top off, more so towards the corners.
+        b.add(-24, 24, 0, high, -24, 24, (x, y, z) -> stepped(x, y, z, half, half, full)
+                && y < high - Math.max(0, Math.hypot(x, z) - 3)*.12 + Math.sin(x*.8 + z*.5)*.6, (x, y, z) -> worn(x, y, z, half, half, full) ? worn : stone);
         return b.build();
     }
 
