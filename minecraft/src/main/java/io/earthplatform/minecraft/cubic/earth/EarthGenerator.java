@@ -8684,11 +8684,18 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final int KELP_FOOT = 25;
 
     /** {@link ReefWaters#clean} at a column of the sea. Its floor and what grows on it both ask here, and at every far level. */
-    double clean(int x, int z) { return clean(x, z, null); }
+    double clean(int x, int z) { return clean(x, z, null, Double.POSITIVE_INFINITY); }
 
-    /** @param local the climate at the sea's surface there, unfrayed, if it is known */
-    private double clean(int x, int z, @Nullable Local local) {
+    /** The year's mean, in degrees, frayed or not, up to which the climate is not asked about {@link ReefWaters#banks}: far under what they need. */
+    private static final double NO_BANKS = 14;
+
+    /**
+     * @param local the climate at the sea's surface there, unfrayed, if it is known
+     * @param t     the year's mean there, frayed or not
+     */
+    private double clean(int x, int z, @Nullable Local local, double t) {
         return reefWaters.clean(x + 0.5, z + 0.5, () -> {
+            if (t <= NO_BANKS) return 0;
             Local there = local != null ? local : local(x, z, SEA, false);
             return ReefWaters.banks(there.temperature(), there.rain());
         }, reefAt.get());
@@ -8729,7 +8736,7 @@ public class EarthGenerator extends SurfaceGenerator {
             return new SeaLife.Growth(SeaLife.height(patches::getValue, x, z, depth, reef), coralKind(x, z), 0, 0);
         double meadow = SeaLife.meadow(patches::getValue, x, z, depth, reef), stand = depth > KELP_FOOT ? 0 : SeaLife.kelp(patches::getValue, x, z, depth);
         if (meadow == 0 && stand == 0 && depth > 20) return BARE;
-        double clean = water == SEA ? clean(x, z, local) : lagoonClean(x, z), mud = (1 - clean) * tufts(depth, meadow);
+        double clean = water == SEA ? clean(x, z, local, local.temperature()) : lagoonClean(x, z), mud = (1 - clean) * tufts(depth, meadow);
         if (stand > 0) stand *= clean * ReefWaters.kelp(reefAt.get(), local.warmest());
         return new SeaLife.Growth(-1, 0, (int) (clean * SeaLife.seagrass(depth, reef, meadow) + mud), (int) (KELP * stand * (1 - clean * meadow)));
     }
@@ -8753,7 +8760,7 @@ public class EarthGenerator extends SurfaceGenerator {
             double reef = reef(x, z, depth, reefs, voxel);
             if (reef > 0) return new Surface(surface.biome(), SeaLife.coralBlock(coralKind(x, z)), SAND, 0, 0, 0, 0, 0, false);
             bed = ShoreRules.Bed.SAND;
-            double meadow = SeaLife.meadow(patches::getValue, x, z, depth, reef), clean = sea ? clean(x, z) : lagoonClean(x, z), sand = sea && clean < 1 ? sand(x, z, depth, clean, voxel) : clean;
+            double meadow = SeaLife.meadow(patches::getValue, x, z, depth, reef), clean = sea ? clean(x, z, null, t) : lagoonClean(x, z), sand = sea && clean < 1 ? sand(x, z, depth, clean, voxel) : clean;
             if (sand < 1) bed = ShoreRules.silt(bed, depth, 1 - sand, patches.getValue(x / 310.0 + 4.1, z / 310.0 - 15.3), patch, patches.getValue(x / 29.0 - 5.7, z / 29.0 + 11.9));
             if (clean * meadow > 0.6) {
                 // Dense seagrass holds mud, on the sand below. Far columns draw no blades: moss has their colour there, so that a meadow is green from afar too.
