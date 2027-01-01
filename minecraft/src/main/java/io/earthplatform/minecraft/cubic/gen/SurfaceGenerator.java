@@ -976,7 +976,9 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             // At one block to a voxel the voxels say it themselves.
             if (v > 1 && water[g] != DRY && water[g] > ground[g] && !ice[cz * 16 + cx]) {
                 if (out.depths == null) out.depths = new byte[256];
-                out.depths[cz * 16 + cx] = (byte) Math.min(255L, (long) water[g] - ground[g]);
+                // From the top that is drawn: water pouring in from beside stands whole voxels over this column's own.
+                int pour = grid.pours[cz * 16 + cx], over = pour == DRY ? 0 : Math.max(0, (pour >> level) - (water[g] >> level)) * v;
+                out.depths[cz * 16 + cx] = (byte) Math.min(255L, (long) water[g] - ground[g] + over);
             }
         }
         boolean ranTrees = !preview && (giants || (v <= 4 && (anyTrees || mayHaveTreesNear(x0, z0, width))));

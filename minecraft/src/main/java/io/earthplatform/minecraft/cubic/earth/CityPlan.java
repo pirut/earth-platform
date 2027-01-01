@@ -711,6 +711,8 @@ final class CityPlan {
                     && porch == null && parts == null && suspension == null;
         }
         int mappedWater() { return shore == null || landmark != null ? Integer.MIN_VALUE : shore.waterLevel(); }
+        /** The ground under {@link #mappedWater}, where there is any. */
+        int mappedBed() { return shore.bed(); }
         boolean overWater() { return landmark == null && (shore != null ? shore.overWater() : wet && (bridge != null || suspension != null)); }
         boolean open() { return landmark == null && porch == null && (shore == null || road != null || parts != null || shore.open()) && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY && !roadSlab) && (pad == null || !bare() || pad.level()); }
 

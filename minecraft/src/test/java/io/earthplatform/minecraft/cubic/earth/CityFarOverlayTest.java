@@ -210,6 +210,57 @@ class CityFarOverlayTest {
         parity(1, p, column(1, Math.floorDiv(sea - 20, 32), 96, sea + 3, -1000, false, false));
     }
 
+    /** A harbour dredged to seven blocks is that deep from afar at every level, whatever the terrain under it had, in runs and in sections. */
+    @Test void waterUnderACityIsAsDeepAsTheCityMadeIt() throws Exception {
+        int sea = EarthGenerator.SEA;
+        for (int shallow : new int[] {1, 2, 4, -3}) for (int level = 1; level <= 3; level++) {
+            class Harbour extends Terrain implements CityShore.Urban {
+                Harbour() { super(sea - shallow, shallow > 0 ? sea : -1000); }
+                public boolean detailedCities() { return true; }
+                public boolean warmCoast(int x, int z) { return false; }
+                public boolean builtUp(int x, int z) { return true; }
+            }
+            var t = new Harbour();
+            // Sea to the east, and a town on land to the west.
+            int step = 1 << level, shore = 8 * step;
+            int[] flags = new int[640 * 640];
+            for (int i = 0; i < flags.length; i++) flags[i] = i % 640 - 256 >= shore ? CityWaterfront.OCEAN : 0;
+            var map = CityWaterfront.raster(-256, -256, 640, flags);
+            var road = new CitySource.Road(-256, 8.5, 384, 8.5, "secondary", false, false, false, 0, 0, 0);
+            var p = CityPlan.build(0, 0, step, t, new CitySource.Features(List.of(), List.of(road), map), f -> new CityBuilding(f, 1234, t));
+            var runs = column(level, Math.floorDiv(sea - 40, 16 * step), 96, sea - shallow, shallow > 0 ? sea : -1000, false, false);
+            byte[] terrain = null;
+            if (shallow > 0) java.util.Arrays.fill(terrain = new byte[256], (byte) shallow);
+            runs.depths = terrain == null ? null : terrain.clone();
+            FarColumn sections = dense(level, p, runs);
+            assertTrue(CityFarOverlay.apply(level, p, runs));
+            byte[] other = CityFarOverlay.depths(level, p, sections.bottom, terrain, (cell, row) -> {
+                LevelChunkSection section = row >> 4 < sections.sections.size() ? sections.sections.get(row >> 4) : null;
+                return section != null && section.getBlockState(cell & 15, row & 15, cell >> 4).is(Blocks.WATER);
+            });
+            assertArrayEquals(other, runs.depths);
+            int dredged = 0, dry = 0;
+            for (int i = 0; i < 256; i++) {
+                var cell = p.cells[i];
+                String where = "level " + level + ", terrain " + shallow + " deep, cell " + i;
+                if (cell == null) { assertEquals(terrain == null ? 0 : shallow, runs.depths[i], where); continue; }
+                if (cell.mappedWater() == Integer.MIN_VALUE) {
+                    if (cell.overWater()) continue;
+                    assertEquals(0, runs.depths[i], where);
+                    dry++;
+                    continue;
+                }
+                // The bed as the city's own blocks have it.
+                int bed = sea;
+                while (!cell.state(bed, 1, CitySampling.FAR).getFluidState().isEmpty()) bed--;
+                assertEquals(sea - bed, runs.depths[i], where);
+                if (sea - bed > Math.max(shallow, 0)) dredged++;
+            }
+            assertTrue(dredged > 60, dredged + " dredged at level " + level + ", terrain " + shallow);
+            if (shallow < 0) assertTrue(dry > 0);
+        }
+    }
+
     private static void unchangedFailure(int level, CityPlan plan, FarColumn column) {
         var original = column.packet; int bottom = column.bottom; var drops = column.drops.clone();
         assertFalse(CityFarOverlay.apply(level, plan, column));

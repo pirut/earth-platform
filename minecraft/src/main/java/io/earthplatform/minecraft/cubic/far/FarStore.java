@@ -62,7 +62,7 @@ import javax.annotation.Nullable;
 public final class FarStore implements AutoCloseable {
     /** Columns along a side of one file: a level's square around a player lies in four to nine files. */
     static final int REGION = 32;
-    private static final int MAGIC = 0x46415231, HEADER = 20, FORMAT = 1;
+    private static final int MAGIC = 0x46415231, HEADER = 20, FORMAT = 2;
     /** Longest a file stays open after it was last used. */
     private static final long IDLE_NANOS = 120_000_000_000L;
     /** Dead bytes a file may hold before it is written out afresh, once they also outweigh the live ones. */

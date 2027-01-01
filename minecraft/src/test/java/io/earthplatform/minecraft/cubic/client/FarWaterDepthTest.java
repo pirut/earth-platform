@@ -56,7 +56,7 @@ class FarWaterDepthTest {
     private interface Depths { int at(int x, int z); }
 
     /** A sea {@link #SEA} high over ground {@code depths} blocks below it, or that much above where negative. */
-    private static final class Sea extends SurfaceGenerator {
+    private static class Sea extends SurfaceGenerator {
         private final Depths depths;
         Sea(Depths depths) {
             super(1, SurfacePacketFixtures.biomes(), RandomSource.create(1));
@@ -82,6 +82,16 @@ class FarWaterDepthTest {
             assertNotNull(out.packet);
             assertTrue(out.sections.isEmpty(), "sent as runs");
             return out;
+        }
+    }
+
+    /** A river over flat ground {@code bed} high, that steps up by {@code up} blocks from {@link #SEA} at x {@code edge}. */
+    private static final class Steps extends Sea {
+        private final int bed, water, up, edge;
+        Steps(int bed, int water, int up, int edge) { super((x, z) -> 1); this.bed = bed; this.water = water; this.up = up; this.edge = edge; }
+        @Override protected void ground(int x, int z, int[] out) {
+            out[0] = bed;
+            out[1] = x < edge ? water : water + up;
         }
     }
 
@@ -177,6 +187,69 @@ class FarWaterDepthTest {
                     }
                 } finally { built.free(); }
             }
+        }
+    }
+
+    /** Where a river steps down, the water pouring over the edge stands in whole voxels over the lower one's own; its bed stays down. */
+    @Test void waterPouringOverAStepLeavesTheRiverbedWhereItIs() throws Exception {
+        int poured = 0;
+        for (int level = 1; level <= 4; level++) {
+            int voxel = 1 << level, width = Far.width(level);
+            for (int phase = 0; phase < Math.min(voxel, 8); phase++) for (int depth : new int[] {1, 3, 5, 9, 14}) for (int up : new int[] {1, 2, 5}) {
+                int water = SEA + phase, bed = water - depth;
+                Steps river = new Steps(bed, water, up, width / 2);
+                FarColumn column = river.column(level, 0, 0);
+                var built = FarMesher.build(job(level, 0, 0, column, null, null, Integer.MAX_VALUE));
+                try {
+                    String where = "level " + level + ", bed " + bed + ", water " + water + " under " + (water + up);
+                    long[] floors = floors(built, column.packet.bottom(), level);
+                    for (int cell = 0; cell < 256; cell++) assertEquals((bed + 1) * (long) UNIT, floors[cell] >> 8, 2, where + ", voxel column " + (cell & 15));
+                    int over = (Math.floorDiv(water + up, voxel) - Math.floorDiv(water, voxel)) * voxel;
+                    if (over > 0) poured++;
+                    int[] shades = shades(built, level);
+                    assertEquals(FarColumnMesh.waterDepthAlpha(depth), shades[3], where);
+                    assertEquals(FarColumnMesh.waterDepthAlpha(depth + over), shades[7], where + ": the shade where it pours goes by the water drawn there");
+                    assertEquals(FarColumnMesh.waterDepthAlpha(depth + up), shades[12], where);
+                } finally { built.free(); }
+            }
+        }
+        assertTrue(poured > 100, poured + " with water pouring");
+    }
+
+    /** Smooth ground takes its corners from four columns: all eight round one are made again when its water's floor moves. */
+    @Test void columnsAcrossACornerFollowTheFloorWhereTheGroundIsSmooth() throws Exception {
+        var game = FarRendererFixture.game(FarRendererFixture.emptyGame());
+        var thread = FarRendererFixture.renderThread(Thread.currentThread());
+        try {
+            for (int level : new int[] {2, FarAtmosphere.FIRST_SMOOTH}) for (boolean water : new boolean[] {true, false}) {
+                FarRenderer renderer = FarRendererFixture.renderer();
+                FarRendererFixture.set(FarRenderer.class, renderer, "cruising", true);
+                var hand = FarRenderer.class.getDeclaredMethod("hand", FarRenderer.Column.class, LongOpenHashSet.class, boolean.class);
+                hand.setAccessible(true);
+                var link = FarRenderer.class.getDeclaredMethod("link", FarRenderer.Column.class);
+                link.setAccessible(true);
+                @SuppressWarnings("unchecked") var columns = (it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<FarRenderer.Column>) FarRendererFixture.get(renderer, "columns");
+                @SuppressWarnings("unchecked") var places = (FarPlaces<FarRenderer.Column>) FarRendererFixture.get(renderer, "places");
+                Sea sea = new Sea((x, z) -> water ? 5 : -5);
+                for (int z = -1; z <= 1; z++) for (int x = -1; x <= 1; x++) {
+                    FarColumn made = sea.column(level, x, z);
+                    FarRenderer.Column column = new FarRenderer.Column(Far.key(level, x, z), made.packet.bottom(), null, drops(made), made.depths, made.packet, false);
+                    column.meshed = true;
+                    column.drawnPick = -7;
+                    columns.put(column.key, column);
+                    places.add(column);
+                    link.invoke(renderer, column);
+                }
+                hand.invoke(renderer, columns.get(Far.key(level, 0, 0)), new LongOpenHashSet(new long[] {CubeKey.pack(0, 200, 0)}), false);
+                for (int z = -1; z <= 1; z++) for (int x = -1; x <= 1; x++) {
+                    boolean corner = x != 0 && z != 0, own = x == 0 && z == 0;
+                    assertEquals(own || water && (!corner || level >= FarAtmosphere.FIRST_SMOOTH), columns.get(Far.key(level, x, z)).maskStale,
+                            "level " + level + (water ? "" : " without water") + ", the column at " + x + ", " + z);
+                }
+            }
+        } finally {
+            FarRendererFixture.renderThread(thread);
+            FarRendererFixture.game(game);
         }
     }
 

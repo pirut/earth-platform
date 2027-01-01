@@ -227,6 +227,74 @@ class FarServerEditsTest {
         } finally { server.close(); storage.close(); }
     }
 
+    private static final int POOL = 62, BED = POOL - 8;
+
+    /** Water eight blocks deep everywhere. */
+    private static final class Pool extends io.earthplatform.minecraft.cubic.gen.SurfaceGenerator {
+        private static final BlockState SAND = Blocks.SAND.defaultBlockState();
+        Pool() { super(1, SurfacePacketFixtures.biomes(), net.minecraft.util.RandomSource.create(1)); }
+        @Override protected void ground(int x, int z, int[] out) { out[0] = BED; out[1] = POOL; }
+        @Override protected Surface surface(int x, int z, int h, int w, int slope) {
+            return new Surface(SurfacePacketFixtures.biomes().getHolderOrThrow(Biomes.OCEAN), SAND, SAND, 0, 0, 0, 0, 0, false);
+        }
+        @Override public String id() { return "pool-test"; }
+        @Override public int seaLevel() { return POOL; }
+        @Override protected int shoreLevel() { return POOL; }
+        @Override protected boolean emeralds(int maxGround) { return false; }
+    }
+
+    private static LevelChunkSection pool(int cubeY, int bed, int water) {
+        LevelChunkSection cube = section();
+        for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+            int at = cubeY * 16 + y;
+            cube.setBlockState(x, y, z, (at <= bed ? Blocks.SAND : at <= water ? Blocks.WATER : Blocks.AIR).defaultBlockState(), false);
+        }
+        cube.recalcBlockCounts();
+        return cube;
+    }
+
+    /** The depth a far column says its water has (see {@link FarColumn#depths}) follows a pool filled in, dug deeper or built over. */
+    @Test void theDepthOfWaterFollowsWhatWasFilledInAndDugOut(@TempDir Path world) throws Exception {
+        CubeCodec codec = new CubeCodec(biomes);
+        CubeStorage storage = new CubeStorage(world.resolve("cubes"));
+        FarServer server = new FarServer(new Pool(), storage, codec, biomes);
+        try {
+            server.settle();
+            // The lower four blocks filled in; dug into the cube below, which is saved too; filled to the top; and saved with no change but a lamp under water.
+            save(storage, codec, CubeKey.pack(0, 3, 0), pool(3, BED + 4, POOL));
+            save(storage, codec, CubeKey.pack(1, 3, 0), pool(3, 0, POOL));
+            save(storage, codec, CubeKey.pack(1, 2, 0), pool(2, 40, POOL));
+            save(storage, codec, CubeKey.pack(0, 3, 1), pool(3, POOL, POOL));
+            LevelChunkSection lit = pool(3, BED, POOL);
+            lit.setBlockState(5, 10, 5, Blocks.SEA_LANTERN.defaultBlockState(), false);
+            save(storage, codec, CubeKey.pack(1, 3, 1), lit);
+            for (int level = 1; level <= Far.EDIT_LEVELS; level++) {
+                byte[] depths = generate(server, Far.key(level, 0, 0)).depths();
+                int cube = 16 >> level;
+                for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                    int expected = x < cube && z < cube ? 4 : x < 2 * cube && z < cube ? POOL - 40 : x < cube && z < 2 * cube ? 0 : 8;
+                    assertEquals(expected, depths[z << 4 | x], "level " + level + ", voxel column " + x + ", " + z);
+                }
+            }
+            // Coarser, builds stand on the ground as their summaries say.
+            FarColumn coarse = new FarColumn();
+            new Pool().farColumn(6, 0, 0, coarse);
+            var builds = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<FarBuilds.Summary>();
+            for (int z = 0; z < 4; z++) for (int x = 0; x < 4; x++) for (int y = 3; y < 9; y++) {
+                byte[] tops = new byte[256];
+                java.util.Arrays.fill(tops, (byte) 15);
+                builds.put(CubeKey.pack(x, y, z), new FarBuilds.Summary(tops, 0, Blocks.BRICKS.defaultBlockState()));
+            }
+            assertEquals(8, coarse.depths[0]);
+            assertTrue(FarBuilds.fold(6, 0, 0, builds, coarse, (column, index) -> {
+                while (column.sections.size() <= index) column.sections.add(section());
+                return column.sections.get(index);
+            }) > 0);
+            assertEquals(0, coarse.depths[0]);
+            assertEquals(8, coarse.depths[1]);
+        } finally { server.close(); storage.close(); }
+    }
+
     /** The world closes while the last saved cube is read, and that one holds no build: the scan comes to its end as if all were well. */
     @Test void aScanCutShortByTheWorldClosingIsNotMarkedDone(@TempDir Path world) throws Exception {
         CubeCodec codec = new CubeCodec(biomes);

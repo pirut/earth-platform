@@ -1635,6 +1635,7 @@ public final class FarServer {
         if (edits.isEmpty()) return;
         int perCube = 16 >> level, cubes = 1 << level;
         boolean blocks = level == Far.FINEST_LEVEL;
+        FarBeds beds = FarBeds.of(level, columnX, columnZ, column);
         long touched = 0; // Far.MAX_SECTIONS is 64.
         int minX = columnX * cubes, minZ = columnZ * cubes;
         for (LongIterator it = edits.iterator(); it.hasNext();) {
@@ -1649,6 +1650,7 @@ public final class FarServer {
                     () -> column.provisional = true);
             LevelChunkSection target = section(column, sectionIndex);
             touched |= 1L << sectionIndex;
+            if (beds != null) beds.cube(CubeKey.x(key), CubeKey.y(key), CubeKey.z(key), cube);
             int baseX = (CubeKey.x(key) - minX) * perCube, baseY = voxelY & 15, baseZ = (CubeKey.z(key) - minZ) * perCube;
             for (int y = 0; y < perCube; y++) for (int z = 0; z < perCube; z++) for (int x = 0; x < perCube; x++) {
                 BlockState state = blocks ? blockVoxel(cube.getBlockState(x, y, z)) : downsample(cube, x << level, y << level, z << level, 1 << level);
@@ -1665,6 +1667,7 @@ public final class FarServer {
             }
         }
         if (touched == 0) return;
+        if (beds != null) beds.finish();
         for (; touched != 0; touched &= touched - 1) {
             int i = Long.numberOfTrailingZeros(touched);
             LevelChunkSection section = column.sections.get(i);

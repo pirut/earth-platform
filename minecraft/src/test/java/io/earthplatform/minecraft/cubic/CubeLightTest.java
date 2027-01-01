@@ -149,8 +149,6 @@ class CubeLightTest {
     @Test void noDaylightComesInUnderWaterFromCubesNotLoaded() {
         for (int way = 0; way < 2; way++) for (int depth : new int[] {12, 5, 1}) {
             byte[] all = seaLight(depth, c -> true, way);
-            if (depth == 12) System.out.println("WATER_LIGHT way=" + way + " depth 12, all loaded: " + all[0] + ", nothing loaded to the east, from that edge inward: "
-                    + java.util.stream.IntStream.range(0, 16).map(i -> seaLight(12, c -> c % 3 != 2, 0)[8 << 4 | 15 - i]).boxed().toList());
             for (byte light : all) assertEquals(all[0], light);
             // East gone; east and south with the corner; all but the middle; a corner alone.
             assertArrayEquals(all, seaLight(depth, c -> c % 3 != 2, way), "depth " + depth);

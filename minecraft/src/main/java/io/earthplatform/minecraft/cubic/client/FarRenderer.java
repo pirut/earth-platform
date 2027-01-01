@@ -2864,6 +2864,11 @@ public final class FarRenderer {
             // So do all where its water's floor moves between its true height and its voxels' (see FarMesher#floor).
             else if (side != null && floorMoves) scheduleMasked(side, false);
         }
+        // Smooth ground takes the height of its corners from the columns across them too.
+        if (floorMoves && column.level >= FarAtmosphere.smoothFrom(cruising)) for (int corner = 0; corner < 4; corner++) {
+            Column diagonal = held(column.diagonal(corner));
+            if (diagonal != null) scheduleMasked(diagonal, false);
+        }
     }
 
     private void scheduleMasked(Column column, boolean lost) {
