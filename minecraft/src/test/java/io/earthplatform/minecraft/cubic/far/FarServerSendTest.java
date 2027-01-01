@@ -703,6 +703,37 @@ class FarServerSendTest {
         standInArrives(viewer, ahead);
     }
 
+    /** The client holds a column asked for back for ten seconds: a player coming near it must not have to ask again. */
+    @Test void aStandInOfTheEdgeLeavesItsQueueWhenItsPlayerComesNearWithoutAskingAgain() throws Exception {
+        land.holdEdge = new CountDownLatch(1);
+        FakeViewer viewer = FakeViewer.at(0, 0, true);
+        long[] edge = new long[256];
+        // All still in an edge from where the player goes: only the one asked for below comes near.
+        for (int i = 0; i < edge.length; i++) edge[i] = Far.key(Far.MAX_LEVEL, 30 + i % 6, i / 6 - 21);
+        long ahead = Far.key(Far.MAX_LEVEL, 60, 0);
+        server.requestPreviews(viewer, edge);
+        server.requestPreviews(viewer, new long[] {ahead});
+        viewer.move(60 * Far.width(Far.MAX_LEVEL), 0);
+        standInArrives(viewer, ahead);
+    }
+
+    /** The real columns give processors to the stand-ins near by, never to the edge, which comes after everything else. */
+    @Test void theEdgeTakesNoProcessorFromTheRealColumns() throws Exception {
+        land.holdEdge = new CountDownLatch(1);
+        FakeViewer viewer = FakeViewer.at(0, 0, true);
+        server.requestPreviews(viewer, new long[] {Far.key(Far.MAX_LEVEL, 30, 0)});
+        var edge = FakeViewer.pools(server).get(2);
+        for (long end = System.nanoTime() + 20_000_000_000L; edge.getActiveCount() == 0; Thread.sleep(1)) assertTrue(System.nanoTime() < end);
+        Thread.sleep(50);
+        assertEquals(0, count("previewsAtWork"));
+        Thread thread = edge.getThreadFactory().newThread(() -> {});
+        assertEquals(Thread.MIN_PRIORITY, thread.getPriority());
+        // One near by still counts.
+        land.holdStandIns = new CountDownLatch(1);
+        server.requestPreviews(viewer, keys(0, 1));
+        for (long end = System.nanoTime() + 20_000_000_000L; count("previewsAtWork") != 1; Thread.sleep(1)) assertTrue(System.nanoTime() < end);
+    }
+
     @Test void standInsReadyAndNotSentAreBounded() throws Exception {
         FakeViewer viewer = FakeViewer.at(0, 0, true);
         viewer.writable(false);

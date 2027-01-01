@@ -2168,10 +2168,6 @@ public final class FarRenderer {
      * edge in view: ahead of it, the edge a player looks at came about half as late again. The server makes the
      * edge's stand-ins on threads of their own, so what is near never waits on them there.
      */
-    private long standInOrder(long key, int bx, int bz) {
-        return standInOrder(key, bx, bz, lookX, lookZ, finest, Far.hole(), outer);
-    }
-
     static long standInOrder(long key, int bx, int bz, double lookX, double lookZ, int finest, int hole, int outer) {
         return standInOrder(key, bx, bz, lookX, lookZ, finest, hole, outer, Far.added(bx, bz, finest, hole, outer));
     }
@@ -2937,6 +2933,7 @@ public final class FarRenderer {
         int free = admission - meshing;
         if (dueColumns.isEmpty()) return;
         admissionBatch.begin(Math.min(free, dueColumns.size()));
+        var added = Far.added(bx, bz, finest, Far.hole(), outer);
         for (Column column : dueColumns) {
             if (!now && column.due > ticks) continue;
             if (column.building) {
@@ -2963,7 +2960,7 @@ public final class FarRenderer {
             // middles still come early, so no sky shows between the horizon and the near ground.
             boolean overGround = column.preview && Far.refined(column.level, Far.x(column.key), Far.z(column.key), bx, bz, finest)
                     && nearSquare(column, bx, bz);
-            if (FIRST_MESH_ORDER && !column.meshed && !overGround) order = column.preview ? standInOrder(column.key, bx, bz) - (4L << 40) : firstMeshOrder(column.key, bx, bz) - (5L << 40);
+            if (FIRST_MESH_ORDER && !column.meshed && !overGround) order = column.preview ? standInOrder(column.key, bx, bz, lookX, lookZ, finest, Far.hole(), outer, added) - (4L << 40) : firstMeshOrder(column.key, bx, bz) - (5L << 40);
             else if (FIRST_MESH_ORDER && column.drawnPick == pickSerial && column.level <= finest + 1) order = priority(column.key, bx, bz) - (5L << 40);
             else order = (column.drawnPick == pickSerial ? 0 : 1L << 40) + priority(column.key, bx, bz);
             admissionBatch.offer(order, column);

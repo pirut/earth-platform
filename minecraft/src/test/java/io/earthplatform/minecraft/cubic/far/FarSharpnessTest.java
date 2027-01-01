@@ -291,4 +291,18 @@ class FarSharpnessTest {
             Far.sharpness(1.0);
         }
     }
+
+    /** What the server takes for the edge a farther distance added is what the client does, at every sharpness. */
+    @Test void serverAndClientAgreeOnTheEdgeAtEverySharpness() {
+        for (double scale : new double[] {1.3, 1.6, 2.0, 3.0, 4.0}) {
+            int hole = Far.hole(scale, Far.DEFAULT_DETAIL), outer = 2 * 24 + 1;
+            for (int[] at : new int[][] {{8, 8}, {-1, 4095}, {100_000, -77_777}}) {
+                var added = Far.added(at[0], at[1], Far.MIN_LEVEL, hole, outer);
+                new Far.Window(at[0], at[1], Far.MIN_LEVEL, hole, outer).forEach(key -> {
+                    if (added.test(key) != FarServer.pastDefaultReach(key, at[0], at[1])) org.junit.jupiter.api.Assertions.fail(
+                            "sharpness " + scale + " at " + at[0] + " " + at[1] + ": level " + Far.level(key) + " column " + Far.x(key) + " " + Far.z(key));
+                });
+            }
+        }
+    }
 }

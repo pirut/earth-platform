@@ -432,7 +432,7 @@ public final class FarServer {
             java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.PriorityBlockingQueue<>(), NamedThreads.numbered("Earth far stand-ins", Thread.NORM_PRIORITY - 1));
     /** The same for the stand-ins past the default distance (see {@link #EDGE_WORKERS}). */
     private final java.util.concurrent.ThreadPoolExecutor edgeWorkers = new java.util.concurrent.ThreadPoolExecutor(EDGE_WORKERS, EDGE_WORKERS, 30,
-            java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.PriorityBlockingQueue<>(), NamedThreads.numbered("Earth far stand-ins, edge", Thread.NORM_PRIORITY - 1));
+            java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.PriorityBlockingQueue<>(), NamedThreads.numbered("Earth far stand-ins, edge", Thread.MIN_PRIORITY));
     private final java.util.concurrent.atomic.AtomicLong previewOrder = new java.util.concurrent.atomic.AtomicLong();
     private final RotatingCache<Long, Entry> previewCache = new RotatingCache<>(PREVIEW_CACHE);
     /** Stand-ins waiting or being made. */
@@ -468,7 +468,7 @@ public final class FarServer {
         /** The jobs its player has started and that have not run (see {@link Session#previewJobs}); null for one made ahead. */
         @Nullable private final AtomicInteger started;
         private boolean ahead, begun, over;
-        /** Whether it stands in the edge's queue; the server's thread alone reads and sets it. */
+        /** Whether it stands in the edge's queue. Set by the server's thread before the job is queued, read by the thread that runs it. */
         private boolean edge;
         private int players;
 
@@ -538,8 +538,12 @@ public final class FarServer {
             Entry before = previewCache.get(key);
             if (before != null) return before;
             // One waiting on data uses no processor: the real columns, which mostly wait on data over a new place, start meanwhile.
-            io.earthplatform.geography.globe.DataWaits.watch(waiting -> previewsAtWork.addAndGet(waiting ? -1 : 1));
-            previewsAtWork.incrementAndGet();
+            // The edge's take none from them: made while nothing else is, they would slow the real columns for the far edge alone.
+            boolean counted = !edge;
+            if (counted) {
+                io.earthplatform.geography.globe.DataWaits.watch(waiting -> previewsAtWork.addAndGet(waiting ? -1 : 1));
+                previewsAtWork.incrementAndGet();
+            }
             try {
                 FarColumn column = new FarColumn();
                 generator.farPreview(Far.level(key), Far.x(key), Far.z(key), column);
@@ -560,17 +564,22 @@ public final class FarServer {
                 }
                 return null;
             } finally {
-                previewsAtWork.decrementAndGet();
+                if (counted) previewsAtWork.decrementAndGet();
                 io.earthplatform.geography.globe.DataWaits.watch(null);
             }
         }
     }
 
-    /** Whether a column lies past what the default distance reaches from a place: in an edge a farther distance added. */
-    private static boolean pastDefaultReach(long key, int bx, int bz) {
+    /**
+     * Whether a column lies in an edge a farther distance added ({@link Far#added}, which the client orders by). By its
+     * coarsest ancestor: the default distance's square reaches {@link Far#DEFAULT_OUTER} coarsest columns, and gives the
+     * finer levels a middle one short of that, as the coarsest level keeps its outer ring.
+     */
+    static boolean pastDefaultReach(long key, int bx, int bz) {
         int shift = Far.MAX_LEVEL - Far.level(key);
-        return Math.max(Math.abs((Far.x(key) >> shift) - Far.column(bx, Far.MAX_LEVEL)),
-                Math.abs((Far.z(key) >> shift) - Far.column(bz, Far.MAX_LEVEL))) > Far.DEFAULT_OUTER;
+        int away = Math.max(Math.abs((Far.x(key) >> shift) - Far.column(bx, Far.MAX_LEVEL)),
+                Math.abs((Far.z(key) >> shift) - Far.column(bz, Far.MAX_LEVEL)));
+        return away > (shift == 0 ? Far.DEFAULT_OUTER : Far.DEFAULT_OUTER - 1);
     }
 
     /** A stand-in still waiting in the edge's queue, for a column that is near a player by now, moves to the others. */
@@ -914,13 +923,16 @@ public final class FarServer {
         }
         /** Where the player stood when its stand-ins were last gone over for those left behind. */
         int sweptX, sweptZ;
-        void sweepStandIns(int bx, int bz) {
+        void sweepStandIns(int bx, int bz, java.util.function.Consumer<PreviewJob> near) {
             sweptX = bx;
             sweptZ = bz;
             for (var it = standIns.long2ObjectEntrySet().fastIterator(); it.hasNext(); ) {
                 var entry = it.next();
                 StandIn standIn = entry.getValue();
-                if (standIn.wantedAt(entry.getLongKey(), bx, bz)) continue;
+                if (standIn.wantedAt(entry.getLongKey(), bx, bz)) {
+                    if (standIn.job != null && standIn.made == null && !pastDefaultReach(entry.getLongKey(), bx, bz)) near.accept(standIn.job);
+                    continue;
+                }
                 refuseStandIn(entry.getLongKey());
                 it.remove();
                 dropped(standIn);
@@ -2011,7 +2023,7 @@ public final class FarServer {
                 n++;
             }
             if (ticks % 200 == 0 || Math.abs((long) session.bx - session.sweptX) >= Far.width(Far.MAX_LEVEL) || Math.abs((long) session.bz - session.sweptZ) >= Far.width(Far.MAX_LEVEL))
-                session.sweepStandIns(session.bx, session.bz);
+                session.sweepStandIns(session.bx, session.bz, this::nearer);
             // Stand-ins first: they are what fills the view at once. For a remote player that is those in view, then a share
             // of the tick for the rest, so the ground looked at does not wait behind stand-ins for what is behind the player.
             session.standInsLeft = previewLimit;
