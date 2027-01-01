@@ -262,7 +262,11 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     }
     @Override public BlockState[] cover(int x, int z) {
         int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
-        Surface natural = super.surface(x, z, surfaceY(x, z), waterY(x, z), slope);
+        int y = surfaceY(x, z), water = waterY(x, z);
+        // A plan is made by whoever asks for it first: its ground must not depend on, or touch, what that thread is making.
+        FieldRules fields = rules();
+        Surface natural = fields == null ? super.surface(x, z, y, water, slope)
+                : fields.probing(() -> super.surface(x, z, y, water, slope));
         return new BlockState[] {natural.top(), natural.under()};
     }
     @Override public CitySource.Features surroundings(int x0, int z0, int width) {
