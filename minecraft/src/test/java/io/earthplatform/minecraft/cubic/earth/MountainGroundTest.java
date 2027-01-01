@@ -220,9 +220,16 @@ class MountainGroundTest {
         try (var world = bareFace(37.7459, -119.5332)) {
             int y = EarthGenerator.SEA + 2500;
             for (int voxel : new int[] {1, 2, 4, 8}) {
-                var sheer = tops(world, y, 12, voxel);
-                for (Block pale : Set.of(Blocks.DIORITE, Blocks.TUFF)) assertFalse(sheer.containsKey(pale), "sheer at voxel " + voxel + ": " + sheer);
-                assertTrue(sheer.getOrDefault(Blocks.STONE, 0) > 1000, "sheer at voxel " + voxel + ": " + sheer);
+                // A top of any other rock than what the face shows under it is a cap. Granite's pale walls are one rock all the way down.
+                var sheer = new java.util.HashMap<Block, Integer>();
+                for (int dz = 0; dz < 60; dz++) for (int dx = 0; dx < 60; dx++) {
+                    Surface s = world.generator.surface(world.homeX + dx * 3 * voxel, world.homeZ + dz * 3 * voxel, y, EarthGenerator.DRY, 12, voxel, null);
+                    sheer.merge(s.top().getBlock(), 1, Integer::sum);
+                    assertSame(s.top(), s.under(), "a cap at voxel " + voxel);
+                    assertTrue(s.top().is(Blocks.STONE) || world.generator.cliffRock(s.under()) || s.top().is(Blocks.ANDESITE), s.top() + " shows down a face");
+                }
+                assertFalse(sheer.containsKey(Blocks.TUFF), "sheer at voxel " + voxel + ": " + sheer);
+                assertTrue(sheer.getOrDefault(Blocks.DIORITE, 0) + sheer.getOrDefault(Blocks.CALCITE, 0) > 1000, "sheer at voxel " + voxel + ": " + sheer);
                 var slab = tops(world, y, 3, voxel);
                 assertTrue(slab.getOrDefault(Blocks.DIORITE, 0) > 300, "a granite slab stays pale: " + slab);
             }
@@ -475,12 +482,12 @@ class MountainGroundTest {
                 double near = 0;
                 StringBuilder seen = new StringBuilder("rise " + rise);
                 for (int level = 0; level <= 5; level++) {
-                    // Every voxel size over the same 1024 blocks, in chunks spread evenly, for the rock differs from stream to stream.
+                    // Every voxel size over the same 1024 blocks down the slope and 8192 along it, in chunks spread evenly, for the rock differs from flow to flow.
                     int chunks = Math.min(8, 64 >> level), apart = (64 >> level) / chunks, side = 16 * chunks, dark = 0, turns = 0;
-                    boolean[] wall = new boolean[side * side];
-                    for (int k = 0; k < (side / 16) * (side / 16); k++) {
+                    boolean[] wall = new boolean[side * side * 8];
+                    for (int k = 0; k < chunks * chunks * 8; k++) {
                         FarColumn column = new FarColumn();
-                        int cx = k % (side / 16), cz = k / (side / 16);
+                        int cx = k % chunks, cz = k / chunks;
                         earth.farColumnCompact(level, (world.homeX >> 4 + level) + cx * apart, (world.homeZ >> 4 + level) + cz * apart, column);
                         for (int cell = 0; cell < 256; cell++)
                             wall[(cz * 16 + (cell >> 4)) * side + cx * 16 + (cell & 15)] = column.packet.block(cell & 15, column.packet.top(cell, s -> !s.isAir()), cell >> 4).is(Blocks.SMOOTH_BASALT);
@@ -815,7 +822,7 @@ class MountainGroundTest {
             EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(46, 8), world.tiles, world.cover, null, null);
             for (int relief = 0; relief <= 3; relief++) {
                 if (relief == 1) earth.enableReliefV1(); else if (relief == 2) earth.enableReliefV2(); else if (relief == 3) earth.enableReliefV3();
-                for (Block rock : List.of(Blocks.DIORITE, Blocks.SMOOTH_BASALT, Blocks.CALCITE)) assertEquals(relief == 3, earth.cliffRock(rock.defaultBlockState()), rock + " in relief v" + relief);
+                for (Block rock : List.of(Blocks.DIORITE, Blocks.SMOOTH_BASALT, Blocks.CALCITE, Blocks.DEEPSLATE, Blocks.ANDESITE)) assertEquals(relief == 3, earth.cliffRock(rock.defaultBlockState()), rock + " in relief v" + relief);
                 assertTrue(earth.cliffRock(Blocks.SANDSTONE.defaultBlockState()));
                 assertFalse(earth.cliffRock(Blocks.STONE.defaultBlockState()) || earth.cliffRock(Blocks.DIRT.defaultBlockState()));
             }
