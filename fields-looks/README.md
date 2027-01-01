@@ -15,7 +15,7 @@ Drawn from the generated ground (not screenshots): each block in the average col
 
 ## Second round (PR 511, no pale lines along steps, lines along the long side)
 
-`caen-near`, `caen-steps`, `caen-eye`, `caen-far0` and `flevoland-near` are redrawn: left is PR 511 as it was at 45a806ff, right is after review round 2 (a cut field's direction comes from its number; in `flevoland-near` the right-hand field's rows turned for that reason, if it is a cut one). Wheat now stands as upright plants in the slant views (two flat planes a column, so an approximation of the game's crop model). The table above and the other drawings are from the first round, and their ploughed tone is the old one (coarse dirt; it is terracotta now).
+`caen-near`, `caen-steps`, `caen-eye`, `caen-far0` and `flevoland-near` are redrawn: left is PR 511 as it was at 45a806ff, right is after review round 2 (a cut field's direction comes from its number; in `flevoland-near` the right-hand field's rows turned for that reason). Wheat now stands as upright plants in the slant views (two flat planes a column, so an approximation of the game's crop model). The table above and the other drawings are from the first round, and their ploughed tone is the old one (coarse dirt; it is terracotta now).
 
 - `caen-eye.png`: a few steps seen from nearly level.
 - `caen-far0.png`: far level 0 from straight above.
