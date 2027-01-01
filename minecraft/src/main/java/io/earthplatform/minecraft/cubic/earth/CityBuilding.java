@@ -140,6 +140,10 @@ final class CityBuilding {
     final int front;
     /** Blocks from one floor block to the next, columns from one window to the next, and blocks the roof rises above the eaves. */
     final int storey, bay, rise;
+    /** How many storeys of a home reach up into its roof with more than their highest block, see {@link #levels}: 0 or 1. */
+    private final int attic;
+    /** The floor, counted in blocks from the lowest one, over a storey that is a block lower than the others, or far up if there is none. */
+    private final int dip;
     private final int style, form;
     private final Palette palette;
     /** What the outer walls are made of. */
@@ -160,6 +164,8 @@ final class CityBuilding {
     final boolean nave;
     /** The walls and windows of a building in streets-v4 that is no tower, church or villa on a warm coast, or null. */
     @Nullable final CityFront facade;
+    /** What fronts are like in that part of the world, or null. The rooms of a home go by it too. */
+    @Nullable final CityFront.Kit region;
     /** A town house in a row. Only that has a stoop, or walls between it and the next one. */
     private final boolean row;
     /** What a town house in a row knows of its neighbours, see {@link #beside}. */
@@ -345,7 +351,9 @@ final class CityBuilding {
      */
     private CityFront.Beside beside() {
         CityFront.Beside found = beside;
-        return found != null ? found : row ? beside = CityFront.beside(this, scale, use == CityUse.HOME || use == CityUse.UNKNOWN) : CityFront.Beside.NONE;
+        return found != null ? found : row ? beside = CityFront.beside(this, scale, (use == CityUse.HOME || use == CityUse.UNKNOWN)
+                // Steps to a raised floor are not worth the storey over it.
+                && height - 1 - CityFront.STOOP >= CityHome.STOREY + 3) : CityFront.Beside.NONE;
     }
 
     /** Blocks the lowest floor lies over the ground, with steps up to the front door. */
@@ -353,8 +361,19 @@ final class CityBuilding {
     /** The lowest floor, at full size. From afar a house has no stoop. */
     int bottom() { return row ? base + stoop() : base; }
 
-    /** The storeys under the eaves of a building with a {@link #facade}. Within a parapet the roof lies a block lower. */
-    private int storeys(Slice s) { return Math.max(1, (s.eave - (parapet ? 1 : 0) - s.bottom) / storey); }
+    /**
+     * The storeys under the eaves of a building with a {@link #facade}. Within a parapet the roof lies a block lower.
+     *
+     * @param loft whether rooms lie in the roof
+     */
+    private int storeys(Slice s, boolean loft) {
+        int room = s.eave - (parapet ? 1 : 0) - s.bottom;
+        // One that reaches up into the roof counts if its window is under the eaves.
+        return Math.max(1, home ? CityHome.fit(room, storey) + (loft && storeyTop(room) ? 1 : 0) : room / storey);
+    }
+
+    /** Whether the eaves are high enough for a window in the storey that reaches up into the roof. */
+    private boolean storeyTop(int room) { return dip != Integer.MAX_VALUE || CityHome.fit(room, storey) * storey + 1 < room; }
 
     /** See {@link #arcs}. */
     @Nullable private static double[] arcs(double[] ring) {
@@ -452,11 +471,14 @@ final class CityBuilding {
             proxy = parent.proxy;
             deck = parent.deck;
             storey = parent.storey;
+            attic = 0;
+            dip = Integer.MAX_VALUE;
             bay = parent.bay;
             kit = parent.kit;
             tile = parent.tile;
             facade = parent.facade;
             row = false;
+            region = null;
             scale = 1;
             arcs = parent.facade == null ? null : arcs(outline);
             CityRoof slopes = bearing || parent.roof == null ? null : CityRoof.of(rings, 1, Math.min(parent.rise, Math.max(0, height - 3)), true);
@@ -501,10 +523,13 @@ final class CityBuilding {
             look = hash;
             form = style = rise = 0;
             storey = bay = 3;
+            attic = 0;
+            dip = Integer.MAX_VALUE;
             proxy = deck = null;
             kit = null;
             facade = null;
             row = false;
+            region = null;
             arcs = null;
             roof = null;
             tile = null;
@@ -530,12 +555,18 @@ final class CityBuilding {
             int about = guessed ? area > 75 ? terrain.typicalHeight(x, z) : 0 : h;
             slopes = slopes(feature, hash, area, guessed ? 0 : h, about);
             if (guessed) {
-                storeys = storeys(hash, area, about, slopes == null ? 2 : slopes.rise + 1);
-                h = storeys * 3 + (slopes == null ? 2 : slopes.rise + 1);
+                // A room to live in is three blocks high, and nothing is left between the highest one and the roof.
+                int over = slopes == null ? 1 : slopes.rise;
+                storeys = storeys(hash, area, about, over, CityHome.STOREY);
+                if (lived(feature, storeys, storeys <= 3 && area <= 420)) h = storeys * CityHome.STOREY + over;
+                else {
+                    storeys = storeys(hash, area, about, over + 1, 3);
+                    h = storeys * 3 + over + 1;
+                }
                 if (slopes != null && h >= 36 && use != CityUse.WORSHIP) {
                     // As high as an office tower, and those are flat.
                     slopes = null;
-                    storeys = storeys(hash, area, about, 2);
+                    storeys = storeys(hash, area, about, 2, 3);
                     h = storeys * 3 + 2;
                 }
             }
@@ -548,6 +579,11 @@ final class CityBuilding {
                 floors = Math.max(floors, nearbyFloors + Math.floorMod(hash >>> 3, 3) - 1);
             }
             h = floors * 3 + 2;
+            if (kit != null && floors <= 3 && area <= 420 && lived(feature, floors, true)) {
+                // As many high storeys as come closest to that.
+                floors = Math.max(1, Math.round(floors * 3f / CityHome.STOREY));
+                h = floors * CityHome.STOREY + 2;
+            }
             storeys = floors;
         }
         int middle = Math.max(terrain.land(x, z), terrain.water(x, z));
@@ -567,8 +603,9 @@ final class CityBuilding {
         house = (kit != null && storeys > 0 ? storeys <= 3 : h <= (slopes != null ? 14 : 12)) && area <= 420 && feature.base() == 0;
         // The balconies of warm coast blocks run through their upper rooms.
         home = streets && feature.base() == 0 && !tower && !belfry && !(coastal && !house)
-                && CityHome.is(use, CityHome.area(outline) * scale * scale, guessed ? storeys : CityHome.storeys(h), house);
-        CityFront.Kit fronts = kit == null || coastal || belfry || tower || nave && !house ? null : looks.fronts();
+                && lived(feature, guessed ? storeys : CityHome.storeys(h), house);
+        region = looks == null ? null : looks.fronts();
+        CityFront.Kit fronts = kit == null || coastal || belfry || tower || nave && !house ? null : region;
         // Town houses under flat roofs stand in a row. Some places have a look of their own for them.
         row = fronts != null && fronts.rows() != null && home && slopes == null && h >= 8 && Math.min(depth, reach)*2*scale <= 11;
         base = ground + feature.base();
@@ -596,7 +633,7 @@ final class CityBuilding {
                     : finish != null ? finish : usual;
             wall = facade != null ? palette.wall : colour(feature.colour(), mapped < 0 ? palette.wall : nearest(mapped));
             // A guessed height has three blocks for each storey.
-            storey = nave ? height : tower || !house && !row && (facade != null && !home || (style & 1) == 0) && (kit == null || storeys == 0) ? 4 : 3;
+            int blocks = nave ? height : tower || !house && !row && (facade != null && !home || (style & 1) == 0) && (kit == null || storeys == 0) ? 4 : 3;
             bay = tower ? 4 + style % 3 : 3 + (style & 1);
             boolean pitched = house && h >= 5 && (style != 0 || latitude > 45);
             boolean attic = !house && !tower && area < (stone ? 2200 : 1000) && height > 10 && feature.base() == 0 && style < (stone ? 7 : 4);
@@ -607,6 +644,11 @@ final class CityBuilding {
             roofMaterial = tile != null ? tile.full() : kit != null ? CityRoofKit.pick(kit.flats(), district, own) : stone && !tower && !house ? STONE_BRICKS : palette.roof;
             hipped = attic || (style & 1) == 0;
             parapet = rise == 0 && height > 4 && (kit != null || (style & 2) == 0);
+            int room = top - rise - (parapet ? 1 : 0) - base;
+            boolean loft = home && roof != null && !guessed && CityHome.loft(h) && lofty(h);
+            storey = !home ? blocks : loft ? CityHome.STOREY : CityHome.storey(room);
+            dip = loft && h % CityHome.STOREY != 0 ? h - CityHome.STOREY : Integer.MAX_VALUE;
+            this.attic = loft ? (h + 1) / CityHome.STOREY - CityHome.fit(room, storey) : home && roof != null && storey == CityHome.STOREY && attic(room) ? 1 : 0;
             terraced = tower && height > 50 && base == ground && depth > 6 && style % 3 != 0;
             return;
         }
@@ -661,19 +703,19 @@ final class CityBuilding {
         wall = skin;
         // Sunlit glass reads as pale blue-grey from afar. A mapped glass colour keeps its own match.
         proxy = f == GLASS && glassy && tinted != null ? tinted : CLAY;
-        storey = !house && (f == GLASS || f == MODERN) ? 4 : 3;
         int pair = (int)(look >>> 36 & 1);
         bay = house ? 3 + pair : f == BALCONY ? 4 + pair : f == MODERN ? 4 + 2*pair : 3;
-        int r = 0;
+        int r = 0, eaves = home ? height - CityHome.roof(height) : 3;
         if (house) {
-            if (f != MODERN && h >= 5) r = Math.clamp(Math.round(depth * .45), 2, Math.min(height - 3, 6));
+            if (f != MODERN && h >= 5) r = home ? Math.min((int) Math.max(2, Math.round(depth * .45)), Math.min(height - eaves, 6)) : Math.clamp(Math.round(depth * .45), 2, Math.min(height - 3, 6));
         } else if (f == MEDITERRANEAN && height >= 8 && (tower || feature.base() == 0)) {
             // A tiled pyramid crowns a tower; a lower block gets a tiled rim round a flat deck.
             r = Math.clamp(Math.round(depth * .45), 2, Math.min(height - 3, tower ? 6 : 3));
         }
         if (kit != null && r > 0) {
             // A tiled rim round a deck is two blocks high, a house as high as it is wide allows.
-            slopes = CityRoof.of(rings, tower ? 1 : .5, house ? Math.min(height - 3, 5) : r, !house || (look >>> 50 & 1) == 0);
+            slopes = CityRoof.of(rings, tower ? 1 : .5, house ? Math.min(height - eaves, 5) : r, !house || (look >>> 50 & 1) == 0);
+            if (home && house && slopes.rise > 1 && CityHome.squeezed(height - slopes.rise)) slopes = CityRoof.of(rings, .5, slopes.rise - 1, (look >>> 50 & 1) == 0);
             r = slopes.rise;
         }
         roof = r == 0 ? null : slopes;
@@ -683,6 +725,9 @@ final class CityBuilding {
         roofMaterial = cover;
         hipped = true;
         parapet = rise == 0 && height > 4;
+        attic = 0;
+        dip = Integer.MAX_VALUE;
+        storey = home ? CityHome.storey(top - rise - (parapet ? 1 : 0) - base) : !house && (f == GLASS || f == MODERN) ? 4 : 3;
         solidRail = (look >>> 48 & 1) == 0;
         terraced = tower && height > 50 && base == ground && depth > 6 && (f == BALCONY || f == MODERN)
                 && (look >>> 44 & 1) == 0;
@@ -713,25 +758,97 @@ final class CityBuilding {
         CityRoof found = CityRoof.of(rings, pitch, most, hip);
         // Too wide for its height, a steep one would be cut off. A low one still has its ridge.
         if (pitch > .75 && found.flat && !belfry) found = CityRoof.of(rings, .5, most, hip);
+        if (small && mapped == 0 && about >= 11 && !worship && !belfry && lived(feature, 2, true)) {
+            // No higher than leaves two storeys the height that is usual here.
+            int left = Math.max(CityHome.LOFT, about - 2 * CityHome.STOREY);
+            if (found.rise > left) found = CityRoof.of(rings, Math.min(pitch, .75), left, hip);
+            if (pitch > .5 && found.flat) found = CityRoof.of(rings, .5, left, hip);
+        }
         if (small && mapped > 0 && mapped <= 14 && !worship && !belfry) {
             // The storeys come first, and the roof has what they leave of the height; the highest one is under it if they leave nearly nothing.
             int left = mapped - 3 * CityHome.storeys(mapped);
             if (left < 2) left += 3;
+            boolean dwelling = lived(feature, CityHome.storeys(mapped), true), loft = dwelling && CityHome.loft(mapped);
+            if (dwelling) left = loft ? CityHome.LOFT : CityHome.roof(mapped);
             if (found.rise > left) {
                 // Three in four is still steep, and has its ridge where the steepest one would be cut off.
                 found = CityRoof.of(rings, Math.min(pitch, .75), left, hip);
-                if (pitch > .5 && found.flat) found = CityRoof.of(rings, .5, left, hip);
+                // Over rooms a ridge a few blocks wide is better than a low slope that leaves them no height.
+                if (pitch > .5 && found.flat && !(loft && found.width(left) <= 5)) found = CityRoof.of(rings, .5, left, hip);
             }
         }
+        // A block lower is worth it where two storeys under it would be low ones.
+        if (small && mapped > 0 && !worship && !belfry && found.rise > 1 && CityHome.squeezed(mapped - found.rise) && !CityHome.loft(mapped) && lived(feature, CityHome.storeys(mapped), true))
+            found = CityRoof.of(rings, Math.min(pitch, .75), found.rise - 1, hip);
         return found.rise == 0 ? null : found;
     }
 
-    /** How many storeys to give a building the map has no height for: mostly as many as its neighbours. */
-    private static int storeys(long hash, double area, int about, int roof) {
+    /** Whether people live there, going by all but its height. */
+    private boolean lived(Building feature, int storeys, boolean house) {
+        return feature.base() == 0 && CityHome.is(use, area(), storeys, house);
+    }
+
+    /** Square metres of ground it stands on. */
+    double area() { return CityHome.area(rings.getFirst()) * scale * scale; }
+
+    /** Whether the highest storey of a home of a height that {@link CityHome#loft} picks can lie half in its roof: that has to leave room to stand. */
+    private boolean lofty(int h) { return rise <= CityHome.LOFT && h - rise >= 5 && roof.width(rise - 1) >= 3; }
+
+    /**
+     * Whether a storey more fits in the roof over those under it: three blocks high in a strip wide enough for a room, and with a window,
+     * in a gable or just under the eaves.
+     *
+     * @param room blocks from the lowest floor to the eaves
+     */
+    private boolean attic(int room) {
+        int floor = CityHome.fit(room, CityHome.STOREY) * CityHome.STOREY, high = floor + CityHome.STOREY - room;
+        // Three blocks left under the eaves are a storey of their own, and the next floor would lie in the slope.
+        return floor <= room && roof.width(high) >= 2.6 && roof.width(high - 1) >= 4.6 && (roof.gabled || floor + 1 < room);
+    }
+
+    /**
+     * The storeys of a home with so many blocks between its lowest floor and the lowest block of its roof, each with its floor.
+     *
+     * @param roofed whether the highest one reaches up into a pitched roof, where it is as high as the slope leaves it. If not,
+     *               all of them lie under the eaves, see {@link CityHome#heights}
+     */
+    int[] levels(int room, boolean roofed) {
+        int[] heights = CityHome.heights(room, storey);
+        if (!roofed || roof == null || heights.length == 0) return heights;
+        // Something else than the eaves can lie lower over the rooms.
+        boolean more = attic > 0 && room == top - rise - bottom();
+        int count = heights.length + (more ? 1 : 0);
+        int[] all = java.util.Arrays.copyOf(heights, count);
+        if (more) {
+            java.util.Arrays.fill(all, CityHome.STOREY);
+            if (dip != Integer.MAX_VALUE) all[count - 2]--;
+        } else all[count - 1] = Math.max(all[count - 1], CityHome.STOREY);
+        return all;
+    }
+
+    /** Whether the highest storey can reach up into the roof. */
+    boolean sloped() { return roof != null; }
+    /** Whether a storey more than fits under the eaves may lie in the roof. Whether one does is for the plan to say, see {@link CityHome.Front#loft}. */
+    boolean lofty() { return attic > 0; }
+
+    /** Blocks over the lowest floor, counted as if all storeys were equally high: what walls with their windows go by. */
+    private int row(int floor) { return floor >= dip ? floor + 1 : floor; }
+
+    /**
+     * How many storeys to give a building the map has no height for: mostly as many as its neighbours.
+     *
+     * @param roof what of its height is no storey
+     * @param each blocks from one floor to the next
+     */
+    private static int storeys(long hash, double area, int about, int roof, int each) {
         if (area < 46) return 1;
         int odd = (int) Math.floorMod(hash >>> 3, 6L);
-        if (about >= 11 && area < 2200 && area > 75)
-            return Math.clamp(Math.round((about - roof) / 3f) + (odd == 0 ? 1 : odd == 1 ? -1 : 0), 2, area > 400 ? 11 : 6);
+        if (about >= 11 && area < 2200 && area > 75) {
+            float fit = (about - roof) / (float) each;
+            // High storeys seldom come out even. So many of a hundred homes get one more that on the whole they are as high as their neighbours.
+            int most = each == 3 ? Math.round(fit) : (int) Math.floor(fit + (hash >>> 13 & 255) / 256f);
+            return Math.clamp(most + (odd == 0 ? 1 : odd == 1 ? -1 : 0), 2, area > 400 ? 11 : 6);
+        }
         return area < 90 ? odd < 3 ? 1 : 2 : odd == 0 ? 1 : odd == 1 && area > 240 ? 3 : 2;
     }
 
@@ -868,7 +985,13 @@ final class CityBuilding {
                 if (front == Element.DOOR) return CityHome.doorState(building.palette.floor == DARK_OAK_PLANKS ? SPRUCE_DOOR : DARK_OAK_DOOR, cell);
                 if (front != Element.EMPTY) return (front == Element.WALL ? building.wall : front == Element.GLASS ? building.pane(h) : AIR).defaultBlockState();
             }
-            return sloped(y) ? CityRoof.state(building.tile, kit) : building.block(this, y, 1).defaultBlockState();
+            return sloped(y) ? CityRoof.state(building.tile, kit) : building.outside(this, y).defaultBlockState();
+        }
+        /** Whether there is glass at a height, with rooms in the roof or without. Only for planning them: {@link #shell} has what comes of it. */
+        boolean glass(int y, boolean loft) {
+            // The shell's own doorway is closed in a home that gets a front door, so a window beside or under its lintel counts.
+            Slice closed = !entry ? this : new Slice(building, x, z, roof, eave, along, u, v, wall, edge, false, corner, chimney, dormer, inset, end, kit, face, door, closing, pane, bottom);
+            return building.block(closed, y, 1, loft) == building.palette.glazing;
         }
         /** Whether a block is the top of a slope. A chimney there is only bricks. */
         private boolean sloped(int y) { return y == roof && kit >= CityRoof.FULL && y > bottom && building.block(this, y, 1) == building.tile.full(); }
@@ -1082,8 +1205,21 @@ final class CityBuilding {
                 && style >= 3 && Math.floorMod(s.u, 11) < 2;
     }
 
-    private Block block(Slice s, int y, int voxel) {
-        int floor = y - s.bottom;
+    /** A block at full size. What glass the storey in the roof of a home has, if there is one, its plan says. */
+    private Block outside(Slice s, int y) {
+        if (attic == 0 || !s.edge || y <= s.bottom || y >= s.roof) return block(s, y, 1);
+        CityHome.Loft loft = front().loft();
+        if (y <= s.bottom + loft.floor() || !loft.window(s.x, s.z)) return block(s, y, 1);
+        if (loft.glass(s.x, y - s.bottom - loft.floor(), s.z)) return palette.glazing;
+        Block other = block(s, y, 1, true);
+        return other == palette.glazing ? wall : other;
+    }
+
+    private Block block(Slice s, int y, int voxel) { return block(s, y, voxel, false); }
+
+    /** @param loft whether rooms lie in the roof, and its gables or the walls under its eaves have windows for them */
+    private Block block(Slice s, int y, int voxel, boolean loft) {
+        int floor = row(y - s.bottom);
         // A few stones of another cut, which from afar are not to be told apart.
         if (ruin != 0) return voxel == 1 && Math.floorMod(mix(look + y*31L + s.x*7919L + s.z*104729L), 7) == 0 ? palette.trim : wall;
         // The floor lies within the walls, which stand on a plinth.
@@ -1091,7 +1227,7 @@ final class CityBuilding {
         if (bearing && y >= top) return roofMaterial;
         if (s.chimney && y >= s.eave) return BRICKS;
         if (tower && depth <= 2.5 && top - ground > 100) return height > 100 && y % 9 == 0 ? IRON_BLOCK : palette.frame;
-        if (coastal) return coast(s, y, voxel, floor);
+        if (coastal) return coast(s, y, voxel, floor, loft);
         if (rise == 0 && roofVent(s) && y == s.roof) return POLISHED_TUFF;
         if (y >= s.roof) {
             if (rise > 0) return roofMaterial;
@@ -1106,7 +1242,7 @@ final class CityBuilding {
         }
         if (rise > 0 && y >= s.eave) {
             // Where a wall goes up into the roof it is a gable.
-            if (roof != null) return !s.edge ? roofMaterial : facade != null && voxel == 1 ? facade.gable(s.pane, s.corner, floor, storey) : wall;
+            if (roof != null) return !s.edge ? roofMaterial : facade != null && voxel == 1 ? facade.gable(s.pane, s.corner, floor, storey, loft && y < s.roof - 1) : wall;
             if (s.dormer && s.edge && y == s.eave + 1)
                 return palette.glazing;
             return y >= s.roof - 1 ? roofMaterial : palette.frame;
@@ -1114,7 +1250,7 @@ final class CityBuilding {
         if (voxel > 1) {
             // Do not turn every distant tower into the same dark slab with white stripes.
             // Retain facade rhythm down to paired windows, with solid proxy glass for the skyline.
-            if (facade != null && voxel == 2) return facade.distant(s.pane, floor, storey, storeys(s), s.eave - y);
+            if (facade != null && voxel == 2) return facade.distant(s.pane, floor, storey, storeys(s, loft), s.eave - y);
             if (house || belfry || nave || voxel >= 8 || facade != null) return wall;
             int col = Math.floorMod(s.along, bay);
             if (col < 2 && (style == 3 || voxel <= 2)) return style == 3 ? wall : palette.frame;
@@ -1137,7 +1273,7 @@ final class CityBuilding {
         }
         if (s.entry && base == ground && floor <= 2) return AIR;
         if (s.entry && floor == 3) return palette.frame;
-        if (facade != null) return facade.wall(s.pane, s.corner, floor, storey, storeys(s), s.eave - y, rise == 0, s.grounded());
+        if (facade != null) return facade.wall(s.pane, s.corner, floor, storey, storeys(s, loft), s.eave - y, rise == 0, s.grounded());
         if (nave) return s.corner || y == s.eave - 1 ? palette.trim : Math.floorMod(s.along, 5) == 2 && s.end > 2 && floor > 2 && y < s.eave - 2 ? palette.glazing : wall;
         if (belfry) return row == 2 && col == bay/2 && s.end > 1.5 || y >= s.eave - 3 && y < s.eave - 1 && s.end > 1.5 && (s.along & 1) == 0 ? palette.glazing
                 : s.corner || y == s.eave - 1 ? palette.trim : wall;
@@ -1153,7 +1289,9 @@ final class CityBuilding {
             return palette.glazing;
         }
         // Under low eaves the block at the floor is all the window there is.
-        if (col == 0 || row == 1 && (storey == 4 || sill && y + 2 < s.eave)) return wall;
+        // What is left over the highest storey of a home is no room.
+        if (home && floor > storeys(s, loft) * storey) return wall;
+        if (col == 0 || row == 1 && (storey == 4 && !home || sill && y + 2 < s.eave)) return wall;
         if (house && col == bay-1) return style % 2 == 0 ? palette.frame : wall;
         return palette.glazing;
     }
@@ -1164,7 +1302,7 @@ final class CityBuilding {
     }
 
     /** Warm-coast masonry: stucco, restrained tinted glass, shaded balcony recesses and light roofs. */
-    private Block coast(Slice s, int y, int voxel, int floor) {
+    private Block coast(Slice s, int y, int voxel, int floor, boolean loft) {
         if (y >= s.roof) {
             if (rise > 0) return s.roof == top && s.inset >= 4 && deck != roofMaterial ? deck : roofMaterial;
             if (s.edge) return palette.trim;
@@ -1202,6 +1340,7 @@ final class CityBuilding {
         if (s.entry && floor == 3) return palette.trim;
         if (!house && (rise == 0 ? y == s.roof - 1 : y == s.eave - 1)) return palette.trim;
         if (s.corner) return form == MEDITERRANEAN && (y & 1) == 0 ? palette.trim : form == GLASS ? palette.frame : wall;
+        if (house && home && (floor > storeys(s, loft) * storey || parapet && y == s.roof - 1)) return wall;
         if (house) return row == 0 || row == 1 && sill(floor) && y + 1 < s.eave || col == 0 || col == bay - 1 ? wall : palette.glazing;
         if (terrace && !s.edge) return col == 0 ? wall : row == 0 ? palette.trim : palette.glazing;
         boolean lobby = !upper;

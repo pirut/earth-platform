@@ -264,7 +264,15 @@ final class CityCanals {
             }
             if (!any) return new Field(own.water, null, null);
             if (flat) Arrays.fill(height, first / 8f);
-            else spread(height, JOINED, (float) JOIN);
+            else {
+                // On land it would rise with the distance from the water too. Halfway between that and the highest that falls as fast it is
+                // as high as the canal beside it, and goes evenly from one to another.
+                float[] below = new float[map.length];
+                spread(height, JOINED, (float) JOIN);
+                for (int i = 0; i < map.length; i++) below[i] = map[i] == CANAL || map[i] == BUILT ? -height[i] : 1e6f;
+                spread(below, JOINED, (float) JOIN);
+                for (int i = 0; i < map.length; i++) height[i] = (height[i] - below[i]) / 2;
+            }
             short[] smooth = new short[SIDE * SIDE];
             for (int i = 0; i < smooth.length; i++) smooth[i] = eighths(height[(SIDE + i / SIDE) * JOINED + SIDE + i % SIDE]);
 

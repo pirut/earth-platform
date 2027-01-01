@@ -79,6 +79,8 @@ final class CityPlan {
         default boolean carriageway(int x, int z) { return false; }
         /** The top of the water in a column once the shore is laid, in a mapped pool too. Far below the ground if it is dry. */
         default int standingWater(int x, int z) { return water(x, z); }
+        /** The parts a surveyed tower is split into, or none. */
+        default List<CitySource.Building> parts(CitySource.Building mapped) { return List.of(); }
         /** The building of a mapped footprint, as it stands in the world. */
         default CityBuilding building(CitySource.Building feature, long seed) { return new CityBuilding(feature, seed, this); }
         /** Whether a building up to this roof is left out in a column, or cut through: in open water, or where a bridge takes its place. */

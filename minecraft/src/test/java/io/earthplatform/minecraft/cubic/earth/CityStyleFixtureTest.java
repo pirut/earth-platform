@@ -301,12 +301,13 @@ class CityStyleFixtureTest {
                 Path town = save.resolve("town-" + furnished);
                 if (furnished) writeFurnishedTown(town);
                 else writeTown(town);
-                var v3 = digests(city(map, town, CityEarthGenerator.Style.HORIZON_V3));
+                CityEarthGenerator horizon = city(map, town, CityEarthGenerator.Style.HORIZON_V3);
+                var v3 = digests(horizon);
                 CityEarthGenerator streets = city(map, town, CityEarthGenerator.Style.STREETS_V4);
                 // CityRoofTest has those.
                 streets.regionalRoofs = false;
                 var v4 = digests(streets);
-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,roofs=v1,fronts=v1,turbines=v1,skyline=") + ",streets=v1,canals=v1", v4.remove("stamp"));
+                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v2,roofs=v1,fronts=v1,turbines=v1,skyline=") + ",streets=v1,canals=v1", v4.remove("stamp"));
                 assertEquals(2 + 3 * 9, v3.size());
                 // Homes change the views that show their doors, with the old streets.
                 CityEarthGenerator homes = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));
@@ -319,7 +320,12 @@ class CityStyleFixtureTest {
                 CityEarthGenerator plain = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));
                 plain.regionalRoofs = false;
                 digests(plain);
-                for (CityBuilding b : buildings(plain)) HOME.set(b, false);
+                // An ordinary building has the storeys it had before, too.
+                for (CityBuilding b : buildings(plain)) if (b.home) {
+                    HOME.set(b, false);
+                    CityBuilding was = buildings(horizon).stream().filter(o -> o.id == b.id && o.minX == b.minX).findFirst().orElseThrow();
+                    field(CityBuilding.class, "storey").set(b, was.storey);
+                }
                 for (CityBuilding b : buildings(plain)) for (Field rooms : List.of(ROOMS, OWN)) rooms.set(b, null);
                 field(CityEarthGenerator.class, "plans").set(plain, new io.earthplatform.geography.globe.RotatingCache<Long, CityPlan>(4096));
                 var without = digests(plain);

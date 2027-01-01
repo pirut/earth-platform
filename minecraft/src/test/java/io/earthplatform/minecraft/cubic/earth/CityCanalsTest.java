@@ -131,6 +131,11 @@ class CityCanalsTest {
             if (levels.size() > 1) mixed++;
         }
         assertTrue(mixed > 0 && mixed < 90, mixed + " of 600 lines across have a step on them");
+        // A street on the quay is two blocks over the water, with a slope or without.
+        for (int x = -300; x < 300; x++) for (int off : new int[] {-14, -11, 11, 14}) {
+            double street = canals.street(x + .5, x / 2.0 + off, 300), over = street - canals.level(x, (int) Math.floor(x / 2.0 + off));
+            assertTrue(over > 1 && over < 3 + Math.max(0, Math.abs(off) * .894 - 9 - 10) / 3, "a street " + over + " over the water at " + x);
+        }
         // Along a line from bank to bank there is one level.
         for (int t = -300; t < 300; t += 11) {
             Set<Integer> levels = new java.util.HashSet<>();

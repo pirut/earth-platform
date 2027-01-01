@@ -34,6 +34,8 @@ final class CityShore {
         default boolean harbour(int x,int z) { return harbours(); }
         /** In such worlds, whether the land cover has bare ground: at the water's edge a beach, of sand or of pebbles. */
         default boolean bare(int x,int z) { return false; }
+        /** Whether what ends at the water here is walled in gray stone in every world, as the grounds of a landmark are. */
+        default boolean walled(int x,int z) { return false; }
         /** False only where a square this wide has no {@link #bare} ground at all. */
         default boolean mayHaveBare(int x0,int z0,int width) { return true; }
         /** {@link Town} for a square of 128 blocks, kept by whoever makes many chunks. */
@@ -278,7 +280,7 @@ final class CityShore {
                 }
                 if (!quay && terrain.water(x,z) > y) continue;
                 if (quay) {
-                    c = new Column(y,SEA-4,SEA+2,SEA,coast == 1 ? Kind.CAP : Kind.PLAZA,false,input.harbours ? STONE_BRICKS : SANDSTONE);
+                    c = new Column(y,SEA-4,SEA+2,SEA,coast == 1 ? Kind.CAP : Kind.PLAZA,false,input.harbours || terrain instanceof Urban urban && urban.walled(x,z) ? STONE_BRICKS : SANDSTONE);
                 } else if ((f & PARKING) != 0) {
                     c = new Column(y,y-2,y,Integer.MIN_VALUE,Kind.LOT,false,STONE);
                 } else if ((f & PITCH) != 0) {

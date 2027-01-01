@@ -458,7 +458,7 @@ class TurbinesTest {
         for (int height = 45; height <= 260; height += 5) for (int pose = 0; pose < Turbines.POSES; pose++) for (int step = 1; step <= 8; step *= 2) {
             LandmarkModel model = Turbines.model(height, pose);
             Landmarks marks = new Landmarks(new MercatorGrid(1), EarthGenerator.SEA,
-                    List.of(new Landmark("turbine", 0, 0, 270, Landmark.Footing.MAST, 100, 0, 0, 0, () -> model, (x, z) -> false)));
+                    List.of(new Landmark("turbine", 0, 0, 270, Landmark.Footing.MAST, 100, 0, 0, 0, 0, () -> model, (x, z) -> false)));
             int width = 16*step, ground = EarthGenerator.SEA;
             double blade = height/3.0, hub = height-blade;
             boolean[] tips = new boolean[3];
