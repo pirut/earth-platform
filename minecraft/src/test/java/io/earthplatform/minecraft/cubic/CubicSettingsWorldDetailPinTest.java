@@ -717,7 +717,7 @@ class CubicSettingsWorldDetailPinTest {
         if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + forest;
         if (earth.islandPlants()) stamp += (stamp.isEmpty() ? "" : ",") + "islandPlants=v1";
         if (earth.levelLakes()) stamp += (stamp.isEmpty() ? "" : ",") + "hydrology=v4";
-        if (earth.seaFloor()) stamp += (stamp.isEmpty() ? "" : ",") + "seaFloor=v1.2";
+        if (earth.seaFloor()) stamp += (stamp.isEmpty() ? "" : ",") + "seaFloor=v1.3";
         if (earth.roadless()) stamp += (stamp.isEmpty() ? "" : ",") + "roads=roadless-v1";
         earth.customTrees(true);
         assertEquals(stamp, earth.farFingerprint());
