@@ -24,8 +24,9 @@ import net.minecraft.util.Mth;
  * <p>The way starts at the sea's samples and never crosses dry ground, not even a lock's gates between two points, and from
  * a point to a column it goes by water too, block by block where dry ground lies near. A lake with a level of its own ends
  * it, and near the lake water may stand as high as the lake does. Only through a bridge that was taken away does it lead on
- * into a lake a little over the sea ({@link #opened}): that one had a level of its own for the bridge alone. Water more than {@link EarthGenerator#TIDAL} blocks over
- * the sea is a river: it keeps its level but for its mouth, where it climbs from the sea.
+ * into a lake a little over the sea ({@link #opened}): that one had a level of its own for the bridge alone. Water more than
+ * {@link EarthGenerator#TIDAL} blocks over the sea is a river: it keeps its level but for its mouth, where it climbs from the
+ * sea.
  *
  * <p>Water the sea does not reach has the sea's level too where it lies beside the sea and little over it, and past that its
  * own, behind the same straight steps. In a town it climbs from the one to the other as a river's mouth does. It is never
