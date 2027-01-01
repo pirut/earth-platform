@@ -52,6 +52,10 @@ class CityLoftTest {
         @Override public boolean streetCities() { return true; }
         @Override public CityRoofKit roofs(int x, int z) { return roofs; }
         @Override public CityFront.Kit fronts(int x, int z, CityRoofKit roofs) { return kit; }
+        /** Every tower stands as a block of 7 m on the same outline. */
+        @Override public List<Building> parts(Building mapped) {
+            return mapped.height() < CityMassing.MIN_HEIGHT ? List.of() : List.of(new Building(~mapped.id(), mapped.rings(), 7, 0, "", null, mapped.use()));
+        }
         @Override public CitySource.Features nearby(int x0, int z0, int width) {
             return new CitySource.Features(buildings, List.of(new Road(-60, -14, 80, -14, "residential", false, false, false, 0, 0, 0)));
         }
@@ -225,6 +229,52 @@ class CityLoftTest {
         assertEquals(0, blind, "storeys in the roof with glass against the neighbours only, of " + lofts);
     }
 
+    /** A wall next door that ends halfway up the storey takes the lower panes only, whatever that building is, and one that ends below it none. */
+    @Test void wallsNextDoorTakeThePanesTheyReach() {
+        int halfway = 0, shops = 0, towers = 0, panes = 0;
+        Map<String, Integer> blind = new TreeMap<>(), blank = new TreeMap<>(), missing = new TreeMap<>(), dark = new TreeMap<>(), other = new TreeMap<>();
+        for (CityFront.Kit kit : List.of(CityFront.GERMAN, CityFront.BRITISH)) for (int[] size : new int[][]{{9, 15}, {13, 15}, {15, 8}, {16, 9}, {15, 11}}) for (CityUse use : List.of(CityUse.HOME, CityUse.OFFICE, CityUse.INDUSTRIAL))
+            for (int beside : new int[]{4, 5, 6, 7, 8, 9, 10, 12, 14, 60}) for (long id = 7; id <= 10; id++) {
+                int wide = size[0], deep = size[1];
+                Building made = new Building(id, List.of(box(wide, deep)), 5, 0, "", null, CityUse.HOME);
+                List<Building> row = new ArrayList<>(List.of(made));
+                for (int side : new int[]{-10, wide}) row.add(new Building(id + 1000 + side, List.of(new double[]{side, 0, side + 10, 0, side + 10, deep, side, deep}), beside, 0, "", null, use));
+                Land land = new Land(kit, CityFrontTest.KITS.get(kit), 7, row);
+                CityBuilding home = new CityBuilding(made, 1234, land), alone = new CityBuilding(made, 1234, new Land(kit, CityFrontTest.KITS.get(kit), 7, List.of(made)));
+                if (!home.home || home.roof == null || home.rooms().plan == null || !home.front().loft().any() || alone.rooms().plan == null || !alone.front().loft().any()) continue;
+                String what = wide + " by " + deep + " beside " + use + " of " + beside + ", id " + id;
+                var loft = home.front().loft();
+                int floor = home.bottom() + loft.floor(), lit = 0;
+                boolean reached = false;
+                List<CityBuilding> others = row.stream().skip(1).map(b -> land.parts(b).isEmpty() ? b : land.parts(b).getFirst()).map(b -> new CityBuilding(b, 1234, land)).toList();
+                if (!java.util.Arrays.equals(loft.panes(), new CityBuilding(made, 1234, land).front().loft().panes())) other.merge(what, 1, Integer::sum);
+                for (int z = 0; z < deep; z++) for (int x = 0; x < wide; x++) for (int y = floor + 1; y <= home.top; y++) {
+                    boolean open = false;
+                    for (Direction side : Direction.Plane.HORIZONTAL) {
+                        int nx = x + side.getStepX(), nz = z + side.getStepZ(), at = y;
+                        if (home.sample(nx + .5, nz + .5, 1) != null) continue;
+                        boolean shut = others.stream().map(o -> o.sample(nx + .5, nz + .5, 1)).anyMatch(s -> s != null && s.roof() >= at);
+                        open |= !shut;
+                        reached |= shut;
+                    }
+                    if (loft.glass(x, y - floor, z)) {
+                        panes++;
+                        if (open) lit++; else (use == CityUse.HOME ? blind : blank).merge(what, 1, Integer::sum);
+                    } else if (open && alone.front().loft().floor() == loft.floor() && alone.front().loft().glass(x, y - floor, z)) missing.merge(what, 1, Integer::sum);
+                }
+                if (lit == 0) dark.merge(what, 1, Integer::sum);
+                if (reached && others.getFirst().top < home.top - 1) halfway++;
+                if (use != CityUse.HOME && reached) shops++;
+                if (beside == 60) towers++;
+            }
+        assertTrue(halfway > 20 && shops > 20 && towers > 5 && panes > 1000, halfway + " beside a wall that ends halfway, " + shops + " beside no home, " + towers + " beside a tower, " + panes + " panes");
+        int homes = halfway;
+        org.junit.jupiter.api.Assertions.assertAll(() -> none(blind, homes, "panes against the wall of a home"), () -> none(blank, homes, "panes against the wall of no home"));
+        none(missing, halfway, "panes gone over the neighbour's roof");
+        none(dark, halfway, "dark storeys");
+        none(other, halfway, "storeys that look different from afar");
+    }
+
     /** Bits of the highest storey that are cut off from it are filled, and what is filled has no window; nor is there glass in the middle of a house. */
     @Test void noGlassBelongsToWhatIsFilled() {
         int cut = 0, filled = 0, within = 0;
@@ -237,8 +287,9 @@ class CityLoftTest {
                 CityBuilding home = new CityBuilding(made, 1234, land);
                 if (home.home && home.roof != null && home.rooms().plan != null && home.rooms().plan.furnished()) seen.add(new Home(outline.getKey() + " at " + angle + ", " + height + " m, id " + id, home, home, home.rooms().plan));
             }
-        Map<String, Integer> faults = new TreeMap<>(), inner = new TreeMap<>();
+        Map<String, Integer> faults = new TreeMap<>(), inner = new TreeMap<>(), sealed = new TreeMap<>();
         for (Home home : seen) {
+            sealed(home).forEach(at -> sealed.merge(home.what + " at " + at, 1, Integer::sum));
             int wide = home.x1() - home.x0() + 3, last = home.plan.floors() - 1;
             int[] piece = new int[wide * (home.z1() - home.z0() + 3)], size = new int[piece.length + 1];
             int pieces = 0;
@@ -276,6 +327,47 @@ class CityLoftTest {
         assertTrue(cut > 20 && within > 500000, cut + " homes with a bit cut off, " + within + " blocks");
         none(faults, cut, "windows of what is filled");
         none(inner, seen.size(), "blocks of glass inside a home");
+        none(sealed, seen.size(), "blocks of air shut in under the roof");
+    }
+
+    /** Air on the highest floor that has no way to the rest of it, not even through a door, nor is the shallow place of a window before an inner wall of it. */
+    private static List<String> sealed(Home home) {
+        int last = home.plan.floors() - 1;
+        List<java.util.Set<BlockPos>> pieces = new ArrayList<>();
+        java.util.Set<BlockPos> done = new java.util.HashSet<>();
+        for (int z = home.z0(); z <= home.z1(); z++) for (int x = home.x0(); x <= home.x1(); x++) {
+            BlockPos from = new BlockPos(x, 0, z);
+            if (!free(home, last, from) || !done.add(from)) continue;
+            java.util.Set<BlockPos> piece = new java.util.LinkedHashSet<>(List.of(from));
+            var todo = new java.util.ArrayDeque<>(piece);
+            while (!todo.isEmpty()) {
+                BlockPos at = todo.pop();
+                for (Direction side : Direction.Plane.HORIZONTAL) if (free(home, last, at.relative(side)) && done.add(at.relative(side))) {
+                    piece.add(at.relative(side));
+                    todo.push(at.relative(side));
+                }
+            }
+            pieces.add(piece);
+        }
+        pieces.sort(java.util.Comparator.comparingInt(java.util.Set::size));
+        return pieces.stream().limit(Math.max(0, pieces.size() - 1)).filter(piece -> piece.stream().noneMatch(at -> beside(home, done, piece, at))).flatMap(java.util.Set::stream).map(at -> at.getX() + ", " + at.getZ()).toList();
+    }
+
+    /** Whether other air is on the far side of a wall one block thick. */
+    private static boolean beside(Home home, java.util.Set<BlockPos> air, java.util.Set<BlockPos> piece, BlockPos at) {
+        for (Direction side : Direction.Plane.HORIZONTAL) if (home.plan.inside(at.getX() + side.getStepX(), at.getZ() + side.getStepZ())) for (Direction on : Direction.Plane.HORIZONTAL) {
+            BlockPos next = at.relative(side).relative(on);
+            if (air.contains(next) && !piece.contains(next)) return true;
+        }
+        return false;
+    }
+
+    private static boolean free(Home home, int floor, BlockPos at) {
+        if (home.plan.inside(at.getX(), at.getZ())) for (int h = 1; h < home.plan.floorHeight(floor); h++) {
+            Element cell = HomeCell.element(home.plan.at(at.getX(), floor, h, at.getZ()));
+            if (cell != Element.EMPTY && cell != Element.WALL) return true;
+        }
+        return false;
     }
 
     /** Three blocks left under the eaves are a storey, and no other one starts above it in the slope. */
