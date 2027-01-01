@@ -152,7 +152,7 @@ final class ReefWaters {
     /**
      * How much a place is a fjord or a deep sound, 0 to 1, between mountains or in deep water. What a river carries there sinks to the bottom of the
      * deep, and the shores are rock and sand. The coarse chart has most of Norway's and Chile's as land, but it has the mountains. No harbour in
-     * mud has as much deep water near it as the straits of the Seto Inland Sea: not two parts in a hundred.
+     * mud has as much deep water near it as the straits of the Seto Inland Sea: three parts in a hundred at most.
      */
     static double sound(double near, double high) { return Math.max(SeaFloor.ramp(near, 0.04, 0.12), SeaFloor.ramp(high, 0.07, 0.15)); }
 
