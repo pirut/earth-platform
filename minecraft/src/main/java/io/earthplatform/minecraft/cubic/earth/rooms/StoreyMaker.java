@@ -109,11 +109,16 @@ final class StoreyMaker {
         }
     }
 
-    /** Turns flats that nobody could live in, for want of a place for their door or a decent room, into a hall for all. Gives a block of each. */
+    /**
+     * Turns flats that nobody could live in, for want of a place for their door or a decent room, into a hall for all. Gives a block of each. A
+     * piece of corridor that nothing but such a flat led to is filled, and then a flat behind that has no door either.
+     */
     private List<Integer> share() {
         List<Integer> shared = new ArrayList<>();
         boolean[] known = new boolean[flats + 1];
-        for (int round = 0; round < 4; round++) {
+        // Each round takes a flat at least, and mostly one is enough.
+        for (;;) {
+            if (dropCutOff()) raise();
             Storey trial = new Storey(p, floor, layers, cells, label, flats, 0);
             boolean[] bad = new boolean[flats + 1];
             boolean any = false;
@@ -126,6 +131,7 @@ final class StoreyMaker {
             }
             raise();
         }
+        shared.removeIf(i -> !free[i]);
         return shared;
     }
 
@@ -151,6 +157,7 @@ final class StoreyMaker {
         boolean[] needed = new boolean[size];
         for (int way : ways) around(way, 1, needed);
         for (int k = 1; k < shafts.size(); k++) for (int front = 0; front < 2; front++) around(front(shafts.get(k), front), 1, needed);
+        boolean[] before = walked();
         for (int first = 3; first >= -3; first -= 6) {
             int outer = first > 0 ? first + 2 : first - 1;
             boolean fits = true;
@@ -158,6 +165,14 @@ final class StoreyMaker {
                 fits = label[at(shaft, along, across)] == OPEN && !(along >= 0 && needed[at(shaft, along, across)]);
             if (!fits || !whole(shaft, Math.min(first, outer), Math.max(first + 1, outer))) continue;
             for (int across = Math.min(first, outer); across <= Math.max(first + 1, outer); across++) for (int along = 0; along <= 2; along++) label[at(shaft, along, across)] = WALLS;
+            // Between the lifts, the stairs and a slanted wall there can be a pocket that nobody gets into any more, and a front door may lead there.
+            boolean[] after = walked();
+            boolean cut = false;
+            for (int i = 0; i < size && !cut; i++) cut = before[i] && !after[i] && label[i] == OPEN;
+            if (cut) {
+                for (int across = Math.min(first, outer); across <= Math.max(first + 1, outer); across++) for (int along = 0; along <= 2; along++) label[at(shaft, along, across)] = OPEN;
+                continue;
+            }
             Side out = shaft.into().opposite();
             // Pieces are counted to the right as they look out.
             boolean right = shaft.side() == out.right();
@@ -193,11 +208,22 @@ final class StoreyMaker {
         return i < 0 ? 0 : i;
     }
 
-    /** Fills what nobody can get to. */
-    private void dropCutOff() {
+    /** Fills what nobody can get to. True if there was any. */
+    private boolean dropCutOff() {
+        boolean[] seen = walked();
+        boolean any = false;
+        for (int i = 0; i < size; i++) if (label[i] == OPEN && !seen[i]) {
+            label[i] = SOLID;
+            any = true;
+        }
+        return any;
+    }
+
+    /** Where one can get to on this storey from its way in. */
+    private boolean[] walked() {
         boolean[] seen = new boolean[size];
         if (access >= 0 && label[access] == OPEN) flood(access, OPEN, seen);
-        for (int i = 0; i < size; i++) if (label[i] == OPEN && !seen[i]) label[i] = SOLID;
+        return seen;
     }
 
     private int flood(int from, short of, boolean[] seen) {
@@ -388,7 +414,8 @@ final class StoreyMaker {
         Pieces pieces = new Pieces();
         pieces.all();
         int[] piece = pieces.of;
-        for (int round = 0; round <= 400; round++) {
+        // Each round leaves one piece or some blocks of flats less, so it comes to an end.
+        for (;;) {
             int own = 0;
             // The smallest first, so that two halves of a flat find each other.
             for (int k = 1; k <= pieces.count; k++) {

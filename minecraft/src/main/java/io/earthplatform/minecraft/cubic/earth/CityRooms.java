@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.minecraft.cubic.earth.rooms.Element;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomeCell;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomePlan;
@@ -62,8 +63,6 @@ class CityRooms {
     /** For {@link RoomPlans}, which guards both: whether it is kept, and what it counted as when last looked at. */
     boolean kept;
     long counted;
-    /** Set if the planner failed on a storey. Then it stays an empty shell. */
-    private volatile boolean failed;
 
     CityRooms(CityBuilding building) { this(building, building.home ? building.takeStart().plan() : null); }
 
@@ -72,7 +71,7 @@ class CityRooms {
         // With no place for a front door nothing is changed: lights behind walls would help nobody.
         this.plan = plan != null && plan.any() && (plan.furnished() || building.door().any()) ? plan : null;
         Premises premises = building.entered ? CityIndoors.of(building).premises() : null;
-        storeys = premises == null ? null : new Storeys(premises);
+        storeys = premises == null ? null : new Storeys(premises, building::logOnce);
         long look = CityBuilding.mix(building.id ^ building.seed ^ 0x486f6d65L);
         decor = this.plan == null && !building.entered ? null : CityDecor.of(building.whole().region, this.plan == null ? 0 : building.area() * this.plan.floors(), look);
         flats = new CityDecor[storeys == null ? 0 : 16];
@@ -87,17 +86,16 @@ class CityRooms {
 
     /** Whether all is planned that a cube reads, given by its first column and its heights. */
     boolean ready(int x0, int z0, int y0, int y1) {
-        return storeys == null || failed || storeys.plan(x0, z0, x0 + 15, z0 + 15, y0 - building.bottom(), y1 - building.bottom(), false);
+        return storeys == null || storeys.plan(x0, z0, x0 + 15, z0 + 15, y0 - building.bottom(), y1 - building.bottom(), false);
     }
 
-    /** Plans what a cube reads and nobody has planned yet. That can take a while, so never on the server thread. */
+    /**
+     * Plans what a cube reads and nobody has planned yet. That can take a while, so never on the server thread. A worker that is stopped on the way
+     * throws what it does for a map that is missing, and the cube is tried again.
+     */
     void prepare(int x0, int z0, int y0, int y1) {
-        if (storeys == null || failed) return;
-        try { storeys.plan(x0, z0, x0 + 15, z0 + 15, y0 - building.bottom(), y1 - building.bottom(), true); }
-        catch (RuntimeException bug) {
-            failed = true;
-            building.logOnce(bug);
-        }
+        if (storeys != null && !storeys.plan(x0, z0, x0 + 15, z0 + 15, y0 - building.bottom(), y1 - building.bottom(), true))
+            throw new MissingTerrainException("Interrupted while planning the rooms of building " + building.id);
     }
 
     /**
@@ -128,7 +126,7 @@ class CityRooms {
 
     /** The same in a building that is no home. */
     private BlockState entered(CityBuilding.Slice s, int y) {
-        int above = y - building.bottom(), cell = storeys == null || failed || s.door() != 0 && above < 3 ? Storeys.NOT_INSIDE : storeys.at(s.x(), above, s.z());
+        int above = y - building.bottom(), cell = storeys == null || s.door() != 0 && above < 3 ? Storeys.NOT_INSIDE : storeys.at(s.x(), above, s.z());
         if (cell == Storeys.NOT_INSIDE) {
             BlockState shell = s.shell(y);
             // Where nobody can go no dark space stays behind either: over the rooms, or in all of a building without a way in.

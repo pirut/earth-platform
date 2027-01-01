@@ -12,6 +12,7 @@ import io.earthplatform.minecraft.cubic.earth.rooms.Shaft;
 import io.earthplatform.minecraft.cubic.earth.rooms.Side;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -48,6 +49,9 @@ final class CityIndoors {
     private final boolean plain;
     private byte[][] tiers;
     private int[] tier, heights;
+    /** The columns another building has on the ground floor: of those inside the outline, and then of all. */
+    private BitSet lost = new BitSet();
+    @Nullable private BitSet others;
     private List<CityBuilding> over;
     @Nullable private Shaft spot;
     private boolean placed;
@@ -170,17 +174,26 @@ final class CityIndoors {
         if (tiers != null || plain) return tiers;
         int[] heights = heights();
         int bottom = b.bottom(), top = b.top;
-        List<int[]> places = new ArrayList<>();
+        // What others have of this one: who, which columns, and how high they reach there.
         List<CityBuilding> winners = new ArrayList<>();
+        List<int[]> places = new ArrayList<>(), roofs = new ArrayList<>();
         for (int k = 0; k < lots.size() && winners.size() < 60; k++) {
             CityBuilding other = overlapping(k);
             boolean[] stands = new boolean[in.length];
-            if (other == null || !wins(other) || other.top <= bottom || other.bottom() >= top - 1 || !lots.get(k).stand(x0, z0, wide, deep, stands)) continue;
-            winners.add(other);
+            if (other == null || other.bottom() < bottom || other.top <= bottom || other.bottom() >= top - 1 || !lots.get(k).stand(x0, z0, wide, deep, stands)) continue;
             int count = 0;
-            int[] taken = new int[in.length];
-            for (int i = 0; i < in.length; i++) if (stands[i] && in[i]) taken[count++] = i;
+            int[] taken = new int[in.length], high = new int[in.length];
+            for (int i = 0; i < in.length; i++) if (stands[i] && in[i]) {
+                double x = x0 + i % wide + .5, z = z0 + i / wide + .5;
+                CityBuilding.Slice theirs = other.column(x, z, 1), own = theirs == null || theirs.bottom() > bottom ? null : b.column(x, z, 1);
+                if (theirs == null || own != null && CityBuilding.Slice.ORDER.compare(own, theirs) < 0) continue;
+                taken[count] = i;
+                high[count++] = theirs.roof();
+            }
+            if (count == 0) continue;
+            winners.add(other);
             places.add(Arrays.copyOf(taken, count));
+            roofs.add(Arrays.copyOf(high, count));
         }
         // Slanted walls are two blocks thick in places. The inner one is room, as in homes, or a narrow neck would cut a building in two.
         boolean[] thick = new boolean[in.length];
@@ -195,8 +208,12 @@ final class CityIndoors {
         int[] which = new int[heights.length];
         for (int f = 0, y = bottom; f < heights.length; y += heights[f++]) {
             double margin = Math.max(b.margin(y, y + heights[f] - 1), 1.05);
-            List<Integer> there = new ArrayList<>();
-            for (int w = 0; w < winners.size(); w++) if (winners.get(w).bottom() < y + heights[f] && winners.get(w).top >= y) there.add(w);
+            BitSet there = new BitSet();
+            for (int w = 0; w < winners.size(); w++) if (winners.get(w).bottom() < y + heights[f] && winners.get(w).top >= y) {
+                int[] at = places.get(w), high = roofs.get(w);
+                for (int c = 0; c < at.length; c++) if (high[c] >= y) there.set(at[c]);
+            }
+            if (f == 0) lost = there;
             // The ground floor is one of its own, as its windows may differ.
             Object key = List.of(f == 0, margin, there);
             int k = keys.indexOf(key);
@@ -208,9 +225,7 @@ final class CityIndoors {
                 k = keys.size();
                 keys.add(key);
                 byte[] cells = new byte[in.length];
-                boolean[] taken = new boolean[in.length];
-                for (int w : there) for (int i : places.get(w)) taken[i] = true;
-                for (int i = 0; i < cells.length; i++) if (in[i] && !taken[i]) {
+                for (int i = 0; i < cells.length; i++) if (in[i] && !there.get(i)) {
                     if (steep && b.top - b.rise < b.terrain().land(x0 + i % wide, z0 + i / wide)) continue;
                     double d = Math.sqrt(wall[i]);
                     cells[i] = d >= margin || margin < 1.06 && thick[i] ? ROOM : d < 1.05 ? WALL : 0;
@@ -221,6 +236,16 @@ final class CityIndoors {
         }
         tier = which;
         return tiers = found.toArray(new byte[0][]);
+    }
+
+    /** Where other buildings stand, and no door of this one can. */
+    private BitSet others() {
+        if (others != null) return others;
+        BitSet found = (BitSet) lost.clone();
+        boolean[] stands = new boolean[in.length];
+        for (CityHome.Lot lot : lots) if (lot.building.base() < 3 && lot.reaches(x0, z0, wide, deep)) lot.stand(x0, z0, wide, deep, stands);
+        for (int i = 0; i < in.length; i++) if (stands[i] && !in[i]) found.set(i);
+        return others = found;
     }
 
     /** A part of the same block on the same level, or one block higher, that a door could lead to. */
@@ -251,11 +276,6 @@ final class CityIndoors {
     @Nullable private CityBuilding overlapping(int k) {
         CityHome.Lot lot = lots.get(k);
         return lot.reaches(x0 + 2, z0 + 2, wide - 4, deep - 4) ? b.terrain().building(lot.building, b.seed) : null;
-    }
-
-    /** Whether a column that two buildings share goes to the other one: the one that starts higher up, or else is higher, see {@link CityPlan}. */
-    private boolean wins(CityBuilding other) {
-        return other.bottom() != b.bottom() ? other.bottom() > b.bottom() : other.top != b.top ? other.top > b.top : other.id < b.id;
     }
 
     /** A bit for each tier where a column is glass. Only the walls next to a room are looked at. */
@@ -343,7 +363,21 @@ final class CityIndoors {
     private boolean rises(CityBuilding part) { return last(part) >= 0 && rise(part) >= Shaft.LOW && rise(part) <= Shaft.HIGH; }
     private boolean carries(CityBuilding part, Shaft stairs) {
         for (int f = 0; f <= last(part); f++) if (!Premises.fits(tiers[tier[f]], x0, z0, wide, deep, stairs)) return false;
-        return rises(part);
+        return rises(part) && covered(part, stairs);
+    }
+
+    /**
+     * Whether this building has a block wherever stairs up to another part need a step. Behind the wall round a flat roof it ends a block lower than
+     * its top, and a part that starts one block over that would leave a gap in the last flight.
+     */
+    private boolean covered(CityBuilding part, Shaft stairs) {
+        int rise = rise(part), from = part.base - rise;
+        for (int k = 0; k < Shaft.CELLS; k++) {
+            CityBuilding.Slice s = b.column(stairs.cellX(k) + .5, stairs.cellZ(k) + .5, 1);
+            if (s == null) return false;
+            for (int height = Math.max(1, s.roof() + 1 - from); height < rise; height++) if (stairs.steps(k, height, rise)) return false;
+        }
+        return true;
     }
 
     /** The part of the building this one stands on, if one can walk up from it, or null. */
@@ -646,6 +680,7 @@ final class CityIndoors {
         var shape = new HomeShape.Builder(sx, sz, w, d).seed(CityBuilding.mix(b.id ^ b.seed ^ 0x446f6f72L)).use(HomeUse.TERRACED).floors(CityHome.STOREY);
         for (int z = 0; z < d; z++) for (int x = 0; x < w; x++) {
             int wx = sx + x, wz = sz + z, i = index(wx, wz);
+            if (ground != null && others().get(i)) shape.taken(wx, wz);
             // What stands beside the door has to be there already.
             if (!in[i] || tiers[0][i] == 0) for (CityIndoors other : hosts) if (other.inBox(wx, wz) && other.tiers()[0][other.index(wx, wz)] == WALL && !opens(hosts, wx, wz)) {
                 shape.taken(wx, wz);

@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth.rooms;
 
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.Consumer;
 
 /** One storey of a building that is no home. Its flats are planned when somebody first looks into them. */
 final class Storey {
@@ -14,6 +15,8 @@ final class Storey {
     private final AtomicReferenceArray<HomePlan> flats;
     /** The first and last column and row of each flat. */
     private final short[] bounds;
+    /** Told when a flat cannot be planned. Set before anybody else gets to see this storey. */
+    Consumer<RuntimeException> broken = bug -> { throw bug; };
 
     Storey(Premises premises, int floor, int layers, short[] cells, short[] label, int flats, long seed) {
         this.premises = premises;
@@ -39,10 +42,36 @@ final class Storey {
         }
     }
 
+    /** One hall with nothing but lamps, for a storey that nobody knows how to plan. Every row and column has one each eleven blocks. */
+    static Storey bare(Premises premises, int floor) {
+        byte[] in = premises.cells(floor);
+        int size = in.length, height = premises.heights()[floor], layers = Math.min(height, StoreyMaker.LAYERS);
+        short[] cells = new short[size * layers], label = new short[size];
+        for (int i = 0; i < size; i++) if (in[i] == HomeShape.INSIDE) {
+            label[i] = StoreyMaker.OPEN;
+            for (int h = 1; h < layers; h++) cells[h * size + i] = HomeCell.AIR;
+            if ((i % premises.width() + 3 * (i / premises.width())) % 11 == 0) cells[(layers - 1) * size + i] = HomeCell.light(Mount.CEILING, Side.NORTH);
+        }
+        for (int k = 0; k < premises.shafts().size(); k++) if (premises.last(k) >= floor) {
+            Shaft shaft = premises.shafts().get(k);
+            for (int along = 0; along <= 4; along++) for (int across = -1; across <= 2; across++) {
+                int i = premises.index(shaft.x() + along * shaft.into().dx + across * shaft.side().dx, shaft.z() + along * shaft.into().dz + across * shaft.side().dz);
+                if (label[i] != StoreyMaker.OPEN) continue;
+                boolean stairs = along < 4 && (across == 0 || across == 1);
+                label[i] = stairs ? StoreyMaker.SHAFT : StoreyMaker.WALLS;
+                for (int h = 1; h < layers; h++) cells[h * size + i] = stairs ? HomeCell.AIR : HomeCell.WALL;
+            }
+        }
+        if (floor == 0) for (Premises.Way way : premises.ways()) if (way.up()) cells[size + premises.index(way.x(), way.z())] = HomeCell.stair(way.out().opposite());
+        return new Storey(premises, floor, layers, cells, label, 0, 0);
+    }
+
     int at(int i, int height) {
         int flat = flat(i);
         if (flat > 0) {
-            int cell = plan(flat).at(premises.minX() + i % premises.width(), 0, height, premises.minZ() + i / premises.width());
+            HomePlan home = plan(flat);
+            if (home == HomePlan.NOTHING) return height == 0 ? HomeCell.EMPTY : HomeCell.WALL;
+            int cell = home.at(premises.minX() + i % premises.width(), 0, height, premises.minZ() + i / premises.width());
             if (cell != HomeCell.EMPTY || height == 0) return cell;
         }
         if (height < layers) return cells[i * layers + height];
@@ -65,7 +94,8 @@ final class Storey {
             int flat = flat(z * premises.width() + x);
             if (flat == 0 || flat == last || flats.get((last = flat) - 1) != null) continue;
             if (!make) return -1;
-            HomePlan made = HomePlanner.plan(shape(flat));
+            if (Thread.currentThread().isInterrupted()) return -1;
+            HomePlan made = make(flat);
             if (flats.compareAndSet(flat - 1, null, made)) bytes += made.bytes();
         }
         return bytes;
@@ -75,8 +105,17 @@ final class Storey {
     private HomePlan plan(int flat) {
         HomePlan found = flats.get(flat - 1);
         if (found != null) return found;
-        found = HomePlanner.plan(shape(flat));
+        found = make(flat);
         return flats.compareAndSet(flat - 1, null, found) ? found : flats.get(flat - 1);
+    }
+
+    /** A flat that cannot be planned is filled, as nobody could say where its door is. */
+    private HomePlan make(int flat) {
+        try { return HomePlanner.plan(shape(flat)); }
+        catch (RuntimeException bug) {
+            broken.accept(bug);
+            return HomePlan.NOTHING;
+        }
     }
 
     /** Whether there is such a flat. Some have become a hall. */

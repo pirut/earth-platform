@@ -94,5 +94,11 @@ public record Shaft(int x, int z, Side into, boolean mirror) {
         return lamp(k, height);
     }
 
+    /** Whether there has to be a block in one place of the stairwell, see {@link #cell}, or people could not go on. */
+    public boolean steps(int k, int height, int rise) {
+        Element there = HomeCell.element(cell(k, height, rise, LOW));
+        return there == Element.STAIR || there == Element.FLOOR;
+    }
+
     private short lamp(int k, int height) { return k == OTHER_LANDING && height == 3 ? HomeCell.light(Mount.WALL, side().opposite()) : HomeCell.AIR; }
 }

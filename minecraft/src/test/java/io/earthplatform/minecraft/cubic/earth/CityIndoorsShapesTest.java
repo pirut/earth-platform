@@ -13,6 +13,7 @@ import io.earthplatform.minecraft.cubic.earth.rooms.Element;
 import io.earthplatform.minecraft.cubic.earth.rooms.Furniture;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomeCell;
 import io.earthplatform.minecraft.cubic.earth.rooms.Mount;
+import io.earthplatform.minecraft.cubic.earth.rooms.Premises;
 import io.earthplatform.minecraft.cubic.earth.rooms.Side;
 import io.earthplatform.minecraft.cubic.earth.rooms.Storeys;
 import java.util.ArrayList;
@@ -132,7 +133,7 @@ class CityIndoorsShapesTest {
                     all++;
                     if (seen[i]) got++;
                 }
-                if (got < all * .97 || all == 0) faults.add("storey " + f + " of " + storeys.floors() + " " + storeys.use(f) + ": " + got + " of " + all + " blocks reached");
+                if (got < all || all == 0) faults.add("storey " + f + " of " + storeys.floors() + " " + storeys.use(f) + ": " + got + " of " + all + " blocks reached");
             }
         }
 
@@ -209,11 +210,14 @@ class CityIndoorsShapesTest {
     @Test void museumsOfAnyShape() { tour(CityUse.CULTURE); }
 
     /** A lower building with towers on it, all mapped as buildings of their own, the lower one first. */
-    private static List<CityBuilding> towers(CityUse use, int height, double[] podium, double[]... rings) {
+    private static List<CityBuilding> towers(CityUse use, int height, double[] podium, double[]... rings) { return towers(use, height, 0, podium, rings); }
+
+    /** @param gap how far over the top of the lower one they start */
+    private static List<CityBuilding> towers(CityUse use, int height, int gap, double[] podium, double[]... rings) {
         Town town = new Town();
         List<Building> mapped = new ArrayList<>();
         mapped.add(new Building(500 + height, List.of(podium), height, 0, "", null, use));
-        for (int k = 0; k < rings.length; k++) mapped.add(new Building(600 + k, List.of(rings[k]), height + 22 + 4 * k, height, "", null, use));
+        for (int k = 0; k < rings.length; k++) mapped.add(new Building(600 + k, List.of(rings[k]), height + gap + 22 + 4 * k, height + gap, "", null, use));
         town.buildings.addAll(mapped);
         return mapped.stream().map(b -> town.building(b, 1234)).toList();
     }
@@ -243,7 +247,7 @@ class CityIndoorsShapesTest {
                     if (walk.seen[i]) got++;
                     if (walk.light[i] < 1) dark++;
                 }
-                if (got < free * .97 || free == 0) faults.add(name + ", storey " + f + " of " + storeys.floors() + ": " + got + " of " + free + " blocks reached");
+                if (got < free || free == 0) faults.add(name + ", storey " + f + " of " + storeys.floors() + ": " + got + " of " + free + " blocks reached");
                 if (dark > 0) faults.add(name + ", storey " + f + ": " + dark + " dark blocks");
             }
         }
@@ -282,6 +286,139 @@ class CityIndoorsShapesTest {
             if (tour.storeys != null && (!tour.faults.isEmpty() || tour.used < .3)) faults.add(w + " by " + d + " from side " + side + ": " + tour.used + " used, " + tour.faults);
         }
         assertEquals(List.of(), faults);
+    }
+
+    /** A lift beside the stairs of a slim building could shut in a corner behind it, and with the front door there nothing was left of the lobby. */
+    @Test void slimBuildingsWithLiftsCanBeWalkedThrough() {
+        int all = 6000;
+        List<String> faults = IntStream.range(0, all).parallel().mapToObj(seed -> {
+            Random dice = new Random(seed * 77L + 5);
+            double w = 8 + dice.nextInt(9), d = 8 + dice.nextInt(9);
+            double[] ring = turned(box(0, 0, w, d), dice.nextInt(360));
+            Town town = new Town();
+            town.roads = List.of(switch (dice.nextInt(4)) {
+                case 0 -> road(-200, -30, 200, -30);
+                case 1 -> road(-200, 30, 200, 30);
+                case 2 -> road(-30, -200, -30, 200);
+                default -> road(30, -200, 30, 200);
+            });
+            CityBuilding b = town.add(3000 + seed, seed % 2 == 0 ? CityUse.OFFICE : CityUse.HOME, 24 + dice.nextInt(20), ring);
+            if (!b.entered || b.rooms().storeys == null) return "";
+            Tour tour = new Tour(b);
+            if (tour.storeys.floors() < 4) tour.faults.add("only " + tour.storeys.floors() + " storeys");
+            return tour.faults.isEmpty() ? "in" : "slim " + seed + ", " + w + " by " + d + ", " + b.height + " high: " + tour.faults;
+        }).toList();
+        long in = faults.stream().filter(f -> f.equals("in")).count(), bad = faults.stream().filter(f -> f.length() > 2).count();
+        assertEquals(0, bad, () -> bad + " of " + all + ", such as\n" + String.join("\n", faults.stream().filter(f -> f.length() > 2).limit(8).toList()));
+        assertTrue(in > all / 2, in + " can be entered");
+    }
+
+    /** Inside the wall round a flat roof a lower building ends a block below its top. Stairs to a tower one block over that had a step missing. */
+    @Test void noStepIsMissingUnderATowerThatStartsHigher() {
+        List<String> faults = new ArrayList<>();
+        int open = 0;
+        for (int gap = 0; gap <= 1; gap++) for (int height = 13; height <= 22; height++) for (double[] tower : new double[][]{box(5, 5, 14, 12), box(23, 14, 14, 12), box(30, 20, 20, 15)}) {
+            List<CityBuilding> parts = towers(CityUse.OFFICE, height, gap, box(0, 0, 60, 40), tower);
+            List<String> found = faults(parts, gap == 0);
+            if (!found.isEmpty()) faults.add(height + " high, tower " + gap + " over it: " + found);
+            if (gap == 1 && parts.getLast().rooms().storeys != null) open++;
+        }
+        assertEquals(0, faults.size(), () -> String.join("\n", faults));
+        // Right in the middle the roof has a housing as high as the wall, and there nothing is missing.
+        assertTrue(open > 0, "towers over a gap with stairs: " + open);
+    }
+
+    /** Maps have houses that stand a block or two into each other. Column by column the higher one has the wall, and nobody else counts on a room there. */
+    @Test void overlappingNeighborsLeaveEachOtherTheirRooms() {
+        int all = 2000, in[] = new int[1];
+        List<String> faults = IntStream.range(0, all).parallel().mapToObj(seed -> {
+            Random dice = new Random(seed * 131L + 9);
+            Town town = new Town();
+            CityUse[] uses = {CityUse.HOME, CityUse.OFFICE, CityUse.RETAIL, CityUse.WORSHIP, CityUse.FOOD};
+            int height = 9 + dice.nextInt(16), angle = dice.nextInt(3) * dice.nextInt(90), count = 2 + dice.nextInt(2);
+            double x = 0;
+            for (int k = 0; k < count; k++) {
+                double w = 14 + dice.nextInt(14), d = 14 + dice.nextInt(12);
+                // As high as the one before, one less, or any other height.
+                int own = dice.nextInt(3) == 0 ? 9 + dice.nextInt(16) : height - dice.nextInt(2);
+                town.buildings.add(new Building(1 + dice.nextInt(100000), List.of(turned(box(x, dice.nextInt(4), w, d), angle)), own, 0, "", null, uses[dice.nextInt(uses.length)]));
+                x += w - dice.nextInt(40) / 10.;
+            }
+            List<CityBuilding> row = town.buildings.stream().map(b -> town.building(b, 1234)).toList();
+            if (row.stream().anyMatch(b -> b.home)) return "";
+            List<String> found = faults(row, false);
+            synchronized (in) { in[0] += (int) row.stream().filter(b -> b.rooms().storeys != null).count(); }
+            return found.isEmpty() ? "" : "row " + seed + " at " + angle + ": " + found;
+        }).filter(f -> !f.isEmpty()).toList();
+        assertEquals(0, faults.size(), () -> faults.size() + " of " + all + ", such as\n" + String.join("\n", faults.stream().limit(8).toList()));
+        assertTrue(in[0] > 2000, in[0] + " buildings with rooms");
+    }
+
+    /** Large blocks of flats round a courtyard. Flats can lie deep in them, and halls go round corners. */
+    @Test void flatsRoundACourtyardAreAllReachedAndLit() {
+        List<String> faults = IntStream.range(0, 48).parallel().mapToObj(seed -> {
+            Random dice = new Random(seed * 17L + 3);
+            int w = seed < 44 ? 50 + dice.nextInt(60) : 300 + seed % 2 * 50, d = seed < 44 ? 50 + dice.nextInt(60) : w, a = 15 + dice.nextInt(Math.min(w, d) / 2 - 20), angle = dice.nextInt(2) * dice.nextInt(90);
+            if (seed >= 44) a = w / 4;
+            double[] yard = turned(box(a, a, w - 2 * a, d - 2 * a), angle);
+            Town town = new Town();
+            town.roads = List.of(road(-200, -230, 400, -230));
+            Building made = new Building(7000 + seed, List.of(turned(box(0, 0, w, d), angle), yard), seed < 44 ? 9 + dice.nextInt(9) : 5, 0, "", null, CityUse.HOME);
+            town.buildings.add(made);
+            Tour tour = new Tour(town.building(made, 1234));
+            return tour.storeys == null ? "closed " + seed : tour.faults.isEmpty() ? "" : w + " by " + d + " with " + a + " round the yard at " + angle + ", " + made.height() + " high: " + tour.faults;
+        }).filter(f -> !f.isEmpty()).toList();
+        assertEquals(0, faults.size(), () -> String.join("\n", faults));
+    }
+
+    /** What goes wrong on one storey stays there, looks the same from every cube, and is told once for each time it is planned. */
+    @Test void aStoreyThatCannotBePlannedIsABareHallAndNoOtherIsTouched() {
+        CityBuilding b = new Town().add(31, CityUse.OFFICE, 33, box(0, 0, 30, 20));
+        Premises p = CityIndoors.of(b).premises();
+        Premises.Use[] uses = p.uses().clone();
+        // Nobody knows what this is for.
+        uses[2] = null;
+        Premises odd = new Premises(p.minX(), p.minZ(), p.width(), p.depth(), p.seed(), p.tiers(), p.tier(), p.glass(), p.heights(), uses, p.frame(), p.shafts(), p.tops(), p.below(), p.ways(), p.lifts());
+        List<RuntimeException> told = new ArrayList<>();
+        Storeys broken = new Storeys(odd, told::add), again = new Storeys(odd, told::add), sound = new Storeys(p);
+        for (int y = 0; y < 32; y += 16) for (int x = -16; x < 32; x += 16) assertTrue(broken.plan(x, 0, x + 15, 15, y, y + 15, true));
+        for (int y = 31; y >= 0; y--) again.at(5, y, 5);
+        assertEquals(2, told.size(), "once for each");
+        assertNotEquals(sound.use(2), broken.use(2));
+        int free = 0, lamps = 0;
+        for (int y = 0; y < broken.base(broken.floors()); y++) for (int z = -2; z < 23; z++) for (int x = -2; x < 33; x++) {
+            int cell = broken.at(x, y, z);
+            assertEquals(cell, again.at(x, y, z));
+            if (broken.floor(y) != 2) {
+                // Storeys that were alike with that one have a plan of their own now, which looks different.
+                if (broken.floor(y) < 2) assertEquals(sound.at(x, y, z), cell);
+            } else if (y == broken.base(2) + 1 && cell == HomeCell.AIR) free++;
+            else if (HomeCell.element(Math.max(cell, 0)) == Element.LIGHT && y == broken.base(2) + 3) lamps++;
+        }
+        assertTrue(free > 300 && lamps > 20, free + " free blocks, " + lamps + " lamps");
+    }
+
+    /** Workers that need different storeys do not wait for each other, and one that is stopped does not go through all of a tower first. */
+    @Test void storeysArePlannedOneByOne() throws Exception {
+        CityBuilding b = new Town().add(32, CityUse.OFFICE, 60, box(0, 0, 40, 30));
+        Premises p = CityIndoors.of(b).premises();
+        Storeys storeys = new Storeys(p);
+        Thread.currentThread().interrupt();
+        boolean done = storeys.plan(0, 0, 15, 15, 0, 50, true);
+        assertTrue(Thread.interrupted(), "still interrupted");
+        assertFalse(done);
+        assertFalse(storeys.plan(0, 0, 15, 15, 0, 3, false), "nothing is planned yet");
+        var locks = Storeys.class.getDeclaredField("locks");
+        locks.setAccessible(true);
+        Thread other = new Thread(() -> storeys.plan(0, 0, 15, 15, 4, 7, true));
+        other.setDaemon(true);
+        // As if somebody were at the ground floor.
+        synchronized (((Object[]) locks.get(storeys))[0]) {
+            other.start();
+            other.join(60_000);
+            assertFalse(other.isAlive(), "waits for another storey");
+        }
+        assertTrue(storeys.plan(0, 0, 15, 15, 4, 7, false));
     }
 
     @Test void towersOnLowerBuildingsOfAnyShape() {

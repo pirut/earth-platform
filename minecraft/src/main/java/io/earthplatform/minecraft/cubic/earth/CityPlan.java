@@ -813,9 +813,7 @@ final class CityPlan {
                 if (parts.isEmpty()) parts = null;
             }
             if (parts != null) {
-                parts.sort(Comparator.comparingInt(CityBuilding.Slice::bottom).reversed()
-                        .thenComparing(Comparator.comparingInt(CityBuilding.Slice::roof).reversed())
-                        .thenComparingLong(s -> s.building().id));
+                parts.sort(CityBuilding.Slice.ORDER);
                 if (parts.getLast().grounded()) road = null;
             }
             CityHome.Porch level = null;

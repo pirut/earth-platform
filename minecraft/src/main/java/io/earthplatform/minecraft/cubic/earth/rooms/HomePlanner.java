@@ -519,7 +519,10 @@ public final class HomePlanner {
 
     private void light(int floor, int cell, boolean[] open, byte[] near, int[] line) {
         int height = shape.floorHeight(floor), wall = height > 3 ? -1 : torch(floor, cell);
-        if (height > 3) put(floor, height - 1, cell, HomeCell.light(Mount.CEILING, Side.NORTH));
+        if (height > 3) {
+            put(floor, Math.min(height - 1, 4), cell, HomeCell.light(Mount.CEILING, Side.NORTH));
+            for (int h = 5; h < height; h++) put(floor, h, cell, HomeCell.piece(Furniture.CHAIN, Side.NORTH, 0));
+        }
         else if (wall >= 0) put(floor, 2, cell, HomeCell.light(Mount.WALL, Side.of(wall).opposite()));
         else put(floor, 1, cell, HomeCell.light(Mount.TABLE, Side.NORTH));
         spread(cell, open, near, line);

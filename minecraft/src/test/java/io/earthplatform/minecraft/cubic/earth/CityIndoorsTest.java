@@ -107,7 +107,7 @@ class CityIndoorsTest {
                     CityBuilding.Slice s = b.sample(x0 + x + .5, z0 + z + .5, 1);
                     if (s != null) cell.add(s);
                 }
-                cell.sort((a, b) -> a.bottom() != b.bottom() ? b.bottom() - a.bottom() : b.roof() - a.roof());
+                cell.sort((a, b) -> a.bottom() != b.bottom() ? b.bottom() - a.bottom() : a.roof() != b.roof() ? b.roof() - a.roof() : Long.compare(a.building().id, b.building().id));
                 for (int y = 0; y < h; y++) {
                     BlockState found = y == 0 ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState();
                     for (CityBuilding.Slice s : cell) if (y0 + y >= s.bottom() && y0 + y <= s.roof()) {
@@ -181,7 +181,7 @@ class CityIndoorsTest {
                 }
                 // Fewer are landings, or the tops of cupboards.
                 if (all < Math.max(14, area / 3)) continue;
-                assertTrue(got >= all * .97, name + ": of " + all + " blocks at height " + y + " people get to " + got);
+                assertTrue(got == all, name + ": of " + all + " blocks at height " + y + " people get to " + got);
                 assertEquals(0, dark, name + ": dark blocks at height " + y);
                 floors.add(y);
             }

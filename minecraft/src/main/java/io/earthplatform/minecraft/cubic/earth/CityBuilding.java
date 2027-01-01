@@ -9,6 +9,7 @@ import io.earthplatform.minecraft.cubic.earth.rooms.Element;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomeCell;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomePlan;
 import java.lang.ref.WeakReference;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -382,7 +383,7 @@ final class CityBuilding {
     }
 
     void logOnce(RuntimeException bug) {
-        if (LOGGED.size() < MOST_LOGGED && LOGGED.add(id)) LOG.error("Could not plan the home in building {}; it stays a plain building", id, bug);
+        if (LOGGED.size() < MOST_LOGGED && LOGGED.add(id)) LOG.error("Could not plan all rooms of building {}; what is missing stays bare", id, bug);
     }
 
     CityPlan.Terrain terrain() { return terrain; }
@@ -1022,6 +1023,10 @@ final class CityBuilding {
     record Slice(CityBuilding building, int x, int z, int roof, int eave, int along, int u, int v, Direction wall,
                  boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset,
                  double end, int kit, int face, int door, boolean closing, int pane, int bottom) {
+        /** Which building has a column that several stand on: the one that starts highest, then the one that is highest right there. The first one has it up to its roof. */
+        static final Comparator<Slice> ORDER = Comparator.comparingInt(Slice::bottom).reversed().thenComparing(Comparator.comparingInt(Slice::roof).reversed())
+                .thenComparingLong(s -> s.building.id);
+
         /** Whether it stands on the ground, not over it. */
         boolean grounded() { return building.ruin != 0 || building.base == building.ground; }
         /** What stands here without rooms, for planning them: walls, windows, doorway, floors and air. */
