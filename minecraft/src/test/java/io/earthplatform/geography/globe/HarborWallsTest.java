@@ -363,6 +363,22 @@ class HarborWallsTest {
         }
     }
 
+    /** Of a pier that runs away from a tile's border, the tile has but the edge of the round head, and no narrow land at all in its first window. */
+    @Test void aTileWithOnlyTheEdgeOfAHeadHoldsIt() {
+        long row = Math.round((90 - 79) * (double) WorldCoverSource.PIXELS_PER_DEGREE / 256) * 256;
+        double east = Math.cos(Math.toRadians(79)) * PIXEL;
+        for (int shift = 30; shift <= 36; shift += 2) {
+            int s = shift;
+            Pixels pier = (x, y) -> Math.hypot((x - s) * east, (y - 128) * PIXEL) < 64.6 || x >= s && (x - s) * east < 600 && Math.abs(y - 128) <= 1 ? BUILT : WATER;
+            Scene scene = new Scene(256 * 2000, row, pier, (x, y) -> 1);
+            String name = "a head " + shift + " pixels east of the border";
+            BitSet west = scene.walls().make(scene.column - 256, row, 0, 0);
+            assertFalse(west.isEmpty(), name);
+            assertEquals(scene.walls().make(scene.column - 256, row, 0, 2), west, name);
+            assertTrue(scene.check(0, 400, 200, name) > 1000, name);
+        }
+    }
+
     /** As far to the east and the west as to the north and the south: twelve pixels are 120 metres by the equator alone. */
     @Test void theSeaIsLookedForAsFarOutFarNorth() {
         long row = Math.round((90 - 78) * WorldCoverSource.PIXELS_PER_DEGREE / 256.0) * 256 + 60;

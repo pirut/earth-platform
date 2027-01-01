@@ -6204,11 +6204,11 @@ public class EarthGenerator extends SurfaceGenerator {
      * open sea), as {@link #survey} reads it: {@link #NO_SEA}'s length of words each.
      */
     private long[] coverWater(int cx, int cz) {
-        int asOf = floorArrivals();
-        long key = arrivalKey(cx, cz, asOf);
+        long key = arrivalKey(cx, cz, floorArrivals());
         long[] known = coverWater.get(key);
         if (known != null) return known;
-        int made = age();
+        // Worlds with docks alone hear of a file by this count, as the other is always 0 there.
+        int made = age(), arrivals = mapArrivals.getAsInt();
         int words = WATER_SAMPLES * WATER_SAMPLES / 64;
         long asked = Long.MIN_VALUE;
         boolean lacking = false;
@@ -6225,7 +6225,7 @@ public class EarthGenerator extends SurfaceGenerator {
             }
         }
         // A word more says that some of it is unknown only for now, or was when it was read: the file may have come before it was asked about.
-        if (lacking || asked != Long.MIN_VALUE && floorArrivals() != asOf) mask = Arrays.copyOf(mask, mask.length + 1);
+        if (lacking || asked != Long.MIN_VALUE && mapArrivals.getAsInt() != arrivals) mask = Arrays.copyOf(mask, mask.length + 1);
         coverWater.put(key, mask, made);
         return mask;
     }
