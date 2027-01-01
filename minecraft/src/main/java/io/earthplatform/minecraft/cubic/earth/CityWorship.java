@@ -42,7 +42,7 @@ final class CityWorship {
     CityWorship(CityBuilding building) {
         this.building = building;
         List<Part> ground = new ArrayList<>();
-        List<CityBuilding> raised = new ArrayList<>(), all = new ArrayList<>();
+        List<CityBuilding> raised = new ArrayList<>(), all = new ArrayList<>(), solid = new ArrayList<>();
         for (CitySource.Building mapped : mapped(building)) {
             CityBuilding part = mapped == building.holy ? building : building.terrain().building(mapped, building.seed);
             all.add(part);
@@ -50,8 +50,8 @@ final class CityWorship {
             else if (part.entered) {
                 CityIndoors indoors = CityIndoors.of(part);
                 byte[] cells = indoors.floorplan();
-                if (cells != null) ground.add(new Part(part, indoors, cells));
-            }
+                if (cells == null) solid.add(part); else ground.add(new Part(part, indoors, cells));
+            } else solid.add(part);
         }
         frame(ground);
         if (wide > LONGEST || deep > LONGEST || wide == 0) {
@@ -63,14 +63,26 @@ final class CityWorship {
         byte[] top = new byte[wide * deep], roofs = new byte[top.length], sill = new byte[top.length];
         boolean[] built = new boolean[top.length], wet = new boolean[top.length], wall = new boolean[top.length], arch = new boolean[top.length];
         int highest = highest(all);
+        // Where parts overlap a column is that of the highest one, as in a cube.
+        CityBuilding.Slice[] slices = new CityBuilding.Slice[top.length];
         for (Part part : ground) for (int i = 0; i < part.cells.length; i++) if (part.cells[i] != 0) {
             int x = part.indoors.x0 + i % part.indoors.wide, z = part.indoors.z0 + i / part.indoors.wide, at = index(x, z);
             CityBuilding.Slice s = part.building.column(x + .5, z + .5, 1);
-            if (s == null || built[at]) continue;
+            if (s == null || slices[at] != null && CityBuilding.Slice.ORDER.compare(slices[at], s) <= 0) continue;
+            slices[at] = s;
+            wall[at] = part.cells[i] == CityIndoors.WALL;
+        }
+        for (CityBuilding part : solid) for (int z = Math.max(z0, (int) part.minZ - 1); z < Math.min(z0 + deep, part.maxZ + 1); z++) for (int x = Math.max(x0, (int) part.minX - 1); x < Math.min(x0 + wide, part.maxX + 1); x++) {
+            CityBuilding.Slice had = slices[index(x, z)], s = had == null ? null : part.column(x + .5, z + .5, 1);
+            if (s != null && CityBuilding.Slice.ORDER.compare(s, had) < 0) slices[index(x, z)] = null;
+        }
+        for (int at = 0; at < top.length; at++) {
+            CityBuilding.Slice s = slices[at];
+            if (s == null) continue;
+            int x = s.x(), z = s.z();
             // Nothing of a building stands in open water, so there is a hole.
             if (building.terrain().cleared(x, z, s.roof())) { wet[at] = true; continue; }
             built[at] = true;
-            wall[at] = part.cells[i] == CityIndoors.WALL;
             int roof = s.roof();
             for (CityBuilding on : raised) {
                 if (on.bottom() > roof + 1) break;
@@ -87,6 +99,8 @@ final class CityWorship {
         for (int i = wide + 1; i < top.length - wide - 1; i++) if (wet[i]) for (int dz = -wide; dz <= wide; dz += wide) for (int dx = -1; dx <= 1; dx++) top[i + dz + dx] = 0;
         double[] axis = axis(ground);
         open(top, roofs, sill, built, wall, arch, axis);
+        // No room is higher than what stands beside it, or one would look out over that.
+        for (int i = wide; i < top.length - wide; i++) if (top[i] > 0) for (int side : new int[]{i - wide, i + 1, i + wide, i - 1}) top[i] = (byte) Math.min(top[i], roofs[side]);
         inner = sill;
         plan = gates(ground, top, arch, axis);
     }
@@ -155,7 +169,9 @@ final class CityWorship {
             boolean step = high - low >= 3;
             double at = Math.abs(alongU > alongV ? axis[0] * x + axis[1] * z - (first + last) / 2 : axis[0] * z - axis[1] * x - (left + right) / 2);
             if (low < 3 || step && (int) at % 5 == 3) continue;
-            top[i] = (byte) (step ? low - 1 : low);
+            int open = Math.min(step ? low - 1 : low, roofs[i] - 1);
+            if (open < 2) continue;
+            top[i] = (byte) open;
             arch[i] = step;
         }
     }
@@ -194,7 +210,7 @@ final class CityWorship {
      * The way people look: in a mosque towards Mecca, in a church that lies east and west to the east, and otherwise along the building, away from the
      * street.
      */
-    private double[] towards(List<Part> ground, byte[] top, double[] axis) {
+    private double[] towards(byte[] top, double[] axis) {
         double ax = axis[0], az = axis[1];
         if (building.kind == CityKind.MOSQUE) {
             int x = (int) Math.floor((building.minX + building.maxX) / 2), z = (int) Math.floor((building.minZ + building.maxZ) / 2);
@@ -218,9 +234,9 @@ final class CityWorship {
         double along = spread(counts[0], all), across = spread(counts[1], all);
         if (Math.abs(along - across) < .1 * along ? Math.abs(ax) < Math.abs(az) : across > along) { double keep = ax; ax = -az; az = keep; }
         if (building.kind == CityKind.CHURCH && Math.abs(ax) > .77) return ax > 0 ? new double[]{ax, az} : new double[]{-ax, -az};
-        Part largest = null;
-        for (Part p : ground) if (largest == null || p.building.area() > largest.building.area()) largest = p;
-        double[] out = largest == null || largest.indoors.street() < 0 ? new double[]{-ax, -az} : outward(largest.building.rings.getFirst(), largest.indoors.street());
+        // By the outline of the whole place, as one of its parts can lie behind another.
+        int street = CityIndoors.of(building).street();
+        double[] out = street < 0 ? new double[]{-ax, -az} : outward(building.rings.getFirst(), street);
         return out[0] * ax + out[1] * az > 0 ? new double[]{-ax, -az} : new double[]{ax, az};
     }
 
@@ -246,7 +262,7 @@ final class CityWorship {
         int[] room = new int[top.length], sizes = new int[top.length + 1];
         int rooms = rooms(top, room, sizes);
         if (rooms == 0) return null;
-        double[] way = towards(ground, top, axis);
+        double[] way = towards(top, axis);
         double first = Double.MAX_VALUE, last = -first, sum = 0;
         int n = 0, main = 1;
         for (int k = 2; k <= rooms; k++) if (sizes[k] > sizes[main]) main = k;
@@ -270,7 +286,7 @@ final class CityWorship {
             }
         }
         spots.sort(Comparator.comparingDouble((Spot s) -> -s.worth).thenComparing(s -> s.part.building.id).thenComparing(s -> s.wall));
-        List<Integer> doors = new ArrayList<>();
+        Map<Long, Integer> doors = new HashMap<>();
         Map<Part, CityHome.Footing> footings = new HashMap<>();
         boolean[] done = new boolean[rooms + 1];
         for (int k = 0; k < MOST_ROOMS; k++) {
@@ -290,12 +306,15 @@ final class CityWorship {
                 gates.put(spot.part.building.id, front);
                 // What goes with a door can reach into a thick wall behind it.
                 for (int z = z0; z < z0 + deep; z++) for (int x = x0; x < x0 + wide; x++) if (front.door().at(x, 0, 1, z) != 0 && index(x, z) != at) top[index(x, z)] = 0;
-                doors.add(at);
+                doors.put(spot.part.building.id, at);
                 break;
             }
         }
         if (doors.isEmpty()) return null;
-        return new Sanctuary(new Sanctuary.Shape(x0, z0, wide, deep, top, arch, way[0], way[1], doors.stream().mapToInt(Integer::intValue).toArray(), faith()));
+        Sanctuary made = new Sanctuary(new Sanctuary.Shape(x0, z0, wide, deep, top, arch, way[0], way[1], doors.values().stream().mapToInt(Integer::intValue).sorted().toArray(), faith()));
+        // A room too low for a lamp is closed, and then there is no door to it.
+        gates.keySet().removeIf(part -> made.top(doors.get(part)) == 0);
+        return gates.isEmpty() ? null : made;
     }
 
     /** Whether a wall has a room behind its middle. */

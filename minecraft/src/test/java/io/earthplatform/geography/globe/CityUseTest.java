@@ -459,6 +459,39 @@ class CityUseTest {
         }
     }
 
+    /** Cathedrals are mapped as an outline that is hidden in 3D, with the point that says what they are, and as parts that say nothing. */
+    @Test void partsOfAChurchKnowTheirPlaceFromEitherTile() throws Exception {
+        byte[] nave = CityFixture.join(CityFixture.building(30, box(4016, 120, 4160, 140)), CityFixture.outline(30, box(4016, 100, 4160, 160)), CityFixture.building(12, box(4116, 100, 4136, 120)));
+        byte[] east = CityFixture.join(CityFixture.building(30, box(-64, 120, 80, 140)), CityFixture.outline(30, box(-64, 100, 80, 160)), CityFixture.building(12, box(20, 100, 40, 120)),
+                CityFixture.building(6, box(100, 100, 130, 130)));
+        for (boolean first : new boolean[]{true, false}) {
+            // The point is in one tile only, beside all parts, and further from the other than it reaches.
+            byte[] point = tagged("place_of_worship", "christian", first ? 4020 : 75, 105);
+            Path world = first ? world(CityFixture.join(nave, point), east) : world(nave, CityFixture.join(east, point));
+            Set<Long> places = new HashSet<>();
+            for (int[] order : new int[][]{{-40, 30}, {30, -40}}) {
+                CitySource source = source(world, true);
+                for (int x : order) {
+                    Building part = source.query(x, 79, 2).buildings().getFirst();
+                    assertEquals(CityUse.WORSHIP, part.use());
+                    assertEquals(CityKind.CHURCH, part.kind());
+                    assertNotNull(part.place(), "from " + x);
+                    places.add(part.place().id());
+                    assertEquals(96, part.place().rings().getFirst()[2] - part.place().rings().getFirst()[0], 8, "all of the outline");
+                }
+                // The chapel is another part of the same place. The house next door is none, and the outline itself is no building.
+                var all = source.query(-60, 50, 160).buildings();
+                assertEquals(3, all.size());
+                assertEquals(2, all.stream().filter(b -> b.place() != null && places.contains(b.place().id())).count());
+            }
+            assertEquals(1, places.size(), "one place, whichever tile asks");
+            assertTrue(source(world, false).query(-60, 50, 160).buildings().stream().allMatch(b -> b.place() == null && b.use() == CityUse.UNKNOWN), "older styles see no outlines");
+        }
+        // Only places of worship, and only by a point that names them.
+        for (byte[] other : new byte[][]{tagged("hospital", "hospital", 75, 105), landuse("cemetery", 0, 0, 400, 400), new byte[0]})
+            assertTrue(source(world(nave, CityFixture.join(east, other)), true).query(-60, 50, 160).buildings().stream().allMatch(b -> b.place() == null));
+    }
+
     @Test void partsInheritTheirParentsUse() {
         List<double[]> rings = List.of(new double[]{0,0, 9,0, 9,9});
         var whole = new CitySource.Building(1, rings, 50, 0, "", null, CityUse.OFFICE);

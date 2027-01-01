@@ -32,7 +32,7 @@ public final class Sanctuary {
     /** Smaller ones, in columns, have seats and an altar and nothing more. */
     private static final int CHAPEL = 110;
     /** Seats in a row before the next way, and rows before a way across. */
-    private static final int ROW = 9, ROWS = 8;
+    private static final int ROW = 9, ROWS = 12;
     /** How high lamps hang, and how far apart. */
     private static final int LAMP = 5, LAMPS = 8;
     private static final Thing[] THINGS = Thing.values();
@@ -52,8 +52,8 @@ public final class Sanctuary {
     private final boolean[] arch;
     private final int[] doors, step;
     private final int[] queue;
-    /** Seats stand in every second line along the compass, and every third one across it, where the lines have steps. */
-    private final int pitch;
+    /** How far apart rows of seats are: every second line along the compass, and a little more across it, so that the steps in the lines leave a way. */
+    private final double pitch;
     private double v0;
 
     public Sanctuary(Shape s) {
@@ -63,7 +63,7 @@ public final class Sanctuary {
         queue = new int[top.length];
         step = new int[]{-wide, 1, wide, -1};
         toward = Math.abs(ax) > Math.abs(az) ? ax > 0 ? Side.EAST : Side.WEST : az > 0 ? Side.SOUTH : Side.NORTH;
-        pitch = Math.max(Math.abs(ax), Math.abs(az)) > .999 ? 2 : 3;
+        pitch = 1 + Math.abs(ax) + Math.abs(az);
         // Nobody gets under a lower ceiling, and nothing is free along the edge of the box.
         for (int i = 0; i < top.length; i++) if (top[i] < 2 || i % wide == 0 || i % wide == wide - 1 || i < wide || i >= top.length - wide) top[i] = 0;
         doors = Arrays.stream(s.doors).filter(i -> top[i] > 0).toArray();
@@ -135,10 +135,10 @@ public final class Sanctuary {
         Arrays.sort(sides);
         double half = sides[length / 2];
         boolean narrow = small || length < 9 || half < 2.5;
-        double way = half >= 5 ? 1.1 : .6;
+        double way = half >= 7 ? 1.1 : .6;
         // What people look at, and how far from the wall behind it.
         boolean seats = faith != Faith.MOSQUE && faith != Faith.TEMPLE, back = faith == Faith.CHURCH || faith == Faith.PLAIN;
-        double end = back ? b - (length < 9 ? 0 : narrow ? 1 : Math.clamp(Math.round(length * .1), 2, 9)) : b;
+        double end = back ? b - (length < 9 ? 0 : narrow ? 1 : Math.clamp(Math.round(length * .1), 2, Math.min(9, (int) half))) : b;
         double ring = narrow ? 1.5 : Math.min(half * .4 + 1, 5);
         for (int i = 0; i < top.length; i++) if (top[i] > 0) {
             double u = u(i), v = Math.abs(v(i));
@@ -148,11 +148,13 @@ public final class Sanctuary {
             else if (v < way && u >= a - .5) lay(i, Zone.WAY);
         }
         boolean[] kept = doorways();
+        // A slanted wall has steps, and some of them stand further in.
+        double wall = pitch < 2.01 ? b : b - .7;
         switch (faith) {
             case CHURCH -> line(end, 1.6, Thing.ALTAR, Thing.ALTAR_END);
-            case PLAIN -> line(end, narrow ? .6 : 1.1, Thing.TABLE, Thing.TABLE_END);
-            case MOSQUE -> line(b, 1.6, Thing.NICHE, Thing.NICHE_SIDE);
-            case SYNAGOGUE -> line(b, 1.6, Thing.ARK, Thing.ARK_SIDE);
+            case PLAIN -> line(end, narrow ? .6 : 1.6, Thing.TABLE, Thing.TABLE_END);
+            case MOSQUE -> line(wall, 1.6, Thing.NICHE, Thing.NICHE_SIDE);
+            case SYNAGOGUE -> line(wall, 1.6, Thing.ARK, Thing.ARK_SIDE);
             case TEMPLE -> line(b - (length < 9 ? 0 : 1), 1.6, Thing.SHRINE, Thing.SHRINE_END);
         }
         double stands = Math.min(half - .6, 4.5);
@@ -175,13 +177,13 @@ public final class Sanctuary {
             if (seats ? Math.floor(v - way) == row && k % 6 == 2 : Math.floorMod((int) Math.floor(v), 8) == 5 && k % 8 == 3) put(i, Thing.PILLAR);
         }
         if (!seats) return;
-        double front = end - ring - (narrow ? 0 : 1), behind = a + (narrow ? 1.5 : Math.clamp(length * .12, 3, 8));
+        double front = end - ring - (narrow ? 0 : 1), behind = a + (narrow ? 1.5 : Math.clamp(length * .08, 3, 8));
         double margin = half >= 7 ? 2 : half >= 3.5 ? 1 : 0;
         for (int i = 0; i < top.length; i++) {
             if (top[i] < 3 || arch[i] || kept[i] || cells[i] != 0) continue;
             double u = u(i), v = Math.abs(v(i));
-            int k = (int) Math.floor(front - u);
-            if (k < 0 || u < behind || k % pitch != 0 || k / pitch % (ROWS + 1) == ROWS || v < way || v > half + .1 - margin || Math.hypot(u - desk, v) < 3.5) continue;
+            int k = (int) Math.floor((front - u) / pitch);
+            if (u > front || u < behind || front - u - k * pitch >= 1 || k % (ROWS + 1) == ROWS || v < way || v > half + .1 - margin || Math.hypot(u - desk, v) < 3.5) continue;
             if (half < 9 || (v - way) % (row + 2) < row) put(i, Thing.SEAT);
         }
     }
@@ -199,7 +201,7 @@ public final class Sanctuary {
     private void line(double u, double reach, Thing middle, Thing end) {
         int first = -1, last = -1, centre = -1;
         // At an angle the line has steps, and no gaps.
-        double thick = pitch == 2 ? .5 : .7;
+        double thick = pitch < 2.01 ? .5 : .7;
         for (int i = 0; i < top.length; i++) {
             if (top[i] < 3 || arch[i] || Math.abs(v(i)) > reach || u(i) - u < -thick || u(i) - u >= thick) continue;
             put(i, middle);

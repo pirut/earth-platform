@@ -35,7 +35,13 @@ public final class CityFixture {
     public static byte[] building(int height, int[]... paths) { return building(height, 0, paths); }
 
     /** A part that starts {@code base} metres up, as a tower over a hall. */
-    public static byte[] building(int height, int base, int[][] paths) {
+    public static byte[] building(int height, int base, int[][] paths) { return building(height, base, false, paths); }
+
+    /** The outline of a building that the map hides in 3D, as it has all of its parts. */
+    public static byte[] outline(int height, int... ring) { return building(height, 1, true, new int[][]{ring}); }
+
+    private static byte[] building(int height, int second, boolean hidden, int[][] paths) {
+        int base = second;
         Message points = new Message();
         int x = 0, z = 0;
         for (int[] path : paths) {
@@ -51,7 +57,7 @@ public final class CityFixture {
         }
         Message feature = new Message().field(18, base == 0 ? new byte[]{0,0} : new byte[]{0,0,1,1}).number(24).number(3).field(34, points);
         Message layer = new Message().text(10, "building").field(18, feature).text(26, "render_height");
-        if (base != 0) layer.text(26, "render_min_height");
+        if (base != 0) layer.text(26, hidden ? "hide_3d" : "render_min_height");
         layer.field(34, new Message().number(40).number(height));
         if (base != 0) layer.field(34, new Message().number(40).number(base));
         layer.number(40).number(4096).number(120).number(2);

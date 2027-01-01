@@ -324,7 +324,26 @@ class CityIndoorsShapesTest {
     @Test void officesOfAnyShape() { tour(CityUse.OFFICE); }
     @Test void shopsOfAnyShape() { tour(CityUse.RETAIL); }
     @Test void restaurantsOfAnyShape() { tour(CityUse.FOOD); }
-    @Test void churchesOfAnyShape() { tour(CityUse.WORSHIP); }
+    /** These have one high room instead of storeys, whose blocks are looked at one by one. */
+    @Test void churchesOfAnyShape() {
+        List<String> faults = IntStream.range(0, SHAPES).parallel().mapToObj(seed -> {
+            CityKind[] kinds = {CityKind.CHURCH, CityKind.MOSQUE, CityKind.SYNAGOGUE, CityKind.TEMPLE, CityKind.OTHER, CityKind.NONE};
+            CityBuilding plain = shape(CityUse.WORSHIP, seed);
+            Town town = (Town) plain.terrain();
+            Building mapped = town.buildings.getFirst();
+            town.buildings.clear();
+            Building named = new Building(mapped.id(), mapped.rings(), mapped.height(), 0, "", null, CityUse.WORSHIP, kinds[seed % kinds.length]);
+            town.buildings.add(named);
+            CityBuilding b = town.building(named, 1234);
+            if (!b.entered || b.worship().plan == null) return "";
+            String name = named.kind() + " shape " + seed + " of " + (int) b.area() + " m2, " + b.height + " high";
+            return CityWorshipTest.faults(name, b);
+        }).toList();
+        long bad = faults.stream().filter(f -> f.length() > 2).count(), in = faults.stream().filter(f -> f.length() == 2).count();
+        System.out.println("WORSHIP: " + in + " buildings as they should be, " + bad + " not, " + (SHAPES - bad - in) + " closed");
+        assertEquals(0, bad, () -> bad + " of " + SHAPES + ", such as\n" + String.join("\n", faults.stream().filter(f -> f.length() > 2).limit(8).toList()));
+        assertTrue(in > SHAPES / 2, "most of them can be entered: " + in);
+    }
     @Test void warehousesOfAnyShape() { tour(CityUse.INDUSTRIAL); }
     @Test void museumsOfAnyShape() { tour(CityUse.CULTURE); }
     @Test void hotelsOfAnyShape() { tour(CityUse.LODGING); }

@@ -305,7 +305,7 @@ final class CityBuilding {
     CityRooms takeRooms(@Nullable Cube cube) {
         CityRooms plan = rooms(cube);
         RoomPlans plans = terrain.roomPlans();
-        if (plans != null && (home || entered)) plans.use(plan);
+        if (plans != null && (home || entered || holy != null)) plans.use(plan);
         return plan;
     }
 
@@ -316,7 +316,7 @@ final class CityBuilding {
 
     private void keepAwaited(CityRooms plan) {
         RoomPlans plans = terrain.roomPlans();
-        if (plans != null && (home || entered)) plans.await(plan);
+        if (plans != null && (home || entered || holy != null)) plans.await(plan);
     }
 
     private CityRooms planRooms() {
@@ -366,9 +366,15 @@ final class CityBuilding {
     }
 
     private Map<Long, CityHome.Front> gates() {
-        Map<Long, CityHome.Front> found = gates;
-        return found != null ? found : (gates = worship().gates());
+        if (gates != null) return gates;
+        // The doors of a cathedral come with its whole plan, which the server thread leaves to a worker.
+        if (terrain.roomWorkers() != null) rooms(null, true);
+        else worship();
+        return gates;
     }
+
+    /** The place of worship this is one of the parts of, or null. */
+    @Nullable CityBuilding place() { return place; }
 
     /** What a place of worship is made of, for as long as somebody has it. Whoever asks while it is worked out waits for that. */
     CityWorship worship() {
@@ -377,7 +383,10 @@ final class CityBuilding {
         return found != null ? found : RotatingCache.singleFlight(JOINING, this, () -> {
             WeakReference<CityWorship> other = worship;
             CityWorship made = other == null ? null : other.get();
-            if (made == null) worship = new WeakReference<>(made = new CityWorship(this));
+            if (made == null) {
+                worship = new WeakReference<>(made = new CityWorship(this));
+                gates = made.gates();
+            }
             return made;
         });
     }
