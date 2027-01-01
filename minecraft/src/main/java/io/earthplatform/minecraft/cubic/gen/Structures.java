@@ -36,9 +36,16 @@ final class Structures {
     private final Underground ground;
     private final long seed;
     private final ImprovedNoise geodeNoise;
-    private final ConcurrentHashMap<Long, Optional<Geode>> geodes = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, Optional<Dungeon>> dungeons = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, Optional<Fossil>> fossils = new ConcurrentHashMap<>();
+    private final Plans<Geode> geodes = new Plans<>();
+    private final Plans<Dungeon> dungeons = new Plans<>();
+    private final Plans<Fossil> fossils = new Plans<>();
+
+    /** What starts in each cube, and apart from it what was planned in ground that lacks data. */
+    private static final class Plans<T> {
+        private static final int MOST = 16384;
+        final ConcurrentHashMap<Long, Optional<T>> complete = new ConcurrentHashMap<>();
+        final Lacking<Optional<T>> lacking = new Lacking<>(MOST);
+    }
 
     Structures(Underground ground, long seed) {
         this.ground = ground;
@@ -69,13 +76,20 @@ final class Structures {
 
     private interface Planner<T> { Optional<T> plan(int x, int y, int z); }
 
-    private static <T> Optional<T> cached(ConcurrentHashMap<Long, Optional<T>> cache, int x, int y, int z, Planner<T> planner) {
+    private <T> Optional<T> cached(Plans<T> plans, int x, int y, int z, Planner<T> planner) {
         long key = ((long) (x & 0x3FFFFF) << 42) | ((long) (y & 0xFFFFF) << 22) | (z & 0x3FFFFF);
-        Optional<T> plan = cache.get(key);
+        Optional<T> plan = plans.complete.get(key);
+        if (plan == null) plan = plans.lacking.get(key);
         if (plan != null) return plan;
+        long mark = ground.lackMark();
         plan = planner.plan(x, y, z);
-        if (cache.size() > 16384) cache.clear();
-        cache.putIfAbsent(key, plan);
+        var passing = ground.lackedSince(mark);
+        if (passing != null) {
+            plans.lacking.put(key, plan, passing);
+            return plan;
+        }
+        if (plans.complete.size() > Plans.MOST) plans.complete.clear();
+        plans.complete.putIfAbsent(key, plan);
         return plan;
     }
 

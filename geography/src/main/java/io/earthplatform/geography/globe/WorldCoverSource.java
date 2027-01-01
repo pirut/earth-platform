@@ -97,6 +97,7 @@ public final class WorldCoverSource implements AutoCloseable {
         ThreadTiles<byte[]> all = blocks = new ThreadTiles<>(16);
         recent = ThreadLocal.withInitial(() -> new Last(all.slots()));
         refusals = new Refusals();
+        refusedFiles = new RefusedFiles();
         patient = false;
     }
 
@@ -112,6 +113,7 @@ public final class WorldCoverSource implements AutoCloseable {
         blocks = same.blocks;
         recent = same.recent;
         refusals = same.refusals;
+        refusedFiles = same.refusedFiles;
         patient = true;
     }
 
@@ -323,6 +325,57 @@ public final class WorldCoverSource implements AutoCloseable {
     private static final byte[] REFUSED_BLOCK = new byte[0];
     private final Refusals refusals;
 
+    /**
+     * A file whose server refused it whole, so that {@link #code} finds no data anywhere in it. As a test it says whether the file is
+     * lacking still: once it has said no it goes on saying no, and it holds nothing of the source.
+     */
+    public static final class RefusedFile implements java.util.function.BooleanSupplier {
+        private final int south, west;
+        private volatile boolean answered;
+
+        private RefusedFile(int south, int west) {
+            this.south = south;
+            this.west = west;
+        }
+
+        /** Whether the file covers a place, or comes as near to it as so many degrees of latitude and longitude. */
+        public boolean near(double latitude, double longitude, double latitudes, double longitudes) {
+            double east = longitude - west + longitudes;
+            return latitude >= south - latitudes && latitude <= south + SQUARE + latitudes && east - 360 * Math.floor(east / 360) <= SQUARE + 2 * longitudes;
+        }
+
+        @Override public boolean getAsBoolean() { return !answered; }
+    }
+
+    /** The files refused whole and not answered for since. Apart from {@link Refusals}, which also counts parts of files: those are waited for. */
+    private static final class RefusedFiles {
+        volatile java.util.List<RefusedFile> now = java.util.List.of();
+
+        synchronized void refused(int square) {
+            for (RefusedFile file : now) if (square(file.south, file.west) == square) return;
+            var more = new java.util.ArrayList<>(now);
+            more.add(new RefusedFile(south(square), west(square)));
+            now = java.util.List.copyOf(more);
+        }
+
+        void answered(int square) { if (!now.isEmpty()) take(square); }
+
+        private synchronized void take(int square) {
+            for (RefusedFile file : now) if (square(file.south, file.west) == square) {
+                file.answered = true;
+                now = now.stream().filter(other -> other != file).toList();
+                return;
+            }
+        }
+    }
+    private final RefusedFiles refusedFiles;
+
+    /**
+     * The files refused whole that have not been answered for since; the very same list until one is added or taken out. One is taken
+     * out once {@link #arrivalCounter} has moved for it, and before anyone can read it.
+     */
+    public java.util.List<RefusedFile> refusedFiles() { return refusedFiles.now; }
+
     private static int square(int south, int west) { return (south + 90) * 1000 + (west + 180); }
     private static int south(int square) { return square / 1000 - 90; }
     private static int west(int square) { return square % 1000 - 180; }
@@ -384,7 +437,10 @@ public final class WorldCoverSource implements AutoCloseable {
         if (shared == null) {
             try {
                 Header read = readHeader(square);
-                if (read != Header.REFUSED) refusals.answered(square, Refusals.HEAD);
+                if (read != Header.REFUSED) {
+                    refusals.answered(square, Refusals.HEAD);
+                    refusedFiles.answered(square);
+                }
                 mine.complete(read);
             }
             catch (Throwable thrown) {
@@ -426,6 +482,7 @@ public final class WorldCoverSource implements AutoCloseable {
                 // Those who cannot do without it (see certainCode) wait for as long as it is refused.
                 files.without(file, HostBackoff.Why.REFUSED);
                 refusals.refused(square, Refusals.HEAD);
+                refusedFiles.refused(square);
                 return Header.REFUSED;
             }
             byte[] bytes = answer.bytes();

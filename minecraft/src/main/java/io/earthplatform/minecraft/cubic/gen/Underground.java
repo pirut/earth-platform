@@ -54,6 +54,8 @@ final class Underground {
     private final ImprovedNoise tunnelA, tunnelB, cavern, lavaNoise, noodleA, noodleB, noodleRegion, entrance, lush, dripstone, deepDark, veinToggle, veinA, veinB;
     private final Holder<Biome> lushCaves, dripstoneCaves, deepDarkCaves;
     private final ConcurrentHashMap<Long, Integer> floorNodes = new ConcurrentHashMap<>();
+    /** The same made from ground that lacks data. */
+    private final Lacking<Integer> lackingNodes = new Lacking<>(65536);
     final Structures structures;
     /** Ores other mods add to biomes, placed after vanilla's own veins. */
     private final ModOres modOres;
@@ -63,6 +65,8 @@ final class Underground {
     private volatile ConcurrentHashMap<Long, double[]> caveFields = new ConcurrentHashMap<>(), olderCaveFields = new ConcurrentHashMap<>();
     /** Fields kept per generation of the cache: when one fills, the older one is dropped, so the fields in use stay. */
     private static final int CAVE_FIELDS = 1024;
+    /** Fields made from ground that lacks data. */
+    private final Lacking<double[]> lackingFields = new Lacking<>(CAVE_FIELDS);
 
     /**
      * The first four noises come from the world's shared random in the order caves always drew
@@ -90,6 +94,7 @@ final class Underground {
     void vanillaCaves(boolean on) {
         vanillaCaves = on ? new VanillaCaves(seed) : null;
         caveFields = new ConcurrentHashMap<>(); olderCaveFields = new ConcurrentHashMap<>();
+        lackingFields.clear();
     }
     boolean vanillaCaves() { return vanillaCaves != null; }
 
@@ -100,6 +105,10 @@ final class Underground {
 
     /** For tests: direct access to modded ore placement. */
     ModOres modOres() { return modOres; }
+
+    /** {@link SurfaceGenerator#lackMark} and {@link SurfaceGenerator#lackedSince} of the ground all this is worked out from. */
+    long lackMark() { return terrain.lackMark(); }
+    @Nullable java.util.function.BooleanSupplier lackedSince(long mark) { return terrain.lackedSince(mark); }
 
     // Floor ---------------------------------------------------------------------------------------
 
@@ -117,9 +126,16 @@ final class Underground {
     private int node(int nx, int nz) {
         long key = it.unimi.dsi.fastutil.HashCommon.mix(((long) nx << 32) | (nz & 0xFFFFFFFFL));
         Integer cached = floorNodes.get(key);
+        if (cached == null) cached = lackingNodes.get(key);
         if (cached != null) return cached;
+        long mark = terrain.lackMark();
         int x = nx * NODE, z = nz * NODE, low = Integer.MAX_VALUE;
         for (int dz = -REACH; dz <= REACH; dz += STEP) for (int dx = -REACH; dx <= REACH; dx += STEP) low = Math.min(low, terrain.surfaceY(x + dx, z + dz));
+        var passing = terrain.lackedSince(mark);
+        if (passing != null) {
+            lackingNodes.put(key, low, passing);
+            return low;
+        }
         if (floorNodes.size() > 65536) floorNodes.clear();
         floorNodes.putIfAbsent(key, low);
         return low;
@@ -248,8 +264,18 @@ final class Underground {
             ConcurrentHashMap<Long, double[]> fields = caveFields;
             double[] cached = fields.get(key);
             if (cached != null) return cached;
-            cached = olderCaveFields.get(key);
-            double[] made = cached != null ? cached : vanillaField(caves, x0, y0, z0);
+            double[] made = olderCaveFields.get(key);
+            if (made == null) {
+                made = lackingFields.get(key);
+                if (made != null) return made;
+                long mark = terrain.lackMark();
+                made = vanillaField(caves, x0, y0, z0);
+                var passing = terrain.lackedSince(mark);
+                if (passing != null) {
+                    lackingFields.put(key, made, passing);
+                    return made;
+                }
+            }
             if (fields.size() >= CAVE_FIELDS) {
                 synchronized (this) {
                     if (caveFields == fields) { olderCaveFields = fields; caveFields = new ConcurrentHashMap<>(); }

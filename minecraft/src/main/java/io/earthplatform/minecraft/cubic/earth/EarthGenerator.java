@@ -1155,6 +1155,49 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     long arrivalMark() { return floorArrivals() * 0x9E3779B97F4A7C15L; }
 
+    /**
+     * Blocks round a column in which a refused file of the land cover may change what is made there: twice what {@link #WILD_RINGS},
+     * the farthest look round a column, and the surveys of water beside it take.
+     */
+    private static final int REFUSED_REACH = 1 << 14;
+    /** Columns in a square this many bits wide are told of the same refused files. */
+    private static final int REFUSED_CELL = 8;
+
+    /** The refused files near the columns a thread asked about last. */
+    private static final class RefusedNear {
+        List<WorldCoverSource.RefusedFile> of = List.of();
+        int cx, cz;
+        final List<WorldCoverSource.RefusedFile> lacked = new ArrayList<>(4);
+    }
+    private final ThreadLocal<RefusedNear> refusedNear = ThreadLocal.withInitial(RefusedNear::new);
+
+    /**
+     * Notes that what is made at a column lacks the refused files of the land cover near it. A refused file reads as the open sea does, all
+     * without data, and much of what is told from it comes out of caches, so it is the place that says what may be wrong, not each look at
+     * the map. A file that comes elsewhere changes nothing here. Worlds older than the sea's floor and shore v2 keep what a refusal made.
+     */
+    private void lacksRefused(int x, int z) {
+        if (cover == null) return;
+        List<WorldCoverSource.RefusedFile> files = cover.refusedFiles();
+        if (files.isEmpty() || seaFloor == null && docks == null || quick()) return;
+        RefusedNear near = refusedNear.get();
+        int cx = x >> REFUSED_CELL, cz = z >> REFUSED_CELL;
+        if (near.of != files || near.cx != cx || near.cz != cz) {
+            near.of = files;
+            near.cx = cx;
+            near.cz = cz;
+            near.lacked.clear();
+            double mx = (cx + 0.5) * (1 << REFUSED_CELL), mz = (cz + 0.5) * (1 << REFUSED_CELL);
+            GeoPoint at = grid.tryGeographic(mx, mz);
+            if (at != null) {
+                double north = (REFUSED_REACH + (1 << REFUSED_CELL)) * grid.groundMetresPerBlock(mx, mz) / 111_320;
+                double east = north / Math.max(0.01, Math.cos(Math.toRadians(at.latitude())));
+                for (var file : files) if (file.near(at.latitude(), at.longitude(), north, east)) near.lacked.add(file);
+            }
+        }
+        for (int i = 0; i < near.lacked.size(); i++) lacks(near.lacked.get(i));
+    }
+
     /** Notes that what is being made lacks a file of the land cover or the surface water record. */
     private void lacksMap(int asOf) { lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then))); }
 
@@ -1316,7 +1359,10 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Level 0 stands for cubes: one-block voxels, read like far level 1. */
     @Override protected void farGround(int level, int x, int z, int[] out) {
         long mark = lackMark();
+        lacksRefused(x, z);
         farGround(elevation(zoom(Math.max(1, level)), 1 << level), level, x, z, out);
+        // Again, as the file may have been refused only now.
+        lacksRefused(x, z);
         // A height made while data was missing is made again, not kept for the columns beside it.
         if (level == 0 && fields != null && lackMark() == mark) sampled().keep(x, z, out[0]);
     }
@@ -2397,7 +2443,13 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private float[] cliffTile(GlobalElevation dem, int tx, int tz, int voxel) {
         CliffTile key = new CliffTile(tx, tz, voxel, floorArrivals());
-        return shared(cliffTiles, cliffTileInFlight, key, () -> computeCliffTile(dem, tx, tz, voxel)).value;
+        return shared(cliffTiles, cliffTileInFlight, key, () -> {
+            int size = CLIFF_TILE * Math.max(CLIFF_SPACING, voxel), x = tx * size + size / 2, z = tz * size + size / 2;
+            lacksRefused(x, z);
+            float[] tile = computeCliffTile(dem, tx, tz, voxel);
+            lacksRefused(x, z);
+            return tile;
+        }).value;
     }
 
     private float[] computeCliffTile(GlobalElevation dem, int tx, int tz, int voxel) {
@@ -7948,7 +8000,7 @@ public class EarthGenerator extends SurfaceGenerator {
             // as the column may have read across a file's edge.
             if (canopy != null) canopy.askRefused();
             if (seaFloor != null) tiles.askUnmended();
-            if (coverSlopes != null || seaFloor != null || bridges != null) cover.askRefused();
+            if (coverSlopes != null || seaFloor != null || bridges != null || docks != null) cover.askRefused();
             if (coverSlopes != null || seaFloor != null) {
                 if (waterRecord != null) waterRecord.askRefused();
                 // Only for parts of files, which the rivers wait for: a file that was refused whole reads dry for the session.
@@ -8200,6 +8252,13 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** A column's surface with the given imagery, or none, having the last word; for {@link ImageryCalibration}. */
     Surface surface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
+        lacksRefused(x, z);
+        Surface made = surfaceOf(x, z, y, water, slope, voxel, imageryGround);
+        lacksRefused(x, z);
+        return made;
+    }
+
+    private Surface surfaceOf(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
         ColumnMemo memo = columnMemo.get();
         memo.floe = false;
         // Asked of this column alone: covered() says whether it is rainforest, and keeps that through any asked within.
@@ -11173,6 +11232,16 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     private static final java.util.function.BooleanSupplier NEVER = () -> false;
+
+    /**
+     * Whether this thread lacked anything since {@code mark} but files of the land cover that were refused whole ({@link #lacksRefused}).
+     * For what would rather wait than be made without its data: those files may not come as long as the world is open.
+     */
+    final boolean lackedMore(long mark) {
+        var since = testsSince(mark);
+        if (since != null) for (var test : since) if (!(test instanceof WorldCoverSource.RefusedFile)) return true;
+        return false;
+    }
 
     /**
      * What a computation gave that threads share, and, where it lacked data, the tests of whether it may still be

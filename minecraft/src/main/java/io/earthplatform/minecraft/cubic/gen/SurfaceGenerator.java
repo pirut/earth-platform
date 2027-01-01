@@ -356,14 +356,21 @@ public abstract class SurfaceGenerator implements CubeGenerator {
 
     // Columns ------------------------------------------------------------------------------------
 
+    /** The cave ceilings under cliffs, and their test as in {@link CaveInfo}. */
+    private record CliffCeiling(int[] tops, @Nullable java.util.function.BooleanSupplier passing) {}
+
     /** Cached per-chunk cave floor/roof/ceiling geometry, computed lazily on the first non-sky cube in the column. */
     private static final class CaveInfo {
         final int[] floor, roof, baseCeiling;
         final int minFloor, maxFloor, minNear, maxNear;
         final boolean needsCliffCheck;
-        @Nullable volatile int[] cliffCeiling;
+        @Nullable volatile CliffCeiling cliffCeiling;
+        /** Null, or the test of {@link #lackedSince}: the ground round a column may lack data its own does not. */
+        @Nullable final java.util.function.BooleanSupplier passing;
 
-        CaveInfo(int[] floor, int[] roof, int[] baseCeiling, int minFloor, int maxFloor, int minNear, int maxNear, boolean needsCliffCheck) {
+        CaveInfo(int[] floor, int[] roof, int[] baseCeiling, int minFloor, int maxFloor, int minNear, int maxNear, boolean needsCliffCheck,
+                 @Nullable java.util.function.BooleanSupplier passing) {
+            this.passing = passing;
             this.floor = floor;
             this.roof = roof;
             this.baseCeiling = baseCeiling;
@@ -1767,7 +1774,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
 
     private CaveInfo caveInfo(Column col, int x0, int z0) {
         CaveInfo cached = col.caveInfo;
-        if (cached != null) return cached;
+        if (cached != null && (cached.passing == null || cached.passing.getAsBoolean())) return cached;
+        long mark = lackMark();
         int[] floor = new int[256], roof = new int[256], baseCeiling = new int[256];
         int minFloor = Integer.MAX_VALUE, maxFloor = Integer.MIN_VALUE;
         for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
@@ -1789,14 +1797,15 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             minNear = Math.min(minNear, Math.min(Math.min(p1, p2), Math.min(p3, p4)));
             maxNear = Math.max(maxNear, Math.max(Math.max(p1, p2), Math.max(p3, p4)));
         }
-        CaveInfo made = new CaveInfo(floor, roof, baseCeiling, minFloor, maxFloor, minNear, maxNear, maxNear - minNear > 1);
+        CaveInfo made = new CaveInfo(floor, roof, baseCeiling, minFloor, maxFloor, minNear, maxNear, maxNear - minNear > 1, lackedSince(mark));
         col.caveInfo = made;
         return made;
     }
 
     private int[] cliffCeiling(Column col, CaveInfo ci, int x0, int z0) {
-        int[] cached = ci.cliffCeiling;
-        if (cached != null) return cached;
+        CliffCeiling cached = ci.cliffCeiling;
+        if (cached != null && (cached.passing == null || cached.passing.getAsBoolean())) return cached.tops;
+        long mark = lackMark();
         int shell = Underground.CLIFF_SHELL;
         int side = 16 + 2 * shell;
         int[] near = new int[side * side];
@@ -1825,7 +1834,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             }
             ceiling[idx] = cap - r;
         }
-        ci.cliffCeiling = ceiling;
+        ci.cliffCeiling = new CliffCeiling(ceiling, lackedSince(mark));
         return ceiling;
     }
 

@@ -333,6 +333,8 @@ final class Vegetation {
     }
 
     private final java.util.concurrent.ConcurrentHashMap<Long, Boolean> openWater = new java.util.concurrent.ConcurrentHashMap<>();
+    /** The same told from ground that lacks data. */
+    private final Lacking<Boolean> lackingOpenWater = new Lacking<>(1 << 16);
 
     /**
      * Whether water is open sea or a wide lagoon rather than a pool among rocks, judged for a 4 by 4 patch by
@@ -342,7 +344,9 @@ final class Vegetation {
     private boolean openWater(int x, int z, int water) {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) (x >> 2) << 32 | (z >> 2) & 0xFFFFFFFFL);
         Boolean known = openWater.get(key);
+        if (known == null) known = lackingOpenWater.get(key);
         if (known != null) return known;
+        long mark = gen.lackMark();
         int cx = (x & ~3) + 2, cz = (z & ~3) + 2;
         boolean open = true;
         // Near and far: a lagoon behind barrier islands, such as Lake Worth Lagoon, is wide but has a sand and seagrass floor.
@@ -355,6 +359,11 @@ final class Vegetation {
                 if ((int) gw == water && (int) (gw >> 32) < water) same++;
             }
             open = same >= 6;
+        }
+        var passing = gen.lackedSince(mark);
+        if (passing != null) {
+            lackingOpenWater.put(key, open, passing);
+            return open;
         }
         if (openWater.size() > 1 << 16) openWater.clear();
         openWater.putIfAbsent(key, open);

@@ -229,7 +229,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private final Landmarks.Ground footings = new Landmarks.Ground() {
         @Override public int land(int x, int z) { return surfaceY(x, z); }
         @Override public long mark() { return lackMark(); }
-        @Override public boolean lacked(long mark) { return lackedSince(mark) != null; }
+        @Override public boolean lacked(long mark) { return lackedMore(mark); }
         @Override public boolean hurried() { return onTick(); }
         @Override public void lacks(java.util.function.BooleanSupplier good) { CityEarthGenerator.this.lacks(good); }
     };
@@ -244,7 +244,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         return landmarks == null ? null : landmarks.distant(x0, z0, 1 << level, preview ? null : footings, new Landmarks.Ground() {
             @Override public int land(int x, int z) { return drawn(level, x, z, preview); }
             @Override public long mark() { return lackMark(); }
-            @Override public boolean lacked(long mark) { return lackedSince(mark) != null; }
+            @Override public boolean lacked(long mark) { return lackedMore(mark); }
         });
     }
     /** The bare ground of a far level, without what the horizon raises on it: the column's own where it has it. */

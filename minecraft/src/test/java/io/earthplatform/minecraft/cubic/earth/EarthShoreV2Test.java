@@ -77,7 +77,7 @@ class EarthShoreV2Test {
         return world;
     }
 
-    private static void pin(EarthGenerator earth, boolean v2) {
+    static void pin(EarthGenerator earth, boolean v2) {
         earth.enableHydrologyV2();
         if (v2) earth.enableShoreV2(); else earth.enableShoreV1();
     }
@@ -750,7 +750,7 @@ class EarthShoreV2Test {
     }
 
     /** An answer that may have to wait for its data. */
-    private static <T> T whenThere(java.util.function.Supplier<T> asked) throws InterruptedException {
+    static <T> T whenThere(java.util.function.Supplier<T> asked) throws InterruptedException {
         for (int wait = 0; ; wait++) try { return asked.get(); }
         catch (MissingTerrainException missing) {
             if (wait > 1000) throw missing;
