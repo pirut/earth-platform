@@ -266,15 +266,17 @@ public final class HarborWalls {
             wide = opened(water, WIDE);
             narrow = new boolean[codes.length];
             unsure = new boolean[codes.length];
-            boolean any = false;
             // By the window's edge land looks wider or narrower than it is: nothing there is told.
             for (int at = 0; at < codes.length; at++) {
                 if (!seen(at)) wide[at] = false;
-                else any |= narrow[at] = land[at] && !wide[at];
+                else narrow[at] = land[at] && !wide[at];
             }
+            heads();
+            // Of a wall that lies in the next tile, this one may hold no more than the edge of its head, which is wide land here.
+            boolean any = false;
+            for (int at = 0; at < codes.length && !any; at++) any = narrow[at] || unsure[at];
             if (!any) return walls;
             open = opened(land, OPEN);
-            heads();
             boolean[] seen = new boolean[codes.length];
             int[] piece = new int[codes.length], box = new int[4];
             for (int j = down; j < down + TILE; j++) for (int i = across; i < across + TILE; i++) {

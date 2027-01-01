@@ -337,10 +337,10 @@ class CubicSettingsWorldDetailPinTest {
         assertTrue(switched.farFingerprint().contains("shore=v1"));
         var tokens = java.util.List.of(city.farFingerprint().split(","));
         for (String token : new String[]{"cityStyle=streets-v4", "shore=v2.7", "cityHeights=city-heights-3dep-v1",
-                "roadRules=v1", "countries=EPC3", "homes=v1", "roofs=v1", "fronts=v1", "skyline=wsf3d-v02-1", "streets=v1"})
+                "roadRules=v1", "countries=EPC3", "homes=v2", "roofs=v1", "fronts=v1", "interiors=v1", "turbines=v1", "skyline=wsf3d-v02-1", "streets=v1"})
             assertEquals(1, java.util.Collections.frequency(tokens, token), token);
         assertEquals(open(plain).farFingerprint().replace("cityStyle=horizon-v3", "cityStyle=streets-v4")
-                .replace("shore=v1", "shore=v2.7").replace("skyline=v1", "homes=v1,roofs=v1,fronts=v1,skyline=wsf3d-v02-1") + ",streets=v1", city.farFingerprint());
+                .replace("shore=v1", "shore=v2.7").replace("skyline=v1", "homes=v2,roofs=v1,fronts=v1,interiors=v1,turbines=v1,skyline=wsf3d-v02-1") + ",streets=v1", city.farFingerprint());
         assertEquals(open(plain).credits() + ". Distant building heights: " + BuildingHeightSource.ATTRIBUTION + " (heights modified)", city.credits());
         assertArrayEquals(saved, Files.readAllBytes(streets.resolve("generator.properties")));
 
@@ -412,12 +412,12 @@ class CubicSettingsWorldDetailPinTest {
             CubicSettings.pinEarth(off, EarthSettings.defaults(), "", true);
             assertNull(loadProps(off).getProperty("earth.landmarks"));
             // The save decides, not today's setting. A city world from before landmarks has no pin and stays as it is.
-            assertTrue(open(city).farFingerprint().contains(",landmarks=v1.2"));
+            assertTrue(open(city).farFingerprint().contains(",landmarks=v1.3"));
             System.setProperty(flag, "v1");
             byte[] saved = Files.readAllBytes(off.resolve("generator.properties"));
             assertFalse(open(off).farFingerprint().contains("landmarks"));
             assertArrayEquals(saved, Files.readAllBytes(off.resolve("generator.properties")));
-            assertEquals(open(city).farFingerprint(), open(off).farFingerprint().replace(",cityStyle=", ",landmarks=v1.2,cityStyle="));
+            assertEquals(open(city).farFingerprint(), open(off).farFingerprint().replace(",cityStyle=", ",landmarks=v1.3,cityStyle="));
             // A pin without cities means nothing.
             Path stray = tempDir.resolve("stray-landmarks");
             writeEarthProperties(stray, Map.of("earth.landmarks", "v1"));
@@ -724,7 +724,7 @@ class CubicSettingsWorldDetailPinTest {
         if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + forest;
         if (earth.islandPlants()) stamp += (stamp.isEmpty() ? "" : ",") + "islandPlants=v1";
         if (earth.levelLakes()) stamp += (stamp.isEmpty() ? "" : ",") + "hydrology=v4";
-        if (earth.seaFloor()) stamp += (stamp.isEmpty() ? "" : ",") + "seaFloor=v1.2";
+        if (earth.seaFloor()) stamp += (stamp.isEmpty() ? "" : ",") + "seaFloor=v1.3";
         if (earth.roadless()) stamp += (stamp.isEmpty() ? "" : ",") + "roads=roadless-v1";
         earth.customTrees(true);
         assertEquals(stamp, earth.farFingerprint());

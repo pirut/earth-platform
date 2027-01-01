@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.far;
 
 import com.mojang.authlib.GameProfile;
+import io.earthplatform.minecraft.cubic.net.CubePayloads;
 import io.netty.channel.Channel;
 import io.netty.channel.embedded.EmbeddedChannel;
 import java.util.ArrayList;
@@ -47,7 +48,7 @@ public final class FakeViewer extends ServerPlayer {
             viewer.id = UUID.randomUUID();
             viewer.wire = (Wire) unsafe().allocateInstance(Wire.class);
             viewer.wire.sent = new ArrayList<>();
-            viewer.wire.knowsRefusals = true;
+            viewer.wire.knowsRefusals = viewer.wire.knowsDepths = true;
             viewer.wire.link = new Link(remote);
             viewer.connection = viewer.wire;
             viewer.move(bx, bz);
@@ -70,6 +71,11 @@ public final class FakeViewer extends ServerPlayer {
     public void writable(boolean writable) { wire.link.channel.writable = writable; }
     /** Whether its client knows the optional packets. */
     public void knowsRefusals(boolean knows) { wire.knowsRefusals = knows; }
+
+    /** Whether its client knows columns that say how deep their water is. */
+    public void knowsDepths(boolean knows) { wire.knowsDepths = knows; }
+    /** How many columns it was sent as such. Otherwise they are as all others here. */
+    public int deepColumns() { return wire.deepColumns; }
 
     /** What it was sent since last asked, in order. */
     public List<CustomPacketPayload> take() {
@@ -141,13 +147,21 @@ public final class FakeViewer extends ServerPlayer {
 
     private static final class Wire extends ServerGamePacketListenerImpl {
         private List<CustomPacketPayload> sent;
-        private boolean knowsRefusals;
+        private boolean knowsRefusals, knowsDepths;
+        private int deepColumns;
         private Link link;
 
         private Wire() { super(null, null, null, CommonListenerCookie.createInitial(null, false)); }
         @Override public Connection getConnection() { return link; }
-        @Override public boolean hasChannel(CustomPacketPayload.Type<?> type) { return knowsRefusals; }
-        @Override public void send(Packet<?> packet) { sent.add(((ClientboundCustomPayloadPacket) packet).payload()); }
+        @Override public boolean hasChannel(CustomPacketPayload.Type<?> type) { return type == CubePayloads.FarDeepColumn.TYPE ? knowsDepths : knowsRefusals; }
+        @Override public void send(Packet<?> packet) {
+            CustomPacketPayload payload = ((ClientboundCustomPayloadPacket) packet).payload();
+            if (payload instanceof CubePayloads.FarDeepColumn deep) {
+                deepColumns++;
+                payload = deep.column();
+            }
+            sent.add(payload);
+        }
         @Override public void send(Packet<?> packet, PacketSendListener listener) { send(packet); }
     }
 

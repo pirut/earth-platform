@@ -411,8 +411,13 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
     /** The top course of a wall under a flat roof. */
     Block rim(int place) { return (place & PARTY) != 0 ? look.wall : look.cornice; }
 
-    /** A gable over the eaves. */
-    Block gable(int place, boolean corner, int floor, int storey) {
+    /**
+     * A gable over the eaves.
+     *
+     * @param room whether there is a room behind it under the roof, which gets its windows here
+     */
+    Block gable(int place, boolean corner, int floor, int storey, boolean room) {
+        if (room && floor % storey > 1 && place < BLIND && (place & PARTY - 1) == WINDOW) return glazing;
         return look.beam != null && (floor % storey == 0 || corner || place == POST) ? look.beam : look.wall;
     }
 }

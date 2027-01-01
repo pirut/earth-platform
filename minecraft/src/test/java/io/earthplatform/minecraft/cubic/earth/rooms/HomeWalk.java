@@ -49,12 +49,16 @@ final class HomeWalk {
     boolean clear(int x, int y, int z) {
         int cell = cell(x, y, z);
         if (y < 0 || y >= base[base.length - 1]) return false;
+        // Under a slope there is a roof where the plan says nothing of it.
+        if (shape.inside(x, z) && y > base[base.length - 2] + clearUnderRoof(x, z)) return false;
         if (shape.inside(x, z)) return slab(y) ? HomeCell.element(cell) == Element.OPENING
                 // The shell may have a column anywhere the plan does not speak up.
                 : HomeCell.passable(cell) && HomeCell.element(cell) != Element.EMPTY;
         if (shape.outerWall(x, z)) return HomeCell.element(cell) == Element.DOOR || HomeCell.element(cell) == Element.PASSAGE;
         return y > 0 && HomeCell.element(cell) != Element.WALL && HomeCell.element(cell) != Element.GLASS;
     }
+
+    private int clearUnderRoof(int x, int z) { return shape.clear((z - shape.minZ) * shape.width + x - shape.minX, shape.floors() - 1); }
 
     /** Something to stand on: a floor block, or a stair block's upper step. */
     private boolean held(int x, int y, int z) {

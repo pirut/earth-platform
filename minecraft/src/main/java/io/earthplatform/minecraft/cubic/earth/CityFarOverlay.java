@@ -72,14 +72,16 @@ final class CityFarOverlay {
         for (int cell = 0; cell < 256; cell++) {
             CityPlan.Cell city = layout.cells[cell];
             int high = city == null ? -1 : (int) (((long) city.top() - base) >> level);
+            int skin = city == null ? Integer.MIN_VALUE : city.skin();
             int end = city == null || high < 0 ? 0 : Math.min(last, high + (layout.clearance >> level)) + 1;
             if (city != null && high >= 0) {
                 int water = city.mappedWater();
                 if (water != Integer.MIN_VALUE)
                     drops[cell] = (short) Math.round((step - Math.floorMod(water, step) - Far.WATER_SURFACE) * Far.DROP_UNIT);
-                else if (!city.overWater())
-                    drops[cell] = (short) ((step - 1 - Math.floorMod(city.top(), step)) * Far.DROP_UNIT);
+                else if (!city.overWater() && skin != Integer.MIN_VALUE)
+                    drops[cell] = (short) ((step - 1 - Math.floorMod(skin, step)) * Far.DROP_UNIT);
             }
+            int skinRow = skin == Integer.MIN_VALUE ? -1 : (int) (((long) skin - base) >> level);
             Runs runs = new Runs();
             int row = 0, cursor = source.firstRun(cell), limit = source.afterLastRun(cell);
             while (row < ROWS) {
@@ -94,7 +96,7 @@ final class CityFarOverlay {
                     next = Math.min(next, row + 16 - (row & 15));
                 }
                 if (row >= low && row < end) {
-                    int y = row == high ? city.top() : base + row * step + (step >> 1);
+                    int y = row == high ? city.top() : row == skinRow ? skin : base + row * step + (step >> 1);
                     BlockState replacement = city.state(y, step, CitySampling.FAR);
                     if (replacement != null) {
                         state = replacement;
@@ -147,7 +149,39 @@ final class CityFarOverlay {
         out.bottom = bottom;
         System.arraycopy(drops, 0, out.drops, 0, 256);
         out.packet = result;
+        depths(level, layout, out, (cell, row) ->
+                row < result.height() && result.block(cell & 15, row, cell >> 4).getBlock() == Blocks.WATER);
         return true;
+    }
+
+    /** Whether a voxel, by its column and its row from the far column's bottom, is water. */
+    @FunctionalInterface interface Water { boolean at(int cell, int row); }
+
+    /**
+     * Sets how deep the water of a far column is (see {@link FarColumn#depths}) once a city stands on it. The city dredges its
+     * harbours and fills its banks, and the terrain's depths are not its own.
+     */
+    static void depths(int level, CityPlan layout, FarColumn out, Water wet) {
+        if (level == 0) return;
+        byte[] depths = out.depths == null ? new byte[256] : out.depths;
+        int step = 1 << level, base = out.bottom << (level + 4);
+        boolean any = false;
+        for (int cell = 0; cell < 256; cell++) {
+            CityPlan.Cell city = layout.cells[cell];
+            if (city != null && city.top() >= base) {
+                int water = city.mappedWater(), poured = 0;
+                if (water != Integer.MIN_VALUE) {
+                    // What pours in from beside stands over it, in whole voxels.
+                    int depth = water < base ? 0 : water - city.mappedBed();
+                    for (int row = ((water - base) >> level) + 1; depth > 0 && wet.at(cell, row); row++) poured += step;
+                    depths[cell] = (byte) Math.clamp(depth + poured, 0, 255);
+                } else if (!city.overWater()) depths[cell] = 0;
+                if (poured > 0 && out.poured == null) out.poured = new int[256];
+                if (out.poured != null && (depths[cell] == 0 || water != Integer.MIN_VALUE)) out.poured[cell] = poured;
+            }
+            any |= depths[cell] != 0;
+        }
+        out.depths = any ? depths : null;
     }
 
     /** Keep the pending span mutable; flat facades allocate one Run per span, not per voxel. */

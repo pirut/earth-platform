@@ -125,7 +125,7 @@ class FarLocalColumnsTest {
         for (int i = 0; i < 40; i++) {
             long key = Far.key(LEVEL, i, 0);
             var made = columns.get(key);
-            var direct = new FarRenderer.Column(key, packet.bottom(), null, unsigned, packet, false);
+            var direct = new FarRenderer.Column(key, packet.bottom(), null, unsigned, null, packet, false);
             assertSame(packet, made.packet);
             assertArrayEquals(direct.drops, made.drops);
             assertEquals(direct.top, made.top);
