@@ -204,6 +204,20 @@ class EarthSeaFloorTest {
         assertTrue(shallower > 40, shallower + " columns of water shallower for a built-up islet");
     }
 
+    @Test
+    void theSeaDoesNotPassUnderABridgeOverWaterBelowItsLevel() throws Exception {
+        for (boolean basin : new boolean[] {true, false}) {
+            // Water far inland and under the sea's level, or the sea, with a bridge of sixteen blocks over it whose ground reads as deep as the sea's floor.
+            try (SyntheticWorld world = new SyntheticWorld((x, z) -> !basin ? -6 : Math.max(Math.abs(x), Math.abs(z)) < 200 ? -40 : -30,
+                    (x, z) -> Math.abs(z) < 8 && Math.abs(x) < 90 ? WorldCoverSource.BUILT_UP : !basin || Math.max(Math.abs(x), Math.abs(z)) < 200 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND)) {
+                EarthGenerator generator = generator(world, world.tiles, true);
+                int level = generator.waterLevelAt(0, world.homeX, world.homeZ + 30);
+                assertTrue(basin ? level < SEA - 1 : level == SEA, "the water on both sides: " + (level - SEA));
+                assertEquals(!basin, generator.noShore(world.homeX + 0.5, world.homeZ + 0.5, 1), basin ? "the bridge is a bank" : "a pier in the sea is none");
+            }
+        }
+    }
+
     private static boolean pier(double x, double z) { return Math.abs(x) < 13 && Math.abs(z) < 13; }
 
     @Test
@@ -536,6 +550,35 @@ class EarthSeaFloorTest {
     }
 
     @Test
+    void aNarrowInletThroughTheStripStaysThoughItWasSeldomSeenWet() throws Exception {
+        // The same strip as bare sand that was never seen wet but for one trace across it, from the bay to the sea, which the river map has too.
+        for (int width : new int[] {1, 3}) for (boolean trace : new boolean[] {true, false}) {
+            Strip strip = new Strip();
+            java.util.Arrays.fill(strip.river, (byte) 0);
+            int row = strip.high / 2;
+            for (int j = 0; j < strip.high; j++) for (int i = 0; i < strip.wide; i++) {
+                int k = j * strip.wide + i;
+                if (strip.seen[k] >= 40) continue;
+                boolean in = Math.abs(j - row) <= width / 2;
+                strip.seen[k] = (byte) (trace && in ? 3 + (i + j) % 3 : !trace ? 3 : 0);
+                if (in) strip.river[k] = (byte) 220;
+            }
+            for (int k = 0; k < strip.cover.length; k++) if (strip.cover[k] != WorldCoverSource.WATER) strip.cover[k] = WorldCoverSource.BARE;
+            try (SyntheticWorld world = strip.world(); Water water = new Water(world, strip)) {
+                boolean[] older = wet(world, water, false, 0), pinned = wet(world, water, true, 0);
+                int before = 0, now = 0;
+                for (int k = 0; k < older.length; k++) if (older[k] && strip.ground(x(k), z(k)) && pixel(world, strip, k) >= 0 && strip.river[pixel(world, strip, k)] != 0) {
+                    before++;
+                    if (wetBy(pinned, k)) now++;
+                }
+                assertTrue(before > 5, "the river map's water across the strip: " + before);
+                if (trace) assertTrue(now > before * 9 / 10, width + " pixels wide, " + now + " of " + before + " are left");
+                else assertTrue(now < before / 5, "sand as wet all round is no inlet: " + now + " of " + before);
+            }
+        }
+    }
+
+    @Test
     void aCreekDownTheSameStripStays() throws Exception {
         // The same ground, with water seen along the river map's line, often or but one year in five, and then with a stream drained along it.
         for (int seen : new int[] {60, 20, 0}) {
@@ -653,7 +696,7 @@ class EarthSeaFloorTest {
                 if (at[1] <= at[0]) continue;
                 all++;
                 var floor = pinned.surface(x, z, at[0], at[1], 0);
-                var life = pinned.seaLife(floor, x, z, at[1] - at[0]);
+                var life = pinned.seaLife(floor, x, z, at[1] - at[0], at[1]);
                 assertNotNull(life);
                 assertEquals(coral(floor), life.coral() >= 0, "coral on coral, and nowhere else");
                 if (life.coral() >= 0) {
@@ -663,10 +706,62 @@ class EarthSeaFloorTest {
                     if (Math.max(Math.abs(dx), Math.abs(dz + 250)) < 128 + 30) near++;
                 }
                 assertEquals(0, life.kelp(), "no kelp in a warm sea");
-                assertNull(before.seaLife(floor, x, z, at[1] - at[0]), "worlds made before strew as they did");
+                assertNull(before.seaLife(floor, x, z, at[1] - at[0], at[1]), "worlds made before strew as they did");
             }
             assertTrue(corals > all / 20, "reefs: " + corals + " of " + all);
             assertEquals(0, near, "none in the surf of the island");
+        }
+    }
+
+    @Test
+    void noLevelHasCoralInTheSurfThatNearGroundHasNot() throws Exception {
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 2, -81.4, EarthSeaFloorTest::reefDepth, (x, z) -> reefDepth(x, z) > 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            double[] share = new double[7];
+            int[] at = new int[2];
+            for (int level = 0; level < share.length; level++) {
+                int voxel = 1 << level, step = Math.max(voxel, 4), all = 0, corals = 0, surf = 0;
+                for (int dz = -700; dz < 250; dz += step) for (int dx = -600; dx < 600; dx += step) {
+                    int x = Math.floorDiv(world.homeX + dx, voxel) * voxel + voxel / 2, z = Math.floorDiv(world.homeZ + dz, voxel) * voxel + voxel / 2;
+                    pinned.farGround(level, x, z, at);
+                    if (at[1] <= at[0]) continue;
+                    all++;
+                    if (!coral(pinned.seaSurface(x, z, at[1] - at[0], 27, 0, true, pinned.reefShare(x, z), voxel))) continue;
+                    corals++;
+                    if (Math.max(Math.abs(x - world.homeX), Math.abs(z - world.homeZ + 250)) < 128 + 30) surf++;
+                }
+                share[level] = corals / (double) all;
+                assertEquals(0, surf, "level " + level + " has coral in the surf");
+            }
+            for (int level = 1; level < share.length; level++)
+                assertEquals(share[0], share[level], level < 5 ? 0.03 : 0.1, "coral at level " + level + ": " + java.util.Arrays.toString(share));
+        }
+    }
+
+    @Test
+    void coralGrowsInWaterAtTheSeasLevelAlone() throws Exception {
+        try (var world = new SyntheticWorld((x, z) -> -8, (x, z) -> WorldCoverSource.WATER)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            var bed = new io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface(pinned.seaSurface(0, 0, 7, 25, 0, true, 0, 1).biome(), Blocks.SAND.defaultBlockState(), Blocks.SAND.defaultBlockState(), 0, 0, 0, 0, 0, false);
+            for (int k = 0; k < 4000; k++) for (int over : new int[] {2, 12, 24})
+                assertEquals(-1, pinned.seaLife(bed, world.homeX + k * 3, world.homeZ, 7, SEA + over).coral(), "a lagoon " + over + " blocks up is a lake");
+        }
+    }
+
+    @Test
+    void aMeadowIsGreenInTheNearestFarLevelToo() throws Exception {
+        try (var world = new SyntheticWorld((x, z) -> -8, (x, z) -> WorldCoverSource.WATER)) {
+            EarthGenerator before = generator(world, world.tiles, false), pinned = generator(world, world.tiles, true);
+            int meadow = 0;
+            for (int k = 0; k < 40_000; k++) {
+                int x = world.homeX + k % 200 * 3, z = world.homeZ + k / 200 * 3;
+                var near = pinned.seaSurface(x, z, 7, 25, 0, true, 0, 1);
+                var far = pinned.farCover(near, x, z);
+                assertEquals(pinned.seaSurface(x, z, 7, 25, 0, true, 0, 2).top(), far.top(), "level 0 as level 1");
+                if (near.top().is(Blocks.MUD)) { meadow++; assertEquals(near, before.farCover(near, x, z), "worlds made before have no such rule"); }
+                else assertEquals(near, far);
+            }
+            assertTrue(meadow > 1000, "meadows to look at: " + meadow);
         }
     }
 

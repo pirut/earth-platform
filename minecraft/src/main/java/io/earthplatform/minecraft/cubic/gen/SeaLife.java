@@ -114,6 +114,9 @@ public final class SeaLife {
         return ramp(field - 0.06 * Math.max(0, depth - 5), 0, 0.14);
     }
 
+    /** Chance of seagrass in thousandths, by how thick the {@link #meadow} is: single blades on the sand between meadows too, where there is light for them and no reef by. */
+    public static int seagrass(int depth, double reef, double meadow) { return depth < 2 || depth > 20 || reef > -GRAZED ? 0 : (int) (6 + 760 * meadow); }
+
     /** How thick kelp stands, 0 to 1. */
     public static double kelp(Noise noise, int x, int z, int depth) {
         if (depth < 5 || depth > 40) return 0;

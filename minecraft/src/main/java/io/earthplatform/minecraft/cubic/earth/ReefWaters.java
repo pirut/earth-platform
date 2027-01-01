@@ -9,6 +9,10 @@ import javax.annotation.Nullable;
  * wide shelf as the Great Barrier Reef does, while the floors of shallow bays and of shelves by the land, as Florida Bay, Tampa Bay and
  * the seas off the Amazon and Mumbai, are mud, sand and seagrass however warm. So this measures how much of the sea round a place is
  * deep, from the same coarse bathymetry the floor is made of, and smoothly, so that reefs thin out rather than end at a line.
+ *
+ * <p>A harbour or a lagoon a mile from the deep has the deep round it all the same, and the towns' and rivers' mud in it. What tells it is
+ * how far one sees over the water from it: {@link #way}. Only on islands in the middle of the ocean, where there is hardly any land to
+ * send mud, are the narrowest lagoons as full of coral as the reef outside.
  */
 final class ReefWaters {
     /** How far round a place the sea counts, in metres on the ground: less the farther it is. */
@@ -21,6 +25,12 @@ final class ReefWaters {
     /** The shares of the round, 0 to 1, that are open sea, as deep as a shelf's floor, and sea at all. */
     private record Round(float open, float shelf, float sea) {}
 
+    /** Metres over open water after which a way counts as free, the rays looked along, and the most of the floor's points each is followed. */
+    static final double FREE = 10_000;
+    private static final int RAYS = 16, FARTHEST = 160;
+    /** The floor's points from one whose ways are looked along to the next. */
+    private static final int APART = 4;
+
     private final SeaFloor.World world;
     private final GroundScale scale;
     /** Blocks along a square's side: a power of two, about a mile on the ground. */
@@ -29,6 +39,9 @@ final class ReefWaters {
     private final EarthGenerator.HydroCache<SeaFloor.Kept<short[]>> blocks = new EarthGenerator.HydroCache<>(1 << 9);
     private static final int BLOCK = 8;
     private final EarthGenerator.HydroCache<SeaFloor.Kept<Round>> rounds = new EarthGenerator.HydroCache<>(1 << 11);
+
+    /** Shares of the ways over the water from points {@value #APART} of the floor's apart that are free, or -1 on land. */
+    private final EarthGenerator.HydroCache<SeaFloor.Kept<Float>> ways = new EarthGenerator.HydroCache<>(1 << 13);
 
     /** Metres on the ground a block spans at a place. */
     @FunctionalInterface interface GroundScale { double metresPerBlock(double x, double z); }
@@ -43,12 +56,15 @@ final class ReefWaters {
     void shed() {
         blocks.shed();
         rounds.shed();
+        ways.shed();
     }
 
     /** One thread's last answer: columns are asked for in order. */
     static final class Spot {
         private int ix, iz;
         @Nullable private Round[] nine;
+        private int wayX, wayZ;
+        @Nullable private float[] ways;
     }
 
     /** How clear the water is at a point, 0 to 1, by the sea round it. @param warmest mean of the warmest quarter, in degrees */
@@ -76,7 +92,67 @@ final class ReefWaters {
             shelf += part * nine[k].shelf;
             sea += part * nine[k].sea;
         }
-        return clear(open, shelf, sea, warmest);
+        double clear = clear(open, shelf, sea, warmest), ocean = SeaFloor.ramp(open, 0.6, 0.72);
+        return clear == 0 || ocean == 1 ? clear : clear * (ocean + (1 - ocean) * unenclosed(way(x, z, spot)));
+    }
+
+    /** How little a place is shut in, 0 to 1, by its {@link #way}: none of a harbour's water, and all of a bay's as wide open as the Gulf of Aqaba's head. */
+    static double unenclosed(double way) { return SeaFloor.ramp(way, 0.2, 0.42); }
+
+    /** The share of the ways over the water from a point that are free, 0 to 1, each by how far it goes: smooth, by the floor's points round it. */
+    private double way(double x, double z, Spot spot) {
+        double fx = x / (APART * SeaFloor.STEP), fz = z / (APART * SeaFloor.STEP);
+        int ix = Mth.floor(fx), iz = Mth.floor(fz);
+        float[] nine = spot.ways;
+        if (nine == null || spot.wayX != ix || spot.wayZ != iz) {
+            nine = new float[9];
+            boolean lasts = true;
+            for (int k = 0; k < 9; k++) {
+                int px = ix + k % 3 - 1, pz = iz + k / 3 - 1;
+                SeaFloor.Kept<Float> made = SeaFloor.kept(world, ways, key(px, pz), () -> ways(px, pz));
+                nine[k] = made.value();
+                lasts &= made.good() == null;
+            }
+            spot.ways = lasts ? nine : null;
+            spot.wayX = ix;
+            spot.wayZ = iz;
+        }
+        double sum = 0, wet = 0;
+        for (int k = 0; k < 9; k++) {
+            // Points on land see nothing, and say nothing of the water beside them.
+            if (nine[k] < 0) continue;
+            double part = SeaFloor.part(fx - ix, k % 3 - 1) * SeaFloor.part(fz - iz, k / 3 - 1);
+            sum += part * nine[k];
+            wet += part;
+        }
+        return wet == 0 ? 0 : sum / wet;
+    }
+
+    private float ways(int px, int pz) {
+        int ox = px * APART + APART / 2, oz = pz * APART + APART / 2;
+        Masks masks = new Masks();
+        if (!masks.water(ox, oz)) return -1;
+        double most = Math.min(FARTHEST, FREE / scale.metresPerBlock((ox + 0.5) * SeaFloor.STEP, (oz + 0.5) * SeaFloor.STEP) / SeaFloor.STEP), sum = 0;
+        for (int ray = 0; ray < RAYS; ray++) {
+            double dx = Math.cos(ray * 2 * Math.PI / RAYS), dz = Math.sin(ray * 2 * Math.PI / RAYS);
+            int k = 1;
+            while (k <= most && masks.water(Mth.floor(ox + 0.5 + k * dx), Mth.floor(oz + 0.5 + k * dz))) k++;
+            sum += Math.min(1, (k - 0.5) / most);
+        }
+        return (float) (sum / RAYS);
+    }
+
+    /** The land cover's water at the floor's points, the cell asked last at hand. */
+    private final class Masks {
+        private int cx, cz;
+        @Nullable private long[] cell;
+
+        boolean water(int i, int j) {
+            int x = Math.floorDiv(i, SeaFloor.SIDE), z = Math.floorDiv(j, SeaFloor.SIDE);
+            if (cell == null || cx != x || cz != z) cell = world.water(cx = x, cz = z, false);
+            int k = Math.floorMod(j, SeaFloor.SIDE) * SeaFloor.SIDE + Math.floorMod(i, SeaFloor.SIDE);
+            return (cell[k >> 6] >>> (k & 63) & 1) != 0;
+        }
     }
 
     /**

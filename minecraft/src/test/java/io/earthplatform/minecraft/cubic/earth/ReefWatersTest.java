@@ -12,12 +12,19 @@ import org.junit.jupiter.api.Test;
 /** Where the sea is good for reefs. */
 class ReefWatersTest {
     /** A sea of depths in metres, down, whose blocks are ten metres. */
-    private static ReefWaters waters(DoubleBinaryOperator depth, AtomicLong lacks, AtomicBoolean waits) {
+    private static ReefWaters waters(DoubleBinaryOperator depth, AtomicLong lacks, AtomicBoolean waits) { return waters(depth, depth, lacks, waits); }
+
+    /** The same, whose land cover has water where {@code shore} is over 0: the bathymetry's pixels are too wide for a harbour. */
+    private static ReefWaters waters(DoubleBinaryOperator depth, DoubleBinaryOperator shore, AtomicLong lacks, AtomicBoolean waits) {
         return new ReefWaters(new SeaFloor.World() {
             @Override public double coarse(double x, double z) { return -depth.applyAsDouble(x, z); }
             @Override public double fine(double x, double z) { throw new AssertionError("only the bathymetry is asked"); }
-            @Override public long[] water(int cx, int cz, boolean roads) { throw new AssertionError("only the bathymetry is asked"); }
-            @Override public double cap(int cx, int cz) { throw new AssertionError("only the bathymetry is asked"); }
+            @Override public long[] water(int cx, int cz, boolean roads) {
+                long[] water = new long[4];
+                for (int k = 0; k < 256; k++) if (shore.applyAsDouble((cx * 16 + k % 16 + 0.5) * 64, (cz * 16 + k / 16 + 0.5) * 64) > 0) water[k >> 6] |= 1L << (k & 63);
+                return water;
+            }
+            @Override public double cap(int cx, int cz) { throw new AssertionError("no cap is asked"); }
             @Override public boolean deepSea(double x, double z, double half) { return false; }
             @Override public long lackMark() { return lacks.get(); }
             @Override public BooleanSupplier lackedSince(long mark) {
@@ -62,6 +69,42 @@ class ReefWatersTest {
     void reefsAreWhereTheyAreAndNotInTheBays() {
         for (Place place : REEFS) assertTrue(place.share() > 0.8, place.name + " has its reefs: " + place.share());
         for (Place place : NONE) assertEquals(0, place.share(), place.name + " has none");
+    }
+
+    /** The same of places within a harbour or a lagoon: how much of the sea round them is deep, and the share of the ways over the water from them that are free. */
+    private record Inside(String name, double open, double way) {
+        double share() { double ocean = SeaFloor.ramp(open, 0.6, 0.72); return ocean + (1 - ocean) * ReefWaters.unenclosed(way); }
+    }
+
+    @Test
+    void harboursByTheDeepHaveNoneAndLagoonsInTheOceanKeepTheirs() {
+        for (Inside place : new Inside[] {new Inside("Lake Worth Lagoon", 0.343, 0.11), new Inside("Schottegat", 0.474, 0.04), new Inside("Nassau Harbour", 0.287, 0.12),
+                new Inside("Punta Cana's marina", 0.435, 0), new Inside("Havana's harbour", 0.340, 0.07), new Inside("San Juan's harbour", 0.340, 0.12), new Inside("Hamilton's harbour", 0.522, 0.08)})
+            assertEquals(0, place.share(), place.name + " has none");
+        assertTrue(new Inside("Kingston Harbour", 0.206, 0.26).share() < 0.25, "few in the widest of harbours");
+        for (Inside place : new Inside[] {new Inside("Bora Bora's lagoon, east", 0.812, 0.18), new Inside("Bora Bora's lagoon, north", 0.811, 0.14), new Inside("Belize, Carrie Bow Cay", 0.461, 0.92),
+                new Inside("Great Barrier Reef, Arlington Reef", 0.222, 1), new Inside("Biscayne's reef line", 0.242, 0.79), new Inside("Male", 0.514, 0.44), new Inside("Eilat", 0.253, 0.45),
+                new Inside("Kaneohe", 0.342, 0.50), new Inside("Bermuda, north", 0.207, 0.96), new Inside("Turneffe's lagoon", 0.378, 0.45), new Inside("Off Willemstad", 0.543, 0.56)})
+            assertEquals(1, place.share(), 1e-9, place.name + " keeps its reefs");
+    }
+
+    /** The coast of {@link #shelf}, moved to the deep's edge, with a harbour behind it, two miles wide and open to the sea by a narrow mouth. */
+    private static double harbour(double x, double z) { return x > 0 || x > -400 && Math.abs(z) < (x < -130 ? 160 : 64) ? 1 : -1; }
+
+    @Test
+    void aHarbourIsShutInAndTheWaterOffItsMouthIsNot() {
+        ReefWaters waters = waters((x, z) -> x > -500 ? 400 : -5, ReefWatersTest::harbour, new AtomicLong(), new AtomicBoolean());
+        ReefWaters.Spot spot = new ReefWaters.Spot();
+        for (int z = -150; z <= 150; z += 50) for (int x = -390; x <= -270; x += 30)
+            assertTrue(waters.clear(x, z, 27, spot) < 0.35, "in the harbour at " + x + ", " + z + ": " + waters.clear(x, z, 27, spot));
+        double before = 1, steepest = 0;
+        for (int x = 1200; x > -390; x -= 5) {
+            double now = waters.clear(x, 0, 27, spot);
+            steepest = Math.max(steepest, Math.abs(now - before));
+            before = now;
+        }
+        assertTrue(steepest < 0.12, "and no line at which reefs end: " + steepest);
+        assertEquals(1, waters.clear(900, 0, 27, spot), 0.02, "the coast outside has its reefs");
     }
 
     /** Land, then a bay four metres deep behind a shelf, whose edge is at x = 0 with deep sea to the east. */

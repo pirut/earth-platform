@@ -113,6 +113,8 @@ final class SeaFloor {
         double depth, shore;
         private int cx, cz, px, pz, apart, sx, sz;
         @Nullable private Kept<float[]> floor, points;
+        /** The cell's floor as read last, for {@link #falls}. */
+        private float[] last;
         @Nullable private Kept<Boolean> deep;
     }
 
@@ -148,7 +150,7 @@ final class SeaFloor {
             out.cx = cx;
             out.cz = cz;
         }
-        float[] floor = made.value;
+        float[] floor = out.last = made.value;
         double tx = fx - ix, tz = fz - iz;
         // The quadratic B-spline: smooth, and never outside the range of the nine points it reads.
         double ax = 0.5 * (1 - tx) * (1 - tx), cxw = 0.5 * tx * tx, bx = 1 - ax - cxw;
@@ -156,6 +158,18 @@ final class SeaFloor {
         int at = (iz - cz * SIDE) * SPAN + ix - cx * SIDE;
         out.depth = spline(floor, at, ax, bx, cxw, az, bz, czw);
         out.shore = spline(floor, at + SPAN * SPAN, ax, bx, cxw, az, bz, czw);
+    }
+
+    /** Puts the way the floor falls, in metres down per block east and south, into {@code falls}: at the point {@link #at} put into {@code spot} last. */
+    void falls(double x, double z, Spot spot, double[] falls) {
+        double tx = x / STEP, tz = z / STEP;
+        int ix = Mth.floor(tx), iz = Mth.floor(tz), at = (iz - spot.cz * SIDE) * SPAN + ix - spot.cx * SIDE;
+        tx -= ix;
+        tz -= iz;
+        float[] floor = spot.last;
+        // The spline's own slope, from the nine points the depth is made of.
+        falls[0] = spline(floor, at, (tx - 1) / STEP, (1 - 2 * tx) / STEP, tx / STEP, part(tz, -1), part(tz, 0), part(tz, 1));
+        falls[1] = spline(floor, at, part(tx, -1), part(tx, 0), part(tx, 1), (tz - 1) / STEP, (1 - 2 * tz) / STEP, tz / STEP);
     }
 
     /**

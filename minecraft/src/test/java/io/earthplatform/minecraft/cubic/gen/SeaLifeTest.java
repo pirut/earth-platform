@@ -36,8 +36,9 @@ class SeaLifeTest {
         var generator = new SurfaceGenerator(42, biomes, RandomSource.create(42)) {
             @Override protected void ground(int x, int z, int[] out) { out[0] = 0; out[1] = DEPTH; }
             @Override protected Surface surface(int x, int z, int ground, int water, int slope) { return bed; }
-            @Override protected SeaLife.Growth seaLife(Surface surface, int x, int z, int depth) {
-                return life == null ? super.seaLife(surface, x, z, depth) : life.at(x, z);
+            @Override protected SeaLife.Growth seaLife(Surface surface, int x, int z, int depth, int water) {
+                assertEquals(DEPTH, water, "the level the water stands at");
+                return life == null ? super.seaLife(surface, x, z, depth, water) : life.at(x, z);
             }
             @Override public String id() { return "test_sea_life"; }
             @Override public int seaLevel() { return DEPTH; }
@@ -99,6 +100,21 @@ class SeaLifeTest {
         int hash = 1;
         for (var column : bed) for (var block : column) hash = 31 * hash + block.toString().hashCode();
         return hash;
+    }
+
+    @Test void waterStandsOverCoralHoweverHighItIsAskedFor() {
+        for (var column : planted(Biomes.WARM_OCEAN, (x, z) -> new SeaLife.Growth(DEPTH + 5, 1, 0, 0))) {
+            assertTrue(column[DEPTH - 3].is(SeaLife.coralBlock(1).getBlock()));
+            assertFalse(column[DEPTH - 2].is(SeaLife.coralBlock(1).getBlock()));
+            assertTrue(column[DEPTH - 1].is(Blocks.WATER), "the sea's surface stays clear");
+        }
+    }
+
+    @Test void bladesOfSeagrassStandOnlyWhereThereIsLightAndNoReefBy() {
+        assertEquals(6, SeaLife.seagrass(20, -1, 0));
+        assertEquals(766, SeaLife.seagrass(5, Double.NEGATIVE_INFINITY, 1));
+        for (int depth : new int[] {1, 21, 40, 3000}) assertEquals(0, SeaLife.seagrass(depth, -1, 0), "none at " + depth);
+        assertEquals(0, SeaLife.seagrass(10, -0.1, 0), "none in the sand round a reef");
     }
 
     @Test void reefsAreInNoSquaresAndOfMixedKinds() {
