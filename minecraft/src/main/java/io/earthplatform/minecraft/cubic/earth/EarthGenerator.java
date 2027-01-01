@@ -4635,7 +4635,7 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         @Override public double metres(int column, int row) {
             double[] at = grid.toBlock(latitude(row + 0.5), longitude(Math.floorMod(column, io.earthplatform.geography.globe.SurfaceWaterSource.ACROSS) + 0.5));
-            return plain[WATER_ZOOM].metres(at[0], at[1]);
+            return levels.metres(at[0], at[1]);
         }
         @Override public boolean surveyed(int column, int row) { return IcelandicRivers.covers(latitude(row + 0.5), longitude(column + 0.5)); }
         @Override public boolean mapped(int column, int row, double metres) { return IcelandicRivers.near(latitude(row + 0.5), longitude(column + 0.5), metres); }

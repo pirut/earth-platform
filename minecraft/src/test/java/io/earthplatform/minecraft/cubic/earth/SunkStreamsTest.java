@@ -84,9 +84,9 @@ class SunkStreamsTest {
         assertEquals(LENGTH, grass.sunk(), "bare at least half");
         grass.cover = (x, y) -> Math.floorMod(x, 16) < 7 ? GRASS : Math.floorMod(x, 16) < 13 ? BARE : WorldCoverSource.WATER;
         assertEquals(0, grass.sunk());
-        grass.cover = (x, y) -> Math.floorMod(x, 16) < 5 ? GRASS : Math.floorMod(x, 16) < 11 ? BARE : x % 2 == 0 ? WorldCoverSource.WATER : WorldCoverSource.NO_DATA;
+        grass.cover = (x, y) -> Math.abs(y) <= SunkStreams.BESIDE ? WorldCoverSource.NO_DATA : Math.floorMod(x, 16) < 5 ? GRASS : Math.floorMod(x, 16) < 11 ? BARE : x % 2 == 0 ? WorldCoverSource.WATER : WorldCoverSource.NO_DATA;
         assertEquals(LENGTH, grass.sunk(), "water is no land that could be bare");
-        grass.cover = (x, y) -> WorldCoverSource.WATER;
+        grass.cover = (x, y) -> WorldCoverSource.NO_DATA;
         assertEquals(0, grass.sunk(), "no land");
         valley.metres = (x, y) -> y == 0 ? 90.0 : 100;
         assertEquals(0, valley.sunk(), "water cut it a valley");
@@ -104,19 +104,107 @@ class SunkStreamsTest {
     @Test
     void waterLaidBetweenSunkStreamsGoesWithThem() {
         Ground ground = new Ground();
-        ground.stream = (x, y) -> x >= 0 && x < LENGTH && y >= 0 && y < 12;
-        for (int seen : new int[] {0, SunkStreams.SEEN}) {
-            ground.seen = (x, y) -> y > 5 ? seen : 0;
-            SunkStreams streams = new SunkStreams(ground);
-            assertTrue(ground.ground(streams, 50, 1));
-            assertEquals(seen == 0, ground.ground(streams, 50, 8), "seen " + seen);
-        }
+        ground.stream = (x, y) -> x >= 0 && x < 100 && y >= 0 && y < 12;
+        SunkStreams streams = new SunkStreams(ground);
+        for (int y = 1; y < 11; y++) assertTrue(ground.ground(streams, 50, y), "row " + y);
+        // Seen anywhere, it is a river that the streams run beside, and stays as far as it reaches.
+        ground.seen = (x, y) -> y > 5 && x == 90 ? SunkStreams.SEEN : 0;
+        streams = new SunkStreams(ground);
+        for (int y = 1; y < 11; y++) assertEquals(y < 2, ground.ground(streams, 50, y), "row " + y);
         ground.seen = (x, y) -> 0;
         ground.drained = (x, y) -> false;
         for (boolean surveyed : new boolean[] {false, true}) {
             ground.surveyed = surveyed;
             assertFalse(ground.ground(new SunkStreams(ground), 50, 8), "no stream it could go with");
         }
+        // Not joined to the stream, but laid as near to it as the map lays any.
+        ground.surveyed = false;
+        ground.drained = (x, y) -> y == 0;
+        for (int away = 2; away < 6; away++) {
+            int row = away;
+            ground.stream = (x, y) -> x >= 0 && x < LENGTH && (y == 0 || y == row && x >= 50 && x < 60);
+            assertEquals(away <= 3, ground.ground(new SunkStreams(ground), 55, away), away + " pixels away");
+        }
+    }
+
+    /** A river that was seen has its say wherever it is, beside a stream that sinks or across it. */
+    @Test
+    void aSeenRiverByASunkStreamStays() {
+        for (int away : new int[] {3, 20}) {
+            Ground ground = new Ground();
+            ground.stream = (x, y) -> x >= 0 && x < LENGTH && (y == 0 || y >= away && y < away + 4);
+            ground.drained = (x, y) -> y == 0;
+            // Nine pixels in ten.
+            ground.seen = (x, y) -> y > 0 && (x * 7 + y * 3) % 10 != 0 ? 100 : 0;
+            SunkStreams streams = new SunkStreams(ground);
+            for (int x = 2; x < LENGTH - 2; x++) {
+                assertTrue(ground.ground(streams, x, 0), "the stream at " + x);
+                for (double y = away - 1; y < away + 5; y += 0.5) assertFalse(ground.ground(streams, x, y), away + " away: the river at " + x + ", " + y);
+            }
+        }
+        Ground crossed = new Ground();
+        crossed.stream = (x, y) -> y == 0 && x >= 0 && x < LENGTH || x >= 100 && x < 104 && Math.abs(y) < 60;
+        crossed.drained = (x, y) -> y == 0 && (x < 100 || x >= 104);
+        crossed.seen = (x, y) -> x >= 100 && x < 104 ? 100 : 0;
+        SunkStreams streams = new SunkStreams(crossed);
+        for (int y = -58; y < 58; y++) for (int x = 100; x < 104; x++) assertFalse(crossed.ground(streams, x, y), "the river at " + x + ", " + y);
+        assertTrue(crossed.ground(streams, 90, 0));
+        assertTrue(crossed.ground(streams, 110, 0));
+    }
+
+    /** Cloud or a bridge hid some pixels of it, and a dry gully runs 700 metres away. */
+    @Test
+    void aSeenRiverIsNotCutWhereItWasHidden() {
+        Ground ground = new Ground();
+        ground.stream = (x, y) -> x >= 0 && x < LENGTH && (y == 0 || y >= 23 && y < 26);
+        ground.drained = (x, y) -> y == 0;
+        ground.seen = (x, y) -> y > 0 && x % 50 >= 6 ? 80 : 0;
+        SunkStreams streams = new SunkStreams(ground);
+        for (int x = 0; x < LENGTH; x++) {
+            assertFalse(ground.ground(streams, x, 24), "the river at " + x);
+            assertTrue(ground.ground(streams, x, 0), "the gully at " + x);
+        }
+    }
+
+    /** The land cover saw the Suguta here and there under its bare banks, where the record of the water never did. */
+    @Test
+    void waterOfTheLandCoverKeepsAStream() {
+        Ground ground = new Ground();
+        ground.cover = (x, y) -> y == 0 && x % 32 == 8 ? WorldCoverSource.WATER : BARE;
+        assertEquals(0, ground.sunk(), "by nine pixels in 32");
+        ground.cover = (x, y) -> y == SunkStreams.BESIDE && Math.floorMod(x, 4) == 0 ? WorldCoverSource.WATER : BARE;
+        assertEquals(0, ground.sunk(), "close beside it");
+        ground.cover = (x, y) -> y > SunkStreams.BESIDE ? WorldCoverSource.WATER : BARE;
+        assertEquals(LENGTH, ground.sunk(), "farther off");
+        ground.cover = (x, y) -> y == 0 && x == 50 ? WorldCoverSource.WATER : BARE;
+        assertEquals(LENGTH, ground.sunk(), "a pond or a shadow here and there");
+        ground.cover = (x, y) -> y == 0 && x % 32 == 8 ? WorldCoverSource.WATER : BARE;
+        ground.metres = (x, y) -> y == 0 ? SunkStreams.SEA - 0.1 : 10;
+        assertEquals(LENGTH, ground.sunk(), "the sea");
+    }
+
+    /** A short piece that the rules for a cell leave has nowhere to come from, or to go to. */
+    @Test
+    void aShortPieceBetweenTwoThatSinkGoesToo() {
+        Ground ground = new Ground();
+        // Valleys on both sides of the fifth cell, each too short for its own, and enough for the one between them.
+        ground.metres = (x, y) -> y != 0 ? 100.0 : x >= 64 && x < 76 || x >= 100 && x < 112 ? 90.0 : 91;
+        assertEquals(LENGTH, ground.sunk());
+        ground.cover = (x, y) -> y == 0 && x == 88 ? WorldCoverSource.WATER : BARE;
+        assertTrue(ground.sunk() < LENGTH, "the land cover has water in it");
+        ground.cover = (x, y) -> BARE;
+        ground.seen = (x, y) -> x == 88 ? 50 : 0;
+        assertTrue(ground.sunk() < LENGTH, "the record has");
+        ground.seen = (x, y) -> 0;
+        ground.stream = (x, y) -> x >= 0 && x < LENGTH && y == 0 || x == 88 && y >= 0 && y < 100;
+        ground.drained = (x, y) -> true;
+        ground.metres = (x, y) -> y > 0 && x == 88 ? 80.0 : y != 0 ? 100.0 : x >= 64 && x < 76 || x >= 100 && x < 112 ? 90.0 : 91;
+        assertTrue(ground.sunk() < LENGTH, "a brook joins it");
+        Ground spring = new Ground();
+        spring.metres = (x, y) -> y != 0 ? 100.0 : x < 16 ? 90.0 : 91;
+        SunkStreams streams = new SunkStreams(spring);
+        assertFalse(spring.ground(streams, 5, 0), "a stream that starts there, and sinks farther down");
+        assertTrue(spring.ground(streams, 40, 0));
     }
 
     @Test
@@ -145,6 +233,22 @@ class SunkStreamsTest {
         assertEquals(0, iceland.sunk());
     }
 
+    /** The course drained from the elevation strays from the mapped one, by 457 metres on the Hvítá's own plain. */
+    @Test
+    void aSurveyedRiverIsNotCutWhereItsCourseStrays() {
+        Ground iceland = new Ground();
+        iceland.surveyed = true;
+        iceland.mapped = (x, y) -> Math.abs(457 * Math.sin(x / 20.0)) <= iceland.asked;
+        assertEquals(0, iceland.sunk());
+        iceland.mapped = (x, y) -> 600 <= iceland.asked;
+        assertEquals(LENGTH, iceland.sunk());
+        double[][] strays = {{64.3587, -20.2251}, {64.3690, -20.2357}, {63.7451, -19.5137}, {65.5777, -19.5530}};
+        for (double[] at : strays) {
+            assertFalse(io.earthplatform.geography.globe.IcelandicRivers.near(at[0], at[1], 250), "at " + at[0]);
+            assertTrue(io.earthplatform.geography.globe.IcelandicRivers.near(at[0], at[1], SunkStreams.MAPPED), "at " + at[0]);
+        }
+    }
+
     @Test
     void theOrderOfQuestionsChangesNoAnswer() {
         for (int round = 0; round < 8; round++) {
@@ -153,9 +257,9 @@ class SunkStreamsTest {
             ground.surveyed = round == 0;
             ground.mapped = (x, y) -> (x >> 5) % 2 == 0;
             ground.stream = (x, y) -> x >= 0 && x < LENGTH && y >= 0 && y < LENGTH && (x + y * 3) % 37 < 2;
-            ground.drained = (x, y) -> true;
+            ground.drained = (x, y) -> new Random(seed + (x >> 4) * 13 + (y >> 4) * 29L).nextInt(5) > 0;
             ground.seen = (x, y) -> new Random(seed + (x >> 5) * 31 + (y >> 5) * 7L).nextInt(3) == 0 ? 50 : 0;
-            ground.cover = (x, y) -> new Random(seed + (x >> 6) * 17 + (y >> 6) * 5L).nextInt(5) < 3 ? BARE : GRASS;
+            ground.cover = (x, y) -> new Random(seed + (x >> 6) * 17 + (y >> 6) * 5L).nextInt(5) < 3 ? (x * 5 + y) % 97 == 0 && new Random(seed + (x >> 5) * 11 + (y >> 5) * 3L).nextInt(40) == 0 ? WorldCoverSource.WATER : BARE : GRASS;
             ground.metres = (x, y) -> (x >> 6) % 3 == 0 && ground.stream.at(x, y) ? 50.0 : 100;
             SunkStreams forwards = new SunkStreams(ground), backwards = new SunkStreams(ground);
             boolean[] first = new boolean[LENGTH * LENGTH];
@@ -171,7 +275,37 @@ class SunkStreamsTest {
                 if (k % 5000 == 0) backwards.shed();
                 assertEquals(first[k], ground.ground(backwards, k % LENGTH, k / LENGTH), "round " + round);
             }
+            SunkStreams together = new SunkStreams(ground);
+            java.util.stream.IntStream.range(0, first.length).parallel().filter(k -> ground.stream.at(k % LENGTH, k / LENGTH))
+                    .forEach(k -> assertEquals(first[k], ground.ground(together, k % LENGTH, k / LENGTH), "many threads"));
         }
+    }
+
+    /** Workers side by side want the same cells: each is judged by one of them. */
+    @Test
+    void oneWorkerJudgesACellForAll() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+        Ground alone = new Ground(), many = new Ground();
+        for (Ground ground : new Ground[] {alone, many}) ground.seen = (x, y) -> {
+            asked.incrementAndGet();
+            try { Thread.sleep(0, 100_000); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+            return 0;
+        };
+        assertTrue(alone.ground(new SunkStreams(alone), 52, 0));
+        int once = asked.getAndSet(0);
+        SunkStreams streams = new SunkStreams(many);
+        var start = new java.util.concurrent.CyclicBarrier(8);
+        var failed = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
+        Thread[] workers = new Thread[8];
+        for (int k = 0; k < workers.length; k++) (workers[k] = new Thread(() -> {
+            try {
+                start.await();
+                assertTrue(many.ground(streams, 52, 0));
+            } catch (Throwable problem) { failed.add(problem); }
+        })).start();
+        for (Thread worker : workers) worker.join();
+        assertEquals(java.util.List.of(), java.util.List.copyOf(failed));
+        assertEquals(once, asked.get());
     }
 
     @Test

@@ -150,7 +150,7 @@ public final class CanopySource implements AutoCloseable {
         south = Math.max(-MAX_LATITUDE + 0.01, south);
         north = Math.min(MAX_LATITUDE - 0.01, north);
         List<double[]> points = new ArrayList<>();
-        for (double lat = south; lat <= north + step; lat += step * Math.max(0.05, Math.cos(Math.toRadians(lat))))
+        for (double lat = south; lat <= north + step; lat += step * Math.max(0.05, Math.cos(Math.toRadians(Math.abs(lat) + step))))
             for (double lon = west; lon <= east + step; lon += step) points.add(new double[]{Math.min(lat, north), Math.min(lon, east)});
         List<Runnable> loads = new ArrayList<>(points.size());
         for (double[] p : points) loads.add(() -> metres(p[0], p[1], overview));

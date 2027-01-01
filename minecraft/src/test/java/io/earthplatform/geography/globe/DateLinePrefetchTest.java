@@ -1,10 +1,14 @@
 package io.earthplatform.geography.globe;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
+import io.earthplatform.geography.MissingTerrainException;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -73,6 +77,32 @@ class DateLinePrefetchTest {
         }
     }
 
+    /** A river is drawn from the pixels round a place too: at the edge of a square that takes the next one. */
+    @Test void riversAreTracedAcrossTheEdgesOfTheBox(@TempDir Path folder) throws Exception {
+        // From the line, where the first square begins, to just short of where it ends.
+        double south = -16.9, north = -16.9 + 1.0 / 128, east = -179.9361;
+        for (double west : new double[] {180, -180}) try (SurfaceWaterServer server = new SurfaceWaterServer(); SurfaceWaterSource record = server.source(folder.resolve("edge" + west), false)) {
+            server.status = 206;
+            RiverMap rivers = new RiverMap(record, 256);
+            rivers.prefetch(south, west, north, east);
+            int before = server.asked.get();
+            assertTrue(before > 0);
+            for (double latitude : new double[] {south, north}) for (double longitude : new double[] {-180, east}) rivers.strength(latitude, longitude);
+            assertEquals(before, server.asked.get(), "from " + west);
+        }
+        // North and south alike: from the top row of a square to its last.
+        double top = SurfaceWaterSource.NORTH - 256.0 * 400 / SurfaceWaterSource.PIXELS_PER_DEGREE, bottom = top - 255.9 / SurfaceWaterSource.PIXELS_PER_DEGREE;
+        try (SurfaceWaterServer server = new SurfaceWaterServer(); SurfaceWaterSource record = server.source(folder.resolve("rows"), false)) {
+            server.status = 206;
+            RiverMap rivers = new RiverMap(record, 256);
+            rivers.prefetch(bottom, 10.03, top, 10.031);
+            int before = server.asked.get();
+            rivers.strength(top, 10.03);
+            rivers.strength(bottom, 10.03);
+            assertEquals(before, server.asked.get());
+        }
+    }
+
     @Test void theCanopyIsLoadedOnBothSides(@TempDir Path folder) throws Exception {
         Set<String> files = ConcurrentHashMap.newKeySet();
         AtomicInteger asked = new AtomicInteger();
@@ -112,6 +142,51 @@ class DateLinePrefetchTest {
                 assertEquals(before, asked.get(), box.name);
             }
         } finally { server.stop(0); }
+    }
+
+    /** A land cover file whose every full-size block holds data. */
+    private static byte[] wholeCover() throws Exception {
+        byte[] file = GlobeTest.syntheticCover();
+        ByteBuffer out = ByteBuffer.wrap(file).order(ByteOrder.LITTLE_ENDIAN);
+        // The tables of the first level follow its directory: where each of 36 by 36 blocks is, and how long. One of them has data.
+        int blocks = 36 * 36, offsets = 8 + 2 + 11 * 12 + 4, one = 2 * 36 + 3, at = out.getInt(offsets + 4 * one), length = out.getInt(offsets + 4 * (blocks + one));
+        assertTrue(at > 0 && length > 0);
+        for (int k = 0; k < blocks; k++) {
+            out.putInt(offsets + 4 * k, at);
+            out.putInt(offsets + 4 * (blocks + k), length);
+        }
+        return file;
+    }
+
+    /** The last blocks of a file are cut short, so blocks counted on from the west of a box miss them. */
+    @Test void theLandCoverIsLoadedUpToTheEdgesOfItsFiles(@TempDir Path folder) throws Exception {
+        AtomicInteger asked = new AtomicInteger();
+        HttpServer server = CanopyFile.serveByPath(wholeCover(), path -> {
+            asked.incrementAndGet();
+            return 206;
+        });
+        List<Box> boxes = List.of(BOXES.get(0), BOXES.get(1), new Box("a file's corner", -15.05, 2.9, -14.95, 3.05), new Box("one place", 47.5, 8.5, 47.5, 8.5));
+        try {
+            for (Box box : boxes) try (WorldCoverSource cover = new WorldCoverSource(base(server), folder.resolve(box.name), true, 256, 2, Duration.ofSeconds(5))) {
+                cover.prefetch(box.south, box.west, box.north, box.east, 0);
+                int before = asked.get();
+                assertTrue(before > 1, box.name);
+                if (box.east < box.west) {
+                    read(box, (latitude, longitude) -> assertTrue(cover.code(latitude, longitude, 0) != WorldCoverSource.NO_DATA));
+                    if (box == BOXES.get(0)) cover.code(-16.83, 179.999, 0);
+                } else for (int j = 0; j <= 50; j++) for (int i = 0; i <= 50; i++)
+                    cover.code(box.south + (box.north - box.south) * j / 50, box.west + (box.east - box.west) * i / 50, 0);
+                assertEquals(before, asked.get(), box.name);
+            }
+        } finally { server.stop(0); }
+    }
+
+    /** A climate that a server refuses is missing, and not a place without one: what is made from it is not kept. */
+    @Test void aRefusedClimateIsNoAnswer(@TempDir Path folder) throws Exception {
+        for (int status : new int[] {403, 503}) try (ClimateServer server = new ClimateServer(20); ClimateSource climate = server.source(folder.resolve("refused" + status))) {
+            server.status = status;
+            assertThrows(MissingTerrainException.class, () -> climate.at(-16.83, 179.95, 0));
+        }
     }
 
     @Test void theClimateIsLoadedOnBothSides(@TempDir Path folder) throws Exception {

@@ -55,7 +55,8 @@ public final class RiverMap {
     /** Occurrence (percent) below which a pixel is no river, and from which it is wholly one. */
     static final int NONE = 3, FULL = 15;
     /** Longest gap, in pixels, closed between strong pixels on a line; and between a line's facing ends. */
-    static final int CLOSE = 3, JOIN = 36;
+    public static final int CLOSE = 3;
+    static final int JOIN = 36;
     /** Pixels walked back from a line's end to find which way it heads. */
     private static final int WALK = 10;
     /** Pixels in a line long enough to be the river rather than a glimpse of it, and glimpses crossed in one go. */
@@ -352,9 +353,10 @@ public final class RiverMap {
     public void prefetch(double south, double west, double north, double east) {
         // Across the date line the east lies west of the west.
         if (east < west) east += 360;
-        int r0 = (int) Math.floor((SurfaceWaterSource.NORTH - Math.min(SurfaceWaterSource.NORTH, north)) * SurfaceWaterSource.PIXELS_PER_DEGREE) / TILE;
-        int r1 = (int) Math.floor((SurfaceWaterSource.NORTH - Math.max(SurfaceWaterSource.SOUTH, south)) * SurfaceWaterSource.PIXELS_PER_DEGREE) / TILE;
-        int c0 = (int) Math.floor((west + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE) / TILE, c1 = (int) Math.floor((east + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE) / TILE;
+        // A place's strength is drawn from the pixels round it too, so the squares across an edge that near are wanted with the box's own.
+        int r0 = Math.floorDiv(around((SurfaceWaterSource.NORTH - Math.min(SurfaceWaterSource.NORTH, north)) * SurfaceWaterSource.PIXELS_PER_DEGREE) - 1, TILE);
+        int r1 = Math.floorDiv(around((SurfaceWaterSource.NORTH - Math.max(SurfaceWaterSource.SOUTH, south)) * SurfaceWaterSource.PIXELS_PER_DEGREE) + 2, TILE);
+        int c0 = Math.floorDiv(around((west + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE) - 1, TILE), c1 = Math.floorDiv(around((east + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE) + 2, TILE);
         List<Runnable> loads = new ArrayList<>();
         // Start parallel drainage reads only on a traced-tile miss. A saved tile already
         // includes stream backing and must be usable offline without its source DEM.
@@ -362,6 +364,9 @@ public final class RiverMap {
             for (int c = c0; c <= c1; c++) { int row = r * TILE, column = c * TILE; loads.add(() -> traced(column, row, true)); }
         RangeFiles.all(loads);
     }
+
+    /** The pixel whose middle is the last before a place: {@link #strength} reads from one before it to two after. */
+    private static int around(double pixels) { return (int) Math.floor(pixels - 0.5); }
 
     private static double[] spline(double t) {
         double s = 1 - t;

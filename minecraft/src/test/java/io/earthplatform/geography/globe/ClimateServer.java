@@ -15,6 +15,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** A server of one climate for the whole world, whose heights are 1000 m everywhere. */
 public final class ClimateServer implements AutoCloseable {
     final AtomicInteger asked = new AtomicInteger();
+    /** The answer to every request; 206 gives the file. */
+    public volatile int status = 206;
     private final HttpServer server;
 
     /** @param celsius the year's mean, at 1000 m */
@@ -30,6 +32,11 @@ public final class ClimateServer implements AutoCloseable {
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         server.createContext("/", exchange -> {
             asked.incrementAndGet();
+            if (status != 206) {
+                exchange.sendResponseHeaders(status, -1);
+                exchange.close();
+                return;
+            }
             String[] span = exchange.getRequestHeaders().getFirst("Range").substring("bytes=".length()).split("-");
             byte[] file = served.get(exchange.getRequestURI().getPath());
             long from = Long.parseLong(span[0]), to = Math.min(file == null ? Long.MAX_VALUE : file.length - 1, Long.parseLong(span[1]));
