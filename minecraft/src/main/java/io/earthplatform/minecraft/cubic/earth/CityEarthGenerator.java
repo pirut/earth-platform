@@ -149,7 +149,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         this.detailed = style.atLeast(Style.WATERFRONT_V2);
         this.bridges = this.detailed ? new CityBridges(source) : null;
         this.streets = style.atLeast(Style.STREETS_V4) ? new CityStreets(this, source::query, (x, z, width) -> refine(source.query(x, z, width)), this::building) : null;
-        this.canals = style.atLeast(Style.STREETS_V4) ? new CityCanals(source::canals, (x, z, width) -> source.query(x, z, width, true),
+        this.canals = style.atLeast(Style.STREETS_V4) ? new CityCanals(source::canals, source::waterfront, source::buildings,
                 this::bareGround, this::scale, (x, z) -> streets.coverage(x, z)) : null;
         this.cityClimate = climate;
         this.cityCover = cover;

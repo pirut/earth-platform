@@ -215,6 +215,14 @@ public final class CitySource {
         return found;
     }
 
+    /** Only the waterfront of {@link #query(int, int, int, boolean)}, for less work. */
+    public CityWaterfront waterfront(int x, int z, int width) {
+        if (width < 1 || width > 512) throw new IllegalArgumentException("City query size");
+        List<CityWaterfront.TileSlice> slices = new ArrayList<>(4);
+        visit(x, z, width, CityWaterfront.HALO, new HashSet<>(), index -> slices.add(new CityWaterfront.TileSlice(index.tx, index.ty, index.waterfront())));
+        return slices.stream().allMatch(slice -> slice.data().isEmpty()) ? CityWaterfront.EMPTY : CityWaterfront.of(x, z, width, projection, slices);
+    }
+
     /** Hands on every tile that a square and the margin round it touch, once. */
     private void visit(int x, int z, int width, int margin, Set<Long> seen, java.util.function.Consumer<Index> to) {
         // The grid also covers the two sides of a cut on the Dymaxion net. Never span the
