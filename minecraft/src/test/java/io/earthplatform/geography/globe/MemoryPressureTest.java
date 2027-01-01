@@ -21,7 +21,7 @@ class MemoryPressureTest {
 
     /** Memory runs short: a whole collection left nine tenths of 4 GB in use. */
     private void runShort() {
-        judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB).collected("G1 Old Generation", "System.gc()", (long) (3.6 * GB), 10, 0);
+        judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB).collected("G1 Old Generation", "System.gc()", (long) (3.6 * GB), -1, 10, 0);
     }
 
     private MemoryPressure.Judge judge(MemoryPressure.Judge.Kind kind, long limit, long most) {
@@ -37,7 +37,7 @@ class MemoryPressureTest {
 
     /** Five collections in ten seconds, each of which leaves so much. */
     private static void fill(MemoryPressure.Judge judge, long left, long pauses, long from) {
-        for (int i = 0; i < 5; i++) judge.collected(YOUNG, PAUSE, left, pauses, from * SECOND + i * 5 * SECOND / 2);
+        for (int i = 0; i < 5; i++) judge.collected(YOUNG, PAUSE, left, -1, pauses, from * SECOND + i * 5 * SECOND / 2);
     }
 
     /** 2.3 GB in use and 3.7 GB of garbage from the travel before: the clock alone told the player that memory is short. */
@@ -46,7 +46,7 @@ class MemoryPressureTest {
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 7 * GB, 7 * GB);
         long full = 6026L << 20;
         stand(judge, full, 10, 0, 20);
-        judge.collected(YOUNG, PAUSE, full, 10, 20 * SECOND);
+        judge.collected(YOUNG, PAUSE, full, -1, 10, 20 * SECOND);
         stand(judge, full, 10, 20, 90);
         assertFalse(MemoryPressure.high(), "one collection in a minute and a half: hardly anything is allocated");
         // The search ends, and nothing is collected that could take away what it found.
@@ -61,13 +61,13 @@ class MemoryPressureTest {
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 7 * GB, 7 * GB);
         long full = 6026L << 20;
         judge.look(full, false, 10, 0, 0);
-        for (int i = 1; i <= MemoryPressure.COLLECTIONS_TO_SEARCH; i++) judge.collected(YOUNG, PAUSE, full, 10, i * SECOND);
+        for (int i = 1; i <= MemoryPressure.COLLECTIONS_TO_SEARCH; i++) judge.collected(YOUNG, PAUSE, full, -1, 10, i * SECOND);
         stand(judge, full, 10, 5, 29);
         assertFalse(MemoryPressure.high(), "not for half a minute yet");
         judge.look(full, false, 10, 0, 30 * SECOND);
         assertTrue(MemoryPressure.high());
         // A search ends: careful again after ten seconds and three collections, and still nothing is known.
-        for (int i = 0; i < MemoryPressure.COLLECTIONS_TO_CLEAR; i++) judge.collected(YOUNG, PAUSE, full, 12, (31 + 2 * i) * SECOND);
+        for (int i = 0; i < MemoryPressure.COLLECTIONS_TO_CLEAR; i++) judge.collected(YOUNG, PAUSE, full, -1, 12, (31 + 2 * i) * SECOND);
         assertTrue(MemoryPressure.high());
         assertEquals(List.of(), said);
         assertFalse(MemoryPressure.firstShortage(), "the player is told nothing");
@@ -80,11 +80,11 @@ class MemoryPressureTest {
         judge.look(left, false, 10, 0, 0);
         for (int i = 0; i <= MemoryPressure.COLLECTIONS_TO_CLEAR; i++) {
             assertEquals(List.of(), said, "collection " + i);
-            judge.collected(YOUNG, PAUSE, left, 12, (1 + i) * SECOND);
+            judge.collected(YOUNG, PAUSE, left, -1, 12, (1 + i) * SECOND);
         }
         assertTrue(MemoryPressure.high());
         assertTrue(MemoryPressure.firstShortage());
-        for (int i = 0; i < 20; i++) judge.collected(YOUNG, PAUSE, left, 14, (20 + i) * SECOND);
+        for (int i = 0; i < 20; i++) judge.collected(YOUNG, PAUSE, left, -1, 14, (20 + i) * SECOND);
         assertEquals(1, said.size());
         assertTrue(said.get(0).contains("6092 of 7168 MB in long-lived use, after its garbage was taken away"), said.get(0));
     }
@@ -94,9 +94,9 @@ class MemoryPressureTest {
     void aCollectionThatGotBelowTheMarkBeginsItAnew() {
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
         judge.look((long) (3.4 * GB), false, 10, 0, 0);
-        for (int i = 0; i < 6; i++) judge.collected(YOUNG, PAUSE, (long) (3.4 * GB), 12, (1 + i) * SECOND);
-        judge.collected(YOUNG, PAUSE, 3 * GB, 12, 8 * SECOND);
-        for (int i = 0; i < 10; i++) judge.collected(YOUNG, PAUSE, (long) (3.4 * GB), 12, (9 + i) * SECOND);
+        for (int i = 0; i < 6; i++) judge.collected(YOUNG, PAUSE, (long) (3.4 * GB), -1, 12, (1 + i) * SECOND);
+        judge.collected(YOUNG, PAUSE, 3 * GB, -1, 12, 8 * SECOND);
+        for (int i = 0; i < 10; i++) judge.collected(YOUNG, PAUSE, (long) (3.4 * GB), -1, 12, (9 + i) * SECOND);
         assertEquals(List.of(), said);
     }
 
@@ -104,13 +104,13 @@ class MemoryPressureTest {
     @Test
     void lessThanTheReserveFreeForTenSecondsIsAReasonToBeCareful() {
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 2 * GB, 2 * GB);
-        for (int i = 0; i < 4; i++) judge.collected(YOUNG, PAUSE, 1600L << 20, 10, i * 5 * SECOND / 2);
+        for (int i = 0; i < 4; i++) judge.collected(YOUNG, PAUSE, 1600L << 20, -1, 10, i * 5 * SECOND / 2);
         stand(judge, 1600L << 20, 10, 8, 9);
         assertFalse(MemoryPressure.high());
-        judge.collected(YOUNG, PAUSE, 1600L << 20, 10, 10 * SECOND);
+        judge.collected(YOUNG, PAUSE, 1600L << 20, -1, 10, 10 * SECOND);
         assertTrue(MemoryPressure.high());
         assertEquals(List.of(), said, "that may be garbage");
-        judge.collected("G1 Old Generation", "G1 Compaction Pause", 1600L << 20, 10, 11 * SECOND);
+        judge.collected("G1 Old Generation", "G1 Compaction Pause", 1600L << 20, -1, 10, 11 * SECOND);
         assertEquals(1, said.size());
         assertTrue(said.get(0).contains("with little heap free"), said.get(0));
     }
@@ -119,35 +119,35 @@ class MemoryPressureTest {
     @Test
     void itTakesBothTheTimeAndTheCollections() {
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
-        judge.collected(YOUNG, PAUSE, (long) (3.6 * GB), 10, 0);
+        judge.collected(YOUNG, PAUSE, (long) (3.6 * GB), -1, 10, 0);
         for (int half = 1; half < 120; half++) judge.look((long) (3.6 * GB), true, 10, 1, half * SECOND / 2);
         assertFalse(MemoryPressure.high());
         MemoryPressure.reset();
         judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
-        for (int i = 0; i < 20; i++) judge.collected(YOUNG, PAUSE, (long) (3.6 * GB), 10, i * SECOND / 20);
+        for (int i = 0; i < 20; i++) judge.collected(YOUNG, PAUSE, (long) (3.6 * GB), -1, 10, i * SECOND / 20);
         assertFalse(MemoryPressure.high());
     }
 
     /**
-     * 25 seconds of a flight with 4 GB in the game, over New York: {milliseconds, MB left, pauses of G1's searches, whole heap}.
+     * 25 seconds of a flight with 4 GB in the game, over New York: {milliseconds, MB before, MB left, pauses of G1's searches, whole heap}.
      * About 1.5 GB was really in use, as both whole collections show. It was careful all the time.
      */
     @Test
     void aRecordedFlightFullOfGarbageIsNoReason() {
         int[][] flight = {
-            {156, 2301, 0, 0}, {2597, 3828, 0, 0}, {2985, 4074, 0, 0}, {3013, 4093, 0, 0}, {3342, 1434, 0, 1}, {6839, 3638, 0, 0}, {6851, 3640, 0, 0},
-            {7252, 3575, 2, 0}, {7685, 3174, 2, 0}, {8534, 2821, 2, 0}, {9594, 2472, 2, 0}, {11244, 2117, 2, 0}, {14161, 1963, 2, 0},
-            {15635, 2029, 2, 0}, {15687, 2033, 2, 0}, {17920, 1894, 4, 0}, {20685, 3344, 4, 0}, {20718, 3351, 4, 0}, {21710, 3396, 6, 0},
-            {22810, 3580, 6, 0}, {23522, 3202, 6, 0}, {24553, 3852, 6, 0}, {25043, 3978, 6, 0}, {25277, 4029, 6, 0}, {25287, 4030, 6, 0},
-            {25291, 4032, 6, 0}, {25575, 1527, 6, 1}};
+            {156, 3510, 2301, 0, 0}, {2597, 4057, 3828, 0, 0}, {2985, 4056, 4074, 0, 0}, {3013, 4087, 4093, 0, 0}, {3342, 4093, 1434, 0, 1}, {6839, 3990, 3638, 0, 0},
+            {6851, 3644, 3640, 0, 0}, {7252, 3774, 3575, 2, 0}, {7685, 3893, 3174, 2, 0}, {8534, 3772, 2821, 2, 0}, {9594, 3655, 2472, 2, 0}, {11244, 3616, 2117, 2, 0},
+            {14161, 3605, 1963, 2, 0}, {15635, 3294, 2029, 2, 0}, {15687, 2041, 2033, 2, 0}, {17920, 3655, 1894, 4, 0}, {20685, 4054, 3344, 4, 0}, {20718, 3387, 3351, 4, 0},
+            {21710, 3909, 3396, 6, 0}, {22810, 4014, 3580, 6, 0}, {23522, 4008, 3202, 6, 0}, {24553, 3996, 3852, 6, 0}, {25043, 4056, 3978, 6, 0}, {25277, 4055, 4029, 6, 0},
+            {25287, 4033, 4030, 6, 0}, {25291, 4033, 4032, 6, 0}, {25575, 4032, 1527, 6, 1}};
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
         for (int i = 0; i < flight.length; i++) {
-            long left = (long) flight[i][1] << 20, now = flight[i][0] * 1_000_000L;
-            judge.collected(flight[i][3] == 1 ? "G1 Old Generation" : YOUNG, flight[i][3] == 1 ? "G1 Compaction Pause" : PAUSE, left, flight[i][2], now);
+            long left = (long) flight[i][2] << 20, now = flight[i][0] * 1_000_000L;
+            judge.collected(flight[i][4] == 1 ? "G1 Old Generation" : YOUNG, flight[i][4] == 1 ? "G1 Compaction Pause" : PAUSE, left, Math.max(0, flight[i][1] - flight[i][2]) * 1L << 20, flight[i][3], now);
             assertFalse(MemoryPressure.high(), "collection " + i);
             long next = i + 1 < flight.length ? flight[i + 1][0] * 1_000_000L : now;
             for (long at = now + SECOND / 2; at < next; at += SECOND / 2) {
-                judge.look(left, MemoryPressure.reserveGone(left, 4 * GB, 4 * GB), flight[i][2], i, at);
+                judge.look(left, MemoryPressure.reserveGone(left, 4 * GB, 4 * GB), flight[i][3], i, at);
                 assertFalse(MemoryPressure.high(), "after collection " + i);
             }
         }
@@ -160,13 +160,13 @@ class MemoryPressureTest {
         for (var kind : new MemoryPressure.Judge.Kind[] {MemoryPressure.Judge.Kind.G1, MemoryPressure.Judge.Kind.WHOLE, MemoryPressure.Judge.Kind.UNTOLD}) {
             MemoryPressure.Judge judge = judge(kind, 6 * GB, 6 * GB);
             String collector = kind == MemoryPressure.Judge.Kind.WHOLE ? "PS MarkSweep" : "G1 Old Generation";
-            for (String cause : new String[] {"System.gc()", "Heap Dump Initiated GC", "Metadata GC Threshold", null}) judge.collected(collector, cause, 536L << 20, 10, SECOND);
+            for (String cause : new String[] {"System.gc()", "Heap Dump Initiated GC", "Metadata GC Threshold", null}) judge.collected(collector, cause, 536L << 20, -1, 10, SECOND);
             assertFalse(MemoryPressure.high(), kind.name());
         }
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 6 * GB, 6 * GB);
-        judge.collected("G1 Old Generation", "G1 Compaction Pause", 536L << 20, 10, SECOND);
+        judge.collected("G1 Old Generation", "G1 Compaction Pause", 536L << 20, -1, 10, SECOND);
         assertFalse(MemoryPressure.high(), "an allocation failed, but only garbage was in its way");
-        judge.collected("G1 Old Generation", "G1 Compaction Pause", (long) (4.2 * GB), 10, 2 * SECOND);
+        judge.collected("G1 Old Generation", "G1 Compaction Pause", (long) (4.2 * GB), -1, 10, 2 * SECOND);
         assertTrue(MemoryPressure.high(), "an allocation failed with much in use");
         assertEquals(List.of(), said);
         assertFalse(MemoryPressure.firstShortage());
@@ -174,27 +174,83 @@ class MemoryPressureTest {
 
     @Test
     void aFailedAllocationInAFullHeapIsSaidAtOnce() {
-        judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB).collected("G1 Old Generation", "G1 Compaction Pause", (long) (3.5 * GB), 10, SECOND);
+        judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB).collected("G1 Old Generation", "G1 Compaction Pause", (long) (3.5 * GB), -1, 10, SECOND);
         assertTrue(MemoryPressure.firstShortage(), "the player is told");
         assertTrue(said.get(0).contains("after a whole-heap collection"), said.get(0));
     }
 
+    /** 2.9 of 4 GB in use, 900 MB of it in caches: that they were trimmed is why little is in use, and they would fill again. */
     @Test
-    void beingCarefulEndsWithTheFirstCollectionThatLeavesLittle() {
+    void theRoomItsOwnTrimmingMadeDoesNotEndBeingCareful() {
+        LruMap<Integer, Integer> cache = new LruMap<>(16);
+        for (int i = 0; i < 64; i++) cache.putAndTrim(i, i, 64);
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
         fill(judge, (long) (3.6 * GB), 10, 0);
         assertTrue(MemoryPressure.high());
-        judge.collected(YOUNG, PAUSE, (long) (2.4 * GB), 12, 12 * SECOND);
-        assertFalse(MemoryPressure.high(), "the rest was garbage");
+        MemoryPressure.awaitShrink();
+        assertEquals(16, cache.size(), "trimmed at once");
+        for (int second = 11; second < 40; second++) {
+            judge.collected(YOUNG, PAUSE, (long) (2.4 * GB), 600L << 20, 12, second * SECOND);
+            judge.look((long) (2.4 * GB), false, 12, second, second * SECOND + SECOND / 2);
+            assertTrue(MemoryPressure.high(), "after " + second + " seconds");
+            assertEquals(16, MemoryPressure.scaled(64), "the caches may not fill again yet");
+        }
+        judge.collected(YOUNG, PAUSE, (long) (2.4 * GB), 600L << 20, 12, 40 * SECOND);
+        assertFalse(MemoryPressure.high(), "half a minute without another sign");
+        assertEquals(List.of(), said);
+    }
+
+    /** With 2 GB, 1,200 MB of things in use arrive in two seconds: what G1 left and freed in such a run, in MB. Ten seconds are too long there. */
+    @Test
+    void aHeapThatFillsWithThingsInUseIsHeardAtOnce() {
+        int[][] run = {{1153, 0}, {1340, 1}, {1527, 0}, {1686, 0}};
+        LruMap<Integer, Integer> cache = new LruMap<>(16);
+        for (int i = 0; i < 64; i++) cache.putAndTrim(i, i, 64);
+        MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 2 * GB, 2 * GB);
+        judge.collected("G1 Old Generation", "System.gc()", 1001L << 20, 8L << 20, 0, 0);
+        for (int i = 0; i < run.length; i++) {
+            assertFalse(MemoryPressure.high(), "before collection " + i);
+            judge.collected(YOUNG, PAUSE, (long) run[i][0] << 20, (long) run[i][1] << 20, 0, (i + 1) * SECOND / 4);
+        }
+        assertTrue(MemoryPressure.high(), "three climbs in a row, and the reserve is gone");
+        MemoryPressure.awaitShrink();
+        assertEquals(16, cache.size(), "trimmed at once");
+        assertEquals(List.of(), said, "nobody is told yet");
+    }
+
+    /** Waves of garbage: one that is partly taken away again, one that comes with a single collection, and one that went up slowly. */
+    @Test
+    void aHeapThatFillsWithGarbageIsNotHeardAtOnce() {
+        int[][][] waves = {
+            {{2000, 0}, {2500, 250}, {3000, 250}, {3600, 300}, {3700, 90}},
+            {{2000, 0}, {3800, 200}, {3860, 10}, {3900, 5}, {3940, 0}, {3980, 0}},
+            {{3300, 0}, {3500, 0}, {3600, 0}, {3590, 20}, {3700, 0}, {3800, 0}, {3750, 90}},
+            {{3000, 0}, {3200, 0}, {3400, 0}}};
+        for (int wave = 0; wave < waves.length; wave++) {
+            MemoryPressure.reset();
+            MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
+            for (int i = 0; i < waves[wave].length; i++) {
+                int[] one = waves[wave][i];
+                judge.collected(YOUNG, PAUSE, (long) one[0] << 20, (long) one[1] << 20, 0, (i + 1) * SECOND / 4);
+                assertFalse(MemoryPressure.high(), "wave " + wave + ", collection " + i);
+            }
+        }
+        // A whole collection in between: what climbs after it begins anew.
+        MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
+        for (int left : new int[] {2600, 2900, 3200}) judge.collected(YOUNG, PAUSE, (long) left << 20, 0, 0, SECOND);
+        judge.collected("G1 Old Generation", "System.gc()", 2600L << 20, 600L << 20, 0, SECOND);
+        for (int left : new int[] {3100, 3650}) judge.collected(YOUNG, PAUSE, (long) left << 20, 0, 0, SECOND);
+        assertFalse(MemoryPressure.high());
+        assertEquals(List.of(), said);
     }
 
     /** 1.7 of 4 GB in use: garbage keeps most looks above the mark for leaving, but not the lowest one. */
     @Test
     void onceMemoryWasShortItTakesHalfAMinuteToo() {
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
-        judge.collected("G1 Old Generation", "G1 Compaction Pause", (long) (3.6 * GB), 10, 0);
+        judge.collected("G1 Old Generation", "G1 Compaction Pause", (long) (3.6 * GB), -1, 10, 0);
         assertEquals(1, said.size());
-        judge.collected(YOUNG, PAUSE, (long) (2.4 * GB), 12, 5 * SECOND);
+        judge.collected(YOUNG, PAUSE, (long) (2.4 * GB), -1, 12, 5 * SECOND);
         stand(judge, 3 * GB, 12, 5, 29);
         assertTrue(MemoryPressure.high());
         stand(judge, 3 * GB, 12, 30, 30);
@@ -206,9 +262,9 @@ class MemoryPressureTest {
     void aHeapThatFillsWithGarbageAgainAndAgainIsNoReason() {
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
         for (int second = 0; second < 300; second += 10) {
-            for (int i = 0; i < 6; i++) judge.collected(YOUNG, PAUSE, (long) (3.6 * GB), 10 + second, (second + i) * SECOND);
+            for (int i = 0; i < 6; i++) judge.collected(YOUNG, PAUSE, (long) (3.6 * GB), -1, 10 + second, (second + i) * SECOND);
             assertFalse(MemoryPressure.high(), "at " + second);
-            judge.collected(YOUNG, PAUSE, 2 * GB, 12 + second, (second + 8) * SECOND);
+            judge.collected(YOUNG, PAUSE, 2 * GB, -1, 12 + second, (second + 8) * SECOND);
         }
         assertEquals(List.of(), said);
         // A calm minute, then the arrival at a new place where nothing lower comes again.
@@ -220,9 +276,9 @@ class MemoryPressureTest {
     @Test
     void aCollectionOfAllThatLeavesTheHeapFullCountsWhateverWasSeenBefore() {
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
-        judge.collected(YOUNG, PAUSE, (long) (3.6 * GB), 10, 0);
-        judge.collected(YOUNG, PAUSE, 2 * GB, 12, 5 * SECOND);
-        judge.collected("G1 Old Generation", "G1 Compaction Pause", (long) (3.4 * GB), 12, 10 * SECOND);
+        judge.collected(YOUNG, PAUSE, (long) (3.6 * GB), -1, 10, 0);
+        judge.collected(YOUNG, PAUSE, 2 * GB, -1, 12, 5 * SECOND);
+        judge.collected("G1 Old Generation", "G1 Compaction Pause", (long) (3.4 * GB), -1, 12, 10 * SECOND);
         assertEquals(1, said.size());
         judge.look(2 * GB, false, 12, 0, 39 * SECOND);
         assertTrue(MemoryPressure.high());
@@ -244,12 +300,12 @@ class MemoryPressureTest {
             said.clear();
             MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.WHOLE, GB, 1536L << 20);
             for (int i = 0; i < 100; i++) judge.look(1000L << 20, true, -1, i, i * SECOND / 2);
-            judge.collected("PS Scavenge", "Allocation Failure", 1000L << 20, -1, 50 * SECOND);
+            judge.collected("PS Scavenge", "Allocation Failure", 1000L << 20, -1, -1, 50 * SECOND);
             assertFalse(MemoryPressure.high(), collector + ": full of garbage as a routine");
-            judge.collected(collector, "Allocation Failure", 900L << 20, -1, 60 * SECOND);
+            judge.collected(collector, "Allocation Failure", 900L << 20, -1, -1, 60 * SECOND);
             assertTrue(MemoryPressure.high(), collector);
             assertEquals(1, said.size(), collector);
-            judge.collected(collector, "Allocation Failure", 400L << 20, -1, 70 * SECOND);
+            judge.collected(collector, "Allocation Failure", 400L << 20, -1, -1, 70 * SECOND);
             for (int i = 141; i < 180; i++) judge.look(1000L << 20, true, -1, i, i * SECOND / 2);
             assertTrue(MemoryPressure.high(), collector);
             judge.look(1000L << 20, true, -1, 180, 90 * SECOND);
@@ -281,9 +337,9 @@ class MemoryPressureTest {
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
         judge.look(3560L << 20, false, 10, 0, 0);
         int left = 3560;
-        for (int i = 1; i <= 9; i++, left -= 31) judge.collected(YOUNG, PAUSE, (long) left << 20, 12, i * SECOND);
+        for (int i = 1; i <= 9; i++, left -= 31) judge.collected(YOUNG, PAUSE, (long) left << 20, -1, 12, i * SECOND);
         assertEquals(List.of(), said, "eight collections after the search, and 3312 MB left of 3560");
-        for (int i = 10; i <= 20; i++) judge.collected(YOUNG, PAUSE, 3300L << 20, 12, i * SECOND);
+        for (int i = 10; i <= 20; i++) judge.collected(YOUNG, PAUSE, 3300L << 20, -1, 12, i * SECOND);
         assertEquals(1, said.size(), "nothing more to take away");
     }
 
@@ -295,10 +351,10 @@ class MemoryPressureTest {
             said.clear();
             MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
             judge.look(4095L << 20, false, 10, 0, 0);
-            for (int i = 1; i <= 12; i++) judge.collected(YOUNG, PAUSE, 4095L << 20, 12, i * SECOND / 10);
+            for (int i = 1; i <= 12; i++) judge.collected(YOUNG, PAUSE, 4095L << 20, -1, 12, i * SECOND / 10);
             assertTrue(MemoryPressure.high());
             assertEquals(List.of(), said);
-            judge.collected("G1 Old Generation", PAUSE, (long) whole << 20, 12, 2 * SECOND);
+            judge.collected("G1 Old Generation", PAUSE, (long) whole << 20, -1, 12, 2 * SECOND);
             assertEquals(whole == 3700 ? 1 : 0, said.size(), whole + " MB really in use");
         }
     }
@@ -307,11 +363,11 @@ class MemoryPressureTest {
     @Test
     void aClimbIsHeardTenSecondsAfterLittleWasLastInUse() {
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
-        judge.collected(YOUNG, PAUSE, (long) (3.6 * GB), 10, 0);
+        judge.collected(YOUNG, PAUSE, (long) (3.6 * GB), -1, 10, 0);
         stand(judge, 2 * GB, 12, 2, 32);
-        for (int i = 0; i < 4; i++) judge.collected(YOUNG, PAUSE, (long) (3.8 * GB), 12, (34 + 2 * i) * SECOND);
+        for (int i = 0; i < 4; i++) judge.collected(YOUNG, PAUSE, (long) (3.8 * GB), -1, 12, (34 + 2 * i) * SECOND);
         assertFalse(MemoryPressure.high());
-        judge.collected(YOUNG, PAUSE, (long) (3.8 * GB), 12, 42 * SECOND);
+        judge.collected(YOUNG, PAUSE, (long) (3.8 * GB), -1, 12, 42 * SECOND);
         assertTrue(MemoryPressure.high());
     }
 
@@ -320,10 +376,10 @@ class MemoryPressureTest {
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 7 * GB, 7 * GB);
         long full = 6026L << 20;
         judge.look(full, false, 10, 0, 0);
-        for (int i = 1; i <= MemoryPressure.COLLECTIONS_TO_SEARCH; i++) judge.collected(YOUNG, PAUSE, full, 10, i * SECOND);
+        for (int i = 1; i <= MemoryPressure.COLLECTIONS_TO_SEARCH; i++) judge.collected(YOUNG, PAUSE, full, -1, 10, i * SECOND);
         stand(judge, full, 10, 5, 100);
         assertTrue(MemoryPressure.high());
-        judge.collected(YOUNG, PAUSE, 3 * GB, 12, 101 * SECOND);
+        judge.collected(YOUNG, PAUSE, 3 * GB, -1, 12, 101 * SECOND);
         assertFalse(MemoryPressure.high(), "the last sign with anything new in it came at 30 seconds");
     }
 
@@ -341,17 +397,20 @@ class MemoryPressureTest {
         MemoryPressure.reset();
         judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
         fill(judge, (long) (3.6 * GB), 10, 0);
-        judge.collected(YOUNG, PAUSE, 2 * GB, 10, 12 * SECOND);
-        judge.collected(YOUNG, PAUSE, (long) (3.6 * GB), 10, 11 * SECOND);
-        assertFalse(MemoryPressure.high(), "the older sign was known to be garbage already");
+        judge.collected(YOUNG, PAUSE, 2 * GB, -1, 10, 12 * SECOND);
+        judge.collected(YOUNG, PAUSE, (long) (3.6 * GB), -1, 10, 11 * SECOND);
+        judge.look(3 * GB, false, 10, 0, 39 * SECOND);
+        assertTrue(MemoryPressure.high(), "half a minute from the last sign");
+        judge.look(3 * GB, false, 10, 0, 40 * SECOND);
+        assertFalse(MemoryPressure.high(), "the older collection was known to be garbage already");
     }
 
     /** Two threads look: the one that read the clock first may come second. */
     @Test
     void anOlderSignDoesNotShortenTheWait() {
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
-        judge.collected("G1 Old Generation", "G1 Compaction Pause", (long) (3.6 * GB), 10, 20 * SECOND);
-        judge.collected("G1 Old Generation", "G1 Compaction Pause", (long) (3.6 * GB), 10, 5 * SECOND);
+        judge.collected("G1 Old Generation", "G1 Compaction Pause", (long) (3.6 * GB), -1, 10, 20 * SECOND);
+        judge.collected("G1 Old Generation", "G1 Compaction Pause", (long) (3.6 * GB), -1, 10, 5 * SECOND);
         judge.look(2 * GB, false, 10, 0, 40 * SECOND);
         assertTrue(MemoryPressure.high());
         judge.look(2 * GB, false, 10, 0, 50 * SECOND);
@@ -363,9 +422,9 @@ class MemoryPressureTest {
     void sharesAreOfWhatTheLongLivedHeapMayGrowTo() {
         long old = 1365L << 20;
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.WHOLE, old, 2 * GB);
-        judge.collected("PS MarkSweep", "Ergonomics", 1000L << 20, -1, 0);
+        judge.collected("PS MarkSweep", "Ergonomics", 1000L << 20, -1, -1, 0);
         assertFalse(MemoryPressure.high());
-        judge.collected("PS MarkSweep", "Ergonomics", 1240L << 20, -1, SECOND);
+        judge.collected("PS MarkSweep", "Ergonomics", 1240L << 20, -1, -1, SECOND);
         assertTrue(said.get(0).contains("1240 of 2048 MB"), said.get(0));
         assertFalse(MemoryPressure.reserveGone(1000L << 20, old, 2 * GB), "a quarter of it, as of the heap");
         assertTrue(MemoryPressure.reserveGone(1030L << 20, old, 2 * GB));
