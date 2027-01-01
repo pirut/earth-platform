@@ -304,7 +304,7 @@ class CityStyleFixtureTest {
                 var v3 = digests(city(map, town, CityEarthGenerator.Style.HORIZON_V3));
                 CityEarthGenerator streets = city(map, town, CityEarthGenerator.Style.STREETS_V4);
                 var v4 = digests(streets);
-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,skyline=") + ",streets=v1", v4.remove("stamp"));
+                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,skyline=") + ",streets=v1,canals=v1", v4.remove("stamp"));
                 assertEquals(2 + 3 * 9, v3.size());
                 // Homes change the views that show their doors, with the old streets.
                 CityEarthGenerator homes = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));

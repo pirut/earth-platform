@@ -32,6 +32,8 @@ final class CityCanals {
     static final int CELL = 512;
     /** Metres from its middle line that a canal reaches at most. */
     private static final double REACH = 60;
+    /** Metres to every side of its middle line from which water that was there already is a harbour or a river, with rules of its own. */
+    private static final double WIDTH = 25;
     /** Blocks of canal to one look at its banks, and from the water's edge to where the ground is read. */
     private static final int EVERY = 16, BESIDE = 6;
     /** Blocks along which the water changes by one at most. */
@@ -136,11 +138,14 @@ final class CityCanals {
             byte[] out = new byte[SIDE * SIDE];
             float[] height = new float[out.length];
             boolean any = false;
+            Map<Long, Boolean> harbours = new HashMap<>();
             for (int i = 0; i < out.length; i++) {
                 int x = x0 + i % SIDE, z = z0 + i / SIDE;
                 int flags = water.flags(x, z);
                 if ((flags & (CityWaterfront.LAKE | CityWaterfront.OCEAN)) == 0) continue;
                 double[] middle = (flags & CityWaterfront.OCEAN) != 0 ? null : middle(near, x + .5, z + .5, reach);
+                if (middle != null && harbours.computeIfAbsent(key((int) Math.floor(middle[0] / 4), (int) Math.floor(middle[1] / 4)),
+                        at -> harbour((int) (at >> 32) * 4 + 2, (int) (long) at * 4 + 2))) middle = null;
                 // One height from bank to bank, so that a step in the water always goes across it. Where nothing tells the height it stays dry.
                 if (middle != null) height[i] = (float) height(middle[0], middle[1]);
                 boolean canal = middle != null && !Float.isNaN(height[i]);
@@ -157,6 +162,20 @@ final class CityCanals {
         }
         Mask raced = masks.putIfAbsent(key(cx, cz), made);
         return raced == null ? made : raced;
+    }
+
+    /** Whether there is broad water round a place on a middle line without any canal: a dock, a basin or a river. */
+    private boolean harbour(int x, int z) {
+        int[] at = new int[2];
+        ground.at(0, x, z, at);
+        if (at[1] <= at[0]) return false;
+        double far = WIDTH / scale.at(x, z);
+        int dry = 0;
+        for (int k = 0; k < 8 && dry < 2; k++) {
+            ground.at(0, x + (int) Math.round(far * Math.cos(k * Math.PI / 4)), z + (int) Math.round(far * Math.sin(k * Math.PI / 4)), at);
+            if (at[1] <= at[0]) dry++;
+        }
+        return dry < 2;
     }
 
     // Level ---------------------------------------------------------------------------------------
@@ -229,7 +248,8 @@ final class CityCanals {
             // Where much of the water was there before, the rest is as high as that.
             double share = Math.clamp((wet.length / (double) looks - .1) / .2, 0, 1);
             if (land.length == 0) share = 1;
-            if (share < 1) height += (1 - share) * (land[(land.length - 1) / 4] - .5);
+            // A block under the low banks. They are whole blocks, so this is as far from being rounded the other way as it can be.
+            if (share < 1) height += (1 - share) * (land[(land.length - 1) / 4] - 1);
             if (share > 0 && wet.length > 0) height += share * wet[wet.length / 2];
             // Nor can one height be right for a canal in the mountains.
             if (share > 0 && wet.length == 0 || land.length > 0 && land[land.length * 9 / 10] - land[land.length / 10] > STEEP) looks = 0;
@@ -427,6 +447,14 @@ final class CityCanals {
         return s != NOTHING && s.away[index(x, z)] <= step && drawn(step, x, z);
     }
 
+    /** Whether a canal is in a column that was dry ground without it. */
+    boolean dug(int step, int x, int z) {
+        if (!wet(step, x, z)) return false;
+        int[] at = new int[2];
+        ground.at(0, x, z, at);
+        return at[1] <= at[0];
+    }
+
     /** Whether a street's middle crosses the water about a place on it, rather than only running along the bank. */
     boolean crossed(int step, double x, double z, double dx, double dz) {
         for (int d = -4; d <= 4; d += 4) if (wet(step, (int) Math.floor(x + d * dx), (int) Math.floor(z + d * dz))) return true;
@@ -467,7 +495,9 @@ final class CityCanals {
         byte kind = s.kind[i];
         boolean water = wet(step, x, z);
         if (water) {
-            out[0] = step > 1 ? level - Math.max(2, step) : level - (kind == DEEP ? 3 : kind == SILL ? 1 : 2);
+            int bed = step > 1 ? level - Math.max(2, step) : level - (kind == DEEP ? 3 : kind == SILL ? 1 : 2);
+            // Water that was there already is as deep as it was.
+            out[0] = out[1] == level && kind != SILL ? Math.min(out[0], bed) : bed;
             out[1] = level;
         } else {
             // What the land cover calls water here is none on the map, only the rim of the canal in its coarse cells.

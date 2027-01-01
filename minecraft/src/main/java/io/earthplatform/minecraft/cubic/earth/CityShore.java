@@ -143,8 +143,8 @@ final class CityShore {
             int f = flags[i];
             boolean canal = terrain.canals() != null && terrain.canals().wet(step,x,z);
             boolean wetLake = (f & LAKE) != 0 && (f & (OCEAN | PIER | POOL)) == 0;
-            // A canal has a bed of its own.
-            if (wetLake && (canal || !developed.near(x,z,192,false) || !broadWater(rootMap,x,z))) continue;
+            // A canal that was dug here has a bed of its own.
+            if (wetLake && (!developed.near(x,z,192,false) || !broadWater(rootMap,x,z) || canal && terrain.canals().dug(step,x,z))) continue;
             double influence = waterEvidence == null ? 0 : waterEvidence.at(x,z);
             if ((f & OCEAN) != 0 && (f & PIER) == 0 && influence <= 0) continue;
             int y = terrain.land(x,z);
