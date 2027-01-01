@@ -30,6 +30,8 @@ import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.FlowerPotBlock;
 import net.minecraft.world.level.block.LanternBlock;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -83,7 +85,7 @@ class CityWorshipTest {
                 if (lies && !walk.blocks[i - floor].isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.UP)) faults.add(s + " on " + walk.blocks[i - floor]);
                 for (int step : new int[]{-1, 1, -plan.wide, plan.wide}) if (plan.top(c + step) < h) {
                     BlockState beside = walk.blocks[i + (Math.abs(step) == 1 ? step : step / plan.wide * walk.w)];
-                    if (beside.isAir()) faults.add("open to the outside at " + x + ", " + h + ", " + z);
+                    if (beside.isAir() || beside.getBlock() instanceof SlabBlock || beside.getBlock() instanceof StairBlock) faults.add("open to the outside at " + x + ", " + h + ", " + z);
                 }
                 if (s.getBlock() instanceof EntityBlock || s.getBlock() instanceof FallingBlock || s.isRandomlyTicking()) faults.add("no block for a church: " + s);
             }

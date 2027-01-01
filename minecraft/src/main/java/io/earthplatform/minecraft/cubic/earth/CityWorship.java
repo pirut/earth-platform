@@ -99,8 +99,8 @@ final class CityWorship {
         for (int i = wide + 1; i < top.length - wide - 1; i++) if (wet[i]) for (int dz = -wide; dz <= wide; dz += wide) for (int dx = -1; dx <= 1; dx++) top[i + dz + dx] = 0;
         double[] axis = axis(ground);
         open(top, roofs, sill, built, wall, arch, axis);
-        // No room is higher than what stands beside it, or one would look out over that.
-        for (int i = wide; i < top.length - wide; i++) if (top[i] > 0) for (int side : new int[]{i - wide, i + 1, i + wide, i - 1}) top[i] = (byte) Math.min(top[i], roofs[side]);
+        // No room is higher than what stands beside it, or one would look out over that; the last block of a roof can be a slab.
+        for (int i = wide; i < top.length - wide; i++) if (top[i] > 0) for (int side : new int[]{i - wide, i + 1, i + wide, i - 1}) top[i] = (byte) Math.clamp(roofs[side] - 1, 0, top[i]);
         inner = sill;
         plan = gates(ground, top, arch, axis);
     }
