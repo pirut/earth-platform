@@ -60,15 +60,8 @@ public final class CanopySource implements AutoCloseable {
     private final AtomicInteger arrivals = new AtomicInteger();
     private final LruMap<Long, byte[]> memory = new LruMap<>(64);
     private final Map<Long, CompletableFuture<byte[]>> inFlight = new ConcurrentHashMap<>();
-    /** Each thread's 8-slot MRU block cache, so seam reads skip the shared synchronized LRU. */
-    private final ThreadLocal<Last> recent = ThreadLocal.withInitial(Last::new);
-
-    private static final class Last {
-        private static final int SLOTS = 8;
-        final long[] keys = {-1L, -1L, -1L, -1L, -1L, -1L, -1L, -1L};
-        final byte[][] blocks = new byte[SLOTS][];
-        int cursor;
-    }
+    /** The blocks each thread read last, so seam reads skip the shared synchronized LRU. */
+    private final ThreadTiles<byte[]> recent = new ThreadTiles<>(8);
 
     /**
      * @param base              URI prefix the files are named under
@@ -136,26 +129,12 @@ public final class CanopySource implements AutoCloseable {
         int px = (gx & (1 << TILE_BITS) - 1) >> overview, py = (gy & (1 << TILE_BITS) - 1) >> overview;
         int row = py >> BLOCK_BITS, col = px >> BLOCK_BITS;
         long key = blockKey(tile, overview, row, col);
-        Last cached = recent.get();
-        byte[] block = null;
-        int c = cached.cursor;
-        if (cached.keys[c] == key) block = cached.blocks[c];
-        else {
-            for (int i = 0; i < Last.SLOTS; i++) {
-                if (cached.keys[i] == key) {
-                    cached.cursor = i;
-                    block = cached.blocks[i];
-                    break;
-                }
-            }
-            if (block == null) {
-                block = block(tile, overview, row, col);
-                if (block == REFUSED_BLOCK) return NOT_LOADED;
-                int next = (c + 1) & (Last.SLOTS - 1);
-                cached.keys[next] = key;
-                cached.blocks[next] = block;
-                cached.cursor = next;
-            }
+        ThreadTiles.Slots<byte[]> cached = recent.mine();
+        byte[] block = cached.get(key);
+        if (block == null) {
+            block = block(tile, overview, row, col);
+            if (block == REFUSED_BLOCK) return NOT_LOADED;
+            cached.put(key, block);
         }
         if (block.length == 0) return UNKNOWN;
         int metres = block[(py & BLOCK - 1) << BLOCK_BITS | px & BLOCK - 1] & 0xFF;
@@ -282,9 +261,8 @@ public final class CanopySource implements AutoCloseable {
 
     private int loadedAtPixel(long pixel, int overview) {
         long key = key(pixel, overview);
-        Last cached = recent.get();
-        byte[] block = null;
-        for (int i = 0; i < Last.SLOTS; i++) if (cached.keys[i] == key) { block = cached.blocks[i]; break; }
+        ThreadTiles.Slots<byte[]> cached = recent.mine();
+        byte[] block = cached.get(key);
         if (block == null) {
             block = local((int) (key >>> 32), overview, (int) (key >>> 14) & 0x3FFF, (int) key & 0x3FFF);
             if (block == null) {
@@ -293,12 +271,7 @@ public final class CanopySource implements AutoCloseable {
                 return NOT_LOADED;
             }
             synchronized (present) { present.putAndTrim(key, true, PRESENT); }
-            if (block.length > 0) {
-                int next = (cached.cursor + 1) & (Last.SLOTS - 1);
-                cached.keys[next] = key;
-                cached.blocks[next] = block;
-                cached.cursor = next;
-            }
+            if (block.length > 0) cached.put(key, block);
         }
         if (block.length == 0) return UNKNOWN;
         int px = ((int) pixel & (1 << TILE_BITS) - 1) >> overview, py = ((int) (pixel >> 32) & (1 << TILE_BITS) - 1) >> overview;
@@ -481,7 +454,9 @@ public final class CanopySource implements AutoCloseable {
         int across = Math.ceilDiv(level.width, BLOCK);
         int index = row * across + column;
         if (column >= across || index < 0 || index >= level.offsets.length) return new byte[0];
-        byte[] decoded = files.singleFlight(inFlight, key, () -> readBlock(tile, overview, index, header, level), "canopy height block");
+        byte[] held = recent.held(key);
+        byte[] decoded = held != null ? held
+                : files.singleFlight(inFlight, key, () -> readBlock(tile, overview, index, header, level), "canopy height block");
         synchronized (memory) {
             memory.putAndTrim(key, decoded, maxBlocksInMemory);
         }

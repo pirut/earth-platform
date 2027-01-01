@@ -187,7 +187,25 @@ class CityHomeTest {
         assertEquals(0, filled);
     }
 
+    /** Without a kit for its walls, as on a warm coast, a flat-roofed home had a row of glass right under its roof. */
+    @Test void noWindowIsCutOffByAFlatRoof() {
+        int homes = 0, glass = 0;
+        for (int height : new int[]{5, 8, 9, 12, 13}) for (int id = 0; id < 120; id++) {
+            CityBuilding home = new Town().add(id * 7L, height, box(0, 0, 11, 12));
+            if (!home.home || home.rise > 0 || home.facade != null) continue;
+            homes++;
+            for (int z = 0; z < 12; z++) for (int x = 0; x < 11; x++) {
+                var slice = home.sample(x + .5, z + .5, 1);
+                if (slice == null || !slice.edge()) continue;
+                assertFalse(slice.shell(slice.roof() - 1).is(home.glazing()), "glass right under the roof of " + height + " m");
+                for (int y = home.bottom() + 1; y < slice.roof(); y++) if (slice.shell(y).is(home.glazing())) glass++;
+            }
+        }
+        assertTrue(homes > 20 && glass > 1000, homes + " flat homes with " + glass + " panes");
+    }
+
     @Test void aBugInThePlannerLeavesAPlainBuilding() {
+
         int[] asked = new int[1];
         Town broken = new Town() {
             @Override public CityRooms planRooms(CityBuilding building) {
@@ -392,7 +410,8 @@ class CityHomeTest {
         writeVillage(save);
         try (var map = CityStyleFixtureTest.land()) {
             CityEarthGenerator before = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.HORIZON_V3);
-            CityEarthGenerator after = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
+            // The style's streets change the ground, seen from afar too. Here only the homes count.
+            CityEarthGenerator after = CityStyleFixtureTest.withoutStreets(CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4));
             after.regionalRoofs = false;
             Map<BlockPos, BlockState> changed = new HashMap<>();
             for (var c : villageCubes()) after.generateZoom(c.get(0), c.get(1), c.get(2));
@@ -829,7 +848,7 @@ class CityHomeTest {
                 for (CityBuilding home : CityStyleFixtureTest.buildings(city)) {
                     CityHome.Porch porch = home.home ? home.porch() : CityHome.Porch.NONE;
                     for (int k = 0; porch.built() && k < porch.length(); k++) {
-                        int x = porch.x(k), y = porch.y(k), z = porch.z(k), foot = city.footing(x, z);
+                        int x = porch.x(k), y = porch.y(k), z = porch.z(k), foot = city.footing(x, z) >> 1;
                         steps++;
                         assertSame(porch.block(k), world.at(x, y, z));
                         if (foot < y - 1 && city.land(x, z) > foot) dug++;
@@ -840,6 +859,24 @@ class CityHomeTest {
             }
         }
         assertTrue(steps > 0 && dug > 0, steps + " steps, " + dug + " over ground dug away");
+    }
+
+    @Test void aSlabRightOutsideADoorIsNoReasonToDig() {
+        Town town = new Town() {
+            // A lane along the front wall, half a block over the floor.
+            @Override public int land(int x, int z) { return 64; }
+            @Override public int footing(int x, int z) { return z < 0 ? 129 : 128; }
+            @Override public boolean carriageway(int x, int z) { return z < 0 && z > -7; }
+        };
+        CityBuilding home = town.add(1, 7, box(0, 0, 12, 11));
+        town.add(2, 7, box(-12, 0, 12, 24));
+        town.add(3, 7, box(12, 0, 12, 24));
+        town.add(4, 7, box(0, 11, 12, 11));
+        town.road(-40, -4, 60, -4, "residential");
+        assertEquals(64, home.bottom());
+        assertTrue(home.door().any(), "no front door");
+        assertEquals(CityHome.Way.LEVEL, home.porch().way());
+        assertEquals(64, home.porch().y(0));
     }
 
     @Test void noHoleIsDugInALaneAndStepsOnlyWhereNothingElseWillDo() {
@@ -1018,7 +1055,32 @@ class CityHomeTest {
         return y;
     }
 
+    /**
+     * Every storey but the highest ends under the eaves. That one can reach up under the slopes, where nobody finds less than two clear
+     * blocks over any block of a room, and the roof itself is the same with rooms under it.
+     *
+     * @return whether it does reach up into the roof
+     */
+    static boolean staysUnderTheRoof(CityBuilding home) {
+        var plan = home.rooms().plan;
+        int ceiling = level(home, plan.floors()), below = level(home, plan.floors() - 1);
+        boolean up = false;
+        for (int z = (int) Math.floor(home.minZ); z <= home.maxZ; z++) for (int x = (int) Math.floor(home.minX); x <= home.maxX; x++) {
+            var slice = home.sample(x + .5, z + .5, 1);
+            if (slice == null || !plan.inside(x, z)) continue;
+            int roof = slice.chimney() ? slice.eave() : Math.min(slice.roof(), home.sloped() ? slice.roof() : slice.eave());
+            String where = home.height + " m at " + x + ", " + z;
+            assertTrue(below <= Math.min(roof, slice.eave() + 1), "a storey under the highest one reaches into the roof, " + where);
+            if (plan.room(x, plan.floors() - 1, z) != null) assertTrue(roof - below > 2, "no room to stand under the slope, " + where);
+            up |= ceiling > Math.min(roof, slice.eave());
+            for (int y = roof; y <= slice.roof(); y++) assertEquals(slice.shell(y), slice.state(y, 1, CitySampling.NEAR), "the roof over rooms, " + where);
+        }
+        assertTrue(!up || home.sloped(), "rooms over a flat roof");
+        return up;
+    }
+
     private static Building home(Town town, int angle) {
+
         town.add(1, 8, turned(box(0, 0, 11, 13), angle));
         town.road(-40, -14, 60, -14, "residential");
         return town.buildings.getFirst();

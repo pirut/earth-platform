@@ -25,7 +25,10 @@ class StrataTest {
     }
 
     @Test void compressedBedsMatchEveryVoxelCentre() {
-        var rock = canyon().layers(0, 9000, 62.5);
+        for (var rock : new Strata.Layers[] {canyon().layers(0, 9000, 62.5), canyon().layers(0, 9000, 62.5).with(OWN)}) compressed(rock);
+    }
+
+    private static void compressed(Strata.Layers rock) {
         var biome = SurfacePacketFixtures.biomes().getHolderOrThrow(Biomes.PLAINS);
         @SuppressWarnings("unchecked") net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[] biomes =
                 new net.minecraft.core.Holder[256];
@@ -44,6 +47,38 @@ class StrataTest {
             assertNotNull(packet);
             for (int cell = 0; cell < 8; cell++) for (int row = 0; row < 1024; row++)
                 assertEquals(rock.at(first + cell + row * step), packet.block(cell, row, 0));
+        }
+    }
+
+    /** A world's own rock: stone at the top, then a bed of 7 m of gold from 100 m down, and under the sequence one of its own too. */
+    private static final Strata.Rock OWN = new Strata.Rock() {
+        @Override public net.minecraft.world.level.block.state.BlockState at(int depth) {
+            assertTrue(depth >= 0, "depth " + depth);
+            return (depth < 100 ? Blocks.STONE : depth < 107 ? Blocks.GOLD_BLOCK : depth < 1700 ? Blocks.DIRT : Blocks.OBSIDIAN).defaultBlockState();
+        }
+        @Override public int top(int depth) { return depth < 100 ? 0 : depth < 107 ? 100 : depth < 1700 ? 107 : 1700; }
+    };
+
+    @Test void aWorldsOwnRockFillsTheLayersAndLeavesTheirShape() {
+        var plain = canyon().layers(0, 9000, 62.5);
+        var own = plain.with(OWN);
+        int top = (int) Math.floor(2000 + 62.5);
+        for (int y = top + 50; y > top - 2400; y--) {
+            assertEquals(plain.terrace(y - 62.5), own.terrace(y - 62.5));
+            assertEquals(plain.calm(y - 62.5), own.calm(y - 62.5));
+        }
+        assertEquals(plain.sequenceName(), own.sequenceName());
+        // The whole column from over the datum to far under the sequence.
+        assertTrue(own.at(top + 50).is(Blocks.STONE));
+        assertTrue(own.at(top - 2300).is(Blocks.OBSIDIAN));
+        int gold = 0;
+        for (int y = top - 2400; y < top + 50; y++) if (own.at(y).is(Blocks.GOLD_BLOCK)) gold++;
+        assertEquals(7, gold);
+        // Cliffs are dressed in it, and without it the sequence's own beds are back.
+        var bare = new Surface(null, Blocks.GRAVEL.defaultBlockState(), Blocks.STONE.defaultBlockState(), 0, 0, 0, 0, 0, false);
+        for (int y = top - 40; y > top - 1500; y -= 7) {
+            assertEquals(own.at(y), own.dress(bare, y, 2, 1).top());
+            assertEquals(plain.dress(bare, y, 2, 1).top(), own.with(null).dress(bare, y, 2, 1).top());
         }
     }
 

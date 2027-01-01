@@ -20,6 +20,12 @@ final class Site {
     private final short[] xs, zs;
     /** Every block of the inside, in reading order. */
     int[] blocks = {};
+    /** For each floor under a slope the clear blocks over it, or null where the ceiling is level. */
+    private final int[][] clear;
+    /** One bit for each floor on which a block is too low to stand in, or cut off by such blocks. */
+    final int[] low;
+    /** Whether every floor under a slope is wide enough to live on. */
+    boolean roomy = true;
     int area, scraps, minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = -1, maxZ = -1;
 
     Site(HomeShape shape) {
@@ -84,7 +90,53 @@ final class Site {
             minZ = Math.min(minZ, z(i));
             maxZ = Math.max(maxZ, z(i));
         }
+        low = new int[size];
+        clear = new int[shape.floors()][];
+        for (int f = 0; f < clear.length; f++) if (shape.sloped(f)) slope(f, queue);
     }
+
+    /** Finds out which part of a floor under a slope people can use: the largest piece high enough to stand in. */
+    private void slope(int floor, int[] queue) {
+        int[] over = clear[floor] = new int[size], piece = new int[size];
+        for (int i : blocks) {
+            over[i] = shape.clear(shapeIndex(i), floor);
+            piece[i] = over[i] >= 2 ? -1 : 0;
+        }
+        for (int i = 0; i < size; i++) if (outerWall[i]) over[i] = shape.clear(shapeIndex(i), floor);
+        int pieces = 0, best = 0, most = 0;
+        for (int i : blocks) {
+            if (piece[i] != -1) continue;
+            int count = 0;
+            piece[i] = ++pieces;
+            queue[count++] = i;
+            for (int head = 0; head < count; head++) for (int s : step) if (piece[queue[head] + s] == -1) {
+                piece[queue[head] + s] = pieces;
+                queue[count++] = queue[head] + s;
+            }
+            if (count > most) {
+                most = count;
+                best = pieces;
+            }
+        }
+        boolean[] open = new boolean[size];
+        for (int i : blocks) {
+            open[i] = best > 0 && piece[i] == best;
+            if (!open[i]) low[i] |= 1 << floor;
+        }
+        roomy &= most >= LEAST_LOFT && largestSquare(open, new byte[size]) >= 3;
+        // A window behind a block too low to stand in lights the room through it, like one in a niche.
+        for (int i : blocks) if (low(floor, i) && over[i] > 0 && (beside[i] >> floor & 1) != 0) windows[i] |= 1 << floor;
+        for (int i : blocks) for (int s : step) if (inside[i + s]) {
+            beside[i] |= windows[i + s] & 1 << floor;
+        }
+    }
+
+    /** The fewest blocks of floor worth climbing up to under a roof. */
+    private static final int LEAST_LOFT = 12;
+
+    boolean low(int floor, int cell) { return (low[cell] >> floor & 1) != 0; }
+    /** Clear blocks over a floor, or how high a wall is before the roof comes down on it. */
+    int clear(int floor, int cell) { return clear[floor] == null ? shape.floorHeight(floor) - 1 : clear[floor][cell]; }
 
     int x(int cell) { return xs[cell]; }
     int z(int cell) { return zs[cell]; }

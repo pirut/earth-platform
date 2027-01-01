@@ -92,12 +92,10 @@ class CityRooms {
      */
     BlockState state(CityBuilding.Slice s, int y) {
         if (building.entered) return entered(s, y);
-        int above = y - building.bottom(), floor = above < 0 ? -1 : above / building.storey;
-        if (plan == null || floor < 0) return s.shell(y);
-        // The highest storey can be a block higher or lower than the others.
-        floor = Math.min(floor, Math.max(0, plan.floors() - 1));
-        int height = above - floor * building.storey;
-        if (floor < plan.floors() && height >= plan.floorHeight(floor)) floor = plan.floors();
+        int above = y - building.bottom();
+        // The highest storey can reach up into the roof, which stays as it is.
+        if (plan == null || above < 0 || y >= s.roof() || s.chimney() && y >= s.eave()) return s.shell(y);
+        int floor = plan.floorAt(above), height = above - plan.level(floor);
         boolean shellWall = s.inset() < 1.05;
         // The outer wall has the front door already, for every view. Where nothing is planned, as another building's footprint
         // overlaps, and in what is left between the top ceiling and the roof, no dark space stays behind for monsters.
@@ -158,7 +156,7 @@ class CityRooms {
         int part = HomeCell.part(cell);
         return switch (HomeCell.furniture(cell)) {
             case BED -> facing(decor.bed(), back).setValue(BedBlock.PART, part == 0 ? BedPart.HEAD : BedPart.FOOT);
-            case NIGHTSTAND -> facing(CHISELED_BOOKSHELF, out);
+            case NIGHTSTAND -> worktop(wood.stairs(), back);
             case WARDROBE -> part % 3 == 1 ? closet(wood, out, part > 2, false) : wood.planks().defaultBlockState();
             case WIDE_WARDROBE -> part % 4 == 1 || part % 4 == 2 ? closet(wood, out, part > 3, part % 4 == 1) : wood.planks().defaultBlockState();
             case BOOKSHELF, WALL_SHELF -> BOOKSHELF.defaultBlockState();

@@ -276,7 +276,9 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
             for (int k = 0, most = STOOP + 2; k < most; k++) {
                 double x = outline[j] + along*dx + (k + .5)*nx, z = outline[j+1] + along*dz + (k + .5)*nz;
                 if (CityHome.built(lots, x, z)) return false;
-                int footing = home.terrain().footing((int) Math.floor(x), (int) Math.floor(z));
+                // Counted in half blocks. A slab counts as high as it is, as it does for the porch.
+                int halves = home.terrain().footing((int) Math.floor(x), (int) Math.floor(z));
+                int footing = halves == CityPlan.NO_FOOTING ? halves : halves + 1 >> 1;
                 if (footing == CityPlan.NO_FOOTING || Math.abs(footing - home.ground) > 1 || k > 0 && Math.abs(footing - last) > 1) return false;
                 last = footing;
                 int tread = home.ground + STOOP - k;
@@ -409,8 +411,13 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
     /** The top course of a wall under a flat roof. */
     Block rim(int place) { return (place & PARTY) != 0 ? look.wall : look.cornice; }
 
-    /** A gable over the eaves. */
-    Block gable(int place, boolean corner, int floor, int storey) {
+    /**
+     * A gable over the eaves.
+     *
+     * @param room whether there is a room behind it under the roof, which gets its windows here
+     */
+    Block gable(int place, boolean corner, int floor, int storey, boolean room) {
+        if (room && floor % storey > 1 && place < BLIND && (place & PARTY - 1) == WINDOW) return glazing;
         return look.beam != null && (floor % storey == 0 || corner || place == POST) ? look.beam : look.wall;
     }
 }

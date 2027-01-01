@@ -18,7 +18,7 @@ final class TokyoTowerModel {
 
     static LandmarkModel whole() {
         Builder b = new Builder(-48, 48, 0, HEIGHT, -48, 48);
-        int orange = b.matter(Matter.of(Blocks.ORANGE_CONCRETE, Blocks.ORANGE_CONCRETE, 12)), white = b.matter(Matter.of(Blocks.WHITE_CONCRETE, Blocks.WHITE_CONCRETE, 8));
+        int orange = b.matter(Matter.thin(Blocks.ORANGE_CONCRETE, Blocks.ORANGE_CONCRETE, 12, 1.8)), white = b.matter(Matter.thin(Blocks.WHITE_CONCRETE, Blocks.WHITE_CONCRETE, 8, 1.8));
         // Full walls and floors, which would outweigh the lattice from afar.
         int panel = b.matter(Blocks.WHITE_CONCRETE);
         int wall = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.SMOOTH_STONE, 1)), roof = b.matter(Blocks.SMOOTH_STONE), glass = b.matter(Matter.of(Blocks.GRAY_STAINED_GLASS, Blocks.GRAY_CONCRETE, 1)), pier = b.matter(Blocks.SMOOTH_STONE);
@@ -52,16 +52,21 @@ final class TokyoTowerModel {
                 last = at;
             }
         }
-        // The shaft of the lifts, up the middle.
+        // The shaft of the lifts, up the middle, of gray steel. The deck keeps the daylight off it, so it has lamps, a few to a floor.
+        int steel = b.matter(Matter.of(Blocks.LIGHT_GRAY_CONCRETE, Blocks.SMOOTH_STONE, 1)), lamp = b.matter(Matter.of(Blocks.SEA_LANTERN, Blocks.SMOOTH_STONE, 1));
         b.box(-2.5, 2.5, 20, DECK, -2.5, 2.5, wall);
-        b.line(0, .1, 0, 0, HEIGHT*.36, 0, orange, 8, 64);
+        b.add(-2.5, 2.5, 20, DECK, -2.5, 2.5, (x, y, z) -> Math.abs(x) > 1.5 && Math.abs(z) > 1.5 || y % 8 < 1, steel);
+        b.add(-2.5, 2.5, 20, DECK, -2.5, 2.5, (x, y, z) -> Math.min(Math.abs(x), Math.abs(z)) < .75 && y % 8 >= 4 && y % 8 < 5, lamp);
+        b.line(0, 20, 0, 0, DECK, 0, wall, 8, 16);
+        // So far away that its legs are one with it, all of it is orange.
+        b.line(0, .1, 0, 0, HEIGHT*.36, 0, orange, 32, 64);
         split(b, 0, 120, 0, 0, HEIGHT-.2, 0, orange, white, 1, 64);
 
         deck(b, 14.5, DECK, DECK_TOP, panel, glass, roof);
         deck(b, 6.2, UPPER, UPPER_TOP, panel, glass, roof);
         // The mast.
         b.add(-3, 3, 253, HEIGHT, -3, 3, (x, y, z) -> Math.max(Math.abs(x), Math.abs(z)) < Math.max(.8, half(y)), paint);
-        return b.build();
+        return b.bands(DECK_TOP, HEIGHT, 7, orange, white).build();
     }
 
     /** Two floors with windows all round, wider than the tower. */
