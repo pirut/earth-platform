@@ -161,6 +161,29 @@ class CityRailsTest {
         assertEquals(2, inner, now.map(64, 64));
     }
 
+    @Test void aStreetThatStartsLowerThanTheDeckStaysOpen() {
+        // Right past the end of the bridge the ground is six blocks lower.
+        for (double turn : new double[] {0, 30}) {
+            double dx = Math.cos(Math.toRadians(turn)), dz = Math.sin(Math.toRadians(turn));
+            var now = new Drawn(town((x, z) -> x >= 40 && x < 88 ? 55 : x > 94 ? 58 : 64, RIVER, street(-60, 64, 34, 64, "secondary"), bridge(34, 64, 94, 64, "secondary"),
+                    street(94, 64, 94 + 60 * dx, 64 + 60 * dz, "secondary")));
+            int ends = 0;
+            for (int x = 94; x < 104; x++) for (int z = 50; z < 80; z++) if (way(List.of(bridge(34, 64, 94, 64, "secondary"), street(94, 64, 94 + 60 * dx, 64 + 60 * dz, "secondary")), x, z, 3)) {
+                if (now.deck(x, z) && now.drop(x, z, true) >= 2) ends++;
+                assertFalse(now.post(x, z), now.map(x, z));
+            }
+            assertTrue(ends > 0, now.map(94, 64));
+        }
+    }
+
+    @Test void aDeckAlongASlopeHasNoRailingInside() {
+        for (int edge = 60; edge < 70; edge++) {
+            int from = edge;
+            var now = new Drawn(town((x, z) -> x >= 40 && x < 88 ? 55 : z >= from ? 71 : 64, RIVER, bridge(20, 64, 108, 64, "secondary")));
+            for (int x = 24; x < 104; x++) for (int z = 1; z < SIZE - 1; z++) if (now.post(x, z)) assertTrue(now.drop(x, z, true) >= 2, edge + ": inside" + now.map(x, z));
+        }
+    }
+
     @Test void aBridgeThatLeadsNowhereIsClosedAtItsEnd() {
         var now = new Drawn(town(BANKS, RIVER, street(-60, 64, 34, 64, "path"), bridge(34, 64, 70, 64, "path")));
         check(now, "pier");
