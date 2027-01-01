@@ -527,7 +527,10 @@ final class CubeMesher {
             int i = at(pos);
             if (i < 0) return AIR;
             int rx = pos.getX() - baseX, ry = pos.getY() - baseY, rz = pos.getZ() - baseZ;
-            if (ry >> 4 != 1 || s.states[(ry >> 4) * 9 + (rz >> 4) * 3 + (rx >> 4)] != null) return field.states[i];
+            int cube = (ry >> 4) * 9 + (rz >> 4) * 3 + (rx >> 4);
+            if (s.states[cube] != null || s.reducedHalos != null && s.reducedHalos[cube] != null) return field.states[i];
+            // What the light takes a cube not loaded for hides no face (see CubeLight).
+            if (ry >> 4 != 1) return AIR;
             // Beside a cube not loaded yet (the edge of the streamed area), water carries on as it
             // does in the far terrain past it, instead of ending in a wall.
             BlockState edge = field.states[CubeLight.index(Mth.clamp(rx, 16, 31), ry, Mth.clamp(rz, 16, 31))];
