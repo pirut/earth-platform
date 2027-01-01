@@ -88,7 +88,7 @@ class TurbinesTest {
 
     @Test void windFarmsAreKnownByTheirShapeAndTheirOwnKind() throws Exception {
         // By Delfzijl in Groningen, the row on the N33 at Meeden, the Beemster, Antwerp's harbour and Lorraine.
-        assertEquals(3, new Town().round(600, 600, 213, 4.8, 8).round(600, 1155, 213, 5, 8).round(610, 1755, 213, 5.2, 8).village(690, 600, 5).turbines(save));
+        assertEquals(3, new Town().round(600, 600, 213, 4.8, 8).round(600, 1155, 213, 5, 8).round(610, 1755, 213, 5.2, 8).village(690, 600, 4).turbines(save));
         assertEquals(2, new Town().round(600, 600, 198, 4.4, 8).round(780, 1035, 198, 4.4, 8).turbines(save));
         assertEquals(4, new Town().round(600, 600, 56, 3.6, 6).round(600, 840, 56, 3.6, 8).round(840, 600, 56, 3.6, 8).round(840, 840, 56, 3.6, 8).house(615, 600).turbines(save));
         assertEquals(2, new Town().round(600, 600, 100, 4.1, 8).round(1000, 900, 100, 6.9, 10).turbines(save));
@@ -116,6 +116,136 @@ class TurbinesTest {
         assertEquals(0, new Town().round(600, 600, 68, 7.1, 12).round(1100, 600, 68, 7.1, 12).turbines(save));
         // A water tower, a silo.
         assertEquals(0, new Town().round(600, 600, 50, 14, 16).round(1100, 600, 50, 14, 16).turbines(save));
+        // The three radio towers at Hario in Japan, in open land 300 m from each other.
+        assertEquals(0, new Town().round(600, 600, 136, 11.6, 8).round(773, 352, 136, 11.6, 8).round(473, 328, 136, 11.6, 8).house(640, 640).turbines(save));
+        // Magnitogorsk: three chimneys of its power station, and a row of thin ones with four to nine buildings about each.
+        assertEquals(0, new Town().round(600, 600, 150, 12.6, 16).round(428, 588, 150, 12.8, 13).round(526, 560, 150, 12.8, 16).turbines(save));
+        assertEquals(0, new Town().round(600, 600, 50, 3.9, 8).round(514, 578, 50, 3.9, 8).round(497, 485, 50, 4, 8).round(515, 418, 50, 4, 8).round(577, 339, 50, 3.9, 8)
+                .house(700, 640).house(690, 660).house(450, 600).house(450, 500).house(440, 490).house(430, 470).village(515, 418, 9).village(577, 339, 7).turbines(save));
+        // Five buildings are one too many for a farm.
+        assertEquals(0, new Town().round(600, 600, 100, 5, 8).round(1100, 600, 100, 5, 8).village(600, 600, 5).turbines(save));
+    }
+
+    /** A thin round pole of 100 m in the grid of one tile, {@code metre} metres to a unit. */
+    private static byte[] pole(double x, double y, double metre) {
+        int[] ring = new int[16];
+        for (int i = 0; i < 8; i++) {
+            ring[i*2] = (int) Math.round(x + 2.5/metre*Math.cos(Math.PI*(i+.5)/4));
+            ring[i*2+1] = (int) Math.round(y + 2.5/metre*Math.sin(Math.PI*(i+.5)/4));
+        }
+        return CityFixture.building(100, ring);
+    }
+    private static double metre(int ty) { return UNIT/Math.cosh(Math.PI*(1 - 2*(ty+.5)/16384)); }
+    private static int row(double latitude) {
+        return (int) ((.5 - Math.log(Math.tan(Math.PI/4 + Math.toRadians(latitude)/2))/(2*Math.PI))*16384);
+    }
+    /** Writes the tiles about one, empty but for those given by how far they are from it, in columns and rows. */
+    private static CitySource source(Path save, int tx, int ty, Map<List<Integer>, byte[]> full) throws Exception {
+        for (int j = -4; j <= 4; j++) for (int i = -4; i <= 4; i++)
+            CityFixture.write(save, Math.floorMod(tx+i, 16384), ty+j, CityFixture.join(full.containsKey(List.of(i, j)) ? new byte[][] {full.get(List.of(i, j))} : new byte[0][]));
+        return new CitySource(save, new MercatorGrid(1), false);
+    }
+    /** What a source has round a place in a tile's grid. */
+    private static int at(CitySource source, double tx, double ty, double x, double y) {
+        double world = new MercatorGrid(1).worldWidthBlocks();
+        return source.turbines((int) (((tx + x/4096)/16384 - .5)*world) - 8, (int) (((ty + y/4096)/16384 - .5)*world) - 8, 16, 20).size();
+    }
+
+    @Test void farNorthThereIsAWholeTileBetweenTwoOfAFarm() throws Exception {
+        // By Tromso a tile is 837 m wide.
+        int ty = row(70), tx = 9000;
+        double metre = metre(ty);
+        for (int[] to : new int[][] {{2, 0}, {0, 2}, {-2, 0}, {0, -2}}) {
+            var source = source(Files.createTempDirectory(save, "north"), tx, ty, Map.of(List.of(0, 0), pole(2000, 2000, metre), List.of(to[0], to[1]),
+                    pole(to[0] == 0 ? 2000 : to[0] < 0 ? 3200 : 800, to[1] == 0 ? 2000 : to[1] < 0 ? 3200 : 800, metre)));
+            assertEquals(1, at(source, tx, ty, 2000, 2000), to[0] + " " + to[1]);
+            assertEquals(1, at(source, tx+to[0], ty+to[1], to[0] == 0 ? 2000 : to[0] < 0 ? 3200 : 800, to[1] == 0 ? 2000 : to[1] < 0 ? 3200 : 800));
+        }
+    }
+
+    @Test void twoOfAFarmAreAsFarFromEachOtherEitherWay() throws Exception {
+        // 1,500 m to the south at 65 degrees, give or take a metre. A metre is more units at one than at the other.
+        int ty = row(65), tx = 9000, yes = 0, no = 0;
+        double metre = metre(ty);
+        for (int off = -6; off <= 6; off++) {
+            double y = 1000 + 1500/metre + off - 4096;
+            int down = 1;
+            while (y >= 4096) { y -= 4096; down++; }
+            var source = source(Files.createTempDirectory(save, "far"), tx, ty, Map.of(List.of(0, 0), pole(2000, 1000, metre), List.of(0, down), pole(2000, y, metre)));
+            int one = at(source, tx, ty, 2000, 1000), other = at(source, tx, ty+down, 2000, y);
+            assertEquals(one, other, "at " + off);
+            if (one == 0) no++; else yes++;
+        }
+        assertTrue(yes > 0 && no > 0, yes + " " + no);
+    }
+
+    @Test void theWorldGoesOnPastTheLastMeridian() throws Exception {
+        double metre = metre(MIDDLE), world = new MercatorGrid(1).worldWidthBlocks();
+        var source = source(save, 16383, MIDDLE, Map.of(List.of(0, 0), pole(3900, 600, metre), List.of(1, 0), pole(600, 600, metre)));
+        // Each where it is, and by the other edge of the map, where the same place comes again.
+        for (double around : new double[] {0, 16384, -16384}) {
+            assertEquals(1, at(source, 16383+around, MIDDLE, 3900, 600), "west of it " + around);
+            assertEquals(1, at(source, around, MIDDLE, 600, 600), "east of it " + around);
+        }
+        // Both by one square over the line.
+        assertEquals(2, source.turbines((int) (world/2) - 200, (int) (600*metre) - 100, 600, 0).size());
+    }
+
+    private static void loseTheWestern(Path save) throws Exception {
+        try (var files = Files.walk(save)) {
+            List<Path> lost = files.filter(Files::isRegularFile).filter(f -> f.toString().contains((MIDDLE-1) + "") && f.getFileName().toString().startsWith(MIDDLE + ".")).toList();
+            assertEquals(1, lost.size());
+            Files.delete(lost.getFirst());
+        }
+    }
+
+    @Test void aMissingTileHoldsUpOnlyWhatItCouldChange() throws Exception {
+        double metre = metre(MIDDLE);
+        // The next one of the farm is in the same tile. That to the west, which is as near, can't be had.
+        byte[] two = CityFixture.join(pole(300, 2000, metre), pole(1500, 2000, metre));
+        var source = source(save, MIDDLE, MIDDLE, Map.of(List.of(0, 0), two));
+        loseTheWestern(save);
+        assertEquals(1, at(source, MIDDLE, MIDDLE, 300, 2000));
+        // Or it is in the tile to the south, which is further off than the missing one.
+        Path south = Files.createTempDirectory(save, "south");
+        source = source(south, MIDDLE, MIDDLE, Map.of(List.of(0, 0), pole(300, 3600, metre), List.of(0, 1), pole(300, 500, metre)));
+        loseTheWestern(south);
+        assertEquals(1, at(source, MIDDLE, MIDDLE, 300, 3600));
+        // Alone as far as anyone knows: that has to wait.
+        Path other = Files.createTempDirectory(save, "one");
+        source = source(other, MIDDLE, MIDDLE, Map.of(List.of(0, 0), pole(300, 2000, metre)));
+        loseTheWestern(other);
+        CitySource waits = source;
+        assertThrows(io.earthplatform.geography.MissingTerrainException.class, () -> at(waits, MIDDLE, MIDDLE, 300, 2000));
+        // And once it is there, so is the answer.
+        CityFixture.write(other, MIDDLE-1, MIDDLE, pole(3000, 2000, metre));
+        assertEquals(1, at(waits, MIDDLE, MIDDLE, 300, 2000));
+        // A yard that is too full stays so, whatever is in the missing tile.
+        Path full = Files.createTempDirectory(save, "full");
+        byte[][] houses = new byte[6][];
+        for (int i = 0; i < 5; i++) houses[i] = CityFixture.building(8, new int[] {200, 1900+i*40, 216, 1900+i*40, 216, 1914+i*40, 200, 1914+i*40});
+        houses[5] = two;
+        source = source(full, MIDDLE, MIDDLE, Map.of(List.of(0, 0), CityFixture.join(houses)));
+        loseTheWestern(full);
+        assertEquals(0, at(source, MIDDLE, MIDDLE, 300, 2000));
+    }
+
+    @Test void nobodyStandsInATowerAndAnybodyUnderTheBlades() throws Exception {
+        farm();
+        try (var land = CityStyleFixtureTest.land()) {
+            CityEarthGenerator with = city(land, save, true), without = city(land, save, false);
+            for (int[] foot : new int[][] {{3, 402}, {403, 402}, {403, 1}}) {
+                int inside = 0;
+                for (int z = foot[1]-45; z <= foot[1]+45; z++) for (int x = foot[0]-6; x <= foot[0]+6; x++) {
+                    boolean tower = false;
+                    for (int y = with.surfaceY(x, z)+1, k = 0; k < 2; k++, y++) tower |= with.generate(x >> 4, y >> 4, z >> 4, new ArrayList<>(),
+                            new ArrayList<>(), new ArrayList<>(), new ArrayList<>()).getBlockState(x & 15, y & 15, z & 15).is(Blocks.WHITE_CONCRETE);
+                    if (tower) inside++;
+                    assertEquals(tower ? CityPlan.NO_FOOTING : without.footing(x, z), with.footing(x, z), (x-foot[0]) + " " + (z-foot[1]));
+                }
+                assertTrue(inside >= 4 && inside <= 25, "tower of " + inside);
+            }
+        }
     }
 
     // ---- what is drawn: a farm with one on the corner of four tiles, and one whose blades reach over a road

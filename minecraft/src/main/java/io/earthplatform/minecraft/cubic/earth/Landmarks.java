@@ -119,6 +119,18 @@ final class Landmarks {
         return false;
     }
 
+    /** Whether part of a landmark is where somebody on the ground would have their feet or head, and it is not only far over them. */
+    boolean stands(int x, int z, Ground ground) {
+        for (Placed p : placed) if (p.near(x, z, 1)) {
+            Seat seat = p.settled(ground);
+            Shape shape = p.shape(seat, x, z, 1);
+            if (shape == Shape.NONE) continue;
+            int over = seat.y - (int) p.mark.model().get().floor + shape.top - ground.land(x, z);
+            if (shape.has(over-1) || shape.has(over-2)) return true;
+        }
+        return false;
+    }
+
     /**
      * Whether a place is kept free of trees for a landmark. Who may not wait to find out where one stands gets an answer for now, and
      * {@link Ground#lacks} is told.

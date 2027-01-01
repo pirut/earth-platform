@@ -1,6 +1,8 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.MissingTerrainException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.function.LongFunction;
 
@@ -13,11 +15,14 @@ import static io.earthplatform.geography.globe.CityTiles.SIDE;
  * lighthouse has is another of its own height and slimness some hundred metres off, both in open land: that is a wind farm.
  */
 final class CityTurbines {
-    /** In metres: heights and widths of one, and how many times as tall as wide. */
+    /**
+     * In metres: heights and widths of one, and how many times as tall as wide. The thickest in the map's tiles are 7.5 m wide at
+     * the foot; concrete radio masts and power station chimneys that stand in threes, as at Hario and Magnitogorsk, 11.6 and 12.6.
+     */
     private static final int LOWEST = 45, HIGHEST = 260;
-    private static final double THINNEST = 2, THICKEST = 14, STOUTEST = 12, SLIMMEST = 55;
+    private static final double THINNEST = 2, THICKEST = 10, STOUTEST = 12, SLIMMEST = 55;
     /** Open land: no more than this many other buildings within so many metres. A transformer or a barn can stand near. */
-    private static final int COMPANY = 5, YARD = 150;
+    private static final int COMPANY = 4, YARD = 150;
     /** How far off another of the farm may be, in metres, and by how much of its height it may differ. */
     private static final int FARM = 1500;
     private static final double ALIKE = .03;
@@ -38,8 +43,10 @@ final class CityTurbines {
     private CityTurbines() {}
 
     /** Metres to a unit of a tile's grid. */
-    static double metres(int ty) {
-        return 40075017 / Math.cosh(Math.PI * (1 - 2 * (ty + .5) / SIDE)) / SIDE / EXTENT;
+    static double metres(int ty) { return metres(ty, EXTENT/2.0); }
+    /** The same at some height in the tile, or as far above or below it. */
+    private static double metres(int ty, double y) {
+        return 40075017 / Math.cosh(Math.PI * (1 - 2 * (ty + y/EXTENT) / SIDE)) / SIDE / EXTENT;
     }
 
     /** All in a tile that are tall, thin and round, and stand on the ground by themselves. */
@@ -68,23 +75,38 @@ final class CityTurbines {
         return found;
     }
 
-    /** Whether one is a turbine, the same from whichever side it is asked. Reads the tiles about it. */
+    /**
+     * Whether one is a turbine, the same from whichever side it is asked. Reads the tiles about it, its own first and then the
+     * nearest. One that is missing matters only if the others don't settle it.
+     */
     static boolean turbine(Pole pole, LongFunction<CityTile> tiles, LongFunction<List<Pole>> poles) {
         Boolean known = pole.turbine;
         if (known != null) return known;
         boolean farm = false;
         if (alone(pole, tiles)) {
-            double metre = metres(pole.ty);
-            search: for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-                if (pole.ty+j < 0 || pole.ty+j >= SIDE) continue;
-                for (Pole other : poles.apply(key(pole.tx+i, pole.ty+j))) {
-                    double off = Math.hypot(other.x + i*EXTENT - pole.x, other.y + j*EXTENT - pole.y)*metre;
-                    if (off < YARD || off > FARM || Math.abs(other.height-pole.height) > ALIKE*Math.min(other.height, pole.height)
-                            || !alone(other, tiles)) continue;
+            MissingTerrainException missing = null;
+            search: for (int[] at : about(pole, FARM)) {
+                List<Pole> there;
+                try {
+                    there = poles.apply(key(pole.tx+at[0], pole.ty+at[1]));
+                } catch (MissingTerrainException e) {
+                    if (missing == null) missing = e;
+                    continue;
+                }
+                for (Pole other : there) {
+                    double off = away(pole, other.x + at[0]*EXTENT, other.y + at[1]*EXTENT);
+                    if (off < YARD || off > FARM || Math.abs(other.height-pole.height) > ALIKE*Math.min(other.height, pole.height)) continue;
+                    try {
+                        if (!alone(other, tiles)) continue;
+                    } catch (MissingTerrainException e) {
+                        if (missing == null) missing = e;
+                        continue;
+                    }
                     farm = true;
                     break search;
                 }
             }
+            if (!farm && missing != null) throw missing;
         }
         pole.turbine = farm;
         return farm;
@@ -93,20 +115,51 @@ final class CityTurbines {
     private static boolean alone(Pole pole, LongFunction<CityTile> tiles) {
         Boolean known = pole.alone;
         if (known != null) return known;
-        double reach = YARD/metres(pole.ty);
+        MissingTerrainException missing = null;
         // Itself is one of them.
         int near = -1;
-        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-            if (pole.ty+j < 0 || pole.ty+j >= SIDE) continue;
-            if (pole.x+reach < i*EXTENT || pole.x-reach >= (i+1)*EXTENT || pole.y+reach < j*EXTENT || pole.y-reach >= (j+1)*EXTENT) continue;
-            for (CityTile.Building b : tiles.apply(key(pole.tx+i, pole.ty+j)).buildings) {
+        for (int[] at : about(pole, YARD)) {
+            CityTile tile;
+            try {
+                tile = tiles.apply(key(pole.tx+at[0], pole.ty+at[1]));
+            } catch (MissingTerrainException e) {
+                if (missing == null) missing = e;
+                continue;
+            }
+            for (CityTile.Building b : tile.buildings) {
                 double[] box = box(b.rings().getFirst());
                 double x = (box[0]+box[2])/2, y = (box[1]+box[3])/2;
                 // Tiles overlap. Each building counts where its middle is.
-                if (owned(x, y) && Math.hypot(x + i*EXTENT - pole.x, y + j*EXTENT - pole.y) <= reach) near++;
+                if (owned(x, y) && away(pole, x + at[0]*EXTENT, y + at[1]*EXTENT) <= YARD) near++;
+            }
+            if (near > COMPANY) return pole.alone = false;
+        }
+        if (missing != null) throw missing;
+        return pole.alone = true;
+    }
+
+    /** How far some place is from a pole, in metres, by its tile's grid. As far as the pole is from there: what counts is the latitude between them. */
+    private static double away(Pole pole, double x, double y) {
+        return Math.hypot(x-pole.x, y-pole.y)*metres(pole.ty, (pole.y+y)/2);
+    }
+
+    /** The tiles that come within so many metres of a pole, counted from its own, the nearest first. Far north those are many. */
+    private static List<int[]> about(Pole pole, double reach) {
+        record Near(int i, int j, double off) {}
+        List<Near> found = new ArrayList<>(9);
+        for (int side = -1; side <= 1; side += 2) for (int j = side < 0 ? 0 : 1; pole.ty+j >= 0 && pole.ty+j < SIDE; j += side) {
+            // No place in a row is nearer than this: a metre is the most units at the end that is further from the equator.
+            double top = j*EXTENT, unit = Math.min(metres(pole.ty, (pole.y+top)/2), metres(pole.ty, (pole.y+top+EXTENT)/2));
+            double down = Math.max(0, Math.max(top-pole.y, pole.y-top-EXTENT));
+            if (down*unit > reach) break;
+            for (int turn = -1; turn <= 1; turn += 2) for (int i = turn < 0 ? 0 : 1; Math.abs(i) < SIDE/2; i += turn) {
+                double off = Math.hypot(Math.max(0, Math.max(i*EXTENT-pole.x, pole.x-(i+1)*EXTENT)), down)*unit;
+                if (off > reach) break;
+                found.add(new Near(i, j, off));
             }
         }
-        return pole.alone = near <= COMPANY;
+        found.sort(Comparator.comparingDouble(Near::off).thenComparingInt(n -> Math.abs(n.i) + Math.abs(n.j)).thenComparingInt(Near::j).thenComparingInt(Near::i));
+        return found.stream().map(n -> new int[] {n.i, n.j}).toList();
     }
 
     static long key(int tx, int ty) { return ((long) Math.floorMod(tx, SIDE) << 32) | ty; }

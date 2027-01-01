@@ -18,12 +18,13 @@ final class Turbines {
     /** The blades stand still in one of so many positions. */
     static final int POSES = 3;
     /** Further than any reaches from its middle, in metres. */
-    private static final int REACH = 100;
+    private static final int REACH = 100, FOOT = 4;
 
     private final CitySource source;
     private final GlobeProjection grid;
     private final int sea;
     private final RotatingCache<Long, Landmarks> standing = new RotatingCache<>(512);
+    private final RotatingCache<Long, List<Landmarks>> feet = new RotatingCache<>(1024);
     private final RotatingCache<Integer, LandmarkModel> models = new RotatingCache<>(32);
 
     Turbines(CitySource source, GlobeProjection grid, int sea) {
@@ -34,6 +35,7 @@ final class Turbines {
 
     void shed() {
         standing.shed();
+        feet.shed();
         models.shed();
     }
 
@@ -44,6 +46,22 @@ final class Turbines {
         if (!(scale <= Landmark.COARSEST_GROUND)) return out;
         for (CitySource.Turbine t : source.turbines(x0, z0, 16*step, (int) Math.ceil(REACH/scale) + step + 1)) out = at(t).stamp(out, x0, z0, step, ground);
         return out;
+    }
+
+    /** Whether the tower of one fills a block's column. Its blades are far over it, and people walk about under them. */
+    boolean stands(int x, int z, Landmarks.Ground ground) {
+        // Asked for one column after another.
+        long chunk = ((long) (x >> 4) << 32) ^ (z >> 4 & 0xffffffffL);
+        List<Landmarks> near = feet.get(chunk);
+        if (near == null) {
+            int x0 = x & -16, z0 = z & -16;
+            double scale = grid.groundMetresPerBlock(x0 + 8, z0 + 8);
+            near = !(scale <= Landmark.COARSEST_GROUND) ? List.of()
+                    : source.turbines(x0, z0, 16, (int) Math.ceil(FOOT/scale) + 2).stream().map(this::at).toList();
+            feet.put(chunk, near);
+        }
+        for (Landmarks one : near) if (one.stands(x, z, ground)) return true;
+        return false;
     }
 
     private Landmarks at(CitySource.Turbine t) {

@@ -579,9 +579,9 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         return raced == null ? made : raced;
     }
     @Override public RoomPlans roomPlans() { return roomPlans; }
-    /** Nobody walks through a landmark, so no way in leads there. */
+    /** Nobody walks through a landmark, or the tower of a turbine, so no way in leads there. */
     @Override public int footing(int x, int z) {
-        return landmarks != null && landmarks.fills(x, z, footings) ? CityPlan.NO_FOOTING : ground(x >> 4, z >> 4).footing(this, x, z);
+        return landmarks != null && landmarks.fills(x, z, footings) || turbines != null && turbines.stands(x, z, footings) ? CityPlan.NO_FOOTING : ground(x >> 4, z >> 4).footing(this, x, z);
     }
     @Override public boolean carriageway(int x, int z) { return ground(x >> 4, z >> 4).carriageway(x, z); }
     @Override public int standingWater(int x, int z) { return Math.max(water(x, z), ground(x >> 4, z >> 4).mappedWater(x, z)); }

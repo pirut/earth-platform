@@ -329,6 +329,11 @@ public final class CitySource {
                 double u = (pole.tx * (double) EXTENT + pole.x) / WORLD - .5, v = (pole.ty * (double) EXTENT + pole.y) / WORLD - .5;
                 double latitude = Math.toDegrees(Math.atan(Math.sinh(-2 * Math.PI * v))), longitude = GeoPoint.wrapLongitude(u * 360);
                 double[] at = projection.toBlock(latitude, longitude);
+                // The world goes on past the 180th meridian. This is the copy by the square.
+                if (at != null && projection.wrapsEastWest()) {
+                    double around = projection.worldWidthBlocks();
+                    at[0] += around*Math.rint((x + width/2.0 - at[0])/around);
+                }
                 if (at == null || at[0] < x - reach || at[1] < z - reach || at[0] >= x + width + reach || at[1] >= z + width + reach) continue;
                 if (CityTurbines.turbine(pole, key -> tiles.at((int) (key >> 32), (int) key).tile(), this::poles))
                     found.add(new Turbine(pole.id(), latitude, longitude, pole.height));
