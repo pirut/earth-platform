@@ -3,6 +3,9 @@
 Before (integration at a341e7b2) and after, drawn from real map data by the generator itself (relief v3, no game started) with the blocks' real texture colours. Each place has a row before and a row after, seen from above: close by (192 m wide), the first far level (192 m), the third (1 km) and the fifth (4 km).
 
 - `from-the-side.png`: seven places as a player sees them, from blocks close by into the far levels: the Grand Canyon, Death Valley, Wadi Rum, the hills at Hoover Dam, Saguaro, Ormiston Gorge and the Brandberg. Three columns: before this PR, as the council last saw it (8ce70790), now.
+- `round-2-dunes.png`: after the council's second round. Erg Chebbi and Liwa as a player sees them and from above. Three columns: before this PR, as last reviewed (c21ff38d), now.
+- `round-2-rocks.png`: the same for Socotra beside the Haggier, Lanzarote's scrub, Wadi Rum and the Valley of Fire.
+- `round-2-bushes.png`: dead bushes (crosses) in real red scrub, 96 x 96 m, as last reviewed and now: 31 and 193 in the Valley of Fire, 38 and 97 at AlUla.
 - `volcanic-and-limestone.png`: Hoover Dam's hills and the desert beside I-11, Socotra's Diksam plateau and Haggier mountains.
 - `deserts.png`: Death Valley, the Atacama's coast and its core, the Grand Canyon.
 - `islands-and-red-rock.png`: Fuerteventura, Lanzarote, Wadi Rum, Petra.
@@ -35,7 +38,7 @@ How many of a hundred neighbouring voxels have a different block:
 | Petra | 16.5 / 27.5 / **5.8** | 16.3 / 35.8 / **7.6** | 26.5 / 40.5 / **13.6** | 44.6 / 52.0 / **37.9** |
 | Hoover | 3.6 / 20.2 / **13.1** | 5.2 / 31.5 / **19.2** | 27.6 / 44.7 / **8.5** | 13.6 / 51.8 / **17.8** |
 | HooverI11 | 18.3 / 35.2 / **13.8** | 20.8 / 53.5 / **14.1** | 53.3 / 47.4 / **22.0** | 39.7 / 53.0 / **16.0** |
-| Lanzarote | 44.0 / 44.1 / **9.3** | 49.2 / 49.5 / **8.2** | 45.6 / 45.0 / **14.3** | 45.5 / 46.6 / **27.3** |
+| Lanzarote | 44.0 / 44.1 / **9.9** | 49.2 / 49.5 / **8.6** | 45.6 / 45.0 / **14.3** | 45.5 / 46.6 / **26.4** |
 | Fuerteventura | 0.0 / 47.8 / **3.2** | 0.0 / 47.1 / **5.7** | 10.2 / 51.4 / **11.9** | 5.0 / 57.0 / **15.5** |
 | Uluru | 7.3 / 7.3 / **7.3** | 13.5 / 13.5 / **13.5** | 28.6 / 30.1 / **28.8** | 5.0 / 39.3 / **5.3** |
 | MonumentValley | 0.0 / 10.7 / **2.7** | 0.0 / 13.9 / **4.1** | 2.6 / 10.5 / **0.0** | 2.5 / 14.6 / **4.4** |
@@ -71,7 +74,7 @@ The mean jump in brightness from a voxel to its neighbour (0 to 255, blocks that
 | Petra | 11.09 / 13.08 / **2.87** | 10.91 / 17.37 / **2.92** | 19.42 / 14.71 / **4.91** | 29.32 / 17.33 / **15.17** |
 | Hoover | 1.84 / 3.81 / **2.24** | 2.79 / 6.00 / **3.36** | 15.25 / 9.00 / **0.96** | 11.09 / 9.91 / **1.68** |
 | HooverI11 | 16.07 / 3.61 / **2.46** | 17.37 / 5.98 / **2.45** | 39.05 / 6.68 / **1.01** | 22.94 / 7.45 / **1.46** |
-| Lanzarote | 9.75 / 11.95 / **4.36** | 8.84 / 11.43 / **2.39** | 18.67 / 12.70 / **5.15** | 33.73 / 15.41 / **9.67** |
+| Lanzarote | 9.75 / 11.95 / **4.58** | 8.84 / 11.43 / **2.57** | 18.67 / 12.70 / **5.15** | 33.73 / 15.41 / **8.92** |
 | Fuerteventura | 0.00 / 10.65 / **0.66** | 0.00 / 10.68 / **1.12** | 2.83 / 9.29 / **2.19** | 0.85 / 10.01 / **3.20** |
 | Uluru | 0.54 / 0.53 / **0.54** | 1.00 / 0.98 / **0.99** | 2.46 / 2.47 / **2.29** | 0.57 / 6.08 / **0.50** |
 | MonumentValley | 0.00 / 1.84 / **0.52** | 0.00 / 2.45 / **0.80** | 0.89 / 1.83 / **0.00** | 0.65 / 2.51 / **0.84** |
@@ -99,3 +102,17 @@ The mean jump in brightness from a voxel to its neighbour (0 to 255, blocks that
 Higher than at the last review, and why: Hoover, I-11, the Sonora and the Mojave, and Death Valley at the far levels. Scrub now has small drifts of sand for its cacti and a second ground that holds dead bushes. The two grounds are close in brightness, so the jump stays small at far levels. Hoover's hills are steep volcanic rock in streaks of four browns and grays.
 
 Higher than before this change, and why: Hoover close by, Fuerteventura, Zhangye and Monument Valley were solid red sand; Zion's fifth level has its bands, and Haggier's far levels have pale and grey beds where all was red. Wadi Rum's fifth level is the mesas, not the floor. On the Mojave and the Zagros more neighbours differ here and there, but by less. Troodos is not touched by this change.
+
+## After the council's second round
+
+Places of `round-2-dunes.png` and `round-2-rocks.png`, **before this PR / as last reviewed / now**. Neighbours with a different block, of a hundred:
+
+| Place | Close by | 1st far level | 3rd | 5th |
+|---|---|---|---|---|
+| Erg Chebbi | 7.6 / 5.4 / **0.0** | 6.9 / 8.0 / **0.0** | 7.1 / 9.1 / **0.0** | 7.7 / 11.3 / **6.5** |
+| Liwa | 7.7 / 1.8 / **0.0** | 8.8 / 2.6 / **0.0** | 8.0 / 2.2 / **0.4** | 9.1 / 9.9 / **2.6** |
+| Beside the Haggier | 15.8 / 0.2 / **0.4** | 18.4 / 4.1 / **3.6** | 39.4 / 15.7 / **15.6** | 47.0 / 36.4 / **27.1** |
+| Lanzarote's scrub | 46.2 / 7.2 / **7.8** | 48.5 / 11.8 / **11.1** | 31.7 / 15.6 / **8.8** | 48.4 / 25.7 / **24.9** |
+| Wadi Rum | 6.8 / 3.4 / **3.4** | 5.9 / 5.0 / **5.0** | 12.1 / 4.0 / **4.0** | 21.7 / 23.1 / **23.1** |
+
+Of the tables above, only Lanzarote was measured again after this round. Beside the Haggier the jumps in brightness are larger than at the last review (8.33 for 3.57 at the third level), because pale and grey-brown beds differ more than two reds.
