@@ -8918,7 +8918,7 @@ public class EarthGenerator extends SurfaceGenerator {
         double meadow = SeaLife.meadow(patches::getValue, x, z, depth, reef), stand = depth > KELP_FOOT ? 0 : SeaLife.kelp(patches::getValue, x, z, depth);
         if (meadow == 0 && stand == 0 && depth > 20) return BARE;
         double clean = water == SEA ? clean(x, z, local, local.temperature()) : lagoonClean(x, z), mud = (1 - clean) * tufts(depth, meadow);
-        if (stand > 0) stand *= clean * ReefWaters.kelp(reefAt.get(), local.warmest());
+        if (stand > 0) stand *= clean * reefWaters.kelp(x + 0.5, z + 0.5, local.warmest(), reefAt.get());
         return new SeaLife.Growth(-1, 0, (int) (clean * SeaLife.seagrass(depth, reef, meadow) + mud), (int) (KELP * stand * (1 - clean * meadow)));
     }
 

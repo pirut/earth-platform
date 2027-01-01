@@ -321,7 +321,7 @@ class ReefWatersTest {
         ReefWaters waters = waters(sea, sea, new AtomicLong(), new AtomicBoolean());
         ReefWaters.Spot spot = new ReefWaters.Spot();
         double last = waters.clean(0.5, 1200.5, () -> 0, spot);
-        assertTrue(last * ReefWaters.kelp(spot, 15) > 0.95, "off the coast " + last);
+        assertTrue(last * waters.kelp(0.5, 1200.5, 15, spot) > 0.95, "off the coast " + last);
         for (int z = 1200; z > -2300; z -= 4) {
             double now = waters.clean(0.5, z + 0.5, () -> 0, spot);
             assertTrue(Math.abs(now - last) < 0.05, "from " + last + " to " + now + " at " + z);
@@ -470,5 +470,30 @@ class ReefWatersTest {
         assertTrue(lacks.get() > mark, "ground made from what is kept is known to lack it too");
         refused.set(false);
         assertEquals(1, waters.clear(-200, 0, 27, spot), "as if nothing had ever been refused");
+    }
+
+    /** How shut in a place is counts for less the more of the sea round it is open: said without the depths, it was kept when they came. */
+    @Test
+    void whatWasSaidWithoutTheDepthsIsNotKeptWhenTheyCome() {
+        AtomicLong lacks = new AtomicLong();
+        AtomicBoolean refused = new AtomicBoolean(true);
+        // A basin with walls round it, with more than half its round in the deep sea.
+        ReefWaters waters = waters((x, z) -> {
+            if (!refused.get()) return x > -360 ? 400 : 5;
+            lacks.incrementAndGet();
+            return 25;
+        }, (x, z) -> Math.max(Math.abs(x), Math.abs(z)) < 220 ? 1 : -1, lacks, refused);
+        ReefWaters.Spot spot = new ReefWaters.Spot();
+        double without = waters.clean(8, 8, () -> 1, spot);
+        assertEquals(without, waters.clean(8, 8, () -> 1, spot));
+        refused.set(false);
+        double with = waters.clean(8, 8, () -> 1, new ReefWaters.Spot());
+        assertTrue(with > 0.05 && with < 0.95 && Math.abs(with - without) > 0.05, "what this is about: " + without + ", then " + with);
+        assertEquals(with, waters.clean(8, 8, () -> 1, spot), "the thread that asked before");
+        double[] other = new double[1];
+        Thread fresh = new Thread(() -> other[0] = waters.clean(8, 8, () -> 1, new ReefWaters.Spot()));
+        fresh.start();
+        try { fresh.join(); } catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+        assertEquals(with, other[0]);
     }
 }

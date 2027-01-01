@@ -175,9 +175,9 @@ final class ReefWaters {
 
     /**
      * How good a coast is for kelp, 0 to 1, where the water is {@link #clean}: it wants rock to hold on to, which a coast that falls away
-     * into the open sea or a fjord has, and one that runs out flat under sand has not; and no hot summers. Goes by the place asked for last.
+     * into the open sea or a fjord has, and one that runs out flat under sand has not; and no hot summers.
      */
-    static double kelp(Spot spot, double warmest) { return kelp(spot.round, warmest); }
+    double kelp(double x, double z, double warmest, Spot spot) { return kelp(round(x, z, spot), warmest); }
 
     static double kelp(Round round, double warmest) {
         double steep = Math.max(SeaFloor.ramp(round.near, 0.12, 0.28), SeaFloor.ramp(round.high, 0.07, 0.15));
@@ -197,7 +197,7 @@ final class ReefWaters {
         // However open it looks from the points wide apart: all of them can lie in the water, and a wall run between them.
         if (unenclosed > 0) unenclosed = Math.min(unenclosed, unenclosed(close(x, z, spot)));
         spot.out = ocean + (1 - ocean) * unenclosed;
-        spot.outX = spot.lacks ? Double.NaN : x;
+        spot.outX = spot.lacks || spot.nine == null ? Double.NaN : x;
         spot.outZ = z;
         return spot.out;
     }
@@ -216,7 +216,8 @@ final class ReefWaters {
                 lasts &= made.good() == null;
             }
             spot.nine = lasts ? nine : null;
-            if (!lasts) spot.outX = Double.NaN;
+            // What was said by the old ones: they may have lacked data that these have.
+            spot.outX = Double.NaN;
             spot.ix = ix;
             spot.iz = iz;
         }

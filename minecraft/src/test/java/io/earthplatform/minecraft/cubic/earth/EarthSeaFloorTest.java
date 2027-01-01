@@ -925,6 +925,38 @@ class EarthSeaFloorTest {
         }
     }
 
+    /** Kelp goes by how steeply the coast falls round a place: in a lagoon too it is that place's, and not that of the column asked for before, or of none. */
+    @Test
+    void aLagoonsKelpDoesNotGoByTheColumnBefore() throws Exception {
+        // A lagoon four blocks over a cold sea, whose east lies near the deep.
+        DoubleBinaryOperator deep = (x, z) -> Math.max(Math.abs(x), Math.abs(z)) < 600 ? 9 : Math.max(Math.abs(x), Math.abs(z)) < 900 ? 12 : x > 0 ? -200 : -5;
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 43.5, -58.5, deep, (x, z) -> deep.applyAsDouble(x, z) == 12 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            int level = SEA + 9, kelp = 0, x = 0, z = 0;
+            var floor = pinned.seaSurface(world.homeX, world.homeZ, 12, 10, 0, false, 0, 1);
+            // The first lagoon column of a thread with kelp, and what it grows right after its own place was looked at.
+            for (int k = 0; k < 4000 && kelp <= 20; k++) {
+                x = world.homeX - 500 + k % 50 * 20;
+                z = world.homeZ - 500 + k / 50 * 12;
+                pinned.clean(x, z);
+                kelp = pinned.seaLife(floor, x, z, 12, level).kelp();
+            }
+            assertTrue(kelp > 20, "a stand to look at: " + kelp);
+            int atX = x, atZ = z, west = world.homeX - 200_000;
+            int[] first = new int[1];
+            Thread fresh = new Thread(() -> first[0] = pinned.seaLife(floor, atX, atZ, 12, level).kelp());
+            fresh.start();
+            fresh.join();
+            assertEquals(kelp, first[0], "the first column a thread asks for");
+            pinned.clean(west, z);
+            pinned.seaLife(floor, west, z, 3, level);
+            assertEquals(kelp, pinned.seaLife(floor, x, z, 12, level).kelp(), "after a shallow one far off");
+            pinned.clean(west, z);
+            pinned.seaLife(floor, west, z, 24, level);
+            assertEquals(kelp, pinned.seaLife(floor, x, z, 12, level).kelp(), "after a deep one far off");
+        }
+    }
+
     /** Metres: an island 256 blocks wide, a shelf nine metres deep and the deep sea from 300 blocks to the south; the shelf runs on to the north. */
     private static double reefDepth(double x, double z) {
         if (Math.max(Math.abs(x), Math.abs(z + 250)) < 128) return 5;
