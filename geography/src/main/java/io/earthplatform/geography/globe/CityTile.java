@@ -36,6 +36,8 @@ final class CityTile {
     final List<Stroke> strokes = new ArrayList<>();
     /** Points of interest and land use, empty unless asked for. */
     CityUses uses = CityUses.EMPTY;
+    /** Ground that {@link CityInfill} must leave open. Only read with {@link #uses}. */
+    CityInfill.Closed closed;
     private int points, paths;
 
     private enum Layer { BUILDING, TRANSPORTATION, WATER, LANDCOVER, LANDUSE, POI }
@@ -67,6 +69,7 @@ final class CityTile {
         if (!tile.pois.isEmpty() || !tile.zones.isEmpty()) tile.uses = new CityUses(tile.pois, tile.zones);
         tile.pois.clear();
         tile.zones.clear();
+        if (uses) tile.closed = CityInfill.Closed.read(data);
         return tile;
     }
 

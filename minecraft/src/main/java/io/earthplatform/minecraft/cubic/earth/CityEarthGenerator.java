@@ -148,10 +148,12 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
                               @Nullable BuildingHeightMap skyline, boolean landmarks) {
         super(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth);
         this.style = java.util.Objects.requireNonNull(style);
-        source = style.atLeast(Style.HORIZON_V3)
-                ? new CitySource(world, grid(), online, CityRegions::at, streetCities(), landmarks)
-                : new CitySource(world, grid(), online);
+        this.landmarks = landmarks && style.atLeast(Style.HORIZON_V3) ? new Landmarks(grid(), SEA) : null;
         this.skyline = style.atLeast(Style.STREETS_V4) ? skyline : null;
+        var infill = streetCities() && cover != null ? new io.earthplatform.geography.globe.CityInfill(world, new CityTown(cover, this.skyline, this.landmarks, grid()), CityRegions::at) : null;
+        source = style.atLeast(Style.HORIZON_V3)
+                ? new CitySource(world, grid(), online, CityRegions::at, streetCities(), landmarks, infill)
+                : new CitySource(world, grid(), online);
         this.heights = this.skyline == null ? CityHeightSource.INFERRED : new CitySkyline(grid(), skyline, this::onTick);
         this.detailed = style.atLeast(Style.WATERFRONT_V2);
         this.bridges = this.detailed ? new CityBridges(source) : null;
@@ -159,7 +161,6 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         this.cityClimate = climate;
         this.cityCover = cover;
         lawn = biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.SPARSE_JUNGLE);
-        this.landmarks = landmarks && style.atLeast(Style.HORIZON_V3) ? new Landmarks(grid(), SEA) : null;
     }
 
     /** Before the world opens: keeps Minecraft's own surface buildings clear of the real ones. Not in styles before horizon-v3. */
@@ -196,7 +197,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,roofs=v1,fronts=v1,skyline=" + heights.stamp() + ",streets=v1";
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,roofs=v1,fronts=v1,skyline=" + heights.stamp() + ",streets=v1,infill=" + io.earthplatform.geography.globe.CityInfill.ID;
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {

@@ -45,7 +45,10 @@ class RoofBench {
     static final List<Place> PLACES = List.of(new Place("edam", 52.5128, 5.0500), new Place("rothenburg", 49.3775, 10.1790),
             new Place("copenhagen", 55.6795, 12.5725), new Place("caen-village", 49.2560, -0.3720), new Place("park-slope", 40.6705, -73.9780),
             new Place("tokyo", 35.6540, 139.7530), new Place("kyoto", 35.0030, 135.7780), new Place("marrakech", 31.6290, -7.9870),
-            new Place("sydney", -33.8975, 151.1790), new Place("cusco", -13.5170, -71.9760));
+            new Place("sydney", -33.8975, 151.1790), new Place("cusco", -13.5170, -71.9760),
+            // Streets without mapped houses, and one that is mapped well.
+            new Place("giza", 30.0087, 31.1715), new Place("cairo", 30.0505, 31.2455), new Place("lagos", 6.5730, 3.2860), new Place("delhi", 28.6330, 77.2810),
+            new Place("jakarta", -6.3200, 106.8600), new Place("istanbul", 41.0160, 28.9440));
 
     @Test void draw() throws Exception {
         if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();

@@ -29,6 +29,7 @@ public final class CitySource {
     private final GlobeProjection projection;
     private final boolean rich, uses;
     private final RegionLookup regions;
+    private final CityInfill infill;
     private final RotatingCache<Long, Index> indices = new RotatingCache<>(24);
     private final ConcurrentHashMap<Long, CompletableFuture<Index>> inflight = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(indices::shed);
@@ -134,14 +135,20 @@ public final class CitySource {
 
     /** With {@code ruins} as well as {@code uses}, a building the map marks as one can have the use {@link CityUse#RUINS}. */
     public CitySource(Path world, GlobeProjection projection, boolean online, RegionLookup regions, boolean uses, boolean ruins) {
-        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online, uses, uses && ruins), projection, true, uses, regions);
+        this(world, projection, online, regions, uses, ruins, null);
+    }
+
+    /** With {@code infill}, houses stand also where the map has streets and no buildings. Only with {@code uses}. */
+    public CitySource(Path world, GlobeProjection projection, boolean online, RegionLookup regions, boolean uses, boolean ruins, CityInfill infill) {
+        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online, uses, uses && ruins), projection, true, uses, regions, uses ? infill : null);
     }
 
     CitySource(CityTiles tiles, GlobeProjection projection) {
-        this(tiles, projection, false, false, null);
+        this(tiles, projection, false, false, null, null);
     }
 
-    private CitySource(CityTiles tiles, GlobeProjection projection, boolean rich, boolean uses, RegionLookup regions) {
+    private CitySource(CityTiles tiles, GlobeProjection projection, boolean rich, boolean uses, RegionLookup regions, CityInfill infill) {
+        this.infill = infill;
         this.tiles = tiles;
         this.uses = uses;
         this.projection = projection;
@@ -428,7 +435,12 @@ public final class CitySource {
             evidence = tile.uses;
             if (!tile.areas.isEmpty() || !tile.strokes.isEmpty()) rawTile = tile;
             else waterfrontData = CityWaterfront.TileData.EMPTY;
-            for (var b : tile.buildings) {
+            List<CityTile.Building> footprints = tile.buildings;
+            if (infill != null) {
+                footprints = new ArrayList<>(footprints);
+                footprints.addAll(infill.of(tx, ty, tile));
+            }
+            for (var b : footprints) {
                 Lot lot = lot(tx, ty, b);
                 if (lot != null) {
                     // A copy that lies wholly on a neighbour's ground can be a mere piece of the building, and any query that meets it
