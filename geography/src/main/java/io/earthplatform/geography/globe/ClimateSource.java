@@ -250,6 +250,8 @@ public final class ClimateSource implements AutoCloseable {
 
     /** Loads the rows and elevation chunks {@link #coarse} reads over an area, all at once, so it never waits. */
     public void prefetchCoarse(double south, double west, double north, double east) {
+        // Across the date line the east lies west of the west.
+        if (east < west) east += 360;
         int top = coarseRow(Math.min(90, north)), bottom = coarseRow(Math.max(-90, south));
         double span = Math.min(360, east - west);
         int first = (int) Math.floor((wrap(west) - WEST) * PIXELS_PER_DEGREE) - 1, columns = (int) Math.ceil(span * PIXELS_PER_DEGREE) + 3;
@@ -295,6 +297,8 @@ public final class ClimateSource implements AutoCloseable {
      * wait. Rows of a variable that lie one after another in its file come in one request.
      */
     public void prefetch(double south, double west, double north, double east) {
+        // Across the date line the east lies west of the west.
+        if (east < west) east += 360;
         int top = Math.clamp((int) Math.floor((NORTH - Math.min(90, north)) * PIXELS_PER_DEGREE) - 1, 0, HEIGHT - 1);
         int bottom = Math.clamp((int) Math.floor((NORTH - Math.max(-90, south)) * PIXELS_PER_DEGREE) + 1, 0, HEIGHT - 1);
         double span = Math.min(360, east - west);

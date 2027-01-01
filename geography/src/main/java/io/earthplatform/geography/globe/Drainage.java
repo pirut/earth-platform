@@ -192,6 +192,8 @@ public final class Drainage {
 
     /** Drains every tile an area's streams come from, several at a time, so later reads never wait. */
     public void prefetch(double south, double west, double north, double east) {
+        // Across the date line the east lies west of the west.
+        if (east < west) east += 360;
         int across = 1 << ZOOM;
         int x0 = (int) Math.floor(pixelX(west, ZOOM) / TILE), x1 = (int) Math.floor(pixelX(east, ZOOM) / TILE);
         int y0 = Math.max(0, (int) Math.floor(pixelY(north, ZOOM) / TILE)), y1 = Math.min(across - 1, (int) Math.floor(pixelY(south, ZOOM) / TILE));

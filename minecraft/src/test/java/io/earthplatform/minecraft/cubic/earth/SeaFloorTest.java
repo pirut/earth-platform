@@ -130,6 +130,21 @@ class SeaFloorTest {
     }
 
     @Test
+    void hillsOnAFloorNobodySeesDoNotKeepASquareFromBeingReadStraight() {
+        assertTrue(SeaFloor.plain(5200, 300, 150), "a seamount's flank five kilometres down");
+        assertFalse(SeaFloor.plain(60, 30, 150), "the same in water one can see into");
+        assertFalse(SeaFloor.plain(5, 0, 150), "shallow");
+        // Out there both ways to read it are far out of sight, however rough it is.
+        DoubleBinaryOperator hills = (x, z) -> 400 + 250 * Math.sin(x / 300) * Math.cos(z / 260);
+        SeaFloor sea = sea(hills, hills, NONE, 8);
+        SeaFloor.Spot spot = new SeaFloor.Spot();
+        for (int x = 100; x < 8000; x += 119) {
+            assertTrue(sea.deep(x, 700, spot));
+            assertTrue(spot.depth > 100 && depth(sea, x, 700) > 100, "at " + x);
+        }
+    }
+
+    @Test
     void wideShallowWaterHasNoWallWhereLandDropsOutOfACellsSight() {
         // Florida Bay and Lake Pontchartrain: water the bathymetry has at 0 m. The cell from x = 2048 on has no land in the five by
         // five cells round it, and the one before it does: one had the floor at 2 m and the other at 8.
