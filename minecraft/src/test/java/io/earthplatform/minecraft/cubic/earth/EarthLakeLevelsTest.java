@@ -522,6 +522,12 @@ class EarthLakeLevelsTest {
                     mark = late.lackMark();
                     late.ground(x - 40, z + 40, out);
                     assertTrue(late.lackedSince(mark) != null, of + ": and so does what is made of it later");
+                    if (arm) {
+                        // Neither the lake nor the water in that file is the sea for certain.
+                        var answer = EarthGenerator.class.getDeclaredMethod("foundLake", int.class, int.class, int.class);
+                        answer.setAccessible(true);
+                        for (int dx : new int[] {0, 1200}) assertEquals(LakeLevels.UNKNOWN, answer.invoke(late, x + dx, z, 1), of + " at " + dx);
+                    }
                     late.farGround(6, x, z, far);
                     arrive.call();
                     late.ground(x, z, out);
