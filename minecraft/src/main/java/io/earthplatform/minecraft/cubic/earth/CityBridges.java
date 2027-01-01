@@ -6,6 +6,7 @@ import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Features;
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.RotatingCache;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.awt.geom.Path2D;
 import java.awt.geom.Line2D;
 import java.awt.geom.Rectangle2D;
@@ -30,7 +31,7 @@ final class CityBridges {
     @FunctionalInterface interface Query { Features query(int x, int z, int width); }
     private static final int GRID = 256, HALO = 96, MAX_PROBES = 96, MAX_ROADS = 512;
     private final Query source;
-    private final RotatingCache<Long, Features> probes = new RotatingCache<>(512);
+    private final RotatingCache<Long, Probe> probes = new RotatingCache<>(512);
     private final RotatingCache<Road, List<Span>> corridors = new RotatingCache<>(256);
     private final ConcurrentHashMap<Road, CompletableFuture<List<Span>>> loading = new ConcurrentHashMap<>();
 
@@ -48,10 +49,7 @@ final class CityBridges {
         // Use fixed cells, independent of the requested LOD and the first sampled column.
         for (int gz = Math.floorDiv(z, GRID); gz <= Math.floorDiv(z+width-1, GRID); gz++)
             for (int gx = Math.floorDiv(x, GRID); gx <= Math.floorDiv(x+width-1, GRID); gx++) {
-                Features local = probe(gx, gz);
-                List<Road> seeds = local.roads().stream().filter(r -> motorway(r) && r.bridge() && length(r) >= 1)
-                        .map(CityBridges::key).distinct().sorted(ROAD_ORDER).toList();
-                for (Road seed : seeds) {
+                for (Road seed : probe(gx, gz).seeds) {
                     List<Span> spans = corridors.get(seed);
                     if (spans == null) spans = RotatingCache.singleFlight(loading, seed, () -> {
                         List<Span> old = corridors.get(seed);
@@ -67,50 +65,87 @@ final class CityBridges {
         return found.values().stream().sorted(Comparator.comparing(Span::identity)).toList();
     }
 
-    private Features probe(int gx, int gz) {
+    /** What one cell of the map holds for the search: thousands of searches go through the same cells of a big city. */
+    private static final class Probe {
+        final List<Building> buildings;
+        /** The bridges that carry a motorway or a trunk road, and beside each its {@link #key}. */
+        final Road[] bridges, keys;
+        final List<Road> seeds, paths;
+
+        Probe(Features features) {
+            buildings = features.buildings();
+            List<Road> wide = new ArrayList<>(), named = new ArrayList<>(), from = new ArrayList<>(), beside = new ArrayList<>();
+            for (Road r : features.roads()) {
+                if (!r.bridge()) continue;
+                boolean path = (r.kind().equals("path") || r.kind().equals("pedestrian")) && length(r) >= 64;
+                if (!path && !motorway(r)) continue;
+                Road key = key(r);
+                if (path) { beside.add(key); continue; }
+                wide.add(r);
+                named.add(key);
+                if (length(r) >= 1) from.add(key);
+            }
+            bridges = wide.toArray(Road[]::new);
+            keys = named.toArray(Road[]::new);
+            seeds = from.stream().distinct().sorted(ROAD_ORDER).toList();
+            paths = List.copyOf(beside);
+        }
+    }
+
+    private Probe probe(int gx, int gz) {
         long key = ((long)gx << 32) ^ (gz & 0xffffffffL);
-        Features old = probes.get(key);
+        Probe old = probes.get(key);
         if (old != null) return old;
         // A road can run along a probe boundary. Include both uprights, their
         // footings and the parallel footpaths even when the road stays on one side.
-        Features made = source.query(gx*GRID-HALO, gz*GRID-HALO, GRID+2*HALO);
+        Probe made = new Probe(source.query(gx*GRID-HALO, gz*GRID-HALO, GRID+2*HALO));
         probes.put(key, made);
         return made;
     }
 
     private List<Span> discover(Road seed, CityPlan.Terrain terrain) {
-        Map<Long, Building> buildings = new LinkedHashMap<>();
         Set<Road> roads = new HashSet<>();
-        Set<Road> paths = new HashSet<>();
-        Set<Long> visited = new HashSet<>();
+        Map<Long, Probe> visited = new LinkedHashMap<>();
         ArrayDeque<Road> pending = new ArrayDeque<>();
+        roads.add(key(seed));
         pending.add(seed);
-        while (!pending.isEmpty()) {
+        for (int searched = 1; !pending.isEmpty(); searched++) {
             Road road = pending.remove();
-            if (!roads.add(key(road))) continue;
-            if (roads.size() > MAX_ROADS) return List.of(); // Not an isolated suspension corridor.
+            if (searched > MAX_ROADS) return List.of(); // Not an isolated suspension corridor.
             // Leave at least 64 blocks on either side of the nearest sample.
             int n = Math.max(1, (int)Math.ceil(length(road)/64));
+            long before = 0;
             for (int i=0; i<=n; i++) {
                 double t = (double)i/n;
                 int gx = (int)Math.floor((road.x()+(road.endX()-road.x())*t)/GRID);
                 int gz = (int)Math.floor((road.z()+(road.endZ()-road.z())*t)/GRID);
                 long cell = ((long)gx << 32) ^ (gz & 0xffffffffL);
-                visited.add(cell);
-                if (visited.size() > MAX_PROBES) return List.of();
-                Features f = probe(gx,gz); // MissingTerrainException deliberately propagates.
-                for (Building b : f.buildings()) buildings.putIfAbsent(b.id(), b);
-                for (Road r : f.roads()) {
-                    if (!r.bridge()) continue;
-                    if ((r.kind().equals("path") || r.kind().equals("pedestrian")) && length(r)>=64) paths.add(key(r));
-                    if (!motorway(r) || !connected(r,road)) continue;
+                if (i > 0 && cell == before) continue;
+                before = cell;
+                Probe probe = visited.get(cell);
+                if (probe == null) {
+                    if (visited.size() == MAX_PROBES) return List.of();
+                    probe = probe(gx,gz); // MissingTerrainException deliberately propagates.
+                    visited.put(cell, probe);
+                }
+                for (int at = 0; at < probe.bridges.length; at++) {
+                    Road r = probe.bridges[at];
+                    if (!connected(r,road)) continue;
                     if (Math.hypot((r.x()+r.endX())*.5-seed.x(),(r.z()+r.endZ())*.5-seed.z())>4800)
                         return List.of();
-                    if (!roads.contains(key(r))) pending.add(r);
+                    if (roads.add(probe.keys[at])) pending.add(r);
                 }
             }
         }
-        List<Tower> towers = towers(buildings.values().stream().toList());
+        // Only now, and once for each cell: most searches in a big city are given up above, and its cells hold thousands of buildings.
+        List<Building> buildings = new ArrayList<>();
+        LongOpenHashSet known = new LongOpenHashSet();
+        Set<Road> paths = new HashSet<>();
+        for (Probe probe : visited.values()) {
+            for (Building b : probe.buildings) if (known.add(b.id())) buildings.add(b);
+            paths.addAll(probe.paths);
+        }
+        List<Tower> towers = towers(buildings);
         roads.addAll(paths);
         List<Span> result = new ArrayList<>();
         for (int i=0; i<towers.size(); i++) for (int j=i+1; j<towers.size(); j++) {

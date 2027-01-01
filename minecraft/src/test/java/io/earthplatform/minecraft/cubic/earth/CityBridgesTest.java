@@ -9,9 +9,13 @@ import io.earthplatform.geography.globe.MercatorGrid;
 import java.awt.geom.Rectangle2D;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -262,6 +266,28 @@ class CityBridgesTest {
             }
         }
         assertTrue(reads.get()<=96,"bounded corridor reads, shared across neighboring plans");
+    }
+
+    /** In a big city the same cells of a few thousand buildings were gone through for every piece of every elevated road. */
+    @Test void aSearchGoesThroughTheBuildingsOnceAndOneThatIsGivenUpNotAtAll() {
+        for (boolean network : new boolean[]{false,true}) {
+            Map<Long,AtomicInteger> gone=new HashMap<>();
+            List<Road> roads=roads();
+            // An elevated road that goes on for kilometres is no suspension bridge.
+            if (network) for (int x=1920;x<12000;x+=40) roads.add(new Road(x,-4.5,x+40,-4.5,"motorway",false,true,true,2,100,100));
+            CityBridges bridges=new CityBridges((x,z,width) -> {
+                Features found=query(towers(),roads,x,z,width,4);
+                AtomicInteger times=gone.computeIfAbsent(((long)x << 32) ^ (z & 0xffffffffL),key -> new AtomicInteger());
+                return new Features(new AbstractList<>() {
+                    @Override public Building get(int at) { return found.buildings().get(at); }
+                    @Override public int size() { return found.buildings().size(); }
+                    @Override public Iterator<Building> iterator() { times.incrementAndGet();return super.iterator(); }
+                },found.roads());
+            });
+            assertEquals(network?0:1,bridges.spans(640,-16,16,new Bay()).size());
+            assertTrue(gone.size()>4);
+            for (AtomicInteger times : gone.values()) assertTrue(times.get()<=(network?0:1),"gone through "+times+" times");
+        }
     }
 
     @Test void cityPlanReplacesOrdinaryPiersAndFakeBuildingsButPreservesWater() {

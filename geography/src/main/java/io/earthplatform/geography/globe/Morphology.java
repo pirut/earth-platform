@@ -181,7 +181,7 @@ final class Morphology {
             half[j + radius] = -1;
             for (int i = 0; i <= radius; i++) if (i * i + j * j <= radius * radius + radius) half[j + radius] = i;
         }
-        int[] sums = rowSums(a, span);
+        short[] sums = rowSums(a, span);
         // Adjacent fitting discs paint one continuous interval per row. Paint that union
         // directly instead of building a second prefix table and probing every dry pixel.
         boolean[] opened = new boolean[a.length];
@@ -207,16 +207,17 @@ final class Morphology {
         return opened;
     }
 
-    /** Set pixels in each row before each column, {@code span + 1} a row. */
-    private static int[] rowSums(boolean[] a, int span) {
-        int[] sums = new int[span * (span + 1)];
+    /** Set pixels in each row before each column, {@code span + 1} a row: no row is as long as a short can count, and as ints the square was an array of over a megabyte. */
+    private static short[] rowSums(boolean[] a, int span) {
+        if (span > Short.MAX_VALUE) throw new IllegalArgumentException("A row of " + span + " pixels");
+        short[] sums = new short[span * (span + 1)];
         for (int y = 0; y < span; y++) for (int x = 0; x < span; x++)
-            sums[y * (span + 1) + x + 1] = sums[y * (span + 1) + x] + (a[y * span + x] ? 1 : 0);
+            sums[y * (span + 1) + x + 1] = (short) (sums[y * (span + 1) + x] + (a[y * span + x] ? 1 : 0));
         return sums;
     }
 
     /** Set pixels in a row from one column to another, both included. */
-    private static int run(int[] sums, int span, int y, int x0, int x1) {
+    private static int run(short[] sums, int span, int y, int x0, int x1) {
         return sums[y * (span + 1) + x1 + 1] - sums[y * (span + 1) + x0];
     }
 }

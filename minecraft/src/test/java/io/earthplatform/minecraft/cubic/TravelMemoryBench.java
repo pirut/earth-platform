@@ -34,8 +34,8 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
  *
  * <p>Off unless asked for: {@code EARTH_TRAVEL=<cache dir>}. {@code EARTH_TRAVEL_WARM=1} downloads what is needed, without
  * it the run is offline. {@code EARTH_TRAVEL_FAR} columns a level (120), {@code EARTH_TRAVEL_REST} seconds of quiet (17).
- * {@code EARTH_TRAVEL_CITY=1} goes round New York's harbour in a world with cities instead, always online. {@code EARTH_TRAVEL_DUMP=<file>}
- * writes this process's heap there at the end.
+ * {@code EARTH_TRAVEL_CITY=1} goes round New York's harbour in a world with cities instead, always online. {@code EARTH_TRAVEL_PLACES=Tokyo:35.68:139.77,...}
+ * goes to these places. {@code EARTH_TRAVEL_DUMP=<file>} writes this process's heap there at the end.
  */
 class TravelMemoryBench {
     private record Place(String name, double latitude, double longitude) {}
@@ -50,7 +50,7 @@ class TravelMemoryBench {
     @EnabledIfEnvironmentVariable(named = "EARTH_TRAVEL", matches = ".+")
     void travel() throws Exception {
         boolean city = "1".equals(System.getenv("EARTH_TRAVEL_CITY"));
-        List<Place> places = city ? HARBOUR : PLACES;
+        List<Place> places = named(System.getenv("EARTH_TRAVEL_PLACES"), city ? HARBOUR : PLACES);
         // The map of a city belongs to its world, and this one is new.
         boolean warm = city || "1".equals(System.getenv("EARTH_TRAVEL_WARM"));
         int each = Integer.parseInt(System.getenv().getOrDefault("EARTH_TRAVEL_FAR", "120"));
@@ -158,6 +158,16 @@ class TravelMemoryBench {
             else System.setProperty("earthplatform.earth.offline", previousOffline);
             try (var files = Files.walk(folder)) { files.sorted(java.util.Comparator.reverseOrder()).forEach(file -> file.toFile().delete()); }
         }
+    }
+
+    private static List<Place> named(String list, List<Place> otherwise) {
+        if (list == null) return otherwise;
+        List<Place> places = new ArrayList<>();
+        for (String entry : list.split(",")) {
+            String[] part = entry.split(":");
+            places.add(new Place(part[0], Double.parseDouble(part[1]), Double.parseDouble(part[2])));
+        }
+        return places;
     }
 
     private static long distance(long key, int px, int pz) {
