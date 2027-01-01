@@ -58,6 +58,14 @@ public final class HomePlan {
     public int outZ() { return outZ; }
     public int floors() { return layers.length - 1; }
     public int floorHeight(int floor) { return layers[floor + 1] - layers[floor]; }
+    /** Blocks from the lowest floor to this one. */
+    public int level(int floor) { return layers[floor]; }
+    /** The floor a block so far over the lowest floor belongs to, or {@link #floors()} if it is over the highest one. */
+    public int floorAt(int above) {
+        int floor = 0;
+        while (floor < floors() && above >= layers[floor + 1]) floor++;
+        return floor;
+    }
 
     /**
      * What to put in a block, to be read with {@link HomeCell}. Height 0 is the floor block itself, which only
@@ -107,6 +115,12 @@ public final class HomePlan {
         if (x < 0 || z < 0 || x >= width || z >= depth || floor < 0 || floor >= layers.length - 1 || rooms == null) return null;
         int room = rooms[(floor * depth + z) * width + x];
         return room == 0 ? null : ROOMS[room - 1];
+    }
+
+    /** Whether it has a room to sleep in. */
+    public boolean sleeps() {
+        if (rooms != null) for (byte room : rooms) if (room == Room.BEDROOM.ordinal() + 1 || room == Room.STUDIO.ordinal() + 1) return true;
+        return false;
     }
 
     /** How many blocks need a block entity in the unmodified game. A bed counts as two. */

@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.serialization.Lifecycle;
@@ -113,6 +114,47 @@ class CubeLightTest {
                 for (int i = 0; i < 256; i++) column[i] = random.nextInt(5) == 0 ? baseY + random.nextInt(64) - 8 : level + random.nextInt(3);
             }
             assertSameLight(states, tops, cy, "round " + round);
+        }
+    }
+
+    /** A sea of one depth over stone, whose floor is in the middle cube, with the cube columns {@code loaded} says. */
+    @SuppressWarnings("unchecked")
+    private static byte[] seaLight(int depth, java.util.function.IntPredicate loaded, int way) {
+        int floor = 4, top = floor + depth;
+        PalettedContainer<BlockState>[] states = new PalettedContainer[27];
+        int[][] tops = new int[9][];
+        for (int c = 0; c < 9; c++) {
+            if (!loaded.test(c)) continue;
+            tops[c] = new int[256];
+            java.util.Arrays.fill(tops[c], top);
+            for (int cube = 0; cube < 3; cube++) {
+                states[cube * 9 + c] = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(), PalettedContainer.Strategy.SECTION_STATES);
+                for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                    int at = (cube - 1) * 16 + y;
+                    if (at <= top) states[cube * 9 + c].set(x, y, z, (at <= floor ? Blocks.STONE : Blocks.WATER).defaultBlockState());
+                }
+            }
+        }
+        CubeLight.Field field = CubeLight.light(states, tops, 0, way == 1);
+        byte[] onFloor = new byte[256];
+        for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) onFloor[z << 4 | x] = field.sky[CubeLight.index(16 + x, 16 + floor + 1, 16 + z)];
+        return onFloor;
+    }
+
+    /**
+     * Cubes at the edge of what is loaded are lit as they will be once the next ones are there. A cube column not loaded
+     * had full daylight down to the bottom of the world, which came in from the side: the floor of water 12 blocks deep
+     * was as bright at that edge as sand in the sun, and a bright rim followed the edge of the loaded blocks everywhere.
+     */
+    @Test void noDaylightComesInUnderWaterFromCubesNotLoaded() {
+        for (int way = 0; way < 2; way++) for (int depth : new int[] {12, 5, 1}) {
+            byte[] all = seaLight(depth, c -> true, way);
+            for (byte light : all) assertEquals(all[0], light);
+            // East gone; east and south with the corner; all but the middle; a corner alone.
+            assertArrayEquals(all, seaLight(depth, c -> c % 3 != 2, way), "depth " + depth);
+            assertArrayEquals(all, seaLight(depth, c -> c % 3 != 2 && c / 3 != 2, way), "depth " + depth);
+            assertArrayEquals(all, seaLight(depth, c -> c == 4, way), "depth " + depth);
+            assertArrayEquals(all, seaLight(depth, c -> c != 8, way), "depth " + depth);
         }
     }
 }

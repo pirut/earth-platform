@@ -11,7 +11,9 @@ public final class HomeShape {
     private final byte[] cells;
     private final boolean[] street, entry, implied, barred, taken;
     // One bit per floor.
-    private final int[] windows, lined;
+    private final int[] windows, panes, lined;
+    /** Four bits for each floor: how many blocks lower the ceiling is than the floor is high. */
+    private final int[] lower;
     /** What the ground is like outside. Working it out can be slow, so the planner asks only where it wants to put the front door. */
     final Ways ways;
 
@@ -35,7 +37,9 @@ public final class HomeShape {
         barred = b.barred.clone();
         taken = b.taken.clone();
         windows = b.windows.clone();
+        panes = b.panes.clone();
         lined = b.lined.clone();
+        lower = b.lower.clone();
         ways = b.ways;
         implied = new boolean[cells.length];
         // Any block that touches the inside and is not inside itself belongs to the outer wall.
@@ -77,15 +81,24 @@ public final class HomeShape {
     boolean barred(int index) { return barred[index] || taken[index]; }
     boolean taken(int index) { return taken[index]; }
     int windows(int index) { return windows[index]; }
+    /** One bit for each floor on which the glass reaches down to the floor. */
+    int panes(int index) { return panes[index]; }
     /** One bit for each floor on which nobody outside sees this wall block. */
     int lined(int index) { return lined[index]; }
+    /** Clear blocks over the floor, which under a slope differ from block to block. */
+    int clear(int index, int floor) { return heights[floor] - 1 - (lower[index] >> floor * 4 & 15); }
+    /** Whether a floor has a lower ceiling in places. */
+    boolean sloped(int floor) {
+        for (int i = 0; i < lower.length; i++) if (cells[i] == INSIDE && (lower[i] >> floor * 4 & 15) != 0) return true;
+        return false;
+    }
 
     /** Collects a shape block by block. Not safe to share between threads; the shape it builds is. */
     public static final class Builder {
         private final int minX, minZ, width, depth;
         private final byte[] cells;
         private final boolean[] street, entry, barred, taken;
-        private final int[] windows, lined;
+        private final int[] windows, panes, lined, lower;
         private Ways ways = (x, z, out) -> 0;
         private int[] heights = {};
         private long seed;
@@ -104,7 +117,9 @@ public final class HomeShape {
             barred = new boolean[cells.length];
             taken = new boolean[cells.length];
             windows = new int[cells.length];
+            panes = new int[cells.length];
             lined = new int[cells.length];
+            lower = new int[cells.length];
         }
 
         private int index(int x, int z) {
@@ -137,8 +152,12 @@ public final class HomeShape {
         public Builder window(int x, int z) { windows[index(x, z)] = -1; return this; }
         /** An outer wall block that is glass on one floor. Pass it to outerWall as well. */
         public Builder window(int x, int floor, int z) { windows[index(x, z)] |= 1 << floor; return this; }
+        /** A window with glass right down to the floor, so that whatever stands before it shows from the street. Pass it to window as well. */
+        public Builder pane(int x, int floor, int z) { panes[index(x, z)] |= 1 << floor; return this; }
         /** An outer wall block between two homes, which on this floor can have the finish of the inner walls. Pass it to outerWall as well. */
         public Builder lined(int x, int floor, int z) { lined[index(x, z)] |= 1 << floor; return this; }
+        /** Says that a slope takes the highest blocks of a storey here. Under two clear blocks there is no room, only a low wall, or a niche before a window. */
+        public Builder lower(int x, int floor, int z, int blocks) { lower[index(x, z)] |= Math.min(blocks, 15) << floor * 4; return this; }
         /** One height per floor, from the ground up, each counted from floor block to floor block. */
         public Builder floors(int... heights) { this.heights = heights.clone(); return this; }
         /** Must differ between neighbours, or they get the same rooms. The building's id mixed with the world seed will do. */

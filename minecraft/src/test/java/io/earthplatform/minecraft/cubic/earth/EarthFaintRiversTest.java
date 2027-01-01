@@ -45,20 +45,23 @@ class EarthFaintRiversTest {
         return new SyntheticWorld(EarthShorelineTest.biomes, settings, (x, z) -> z < 0 ? 500 : 500 + step, (x, z) -> cover);
     }
 
-    private static Object field(Object of, String name) throws Exception {
+    static Object field(Object of, String name) throws Exception {
         Field field = of.getClass().getDeclaredField(name);
         field.setAccessible(true);
         return field.get(of);
     }
 
     /** A source and a river map whose memories hold a line of the record's pixels, 12 long and one across, through home. */
-    private static final class Line implements AutoCloseable {
+    static final class Line implements AutoCloseable {
         private static final int TILE = 256, CELL = 16, SIDE_PIXELS = 10 * SurfaceWaterSource.PIXELS_PER_DEGREE;
         final SurfaceWaterSource source = new SurfaceWaterSource(URI.create("http://127.0.0.1/"), null, false, 64, 1, Duration.ofSeconds(1));
         final RiverMap map;
 
+        Line(SyntheticWorld world, int percent) throws Exception { this(world, percent, false); }
+
+        /** @param drained whether a stream drained from the elevation runs in it */
         @SuppressWarnings("unchecked")
-        Line(SyntheticWorld world, int percent) throws Exception {
+        Line(SyntheticWorld world, int percent, boolean drained) throws Exception {
             map = new RiverMap(source, new Drainage(world.tiles, null, 4), 64);
             GeoPoint home = world.generator.grid().tryGeographic(world.homeX, world.homeZ);
             int middle = (int) ((home.longitude() + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE), line = (int) ((SurfaceWaterSource.NORTH - home.latitude()) * SurfaceWaterSource.PIXELS_PER_DEGREE);
@@ -69,6 +72,7 @@ class EarthFaintRiversTest {
             int across = Math.ceilDiv(SIDE_PIXELS, TILE);
             for (int cy = line / TILE - 2; cy <= line / TILE + 2; cy++) for (int cx = middle / TILE - 2; cx <= middle / TILE + 2; cx++) {
                 byte[] strength = new byte[TILE * TILE], cells = new byte[(TILE / CELL) * (TILE / CELL)];
+                long[] streams = drained ? new long[TILE * TILE / 64] : null;
                 for (int py = 0; py < TILE; py++) for (int px = 0; px < TILE; px++) {
                     int column = cx * TILE + px, row = cy * TILE + py;
                     boolean in = row == line && Math.abs(column - middle) < 6;
@@ -76,12 +80,14 @@ class EarthFaintRiversTest {
                         strength[py * TILE + px] = (byte) 255;
                         cells[py / CELL * (TILE / CELL) + px / CELL] = (byte) 255;
                     }
+                    // As wide as the river map marks a stream.
+                    if (drained && Math.abs(row - line) < 4 && Math.abs(column - middle) < 9) streams[py * TILE + px >> 6] |= 1L << (px & 63);
                     int sx = column % SIDE_PIXELS, sy = row % SIDE_PIXELS;
                     long key = (long) (row / SIDE_PIXELS * 64 + column / SIDE_PIXELS) << 32 | sy / TILE * across + sx / TILE;
                     seen.computeIfAbsent(key, any -> new byte[TILE * TILE])[sy % TILE * TILE + sx % TILE] = (byte) (in ? percent : 0);
                 }
                 long key = (long) cy << 32 | cx;
-                tiles.put(key, traced.newInstance(key, strength, cells, null));
+                tiles.put(key, traced.newInstance(key, strength, cells, streams));
             }
         }
 
@@ -95,7 +101,7 @@ class EarthFaintRiversTest {
     }
 
     /** Ground, water and the water of three far levels about home. */
-    private static int[] columns(SyntheticWorld world, EarthGenerator generator, boolean parallel) {
+    static int[] columns(SyntheticWorld world, EarthGenerator generator, boolean parallel) {
         int[] all = new int[5 * SIDE * SIDE];
         var order = IntStream.range(0, SIDE * SIDE);
         (parallel ? order.parallel() : order).forEach(k -> {
@@ -113,7 +119,7 @@ class EarthFaintRiversTest {
     }
 
     /** Columns with water near, or at a far level. */
-    private static int wet(int[] columns, int level) {
+    static int wet(int[] columns, int level) {
         int wet = 0;
         for (int k = 1 + level; k < columns.length; k += 5) if (columns[k] != DRY) wet++;
         return wet;

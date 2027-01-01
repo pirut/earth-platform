@@ -38,9 +38,13 @@ public final class FieldShapes implements AutoCloseable {
      * @param id         a number for the field, the same from every tile and session, for choosing its crop
      * @param name       the data's own name for the field, or null outside every field
      * @param edgeMetres metres to the field's edge, at most {@link #REACH}; 0 outside every field
+     * @param eastWest   which way the field's lines run. A field no side of its tile cuts: whether its box is wider
+     *                   from east to west than from north to south. A cut field: its number alone, so that it is the
+     *                   same from every tile it is in and needs no other tile.
      */
-    public record Hit(long id, String name, double edgeMetres) {
+    public record Hit(long id, String name, double edgeMetres, boolean eastWest) {
         public static final Hit NONE = new Hit(0, null, 0);
+        public Hit(long id, String name, double edgeMetres) { this(id, name, edgeMetres, true); }
         public boolean inField() { return name != null; }
     }
 
@@ -215,9 +219,20 @@ public final class FieldShapes implements AutoCloseable {
             if (here == null) return Hit.NONE;
             // Two predictions can overlap; the first name wins, whatever order the tiles arrived in.
             for (Piece piece : here) {
-                if (piece.field.contains(x, y)) return new Hit(piece.shape.id, piece.shape.name, reachMetres > 0 ? edge(piece.shape, tx, ty, x, y, latitude, Math.min(reachMetres, REACH)) : REACH);
+                if (piece.field.contains(x, y)) return new Hit(piece.shape.id, piece.shape.name, reachMetres > 0 ? edge(piece.shape, tx, ty, x, y, latitude, Math.min(reachMetres, REACH)) : REACH,
+                        eastWest(piece));
             }
             return Hit.NONE;
+        }
+
+        /**
+         * A field its tile does not cut is all there, and its own box tells. A cut one goes by its number: every tile
+         * it is in reports it as cut, so they all give that same answer, whatever else has been read.
+         */
+        private boolean eastWest(Piece piece) {
+            FieldTile.Field field = piece.field;
+            if (!field.cut) return field.maxX - field.minX >= field.maxY - field.minY;
+            return (piece.shape.id >>> 33 & 1) == 0;
         }
 
         private double edge(Shape shape, int tx, int ty, double x, double y, double latitude, double reach) {

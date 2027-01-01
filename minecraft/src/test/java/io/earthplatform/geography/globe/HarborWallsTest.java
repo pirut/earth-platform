@@ -367,7 +367,7 @@ class HarborWallsTest {
     @Test void aTileWithOnlyTheEdgeOfAHeadHoldsIt() {
         long row = Math.round((90 - 79) * (double) WorldCoverSource.PIXELS_PER_DEGREE / 256) * 256;
         double east = Math.cos(Math.toRadians(79)) * PIXEL;
-        for (int shift = 30; shift <= 36; shift += 2) {
+        for (int shift = 30; shift <= 35; shift++) {
             int s = shift;
             Pixels pier = (x, y) -> Math.hypot((x - s) * east, (y - 128) * PIXEL) < 64.6 || x >= s && (x - s) * east < 600 && Math.abs(y - 128) <= 1 ? BUILT : WATER;
             Scene scene = new Scene(256 * 2000, row, pier, (x, y) -> 1);

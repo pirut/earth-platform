@@ -308,6 +308,22 @@ class FarStoreTest {
         assertThrows(RuntimeException.class, () -> FarServer.stored(column.key(), java.util.Arrays.copyOf(bytes, bytes.length - 3)));
     }
 
+    @Test void aColumnKeptBeforeThereWereDepthsReadsAsOneWithout() {
+        byte[] depths = new byte[256];
+        for (int i = 0; i < 256; i++) depths[i] = (byte) (255 - i);
+        long key = Far.key(4, -3, 9);
+        for (boolean runs : new boolean[] {false, true}) {
+            List<byte[]> sections = runs ? List.of() : List.of(column(1, 900), new byte[0]);
+            byte[] packet = runs ? column(3, 700) : new byte[0];
+            byte[] older = FarServer.stored(new CubePayloads.FarColumnData(key, -12, sections, new short[256], packet, false));
+            byte[] now = FarServer.stored(new CubePayloads.FarColumnData(key, -12, sections, new short[256], packet, false, depths));
+            assertArrayEquals(older, java.util.Arrays.copyOf(now, now.length - 256), "the same, and then the depths");
+            assertFalse(FarServer.stored(key, older).deep());
+            assertArrayEquals(depths, FarServer.stored(key, now).depths());
+            assertThrows(RuntimeException.class, () -> FarServer.stored(key, java.util.Arrays.copyOf(now, now.length - 3)));
+        }
+    }
+
     @Test void aPlayerMayQueueOnlySoManyColumns() {
         assertTrue(FarServer.mayQueue(0));
         assertTrue(FarServer.mayQueue(FarServer.QUEUED - 1));
