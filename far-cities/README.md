@@ -7,7 +7,7 @@ Offline drawings of `streets-v4`, before and after the change, not screenshots: 
 
 "Before" is the branch earth-100x/city-green (#519) at 7a72612b, "after" is earth-100x/far-cities.
 
-**The building heights are a stand-in.** DLR's server for the measured heights (WSF 3D) refused connections on the day. Both sides use heights worked out from the mapped buildings of each city, in cells as large as DLR's.
+**The building heights are a stand-in.** DLR's server for the measured heights (WSF 3D) did not complete a TLS handshake on the day. Both sides use heights worked out from the mapped buildings of each city, in cells as large as DLR's.
 
 ## Mean color and speckle
 
