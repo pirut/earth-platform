@@ -98,7 +98,7 @@ These are drawings too, all at one size, so what is far away is enlarged as by a
 
 A landmark is left out where the world's ground is coarser than 2.5 m a block at its place, as heights stay real and it would be a pole there. The choice is saved as `earth.landmarks=v1`; worlds made before it have none, and `-Dearthplatform.earth.landmarks=false` makes a new one without. To add a landmark, write its model and give it a line in `Landmark.ALL`. `LandmarkBench` in the tests draws them.
 
-These drawings are made offline from the generated blocks and far voxels on the real ground. They are not screenshots:
+These drawings are made offline from the generated blocks and far voxels on the real ground. They are not screenshots. Those of Ahu Tongariki, Mount Rushmore and the Great Sphinx are older than the faces and the rock shown above:
 
 ![The Statue of Liberty from its front, its right, above and at an angle](images/landmarks/statue-of-liberty-near.png)
 ![Christ the Redeemer from his front, his right, above and at an angle](images/landmarks/christ-the-redeemer-near.png)
