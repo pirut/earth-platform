@@ -165,7 +165,7 @@ class HomePlannerTest {
     }
 
     /** Pieces built from blocks a lamp can stand on. Written out here, not asked of the planner. */
-    private static final Set<Furniture> FLAT_TOPS = EnumSet.of(Furniture.NIGHTSTAND, Furniture.DESK, Furniture.SMALL_TABLE,
+    private static final Set<Furniture> FLAT_TOPS = EnumSet.of(Furniture.NIGHTSTAND, Furniture.DRESSER, Furniture.DESK, Furniture.SMALL_TABLE,
             Furniture.TABLE, Furniture.BIG_TABLE, Furniture.COUNTER);
     private static final Set<Furniture> TABLES = EnumSet.of(Furniture.SMALL_TABLE, Furniture.TABLE, Furniture.BIG_TABLE);
 
@@ -210,7 +210,15 @@ class HomePlannerTest {
                     if (h == 0) {
                         assertTrue(s.inside(x + side.dx, z + side.dz), where + " opens into the outer wall");
                         for (int k = 1; k <= 2; k++) assertTrue(HomeCell.passable(plan.at(x + side.dx, f, k, z + side.dz)), where + " opens into a wall");
-                    } else assertEquals(Element.STAIR, HomeCell.element(plan.at(x + side.dx, up, nextH, z + side.dz)), where + " has no next step");
+                    } else {
+                        // The next step is straight ahead, or in winding stairs to the side, and leads the way it is reached.
+                        boolean on = false;
+                        for (Side to : Side.values()) {
+                            int next = plan.at(x + to.dx, up, nextH, z + to.dz);
+                            on |= to != side.opposite() && HomeCell.element(next) == Element.STAIR && HomeCell.facing(next) == to;
+                        }
+                        assertTrue(on, where + " has no next step");
+                    }
                 } else if (e == Element.OPENING) {
                     assertEquals(0, h);
                     for (Side side : Side.values()) {
@@ -232,14 +240,81 @@ class HomePlannerTest {
                 if (e != Element.EMPTY && e != Element.DOOR && e != Element.PASSAGE && !(e == Element.WALL && s.entry(x, z)) && !((e == Element.WALL || e == Element.GLASS) && besideFrontDoor(plan, x, f, h, z)))
                     assertTrue(s.inside(x, z), where + " is outside");
                 // The shell may have a column here, so the plan has to speak up for every block.
-                if (s.inside(x, z) && h > 0) assertNotEquals(Element.EMPTY, e, where + " is left to the shell");
+                if (s.inside(x, z) && h > 0 && h <= s.clear((z - s.minZ) * s.width + x - s.minX, f)) assertNotEquals(Element.EMPTY, e, where + " is left to the shell");
             });
             assertEquals(1, fronts[0], name);
         }
     }
 
+    /** The highest storey under a pitched roof: low along the walls, and with the stairs, straight or winding, coming up where there is room. */
+    @Test
+    void roomsUnderSlopesCanBeWalkedAndStayUnderThem() {
+        int furnished = 0, tried = 0, winding = 0, sloped = 0;
+        for (int i = 0; i < 480; i++) {
+            int w = 6 + i % 7, d = 8 + i / 7 % 6, eaves = i / 3 % 4 == 3 ? 2 : i % 3;
+            int[] heights = switch (i / 3 % 4) {
+                case 0 -> new int[]{4, 4};
+                case 1 -> new int[]{4, 3, 4};
+                case 2 -> new int[]{4, 4, 4};
+                default -> new int[]{4};
+            };
+            HomeFixture home = HomeFixture.sloped(HomeFixture.Marks.ENTRY, "roof", HomeFixture.rectangle(w, d), HomeFixture.ANGLES[i % 12], 1, i % 2 == 0, 3 + i % 2, i * 7919L + 13, eaves, heights);
+            HomeShape s = home.shape();
+            HomePlan plan = HomePlanner.plan(s);
+            // Where the walls leave less than a man's height a narrow home has no such storey: the city builder asks for it only in wider ones.
+            if (w >= 8 || eaves == 2) tried++;
+            if (!plan.furnished()) continue;
+            if (w >= 8 || eaves == 2) furnished++;
+            keepsClear(home.name(), s, plan);
+            HomeWalk walk = new HomeWalk(s, plan);
+            assertTrue(walk.passes(.9), home.name() + " " + Arrays.toString(walk.reached) + " of " + Arrays.toString(walk.walkable));
+            int top = plan.floors() - 1;
+            Set<Side> turns = new HashSet<>();
+            for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) {
+                if (!s.inside(x, z)) continue;
+                int clear = s.clear((z - s.minZ) * s.width + x - s.minX, top);
+                if (clear < 3) sloped++;
+                assertTrue(clear >= 2 || plan.room(x, top, z) == null, home.name() + " has a room " + clear + " blocks high");
+                for (int h = clear + 1; h < plan.floorHeight(top); h++) {
+                    Element e = HomeCell.element(plan.at(x, top, h, z));
+                    assertTrue(e == Element.AIR || e == Element.WALL || e == Element.EMPTY, home.name() + " has a " + e + " in the roof");
+                }
+                if (top > 0) for (int h = 1; h < plan.floorHeight(0); h++) if (HomeCell.element(plan.at(x, 0, h, z)) == Element.STAIR) turns.add(HomeCell.facing(plan.at(x, 0, h, z)));
+            }
+            if (turns.size() > 1) winding++;
+        }
+        System.out.println("Under slopes: " + furnished + " of " + tried + " furnished, " + winding + " with winding stairs, " + sloped + " low blocks");
+        assertTrue(furnished > .9 * tried && winding > 20 && sloped > 2000, furnished + " of " + tried + ", " + winding + " winding, " + sloped);
+    }
+
+    /** One room for everything still has to be a room, not a passage: a terrace of five metres by eight once got thirteen blocks in a strip. */
+    @Test
+    void aStudioHasRoomForABed() {
+        int studios = 0, homes = 0;
+        for (int w = 5; w <= 7; w++) for (int d = 7; d <= 9; d++) for (int angle : HomeFixture.ANGLES) for (int i = 0; i < 24; i++) {
+            long seed = w == 5 && d == 8 && i == 0 ? 4094136 : (i * 31L + w * 7 + d) * 7919 + 13;
+            HomeFixture home = HomeFixture.of(HomeFixture.Marks.values()[i % 2], "small", HomeFixture.rectangle(w, d), angle, 1, i % 4 < 2, 3 + i / 4 % 2, seed, 4);
+            HomePlan plan = HomePlanner.plan(home.shape());
+            if (!plan.furnished()) continue;
+            homes++;
+            HomeShape s = home.shape();
+            boolean studio = false, wide = false;
+            for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) {
+                if (plan.room(x, 0, z) != Room.STUDIO) continue;
+                studio = true;
+                boolean all = true;
+                for (int k = 0; k < 9; k++) all &= plan.room(x + k % 3, 0, z + k / 3) == Room.STUDIO;
+                wide |= all;
+            }
+            if (studio) studios++;
+            assertTrue(!studio || wide, home.name() + " has a studio nobody can turn round in");
+        }
+        assertTrue(homes > 1500 && studios > 300, studios + " studios in " + homes + " homes");
+    }
+
     @Test
     void furnitureLeavesRoomToWalk() {
+
         int rooms = 0, tight = 0;
         for (HomeFixture home : planned()) {
             HomePlan plan = plan(home);
@@ -257,7 +332,7 @@ class HomePlannerTest {
                         int[] at = queue.remove();
                         area++;
                         int cell = plan.at(s.minX + at[0], f, 1, s.minZ + at[1]);
-                        if (HomeCell.element(cell) == Element.FURNITURE && HomeCell.furniture(cell) != Furniture.RUG && HomeCell.furniture(cell) != Furniture.BIG_RUG) {
+                        if (HomeCell.element(cell) == Element.FURNITURE && !HomeCell.furniture(cell).walkable()) {
                             full++;
                             has.merge(HomeCell.furniture(cell), 1, Integer::sum);
                         }
@@ -1027,6 +1102,59 @@ class HomePlannerTest {
         return hash[0];
     }
 
+    /** Houses of five to seven blocks between their walls: straight stairs would leave a middle floor with nothing but a landing. */
+    @Test
+    void narrowHousesHaveWindingStairsWhereTheyLeaveMoreRoom() {
+        int winding = 0, houses = 0, beds = 0, middle = 0;
+        for (int w = 6; w <= 8; w++) for (int d = 8; d <= 12; d++) for (int id = 0; id < 6; id++) {
+            HomeFixture home = HomeFixture.of("terrace", HomeFixture.rectangle(w, d), 0, 1, true, 3, id * 7919L + 13, 4, 4, 4);
+            HomePlan plan = HomePlanner.plan(home.shape());
+            HomeShape s = home.shape();
+            if (!plan.furnished()) continue;
+            houses++;
+            assertTrue(new HomeWalk(s, plan).passes(.9), home.name());
+            Set<Side> ways = new HashSet<>();
+            boolean[] bed = {false};
+            each(s, plan, (x, f, h, z, cell) -> {
+                if (f == 0 && HomeCell.element(cell) == Element.STAIR) ways.add(HomeCell.facing(cell));
+                if (f == 1 && HomeCell.element(cell) == Element.FURNITURE && HomeCell.furniture(cell) == Furniture.BED) bed[0] = true;
+            });
+            if (ways.size() > 1) winding++;
+            middle++;
+            if (bed[0]) beds++;
+        }
+        assertTrue(houses > 60, houses + " houses");
+        assertTrue(winding > 10, winding + " of " + houses + " have winding stairs");
+        // The smallest have 24 blocks a floor, too few for a bedroom beside the way up.
+        assertTrue(beds >= .8 * middle, "a bed on " + beds + " of " + middle + " middle floors");
+    }
+
+    /** From the street people would see the back of whatever stands there. */
+    @Test
+    void nothingTallStandsBeforeGlassDownToTheFloor() {
+        int before = 0, panes = 0;
+        for (int w = 9; w <= 14; w++) for (int id = 0; id < 12; id++) {
+            HomeShape.Builder b = new HomeShape.Builder(0, 0, w, 11).floors(4, 4).seed(id * 7919L + 5).use(HomeUse.DETACHED);
+            for (int z = 0; z < 11; z++) for (int x = 0; x < w; x++) {
+                if (x > 0 && z > 0 && x < w - 1 && z < 10) {
+                    b.inside(x, z);
+                    continue;
+                }
+                b.outerWall(x, z);
+                if (z == 0) b.street(x, z);
+                if (z == 10 && x > 0 && x < w - 1) b.window(x, 0, z).pane(x, 0, z);
+            }
+            HomePlan plan = HomePlanner.plan(b.build());
+            assertTrue(plan.furnished());
+            for (int x = 1; x < w - 1; x++) {
+                panes++;
+                int cell = plan.at(x, 0, 1, 9);
+                if (HomeCell.element(cell) == Element.FURNITURE && !HomeCell.furniture(cell).walkable() && !HomeCell.furniture(cell).thin()) before++;
+            }
+        }
+        assertTrue(before <= .1 * panes, "furniture before " + before + " of " + panes + " panes");
+    }
+
     @Test
     void theSameHomeIsTheSameOnEveryThread() {
         int[] once = HOMES.stream().mapToInt(h -> print(h.shape(), plan(h))).toArray();
@@ -1126,10 +1254,10 @@ class HomePlannerTest {
         double median = nanos[nanos.length / 2] / 1e6;
         System.out.printf("Planning: median %.3f ms, p99 %.3f ms, most %.3f ms. Plan size: median %d bytes, p99 %d, most %d; left open-plan: most %d%n", median,
                 nanos[nanos.length * 99 / 100] / 1e6, nanos[nanos.length - 1] / 1e6,
-                bytes.get(bytes.size() / 2), bytes.get(bytes.size() * 99 / 100), bytes.getLast(), Collections.max(open));
+                bytes.get(bytes.size() / 2), bytes.get(bytes.size() * 99 / 100), bytes.getLast(), open.isEmpty() ? 0 : Collections.max(open));
         // Loose, because shared build machines stall. The printed numbers are the ones to read.
         assertTrue(median < 5, "median " + median + " ms");
-        assertTrue(bytes.getLast() < 40_000 && Collections.max(open) < 4_000);
+        assertTrue(bytes.getLast() < 40_000 && (open.isEmpty() || Collections.max(open) < 4_000));
     }
 
     /** Only runs when asked for: set EARTH_HOME_PLANS to the folder for the pictures. */

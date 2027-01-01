@@ -196,32 +196,104 @@ final class CityHome {
         }
     }
 
-    /** The front door with what goes with it, on the ground floor of the plan, and what leads to it; both empty if there is no place for a door. */
-    record Front(HomePlan door, Porch porch) {
-        static final Front NONE = new Front(HomePlan.NOTHING, Porch.NONE);
+    /**
+     * The windows of a storey that lies in the roof with more than its highest block: only what has room behind it is glass, and there is none at all if no room gets light from it.
+     *
+     * @param floor its floor, in blocks over the lowest one
+     * @param panes for each wall block with glass its place, and a bit for each height over that floor
+     */
+    record Loft(int floor, int[] xs, int[] zs, int[] panes) {
+        static final Loft NONE = new Loft(0, new int[0], new int[0], new int[0]);
+        boolean any() { return xs.length > 0; }
+        private int at(int x, int z) {
+            for (int i = 0; i < xs.length; i++) if (xs[i] == x && zs[i] == z) return panes[i];
+            return 0;
+        }
+        boolean window(int x, int z) { return at(x, z) != 0; }
+        boolean glass(int x, int height, int z) { return height < 31 && (at(x, z) >> height & 1) != 0; }
     }
 
-    /** A home on its way from the map to a plan: where its front door goes is settled, the rooms are not. For one thread at a time. */
+    /**
+     * What a home looks like from outside: the front door with what goes with it, on the ground floor of the plan, and what leads to it, both
+     * empty if there is no place for a door, and the windows in its roof.
+     */
+    record Front(HomePlan door, Porch porch, Loft loft) {
+        static final Front NONE = new Front(HomePlan.NOTHING, Porch.NONE, Loft.NONE);
+    }
+
+    /** The shape of a home with the glass its highest storey would have if it lies in the roof, or null if none does: a bit for each height of each column. */
+    private record Draft(HomeShape shape, int floor, @Nullable int[] glass) {}
+
+    /**
+     * A home on its way from the map to a plan: where its front door goes is settled, and whether rooms lie in its roof, as both show from
+     * outside. The rest is not. For one thread at a time.
+     */
     static final class Start {
-        private final HomePlanner planner;
+        private final CityBuilding home;
         private final Footing ground;
+        private final Draft draft;
+        private HomePlanner planner;
+        private Loft loft = Loft.NONE;
+        private boolean settled;
 
         Start(CityBuilding home) {
+            this.home = home;
             ground = new Footing(home);
-            planner = new HomePlanner(shape(home, ground));
+            draft = draft(home, ground, true);
+            planner = new HomePlanner(draft.shape());
         }
 
         Front front() {
             HomePlan door = planner.door();
             Porch porch = door.out() == null ? null : ground.porch(door.outX(), door.outZ(), door.out());
-            return new Front(door, porch == null ? Porch.NONE : porch);
+            // Dividing the floors takes most of the time a plan does, so only homes that may have windows in the roof need it for a view from afar.
+            if (draft.glass() != null) settle();
+            return new Front(door, porch == null ? Porch.NONE : porch, loft);
+        }
+
+        /** Picks the rooms with a storey up in the roof or those without. Which ones it is does not hang on who asked first. */
+        private void settle() {
+            if (settled) return;
+            settled = true;
+            planner.settle();
+            boolean dark = false;
+            if (planner.furnished() && draft.glass() != null) {
+                loft = lit();
+                dark = !loft.any();
+            }
+            if (!dark && planner.sleeps() || !home.sloped()) return;
+            // Where no stairs lead up under the roof, nobody could live there or no light falls in, the rooms end at the eaves. The ground floor and its door are the same.
+            HomePlanner lower = new HomePlanner(draft(home, ground, false).shape());
+            lower.settle();
+            if (!dark && !lower.sleeps() && planner.furnished()) return;
+            planner = lower;
+            loft = Loft.NONE;
+        }
+
+        /** The glass up in the roof, but for panes with only filled space behind them, or none if no room gets light from it. */
+        private Loft lit() {
+            HomeShape shape = draft.shape();
+            boolean lit = false;
+            int count = 0, glass[] = draft.glass(), xs[] = new int[glass.length], zs[] = new int[glass.length], panes[] = new int[glass.length];
+            for (int i = 0; i < glass.length; i++) if (glass[i] != 0) {
+                xs[count] = shape.minX + i % shape.width;
+                zs[count] = shape.minZ + i / shape.width;
+                int high = planner.behind(xs[count], zs[count]);
+                if (high < 0) continue;
+                lit |= (glass[i] & (2 << high) - 1) != 0;
+                panes[count++] = glass[i];
+            }
+            return !lit ? Loft.NONE : new Loft(draft.floor(), java.util.Arrays.copyOf(xs, count), java.util.Arrays.copyOf(zs, count), java.util.Arrays.copyOf(panes, count));
         }
 
         /** The whole inside, once. Its front door is the one {@link #front} gives. */
-        HomePlan plan() { return planner.plan(); }
+        HomePlan plan() {
+            settle();
+            return planner.plan();
+        }
     }
 
-    static HomeShape shape(CityBuilding home) { return shape(home, new Footing(home)); }
+    static HomeShape shape(CityBuilding home) { return draft(home, new Footing(home), true).shape(); }
 
     /**
      * Whether a building is a detached or terraced home, by its size in square metres and storeys and what the map says of it.
@@ -241,6 +313,48 @@ final class CityHome {
     /** The storeys of a real building from its height in metres. Where people mapped storeys, the map gives 3.66 m for each. */
     static int storeys(int height) { return (int) Math.round(height / 3.66); }
 
+    /** Blocks from one floor of a home to the next: the floor, and three clear ones to stand up and look round in. */
+    static final int STOREY = 4;
+
+    /**
+     * Blocks from one floor to the next in a home with so many between its lowest floor and its roof. Only six hold two low storeys
+     * and no better two: a single one would leave a house of two storeys without its stairs.
+     */
+    static int storey(int room) { return squeezed(room) ? 3 : STOREY; }
+
+    /** Whether the storeys in so many blocks are lower than in one block more. */
+    static boolean squeezed(int room) { return room == 6; }
+
+    /** How many storeys fit between the lowest floor and the roof, see {@link #heights}. */
+    static int fit(int room, int storey) { return Math.max(0, storey == STOREY ? (room + 1) / storey : room / storey); }
+
+    /**
+     * The storeys that fit between the lowest floor of a home and its roof, each with its floor. All are {@link #STOREY} blocks high
+     * but the highest one, which has what the others leave: a block less and still two clear ones, or a block more.
+     */
+    static int[] heights(int room, int storey) {
+        int count = fit(room, storey);
+        int[] heights = new int[count];
+        java.util.Arrays.fill(heights, storey);
+        if (count > 0) heights[count - 1] = Math.min(room - (count - 1) * storey, STOREY + 1);
+        return heights;
+    }
+
+    /** The highest roof that leaves a house as many storeys as its mapped height can hold. It is two blocks high or more if there is room for that. */
+    static int roof(int height) {
+        for (int room = height - 2; room >= STOREY; room--) if (room % STOREY == 0 || room % STOREY == 3) return height - room;
+        return 1;
+    }
+
+    /** The rise of a roof whose slopes the highest storey reaches up into: between them it still has three clear blocks. */
+    static final int LOFT = 2;
+
+    /**
+     * Whether the highest storey of a house under a pitched roof lies half in it, because the map means a storey more than fits under the
+     * eaves. So in one of 8, 11 or 12 metres. At 11 metres the storey in the middle is a block lower than the others.
+     */
+    static boolean loft(int height) { return height == 2 * STOREY || height == 3 * STOREY || height == 3 * STOREY - 1; }
+
     static double area(double[] ring) {
         double twice = 0;
         for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) twice += ring[j] * ring[i + 1] - ring[i] * ring[j + 1];
@@ -256,9 +370,66 @@ final class CityHome {
     }
 
     /** An empty shape for a home that has to stay as it is. */
-    private static HomeShape plain() { return new HomeShape.Builder(0, 0, 0, 0).build(); }
+    private static Draft plain() { return new Draft(new HomeShape.Builder(0, 0, 0, 0).build(), 0, null); }
 
-    private static HomeShape shape(CityBuilding home, Footing ground) {
+    /**
+     * The height at which a column of rooms has to end: under its own slope, and nowhere beside open air. A lower roof next to it shuts it
+     * off as high as its own top block, if that block fills the side: a slab never does, and stairs only at their back.
+     */
+    private static int lid(CityBuilding.Slice[] columns, boolean[] taken, int i, int wide) {
+        int lid = columns[i].chimney() ? columns[i].eave() : columns[i].roof();
+        for (Side side : SIDES) {
+            int n = i + side.dx + side.dz * wide;
+            CityBuilding.Slice next = columns[n];
+            // Room blocks have the home on every side.
+            if (next == null) continue;
+            boolean shut = !taken[n] && (next.kit() <= CityRoof.FULL || next.kit() >= CityRoof.STAIRS
+                    && Direction.from2DDataValue(next.kit() - CityRoof.STAIRS) == COMPASS[side.ordinal()].getOpposite());
+            lid = Math.min(lid, shut ? next.roof() + 1 : next.roof());
+        }
+        return lid;
+    }
+
+    /** What {@link #lid} is for a column without rooms. */
+    private static final int OUT = Integer.MIN_VALUE;
+
+    /** How far up the rooms right behind a wall block are free. */
+    private static int behind(int[] lids, int i, int wide) {
+        int high = OUT;
+        for (Side side : SIDES) high = Math.max(high, lids[i + side.dx + side.dz * wide]);
+        return high;
+    }
+
+    /**
+     * Glass for a storey in the roof that gets none from the grid of the front: in the middle of each gable, or if none is high enough, in the
+     * middle of the walls under the eaves.
+     */
+    private static void middle(CityBuilding.Slice[] columns, boolean[] taken, int[] lids, int[] glass, int wide, int floor, int height, java.util.function.IntUnaryOperator shade) {
+        int[] tops = new int[columns.length], shaded = new int[columns.length];
+        java.util.Arrays.fill(tops, OUT);
+        int best = OUT;
+        for (int i = 0; i < columns.length; i++) {
+            CityBuilding.Slice s = columns[i];
+            if (s == null || taken[i] || lids[i] != OUT || s.corner() || s.face() < 0 || s.chimney()) continue;
+            int high = behind(lids, i, wide);
+            if (high <= floor + 1) continue;
+            // The block under the slope stays one of the wall.
+            int top = Math.min(Math.min(floor + height, high), Math.max(s.eave(), s.roof() - 1)) - 1;
+            if (top <= floor) continue;
+            shaded[i] = shade.applyAsInt(i);
+            while (top > floor && (shaded[i] >> top - floor & 1) != 0) top--;
+            if (top > floor) best = Math.max(best, tops[i] = top);
+        }
+        int from = Math.min(best, floor + 2);
+        if (from <= floor) return;
+        java.util.Map<Integer, Double> ends = new java.util.HashMap<>();
+        for (int i = 0; i < columns.length; i++) if (tops[i] >= from) ends.merge(columns[i].face(), columns[i].end(), Math::max);
+        for (int i = 0; i < columns.length; i++) if (tops[i] >= from && columns[i].end() > ends.get(columns[i].face()) - 1)
+            for (int y = from; y <= tops[i]; y++) glass[i] |= 1 << y - floor & ~shaded[i];
+    }
+
+    /** @param roofed whether the highest storey may reach up into the roof */
+    private static Draft draft(CityBuilding home, Footing ground, boolean roofed) {
         int x0 = (int) Math.floor(home.minX) - 2, z0 = (int) Math.floor(home.minZ) - 2;
         int wide = (int) Math.floor(home.maxX) + 3 - x0, deep = (int) Math.floor(home.maxZ) + 3 - z0;
         // A sliver of a plot can be far longer than any home, and everything below is as large as its box.
@@ -300,26 +471,59 @@ final class CityHome {
         ground.columns = new Columns(x0, z0, wide, columns);
         home.keep(ground.columns);
         for (int i = 0; i < columns.length; i++) if (columns[i] != null) ground.shut(x0 + i % wide, z0 + i / wide);
-        int floors = Math.max(0, (lid - home.bottom()) / home.storey);
+        int[] heights = home.levels(lid - home.bottom(), roofed);
+        int floors = heights.length, levels[] = new int[floors];
+        for (int f = 1; f < floors; f++) levels[f] = levels[f - 1] + heights[f - 1];
+        // Whether the highest storey is one that does not fit under the eaves.
+        boolean loft = roofed && home.lofty() && floors > home.levels(lid - home.bottom(), false).length;
+        // For each block of room how far up it is free.
+        int[] lids = new int[columns.length];
+        java.util.Arrays.fill(lids, OUT);
+        for (int i = 0; i < columns.length; i++) if (columns[i] != null && !taken[i] && (!columns[i].edge() || enclosed(columns, taken, i, wide))) lids[i] = lid(columns, taken, i, wide);
+        int[] glass = loft ? new int[columns.length] : null;
+        if (loft) {
+            int last = floors - 1, floor = home.bottom() + levels[last];
+            boolean lit = false;
+            java.util.function.IntUnaryOperator shade = i -> shade(home, lots, columns, i, x0, z0, wide, floor, heights[last]);
+            for (int i = 0; i < columns.length; i++) {
+                CityBuilding.Slice s = columns[i];
+                if (s == null || taken[i] || lids[i] != OUT) continue;
+                // Only what has room behind it, not the filled space under the slope or a chimney. Which walls stand in there makes no difference, or a
+                // front would not look the same from both ends.
+                int high = behind(lids, i, wide);
+                for (int h = 1; h < heights[last] && floor + h < high; h++) if (s.glass(floor + h, true)) glass[i] |= 1 << h;
+                // A pane against the house next door lets no light in.
+                if (glass[i] != 0) glass[i] &= ~shade.applyAsInt(i);
+                lit |= glass[i] != 0;
+            }
+            if (!lit) middle(columns, taken, lids, glass, wide, floor, heights[last], shade);
+        }
         for (int i = 0; i < columns.length; i++) {
             int x = x0 + i % wide, z = z0 + i / wide;
             CityBuilding.Slice s = columns[i];
+            if (s != null && !taken[i]) for (int f = 0; f < floors; f++) {
+                // What is over a floor here: the slope, a lower roof beside it, or a chimney that goes down through it.
+                int slope = (lids[i] != OUT ? lids[i] : s.chimney() ? s.eave() : s.roof()) - home.bottom() - levels[f];
+                if (slope < heights[f]) shape.lower(x, f, z, heights[f] - Math.max(1, slope));
+            }
             if (taken[i]) shape.taken(x, z);
-            else if (s != null && (!s.edge() || enclosed(columns, taken, i, wide))) shape.inside(x, z);
+            else if (lids[i] != OUT) shape.inside(x, z);
             else if (s != null) {
                 shape.outerWall(x, z);
                 if (s.face() == street && !s.corner()) shape.street(x, z);
-                for (int f = 0; f < floors; f++) for (int h = 1; h <= 2; h++)
-                    if (s.shell(home.bottom() + f * home.storey + h).is(home.glazing())) shape.window(x, f, z);
-                for (int f = hidden(home, lots, columns, i, x0, z0, wide, floors) - 1; f >= 0; f--) shape.lined(x, f, z);
+                for (int f = 0; f < floors; f++) for (int h = 1; h < heights[f]; h++)
+                    if (loft && f == floors - 1 ? (glass[i] >> h & 1) != 0 : s.glass(home.bottom() + levels[f] + h, false)) {
+                        shape.window(x, f, z);
+                        if (h == 1) shape.pane(x, f, z);
+                    }
+                for (int f = hidden(home, lots, columns, i, x0, z0, wide, levels, heights) - 1; f >= 0; f--) shape.lined(x, f, z);
             }
         }
-        int[] heights = new int[floors];
-        java.util.Arrays.fill(heights, home.storey);
-        return shape.floors(heights).ways((x, z, out) -> {
+        HomeShape made = shape.floors(heights).ways((x, z, out) -> {
             Porch porch = ground.porch(x, z, out);
             return porch == null ? HomeShape.Ways.NONE : porch.built() ? porch.length() + (porch.inTheLane() ? IN_THE_LANE : 0) : 0;
         }).use(terraced ? HomeUse.TERRACED : HomeUse.DETACHED).build();
+        return new Draft(made, loft ? levels[floors - 1] : 0, glass);
     }
 
     /**
@@ -332,7 +536,8 @@ final class CityHome {
     }
 
     /** Up to which floor a wall block has the home itself or a home next door on every side, so that nobody outside sees it. */
-    private static int hidden(CityBuilding home, List<Lot> lots, CityBuilding.Slice[] columns, int i, int x0, int z0, int wide, int floors) {
+    private static int hidden(CityBuilding home, List<Lot> lots, CityBuilding.Slice[] columns, int i, int x0, int z0, int wide, int[] levels, int[] heights) {
+        int floors = heights.length;
         for (int step : new int[]{-wide, -1, 1, wide}) {
             int n = i + step;
             if (columns[n] != null) continue;
@@ -342,12 +547,39 @@ final class CityHome {
                 if (x < other.west || x > other.east || z < other.north || z > other.south || other.building.base() != 0 || other.building.height() >= CityMassing.MIN_HEIGHT) continue;
                 CityBuilding next = home.terrain().building(other.building, home.seed);
                 CityBuilding.Slice wall = next.home && next.bottom() <= home.bottom() + 1 ? next.column(x, z, 1) : null;
-                if (wall != null) up = Math.max(up, (wall.roof() + 1 - home.bottom()) / home.storey);
+                if (wall == null) continue;
+                while (up < floors && home.bottom() + levels[up] + heights[up] <= wall.roof() + 1) up++;
             }
             floors = Math.min(floors, up);
             if (floors <= 0) return 0;
         }
         return floors;
+    }
+
+    /**
+     * The blocks over a floor, as bits, at which every outer side of a wall block has a wall of another building right against it. Only outlines
+     * and roofs count, never what is planned in there, so it is the same for each of two homes and from afar.
+     */
+    private static int shade(CityBuilding home, List<Lot> lots, CityBuilding.Slice[] columns, int i, int x0, int z0, int wide, int floor, int height) {
+        int all = (1 << height) - 1;
+        for (int step : new int[]{-wide, -1, 1, wide}) {
+            int n = i + step, x = x0 + n % wide, z = z0 + n / wide, side = 0;
+            if (columns[n] != null) continue;
+            for (Lot other : lots) {
+                if (x + .5 < other.west || x + .5 > other.east || z + .5 < other.north || z + .5 > other.south) continue;
+                // A surveyed tower stands as its parts, which can leave some of its outline free.
+                List<CitySource.Building> parts = home.terrain().parts(other.building);
+                for (CitySource.Building part : parts.isEmpty() ? List.of(other.building) : parts) {
+                    CityBuilding.Slice wall = home.terrain().building(part, home.seed).column(x + .5, z + .5, 1);
+                    if (wall == null || home.terrain().cleared(x, z, wall.roof())) continue;
+                    // Its foundation goes down to the ground, but what starts higher up is open below.
+                    for (int h = 0; h < height; h++) if (floor + h <= wall.roof() && (wall.grounded() || floor + h >= wall.bottom())) side |= 1 << h;
+                }
+            }
+            all &= side;
+            if (all == 0) break;
+        }
+        return all;
     }
 
     /** A building nearby and its bounds, which rule most questions out at once. */

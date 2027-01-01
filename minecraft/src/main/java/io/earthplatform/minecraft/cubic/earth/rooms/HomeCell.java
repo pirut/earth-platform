@@ -55,7 +55,7 @@ public final class HomeCell {
         return switch (element(cell)) {
             case EMPTY, AIR, DOOR, PASSAGE, OPENING -> true;
             case LIGHT -> mount(cell) != Mount.TABLE;
-            case FURNITURE -> furniture(cell).walkable();
+            case FURNITURE -> furniture(cell).walkable() || furniture(cell).thin();
             case WALL, GLASS, STAIR -> false;
         };
     }
