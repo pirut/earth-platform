@@ -59,7 +59,7 @@ final class FarKeepBudget {
     }
 
     /** What may be kept now, in bytes. */
-    long bytes() { return MemoryPressure.high() ? bytes / SHORT : bytes; }
+    long bytes() { return MemoryPressure.cachesSmall() ? bytes / SHORT : bytes; }
 
     /** How many columns may be kept beside a view of {@code wanted}. */
     static int columns(int wanted) { return Math.clamp(SLOTS - wanted, SPARE, COLUMNS); }

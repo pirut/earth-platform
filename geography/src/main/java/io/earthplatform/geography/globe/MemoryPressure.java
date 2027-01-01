@@ -37,14 +37,15 @@ import javax.management.openmbean.CompositeData;
  * burst spends that reserve on what is already in flight instead of starting more. It is not by
  * itself a reason to forget cached map data; a young collection often clears it.
  *
- * <p>The second is {@link #high()}, being careful: the caches keep a quarter of their entries (see
- * {@link #scaled}) and far terrain makes fewer columns at once, and they are trimmed then rather than
- * whenever they next gain an entry. That costs little, so signs that may be mistaken are enough for it,
- * and nobody is told. But a full heap is none of them by itself: while a new place is made, garbage fills a 4 GB
- * heap every few seconds. It is one once nothing has shown for {@link #FULL_NANOS} that much of it is garbage
- * (less than {@link #LOW} in use). A heap that fills with things in use cannot wait for that: several collections
- * that each leave much more than the one before, up to the last reserve, are a reason at once (see {@link Climb}). Being
- * careful lasts at least {@link #HOLD_NANOS}, as the room its own trimming makes does not show that memory is plentiful.
+ * <p>The second is what collections leave. Two things follow from it, and they need different certainty.
+ * {@link #cachesSmall()}: the caches are trimmed to a quarter of their entries at once, and keep no more for a while (see
+ * {@link #scaled}). Every sign that may mean too little memory is enough for that, though garbage fills a 4 GB heap every few
+ * seconds while a new place is made: a rule that waits until it knows better can be outrun by a heap that fills quickly with
+ * things in use. {@link #high()}, being careful: far terrain is made by fewer threads too. That is felt, so it takes more:
+ * nothing may have shown for {@link #FULL_NANOS} that much of the heap is garbage (less than {@link #LOW} in use).
+ *
+ * <p>Both last at least {@link #HOLD_NANOS}. The room that trimming makes does not show that memory is plentiful: with an
+ * earlier end the caches filled again while things in use still arrived, and then there was no room for both.
  *
  * <p>The log and the player are told that memory is short only when it is known what is really in use:
  * by what a collection of the whole heap left, or by what is left once G1 has looked for garbage and
@@ -58,20 +59,16 @@ public final class MemoryPressure {
     /** Share of their usual entries the in-memory caches keep while memory is short. */
     static final double SHORT_SHARE = 0.25;
     /**
-     * How long being careful lasts after the last sign of too little memory, however little is in use then: trimming the caches
-     * makes that room itself, and they would fill it again.
+     * How long the caches stay small, and the game careful, after the last sign of too little memory, however little is in use
+     * then: trimming the caches makes that room itself, and they would fill it again.
      */
     static final long HOLD_NANOS = 30_000_000_000L;
     /**
      * How long, and through how many collections, less than {@link #LOW} must not have been seen for a full heap to be a reason
-     * to be careful. In a flight round five cities with 4 GB, garbage alone filled it every 4 to 9 seconds.
+     * to make far terrain more slowly too. In a flight round five cities with 4 GB, garbage alone filled it every 4 to 9 seconds.
      */
     static final long FULL_NANOS = 10_000_000_000L;
     static final int FULL_COLLECTIONS = 4;
-    /** Collections that must each have left more than the one before, by what share of the heap, and within what time. See {@link Climb}. */
-    static final int CLIMBS = 4;
-    static final double CLIMB_SHARE = 0.02;
-    static final long CLIMB_NANOS = 15_000_000_000L;
     private static final long LOOK_MS = 500;
     /**
      * Looks in a row above {@link #HIGH} that are a reason to be careful where Java does not tell of the collections: a
@@ -103,13 +100,8 @@ public final class MemoryPressure {
     /** How long the heap may stay {@link #tight()} with no collection before that itself is a reason to be careful. */
     static final long TIGHT_WITHOUT_GC_NANOS = 2_000_000_000L;
 
-    private static volatile boolean high;
-    /** When there was last a sign of too little memory, by {@link System#nanoTime}. */
-    private static long lastSign;
-    /** The smallest share in use since the last sign, garbage included: no more than that was really in use. */
-    private static double lowest;
-    /** When that was seen. */
-    private static long lowestAt;
+    /** Since any sign of too little memory, and since one that garbage alone does not give. The first never ends before the second. */
+    private static final Hold room = new Hold(), careful = new Hold();
     private static final AtomicBoolean everShort = new AtomicBoolean();
     /** Set the first time memory runs short in this game, until {@link #firstShortage} takes it. */
     private static final AtomicBoolean untold = new AtomicBoolean();
@@ -160,7 +152,13 @@ public final class MemoryPressure {
     }
 
     /** Whether to be careful with memory now: caches keep a quarter and far terrain slows until it frees up. */
-    public static boolean high() { return high; }
+    public static boolean high() { return careful.on; }
+
+    /**
+     * Whether the caches keep a quarter of their entries now: always while {@link #high()}, and also after a sign that garbage
+     * alone may have given. What only keeps things goes by this, and what makes them by {@link #high()}.
+     */
+    public static boolean cachesSmall() { return room.on; }
 
     /**
      * Whether the heap has less than {@link #reserve(long)} free, including garbage a collection has
@@ -186,7 +184,7 @@ public final class MemoryPressure {
 
     /** How many entries a cache that usually keeps {@code most} keeps now: a quarter while memory is short, at least two. */
     public static int scaled(int most) {
-        return high ? Math.max(2, (int) (most * SHORT_SHARE)) : most;
+        return cachesSmall() ? Math.max(2, (int) (most * SHORT_SHARE)) : most;
     }
 
     /** True once, the first time memory runs short in this game: for telling the player. */
@@ -301,8 +299,38 @@ public final class MemoryPressure {
         };
     }
 
-    /** What one look or collection says: nothing, to be careful with memory, or that it is short. */
-    enum Sign { NONE, CAREFUL, SHORT }
+    /** What one look or collection says: nothing, to keep the caches small in case, to be careful in all, or that memory is short. */
+    enum Sign { NONE, ROOM, CAREFUL, SHORT }
+
+    /** Something begun at a sign of too little memory, that lasts until {@link #HOLD_NANOS} after the last one and until little was in use since. */
+    private static final class Hold {
+        private volatile boolean on;
+        /** When there was last a sign, by {@link System#nanoTime}. */
+        private long lastSign;
+        /** The smallest share in use since the last sign, garbage included: no more than that was really in use. */
+        private double lowest;
+        /** When that was seen. */
+        private long lowestAt;
+
+        /** One look or collection; {@code onlyLast}: the last reading counts, not the lowest. */
+        void update(boolean sign, double share, boolean onlyLast, boolean reading, long now) {
+            if (sign) {
+                // Two threads look, and the one that read the clock first may come second: what it saw undoes nothing newer.
+                if (!on || now - lastSign > 0) lastSign = now;
+                if (!on || now - lowestAt >= 0) {
+                    lowest = share;
+                    lowestAt = now;
+                }
+                on = true;
+            } else if (on) {
+                if (reading && now - lastSign >= 0 && now - lowestAt >= 0 && (onlyLast || share < lowest)) {
+                    lowest = share;
+                    lowestAt = now;
+                }
+                if (lowest < LOW && now - lastSign >= HOLD_NANOS) on = false;
+            }
+        }
+    }
 
     /**
      * Takes in a {@code sign}, seen with {@code used} of {@code limit} bytes in use; {@code why} is for the log. Being careful
@@ -315,27 +343,15 @@ public final class MemoryPressure {
             usedMib = used >> 20;
             mostMib = most >> 20;
             double share = limit <= 0 ? 0 : (double) used / limit;
-            if (sign != Sign.NONE) {
-                // Two threads look, and the one that read the clock first may come second: what it saw undoes nothing newer.
-                if (!high || now - lastSign > 0) lastSign = now;
-                if (!high || now - lowestAt >= 0) {
-                    lowest = share;
-                    lowestAt = now;
+            boolean before = room.on;
+            room.update(sign != Sign.NONE, share, onlyLast, reading, now);
+            careful.update(sign.compareTo(Sign.CAREFUL) >= 0, share, onlyLast, reading, now);
+            shed = !before && room.on;
+            if (sign == Sign.SHORT) {
+                if (everShort.compareAndSet(false, true)) {
+                    untold.set(true);
+                    notice = String.format(Locale.ROOT, "Memory is short (%d of %d MB in long-lived use%s): Earth keeps less in memory and makes far terrain more slowly until it frees up", usedMib, mostMib, why);
                 }
-                shed = !high;
-                high = true;
-                if (sign == Sign.SHORT) {
-                    if (everShort.compareAndSet(false, true)) {
-                        untold.set(true);
-                        notice = String.format(Locale.ROOT, "Memory is short (%d of %d MB in long-lived use%s): Earth keeps less in memory and makes far terrain more slowly until it frees up", usedMib, mostMib, why);
-                    }
-                }
-            } else if (high) {
-                if (reading && now - lastSign >= 0 && now - lowestAt >= 0 && (onlyLast || share < lowest)) {
-                    lowest = share;
-                    lowestAt = now;
-                }
-                if (lowest < LOW && now - lastSign >= HOLD_NANOS) high = false;
             }
         }
         if (notice != null) log.accept(notice);
@@ -361,7 +377,6 @@ public final class MemoryPressure {
         private final Consumer<String> log;
         private final HighSpan span = new HighSpan();
         private final TightSpan tight = new TightSpan();
-        private final Climb climb = new Climb();
         private Kind kind;
         private int looksAbove;
         private long collections;
@@ -404,7 +419,7 @@ public final class MemoryPressure {
             if (kind == Kind.WHOLE && !whole) return;
             collections++;
             Sign found = kind == Kind.G1 ? span.update((double) used / limit, pauses, collections, now) : Sign.NONE;
-            boolean full = staysFull(used, now), climbs = climb.update(used, most, now);
+            boolean full = staysFull(used, now);
             Sign sign = Sign.SHORT;
             String why = "";
             if (whole && above(used)) why = ", after a whole-heap collection";
@@ -412,9 +427,10 @@ public final class MemoryPressure {
             // With the reserve gone too, evacuations may have failed and taken nothing away: the whole collection that brings tells.
             else if (found == Sign.SHORT && !reserveGone(used, limit, most)) why = ", after its garbage was taken away";
             // One that made much room shows that garbage had filled the heap, and nothing is short.
-            else if (allocationFailed(collector, cause)) sign = (double) used / limit < LOW ? Sign.NONE : Sign.CAREFUL;
-            // What a young collection left is mostly garbage where the game lets go of much, unless several in a short time each left more.
-            else sign = found != Sign.NONE || (full || climbs) && reserveGone(used, limit, most) ? Sign.CAREFUL : Sign.NONE;
+            else if (allocationFailed(collector, cause)) sign = (double) used / limit < LOW ? Sign.ROOM : Sign.CAREFUL;
+            // What a young collection left is mostly garbage where the game lets go of much. But it may not be, and then there is no time.
+            else if (found != Sign.NONE || full && reserveGone(used, limit, most)) sign = Sign.CAREFUL;
+            else sign = reserveGone(used, limit, most) ? Sign.ROOM : Sign.NONE;
             if (sign != Sign.NONE) collectionsAtSign = collections;
             take(sign, why, used, limit, most, kind == Kind.WHOLE, true, now, log);
         }
@@ -427,14 +443,14 @@ public final class MemoryPressure {
                 // Without a collection since, this can only be a reason to be careful: a collection tells what it left itself.
                 boolean found = span.update((double) used / limit, pauses, collections, now) != Sign.NONE || sustained && full;
                 // Once for each collection: with none since, nothing new is known, and saying it again would only put off the end.
-                if (found && (!high || collections != collectionsAtSign)) {
-                    sign = Sign.CAREFUL;
-                    collectionsAtSign = collections;
-                }
+                boolean anew = collections != collectionsAtSign;
+                if (found && (anew || !high())) sign = Sign.CAREFUL;
+                else if (sustained && (anew || !cachesSmall())) sign = Sign.ROOM;
+                if (sign != Sign.NONE) collectionsAtSign = collections;
             } else if (kind == Kind.UNTOLD) {
                 looksAbove = above(used) ? Math.min(LOOKS_HIGH, looksAbove + 1) : 0;
                 if (sustained && tight.collected()) sign = Sign.SHORT;
-                else if (full && (sustained || looksAbove == LOOKS_HIGH)) sign = Sign.CAREFUL;
+                else if (sustained || looksAbove == LOOKS_HIGH) sign = full ? Sign.CAREFUL : Sign.ROOM;
             }
             take(sign, sign == Sign.SHORT ? ", with little heap free" : "", used, limit, most, false, kind != Kind.WHOLE, now, log);
         }
@@ -500,10 +516,7 @@ public final class MemoryPressure {
 
     /** For tests: back to a fresh game's state. Does not stop a watcher {@link #watch} already started. */
     static synchronized void reset() {
-        high = false;
-        lastSign = 0;
-        lowest = 0;
-        lowestAt = 0;
+        room.on = careful.on = false;
         everShort.set(false);
         untold.set(false);
         overrideUsed = -1;
@@ -582,27 +595,6 @@ public final class MemoryPressure {
 
         /** Whether it lasted through a collection, rather than only for a while. */
         boolean collected() { return collected; }
-    }
-
-    /**
-     * Whether the heap fills with things in use: {@link #CLIMBS} collections within {@link #CLIMB_NANOS} each left at least
-     * {@link #CLIMB_SHARE} of the heap more than the one before. Between them there may be some that left about as much, as
-     * garbage arrives too; one that left that share less starts it anew. A wave of garbage mostly comes with fewer steps: what it
-     * gains altogether tells nothing, as one collection can leave half the heap more.
-     */
-    static final class Climb {
-        private final long[] steps = new long[CLIMBS];
-        private long left = -1;
-        private int climbs;
-
-        /** One collection, and the bytes it left. */
-        boolean update(long used, long most, long now) {
-            double step = CLIMB_SHARE * most;
-            if (left < 0 || used - left <= -step) climbs = 0;
-            else if (used - left >= step) steps[climbs++ % CLIMBS] = now;
-            left = used;
-            return climbs >= CLIMBS && now - steps[climbs % CLIMBS] <= CLIMB_NANOS;
-        }
     }
 
     /**

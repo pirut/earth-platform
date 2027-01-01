@@ -207,23 +207,28 @@ class MemoryPressureTest {
         return out;
     }
 
-    /** Gives the judge young collections, as {milliseconds, MB left}, until it is careful; what that one left, or 0 if it never was. */
+    /** Gives the judge young collections, as {milliseconds, MB left}, until the caches are small; what that one left, or 0 if they never were. */
     private static int collect(MemoryPressure.Judge judge, int[]... collections) {
         for (int[] one : collections) {
             judge.collected(YOUNG, PAUSE, (long) one[1] << 20, 0, one[0] * 1_000_000L);
-            if (MemoryPressure.high()) return one[1];
+            if (MemoryPressure.cachesSmall()) return one[1];
         }
         return 0;
     }
 
     /**
      * Loads of things in use, recorded in probes that ran out of memory when this was heard too late: the first collection that
-     * finds the reserve gone must be heard. Garbage that arrives too makes some of them leave hardly more than the one before.
+     * finds the reserve gone must be heard. Garbage that arrives too makes some of them leave hardly more than the one before,
+     * and others climb in small steps, or in so few that nothing but the reserve tells in time. What these heard of is no proof yet.
      */
     @Test
     void aHeapThatFillsWithThingsInUseIsHeardAtOnce() {
         record Load(long most, int heardAt, int[][] collections) {}
         for (Load load : List.of(
+                // 900 of 1,000 MB in caches, 12 GB of garbage, and then four threads that each keep 16 MB every 50 ms.
+                new Load(2 * GB, 1833, quickly(1001, 1445, 1833, 1979)),
+                // 38 MB kept every 20 ms, a rise of 1.5 % with each collection.
+                new Load(2 * GB, 1543, quickly(1357, 1388, 1419, 1450, 1481, 1512, 1543, 1574, 1605)),
                 new Load(2 * GB, 1686, quickly(1001, 1153, 1340, 1527, 1686)),
                 new Load(2 * GB, 1626, quickly(1001, 1080, 1179, 1286, 1399, 1520, 1626)),
                 // Four threads, each with things in use and garbage in turns: +95 MB, and then nothing for two collections.
@@ -237,35 +242,91 @@ class MemoryPressureTest {
             LruMap<Integer, Integer> cache = new LruMap<>(16);
             for (int i = 0; i < 64; i++) cache.putAndTrim(i, i, 64);
             assertEquals(load.heardAt, collect(judge(MemoryPressure.Judge.Kind.G1, load.most, load.most), load.collections));
+            assertFalse(MemoryPressure.high(), "far terrain goes on at full strength");
             MemoryPressure.awaitShrink();
             assertEquals(16, cache.size(), "trimmed at once");
         }
         assertEquals(List.of(), said, "nobody is told yet");
     }
 
-    /** Waves of garbage as recorded in flights with 4 and 8 GB: each gains more than such a load, but with few collections. */
+    /** Waves of garbage as recorded in flights with 4 and 8 GB. They look as such loads do, so the caches are trimmed, but no more. */
     @Test
-    void aHeapThatFillsWithGarbageIsNotHeardAtOnce() {
-        assertEquals(0, collect(judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB), new int[][] {
-            {0, 3104}, {883, 3898}, {924, 3902}, {1402, 3673}, {2421, 3301}, {3006, 3796}, {3383, 3942}, {3628, 3998}, {3828, 4038}, {3892, 4062}}));
-        assertEquals(0, collect(judge(MemoryPressure.Judge.Kind.G1, 8 * GB, 8 * GB), new int[][] {
-            {0, 3377}, {4577, 4797}, {5793, 4927}, {8634, 7863}, {8884, 8067}, {9026, 8175}}));
+    void aHeapThatFillsWithGarbageDoesNotSlowTheWorkers() {
+        record Wave(long most, int heardAt, int[][] collections) {}
+        for (Wave wave : List.of(
+                new Wave(4 * GB, 3898, new int[][] {{0, 3104}, {883, 3898}, {924, 3902}, {1402, 3673}, {2421, 3301}, {3006, 3796}, {3383, 3942}, {3628, 3998}, {3828, 4038}, {3892, 4062}}),
+                new Wave(8 * GB, 7863, new int[][] {{0, 3377}, {4577, 4797}, {5793, 4927}, {8634, 7863}, {8884, 8067}, {9026, 8175}}),
+                // Four steps up, as a load makes them.
+                new Wave(4 * GB, 3600, quickly(2000, 2400, 2800, 3200, 3600, 3900)))) {
+            MemoryPressure.reset();
+            assertEquals(wave.heardAt, collect(judge(MemoryPressure.Judge.Kind.G1, wave.most, wave.most), wave.collections));
+            MemoryPressure.reset();
+            MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, wave.most, wave.most);
+            for (int[] one : wave.collections) {
+                judge.collected(YOUNG, PAUSE, (long) one[1] << 20, 0, one[0] * 1_000_000L);
+                assertFalse(MemoryPressure.high(), "after " + one[0] + " ms");
+            }
+        }
+        MemoryPressure.reset();
         assertEquals(0, collect(judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB), quickly(2000, 2300, 2600, 2900, 3200, 3500)), "the reserve is still there");
         assertEquals(List.of(), said);
     }
 
+    /**
+     * 1,000 MB in use with 900 of it in caches, and 128 MB of things in use arriving a second: with an end at the first collection
+     * that left little, the caches filled again beside them, and some runs with 2 GB ran out of memory.
+     */
     @Test
-    void aClimbIsSomeCollectionsInAShortTimeWithNoFallBetweenThem() {
-        long hundred = 100L << 20, most = 4 * GB, first = 1000L << 20;
-        MemoryPressure.Climb climb = new MemoryPressure.Climb();
-        for (int i = 0; i < MemoryPressure.CLIMBS; i++) assertFalse(climb.update(first + i * hundred, most, i * 5 * SECOND));
-        assertTrue(climb.update(first + 4 * hundred, most, 20 * SECOND), "four steps in fifteen seconds");
-        assertFalse(climb.update(first + 5 * hundred, most, 26 * SECOND), "sixteen seconds");
-        assertTrue(climb.update(first + 6 * hundred, most, 27 * SECOND));
-        assertTrue(climb.update(first + 6 * hundred - hundred / 2, most, 28 * SECOND), "about as much");
-        assertFalse(climb.update(first + 5 * hundred - hundred / 2, most, 29 * SECOND), "a fall: it starts anew");
-        for (int i = 6; i < 9; i++) assertFalse(climb.update(first + i * hundred, most, 29 * SECOND));
-        assertTrue(climb.update(first + 9 * hundred, most, 30 * SECOND));
+    void theCachesStaySmallForHalfAMinuteAfterTheLastSign() {
+        AtomicInteger trims = new AtomicInteger();
+        MemoryPressure.Hook hook = MemoryPressure.keep(trims::incrementAndGet);
+        MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 2 * GB, 2 * GB);
+        judge.collected(YOUNG, PAUSE, 1833L << 20, 10, 0);
+        for (int second = 1; second < 30; second++) {
+            judge.collected(YOUNG, PAUSE, 900L << 20, 10, second * SECOND);
+            judge.look(900L << 20, false, 10, second, second * SECOND + SECOND / 2);
+            assertTrue(MemoryPressure.cachesSmall(), "after " + second + " seconds");
+            assertEquals(16, MemoryPressure.scaled(64));
+        }
+        judge.collected(YOUNG, PAUSE, 900L << 20, 10, 30 * SECOND);
+        assertFalse(MemoryPressure.cachesSmall());
+        assertEquals(64, MemoryPressure.scaled(64));
+        MemoryPressure.awaitShrink();
+        assertEquals(1, trims.get());
+        judge.collected(YOUNG, PAUSE, 1833L << 20, 10, 31 * SECOND);
+        MemoryPressure.awaitShrink();
+        assertEquals(2, trims.get(), "trimmed at the next sign too");
+        assertFalse(MemoryPressure.high());
+        java.lang.ref.Reference.reachabilityFence(hook);
+        assertEquals(List.of(), said);
+    }
+
+    /** Each sign that may mean too little memory trims the caches at once; only what is known makes the game careful. */
+    @Test
+    void everySignTrimsTheCachesAtOnce() {
+        MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
+        judge.look((long) (3.6 * GB), true, 10, 0, 0);
+        judge.look((long) (3.6 * GB), true, 10, 0, SECOND);
+        assertFalse(MemoryPressure.cachesSmall(), "not for two seconds yet");
+        judge.look((long) (3.6 * GB), true, 10, 0, 2 * SECOND);
+        assertTrue(MemoryPressure.cachesSmall(), "nearly full for two seconds");
+        for (int second = 3; second < 20; second++) judge.look((long) (3.6 * GB), true, 10, 0, second * SECOND);
+        judge.look(2 * GB, false, 10, 0, 32 * SECOND);
+        assertFalse(MemoryPressure.cachesSmall(), "said once without a collection, not at each look");
+
+        MemoryPressure.reset();
+        judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB).collected("G1 Old Generation", "G1 Compaction Pause", GB, 10, 0);
+        assertTrue(MemoryPressure.cachesSmall(), "an allocation failed");
+
+        MemoryPressure.reset();
+        judge = judge(MemoryPressure.Judge.Kind.UNTOLD, 4 * GB, 4 * GB);
+        for (int look = 0; look < MemoryPressure.LOOKS_HIGH; look++) {
+            assertFalse(MemoryPressure.cachesSmall());
+            judge.look((long) (3.4 * GB), false, -1, 0, look * SECOND / 2);
+        }
+        assertTrue(MemoryPressure.cachesSmall(), "two looks above the mark where nobody tells of the collections");
+        assertFalse(MemoryPressure.high());
+        assertEquals(List.of(), said);
     }
 
     /** 1.7 of 4 GB in use: garbage keeps most looks above the mark for leaving, but not the lowest one. */
@@ -385,7 +446,7 @@ class MemoryPressureTest {
 
     /** The ten seconds run from when little was last seen in use, and the looks between the collections see it too. */
     @Test
-    void aClimbIsHeardTenSecondsAfterLittleWasLastInUse() {
+    void aFullHeapSlowsTheWorkersTenSecondsAfterLittleWasLastInUse() {
         MemoryPressure.Judge judge = judge(MemoryPressure.Judge.Kind.G1, 4 * GB, 4 * GB);
         judge.collected(YOUNG, PAUSE, (long) (3.6 * GB), 10, 0);
         stand(judge, 2 * GB, 12, 2, 32);
@@ -468,6 +529,7 @@ class MemoryPressureTest {
     void cachesKeepAQuarterWhileMemoryIsShort() {
         assertEquals(1024, MemoryPressure.scaled(1024));
         runShort();
+        assertTrue(MemoryPressure.cachesSmall());
         assertEquals(256, MemoryPressure.scaled(1024));
         assertEquals(2, MemoryPressure.scaled(4));
     }

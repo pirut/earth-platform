@@ -1357,9 +1357,9 @@ public final class ZoomServer {
     }
 
     private void trimCache(Config cfg) {
-        boolean high = MemoryPressure.high();
-        int maxTiles = high ? Math.max(8, cfg.maxCacheTiles() / 4) : cfg.maxCacheTiles();
-        long maxBytes = high ? Math.max(1L << 20, cfg.maxCacheBytes() / 4) : cfg.maxCacheBytes();
+        boolean small = MemoryPressure.cachesSmall();
+        int maxTiles = small ? Math.max(8, cfg.maxCacheTiles() / 4) : cfg.maxCacheTiles();
+        long maxBytes = small ? Math.max(1L << 20, cfg.maxCacheBytes() / 4) : cfg.maxCacheBytes();
         Iterator<Map.Entry<Long, CachedTile>> it = lru.entrySet().iterator();
         while ((lru.size() > maxTiles || cacheBytes > maxBytes) && it.hasNext()) {
             CachedTile oldest = it.next().getValue();

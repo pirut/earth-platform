@@ -620,7 +620,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
 
     /** Drops column caches that are over the short cap. Called when memory runs short, from the watcher thread. */
     private void shedCaches() {
-        if (!MemoryPressure.high()) return;
+        if (!MemoryPressure.cachesSmall()) return;
         columns.shed();
         grounds.shed();
         maxGrounds.shed();
