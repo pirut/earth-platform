@@ -6985,18 +6985,29 @@ public class EarthGenerator extends SurfaceGenerator {
         if (lakeLevels == null || voxel > BANK_VOXEL) return surface;
         int held = surface;
         double[] sample = null;
-        for (int k = 0; k < 8; k++) for (int step = 1; step <= 2; step++) {
-            int nx = x + BESIDE_X[k] * step * voxel, nz = z + BESIDE_Z[k] * step * voxel, code = cover(memo, nx, nz, voxel);
-            if (code == WorldCoverSource.NO_DATA) break;
-            if (code == WorldCoverSource.WATER) {
+        for (int k = 0; k < 8; k++) {
+            // Whether mapped water is a shadow takes long to tell, and is left open until something hangs on it.
+            boolean open = false;
+            for (int step = 1; step <= 2; step++) {
+                int nx = x + BESIDE_X[k] * step * voxel, nz = z + BESIDE_Z[k] * step * voxel, code = cover(memo, nx, nz, voxel);
+                if (code == WorldCoverSource.NO_DATA) break;
+                boolean water = code == WorldCoverSource.WATER;
                 // A mountainside's shadow, mapped as water, comes out as dry ground. Flatter land has none.
-                if (relief(nx, nz) <= SlopeWater.CLIMB) continue;
+                if (water && relief(nx, nz) <= SlopeWater.CLIMB) continue;
+                int level = bankGround(dem, nx, nz) + BANK_RISE * step;
+                boolean deck = !water && cleared(dem, memo, nx, nz, voxel);
+                if (level >= held && !deck) {
+                    if (!water) break;
+                    open = true;
+                    continue;
+                }
                 if (sample == null) sample = new double[3];
-                if (!shadowGround(dem, memo, nx, nz, voxel, sample)) continue;
-            } else if (cleared(dem, memo, nx, nz, voxel)) return surface;
-            int ground = bankGround(dem, nx, nz);
-            if (ground + BANK_RISE * step < held) held = ground + BANK_RISE * step;
-            break;
+                if (open && step == 2 && shadowGround(dem, memo, x + BESIDE_X[k] * voxel, z + BESIDE_Z[k] * voxel, voxel, sample)) break;
+                if (deck) return surface;
+                if (water && !shadowGround(dem, memo, nx, nz, voxel, sample)) continue;
+                held = level;
+                break;
+            }
         }
         return held;
     }
