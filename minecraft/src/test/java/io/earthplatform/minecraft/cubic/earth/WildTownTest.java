@@ -640,6 +640,29 @@ class WildTownTest {
         });
     }
 
+    /** With no data on both sides of a file's edge, on one only for a refusal, the waterline still turns on what the refused file holds. */
+    @Test void noDataBesideARefusedFileLacksThatFile() throws Exception {
+        double lat = 24.68;
+        int meridian = 48;
+        besideARefusedFile(lat, meridian, 600, (x, z) -> x < 0 ? WorldCoverSource.NO_DATA : GRASS, true, (start, late, arrive, x, z) -> {
+            EarthGenerator earth = late.get();
+            var type = Class.forName(EarthGenerator.class.getName() + "$TownCover").getDeclaredConstructor(EarthGenerator.class);
+            type.setAccessible(true);
+            var at = type.getDeclaringClass().getDeclaredMethod("at", double.class, double.class, int.class);
+            at.setAccessible(true);
+            int edge = (int) Math.round(start.grid().toBlock(lat, meridian)[0]), moved = 0;
+            for (int j = 0; j < 400; j += 5) for (int i = -12; i < 0; i++) {
+                int px = edge + i, pz = z + j;
+                if (start.warpedCoverPoint(px, pz, 1).longitude() >= meridian || start.cover(px, pz, 1) != GRASS) continue;
+                moved++;
+                long before = lacked(earth);
+                assertEquals(WorldCoverSource.NO_DATA, at.invoke(type.newInstance(earth), (double) px, (double) pz, 1));
+                assertTrue(lacked(earth) != before, "the refused file is missed at " + i + ", " + j);
+            }
+            assertTrue(moved > 5, "the waterline runs past the file's edge: " + moved);
+        });
+    }
+
     /** The filled-in classes meet along one line, and the plain is calm: no column stands alone among four others of another ground. */
     @Test void theFilledInGroundHasNoSingleSpecks() throws Exception {
         cairo((old, wild, v3, x, z) -> {

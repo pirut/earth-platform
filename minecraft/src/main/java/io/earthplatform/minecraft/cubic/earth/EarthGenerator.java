@@ -4590,14 +4590,14 @@ public class EarthGenerator extends SurfaceGenerator {
             int overview;
             if (code == WorldCoverSource.NO_DATA && warpedCoverPoint(x, z, voxel) instanceof GeoPoint read)
                 ask(read.latitude(), read.longitude(), coverOverview(x, z, voxel));
-            if (shoreV2(voxel) == null || (overview = coverOverview(x, z, voxel)) > EarthShoreV2.WET_OVERVIEW || whole(x, z, voxel)) return code;
+            if (shoreV2(voxel) == null || (overview = coverOverview(x, z, voxel)) > EarthShoreV2.WET_OVERVIEW || code != WorldCoverSource.NO_DATA && whole(x, z, voxel)) return code;
             if (!(grid.tryGeographic(x + 0.5, z + 0.5) instanceof GeoPoint point)) return code;
             double reach = (double) (EarthShoreV2.EVEN << overview) / WorldCoverSource.PIXELS_PER_DEGREE;
             for (int k = 0; k < 4; k++) ask(Mth.clamp(point.latitude() + ((k & 1) == 0 ? -reach : reach), -90, 90), point.longitude() + (k < 2 ? -reach : reach), overview);
             return code;
         }
 
-        /** Whether the cover was told from one kind of land all round, and no waterline was looked for. */
+        /** Whether the cover was told from one kind of land all round, and no waterline was looked for. Not for no data: that is read again, and a refused file reads the same. */
         private boolean whole(double x, double z, int voxel) {
             int ix = (int) x, iz = (int) z;
             return ix == x && iz == z && cellCover(coverMemo(), ix, iz, voxel) >= 0;

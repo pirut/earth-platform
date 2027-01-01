@@ -137,11 +137,11 @@ public final class RotatingCache<K, V> {
         try {
             if (beforeWaiting != null && !future.isDone()) beforeWaiting.run();
             // Only the server thread may have to let go of a wait: others sleep until the flight is done.
-            while (beforeWaiting != null && !interrupted && !future.isDone() && "Server thread".equals(Thread.currentThread().getName())) {
+            while (beforeWaiting != null && !future.isDone() && "Server thread".equals(Thread.currentThread().getName())) {
                 try { future.get(ASK_AGAIN_MILLIS, TimeUnit.MILLISECONDS); }
                 catch (TimeoutException late) { beforeWaiting.run(); }
                 catch (ExecutionException told) { /* Told below. */ }
-                catch (InterruptedException stop) { interrupted = true; }
+                catch (InterruptedException stop) { interrupted = true; /* Told again below; the wait and the asking go on. */ }
             }
             return data ? DataWaits.join(future) : future.join();
         } catch (CompletionException error) {
