@@ -725,17 +725,16 @@ final class CityPlots {
             return true;
         }
 
+        /** Whether the steps of a house can come within a block of a place. Working out where they are takes long. */
         private static boolean near(CitySource.Building house, int x, int z) {
             double[] ring = house.rings().getFirst();
-            double most = CityHome.REACH + 2;
-            boolean west = false, east = false, north = false, south = false;
-            for (int i = 0; i < ring.length; i += 2) {
-                west |= ring[i] <= x + 1 + most;
-                east |= ring[i] >= x - most;
-                north |= ring[i + 1] <= z + 1 + most;
-                south |= ring[i + 1] >= z - most;
+            double most = CityHome.REACH + 2, px = x + .5, pz = z + .5;
+            for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+                double dx = ring[i] - ring[j], dz = ring[i + 1] - ring[j + 1], square = dx * dx + dz * dz;
+                double t = square == 0 ? 0 : Math.clamp(((px - ring[j]) * dx + (pz - ring[j + 1]) * dz) / square, 0, 1);
+                if (Math.hypot(px - ring[j] - t * dx, pz - ring[j + 1] - t * dz) <= most) return true;
             }
-            return west && east && north && south;
+            return false;
         }
 
         /** Places for trees along a street: halfway between two lamps, beside the kerb, where the pavement has room and no other street is near. */

@@ -4226,7 +4226,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Blocks between the places where it is known how much of a town is built up, by level, and the share from which it is paved. */
     private static final int DENSE_CELL = 32;
-    private static final double DENSE_SHARE = .5;
+    private static final double DENSE_SHARE = .4;
     private final HydroCache<Float> townShares = new HydroCache<>(1 << 14, age);
 
     /** Whether the land itself is drawn as the paved ground of a town, in streets-v4. */
@@ -4247,14 +4247,14 @@ public class EarthGenerator extends SurfaceGenerator {
                 + v * ((1 - u) * townShare(cx, cz + 1, voxel) + u * townShare(cx + 1, cz + 1, voxel)) >= DENSE_SHARE;
     }
 
-    /** What is built up of the dry land round a place, within 160 blocks, or if that is more, half of what is within 32. */
+    /** What is built up of the dry land round a place, within 128 blocks; all of it where a lot fills most of what is within 32. */
     private float townShare(int cx, int cz, int voxel) {
         long key = (long) (cx & 0xFFFFFFF) << 32 | (long) (cz & 0xFFFFFFF) << 4 | Integer.numberOfTrailingZeros(voxel);
         Float known = townShares.get(key);
         if (known != null) return known;
         long mark = lackMark();
         double wide = built(cx, cz, 64, voxel), solid = built(cx, cz, 16, voxel);
-        float made = (float) Math.max(wide, solid >= .9 ? .8 : 0);
+        float made = (float) Math.max(wide, solid >= .8 ? 1 : 0);
         if (lackMark() == mark) townShares.put(key, made);
         return made;
     }

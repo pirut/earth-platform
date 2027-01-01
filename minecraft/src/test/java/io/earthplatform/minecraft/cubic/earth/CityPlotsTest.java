@@ -554,6 +554,27 @@ class CityPlotsTest {
         assertTrue(ways > 100 && trees > 200, ways + " " + trees);
     }
 
+    @Test void streetTreesKeepOffTheStepsOfHouses() {
+        int near = 0;
+        for (int front = 14; front < 24; front++) for (int shift = 0; shift < 8; shift++) {
+            List<Building> houses = new ArrayList<>();
+            for (int i = -12; i < 28; i++) houses.add(house(i + 13, i * 8 + shift, front, 8, 10, 10));
+            var town = new Town(FLAT, "Germany", new Features(houses, List.of(road(-160, 8.5, 360, 8.5, "tertiary", false, true, "Germany"))));
+            town.homes = true;
+            town.leafy = 1;
+            List<Tree> trees = town.streets.plots.trees(-64, -64, 256);
+            for (Building house : houses) {
+                CityHome.Porch porch = town.streets.building(house).porch();
+                for (int k = 0; k < porch.length(); k++) for (Tree tree : trees) {
+                    int away = Math.max(Math.abs(porch.x(k) - tree.x()), Math.abs(porch.z(k) - tree.z()));
+                    assertTrue(away > 1, tree + " on the steps of a house");
+                    if (away < 6) near++;
+                }
+            }
+        }
+        assertTrue(near > 5, "" + near);
+    }
+
     @Test void aLampHasItsPlaceBeforeATree() {
         int lamps = 0, trees = 0;
         for (int degrees = 0; degrees < 180; degrees += 15) for (String kind : new String[] {"primary", "secondary", "tertiary"}) {
@@ -587,28 +608,34 @@ class CityPlotsTest {
             }
         }
         assertTrue(trees > 20, "" + trees);
-        // A street in a cutting, and the bridge over it.
-        var town = new Town((x, z) -> 64, "Italy", new Features(List.of(house(1, 50, 30, 12, 12, 9), house(2, -40, 30, 12, 12, 9), house(3, 50, -30, 12, 12, 9)),
-                List.of(road(24.5, -60, 24.5, 77, "minor", true, true, "Italy"), road(-160, 8.5, 190, 8.5, "primary", false, true, "Italy"))));
-        town.leafy = 1;
-        var field = town.streets.field(-64, -64, 192);
-        int cut = 0, away = 0;
-        for (Tree tree : town.streets.plots.trees(-128, -32, 256)) {
-            if (field.dip(town.features.roads().getLast(), tree.x(), 8.5) < 0) cut++;
-            else away++;
-            assertTrue(Math.abs(tree.x() - 24) > 6, "not under the bridge");
+        // A street goes down to pass under a bridge. Its pavements go with it, and have no trees there.
+        int away = 0, low = 0;
+        for (int shift = 0; shift < 16; shift += 4) {
+            var town = new Town((x, z) -> Math.min(69, 64 + Math.max(0, Math.abs(z - 8) - 3)), "Italy", new Features(List.of(house(1, 90, 30, 12, 12, 9), house(2, -60, 30, 12, 12, 9), house(3, 90, -30, 12, 12, 9)),
+                    List.of(road(24.5 + shift, -60, 24.5 + shift, 77, "minor", true, true, "Italy"), road(-160, 8.5, 190, 8.5, "primary", false, true, "Italy"))));
+            town.leafy = 1;
+            Road street = town.features.roads().getLast();
+            var field = town.streets.field(-128, -64, 256);
+            for (int x = -40; x < 100; x++) if (Math.abs(x - 24 - shift) > 10 && field.dip(street, x, 8.5) < 0) low++;
+            for (Tree tree : town.streets.plots.trees(-128, -32, 256)) {
+                assertFalse(field.dip(street, tree.x() + .5, 8.5) < 0, tree + " beside a street that goes down");
+                away++;
+            }
         }
-        assertEquals(0, cut);
-        assertTrue(away > 3, "" + away);
+        assertTrue(away > 3 && low > 30, away + " " + low);
     }
 
     @Test void twoSquaresAgreeOnEveryTree() {
         int close = 0, trees = 0;
         for (int shift = 0; shift < 40; shift++) {
             List<Building> houses = new ArrayList<>();
-            for (int i = -6; i < 14; i++) for (int j = -4; j < 6; j++) houses.add(house(houses.size() + 1 + shift * 1000, i * 20 + shift % 7, j * 26 + 14 + shift % 5, 8, 8, 7));
-            var town = new Town(FLAT, "Germany", new Features(houses, List.of()));
-            // Few trees on one side of the line between two squares, and many on the other.
+            // Rows of houses back to back, with their gardens where two squares meet.
+            List<Road> roads = new ArrayList<>();
+            for (int j = -2; j < 4; j++) {
+                roads.add(road(j * 64 + 32.5, -200, j * 64 + 32.5, 400, "minor", false, true, "Germany"));
+                for (int i = -8; i < 20; i++) for (int x : new int[] {j * 64 + 45, j * 64 + 11}) houses.add(house(houses.size() + 1 + shift * 1000, x, i * 16 + shift % 7, 9, 8, 7));
+            }
+            var town = new Town(FLAT, "Germany", new Features(houses, roads));
             town.leaves = x -> Math.floorDiv(x, 64) % 2 == 0 ? .08 : .95;
             List<Tree> all = town.streets.plots.trees(-64, -64, 256);
             trees += all.size();
