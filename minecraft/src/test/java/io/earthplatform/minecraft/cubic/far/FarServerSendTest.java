@@ -41,11 +41,14 @@ class FarServerSendTest {
         volatile boolean uneven;
         private void uneven() { if (uneven) java.util.concurrent.locks.LockSupport.parkNanos(java.util.concurrent.ThreadLocalRandom.current().nextInt(400_000)); }
         volatile int raised;
+        /** Blocks of water over all of it, if any. */
+        volatile int sunk;
         final AtomicInteger failures = new AtomicInteger(), started = new AtomicInteger();
         Land() { super(0); }
         @Override protected void ground(int x, int z, int[] out) {
             super.ground(x, z, out);
             out[0] += raised;
+            if (sunk > 0) out[0] = (out[1] = seaLevel()) - sunk;
         }
         @Override public boolean farPreviews(int level) { return true; }
         private RuntimeException failure() {
@@ -356,6 +359,25 @@ class FarServerSendTest {
         assertFalse(Arrays.equals(before, FarServer.stored(sent.get(0))), "not as it was");
         assertArrayEquals(FarServer.stored(server.make(key, false, true).wire(SurfacePacketFixtures.biomes().asHolderIdMap())), FarServer.stored(sent.get(0)));
         assertEquals(List.of(), columns(tick(viewer)));
+    }
+
+    @Test void clientsOlderThanTheDepthsOfWaterGetTheirColumnsAsEver() throws Exception {
+        land.sunk = 11;
+        FakeViewer now = FakeViewer.at(0, 0, true), older = FakeViewer.at(0, 0, true);
+        older.knowsDepths(false);
+        for (FakeViewer viewer : List.of(now, older)) {
+            ask(viewer, keys(0, 4));
+            made();
+            var sent = land(tick(viewer));
+            assertEquals(4, sent.size());
+            for (var column : sent) {
+                int wet = 0;
+                // Iced water has none, and nothing of it is seen.
+                for (byte depth : column.depths()) if (depth != 0) { wet++; assertEquals(11, depth & 255, "blocks of water, in voxels of thirty-two"); }
+                assertTrue(wet > 128, wet + " of 256 with water");
+            }
+            assertEquals(viewer == now ? 4 : 0, viewer.deepColumns());
+        }
     }
 
     @Test void aStandInThatWillNotComeIsSaidAndOneLetGoIsNotSent() throws Exception {

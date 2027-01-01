@@ -162,6 +162,8 @@ public final class FarServer {
         final long key;
         final int bottom;
         final short[] drops;
+        /** See {@link FarColumn#depths}. */
+        @Nullable final byte[] depths;
         final boolean preview;
         @Nullable final FarSurfacePacket packet;
         @Nullable final LevelChunkSection[] sections;
@@ -183,12 +185,13 @@ public final class FarServer {
         /** See {@link #print}; 0 until it is worked out. */
         private volatile long print;
 
-        private Entry(long key, int bottom, short[] drops, boolean preview,
+        private Entry(long key, int bottom, short[] drops, @Nullable byte[] depths, boolean preview,
                       @Nullable FarSurfacePacket packet, @Nullable LevelChunkSection[] sections,
                       @Nullable CubePayloads.FarColumnData wire) {
             this.key = key;
             this.bottom = bottom;
             this.drops = drops;
+            this.depths = depths;
             this.preview = preview;
             this.packet = packet;
             this.sections = sections;
@@ -196,17 +199,19 @@ public final class FarServer {
             this.directBytes = directBytes(packet, sections);
         }
 
-        static Entry ofPacket(long key, int bottom, short[] drops, FarSurfacePacket packet, boolean preview) {
-            return new Entry(key, bottom, drops, preview, packet, null, null);
+        static Entry ofPacket(long key, int bottom, short[] drops, @Nullable byte[] depths, FarSurfacePacket packet, boolean preview) {
+            return new Entry(key, bottom, drops, depths, preview, packet, null, null);
         }
 
-        static Entry ofSections(long key, int bottom, short[] drops, LevelChunkSection[] sections, boolean preview) {
-            return new Entry(key, bottom, drops, preview, null, sections, null);
+        static Entry ofSections(long key, int bottom, short[] drops, @Nullable byte[] depths, LevelChunkSection[] sections, boolean preview) {
+            return new Entry(key, bottom, drops, depths, preview, null, sections, null);
         }
+
+        private byte[] wireDepths() { return depths == null ? EMPTY_BYTES : depths; }
 
         /** Keeps the wire form only if there is no other or {@code keepWire}: it is made again if a remote player asks. */
         static Entry fromWire(CubePayloads.FarColumnData wire, @Nullable FarSurfacePacket packet, @Nullable LevelChunkSection[] sections, boolean keepWire) {
-            return new Entry(wire.key(), wire.bottom(), wire.drops(), wire.preview(), packet, sections,
+            return new Entry(wire.key(), wire.bottom(), wire.drops(), wire.deep() ? wire.depths() : null, wire.preview(), packet, sections,
                     keepWire || packet == null && sections == null ? wire : null);
         }
 
@@ -226,19 +231,19 @@ public final class FarServer {
         int size() {
             CubePayloads.FarColumnData w = wire;
             // The wire form's size counts the drops, which it shares.
-            return directBytes + (w != null ? w.size() : DROPS_BYTES + 16);
+            return directBytes + (w != null ? w.size() : DROPS_BYTES + 16 + (depths == null ? 0 : depths.length));
         }
 
         boolean hasDirect() { return packet != null || sections != null; }
 
         LocalPipe.FarColumn toLocal(@Nullable CubePayloads.FarAsOf said) {
-            return new LocalPipe.FarColumn(key, bottom, sections, drops, packet, preview, size(), said);
+            return new LocalPipe.FarColumn(key, bottom, sections, drops, packet, preview, size(), said, depths);
         }
 
         /** Its fingerprint (see {@link FarPrints}), worked out once. */
         long print() {
             if (print != 0) return print;
-            if (hasDirect()) return print = FarPrints.ofDirect(bottom, packet, sections, drops);
+            if (hasDirect()) return print = FarPrints.withDepths(FarPrints.ofDirect(bottom, packet, sections, drops), depths);
             CubePayloads.FarColumnData w = wire;
             return w == null ? 0L : (print = FarPrints.of(w));
         }
@@ -260,19 +265,19 @@ public final class FarServer {
                 if (packet != null) {
                     try {
                         byte[] encoded = packet.encode(biomeIds);
-                        return new CubePayloads.FarColumnData(key, bottom, List.of(), drops, encoded, preview);
+                        return new CubePayloads.FarColumnData(key, bottom, List.of(), drops, encoded, preview, wireDepths());
                     } catch (IOException tooLong) {
                         List<LevelChunkSection> materialized = packet.materialize(biomeIds);
                         List<byte[]> bytes = new ArrayList<>(materialized.size());
                         for (LevelChunkSection s : materialized) bytes.add(s == null ? EMPTY_BYTES : CubeCodec.sectionBytes(s));
-                        return new CubePayloads.FarColumnData(key, bottom, bytes, drops, preview);
+                        return new CubePayloads.FarColumnData(key, bottom, bytes, drops, EMPTY_BYTES, preview, wireDepths());
                     }
                 }
                 List<byte[]> bytes = new ArrayList<>(sections == null ? 0 : sections.length);
                 if (sections != null) {
                     for (LevelChunkSection s : sections) bytes.add(s == null ? EMPTY_BYTES : CubeCodec.sectionBytes(s));
                 }
-                return new CubePayloads.FarColumnData(key, bottom, bytes, drops, preview);
+                return new CubePayloads.FarColumnData(key, bottom, bytes, drops, EMPTY_BYTES, preview, wireDepths());
             }
         }
     }
@@ -548,8 +553,8 @@ public final class FarServer {
                 FarColumn column = new FarColumn();
                 generator.farPreview(Far.level(key), Far.x(key), Far.z(key), column);
                 Entry data = column.sections.isEmpty() && column.packet != null
-                        ? Entry.ofPacket(key, column.bottom, column.drops, column.packet, true)
-                        : Entry.ofSections(key, column.bottom, column.drops, column.sections.toArray(LevelChunkSection[]::new), true);
+                        ? Entry.ofPacket(key, column.bottom, column.drops, column.depths, column.packet, true)
+                        : Entry.ofSections(key, column.bottom, column.drops, column.depths, column.sections.toArray(LevelChunkSection[]::new), true);
                 if (anyRemote()) data.wire(biomeIds);
                 previewCache.put(key, data);
                 return data;
@@ -1105,7 +1110,7 @@ public final class FarServer {
 
     /** A column as {@link FarStore} keeps it: everything but its key. */
     static byte[] stored(CubePayloads.FarColumnData column) {
-        int size = 8 + 512 + column.packet().length;
+        int size = 8 + 512 + column.packet().length + (column.deep() ? 256 : 0);
         for (byte[] section : column.sections()) size += 4 + section.length;
         java.nio.ByteBuffer out = java.nio.ByteBuffer.allocate(size);
         // A column of runs is told from one of sections by a count no column of sections has.
@@ -1115,6 +1120,8 @@ public final class FarServer {
             for (byte[] section : column.sections()) out.putInt(section.length).put(section);
         }
         for (short drop : column.drops()) out.putShort(drop);
+        // Last, and only where there is water: a column kept before there were any reads as one without.
+        if (column.deep()) out.put(column.depths());
         return out.array();
     }
 
@@ -1133,8 +1140,10 @@ public final class FarServer {
         }
         short[] drops = new short[256];
         for (int i = 0; i < 256; i++) drops[i] = in.getShort();
+        byte[] depths = new byte[in.remaining() == 256 ? 256 : 0];
+        in.get(depths);
         if (in.hasRemaining()) throw new IllegalArgumentException("Far column with bytes left over");
-        return new CubePayloads.FarColumnData(key, bottom, sections, drops, packet);
+        return new CubePayloads.FarColumnData(key, bottom, sections, drops, packet, false, depths);
     }
 
     /** Far columns a player asked for that have not been sent yet: its own terrain is still on its way. */
@@ -1554,11 +1563,11 @@ public final class FarServer {
                 ? runs(level, Far.x(key), Far.z(key), column, !edits.isEmpty()) : null;
         Entry data;
         if (runs != null) {
-            data = Entry.ofPacket(key, column.bottom, column.drops, runs, false);
+            data = Entry.ofPacket(key, column.bottom, column.drops, column.depths, runs, false);
         } else {
             if (level <= Far.EDIT_LEVELS) foldSavedCubes(level, Far.x(key), Far.z(key), column, edits);
             else foldBuilds(level, Far.x(key), Far.z(key), column);
-            data = Entry.ofSections(key, column.bottom, column.drops, column.sections.toArray(LevelChunkSection[]::new), false);
+            data = Entry.ofSections(key, column.bottom, column.drops, column.depths, column.sections.toArray(LevelChunkSection[]::new), false);
         }
         (runs != null ? madeRuns : madeDense).incrementAndGet();
         data.epoch = cacheEpoch;
@@ -1614,6 +1623,8 @@ public final class FarServer {
                 EarthPlatformMod.LOGGER.warn("Far column level {} at {}, {} came out differently as runs; sent as sections", level, columnX, columnZ);
             column.bottom = dense.bottom;
             System.arraycopy(dense.drops, 0, column.drops, 0, 256);
+            column.depths = dense.depths;
+            column.poured = dense.poured;
             column.packet = null;
             column.sections.addAll(dense.sections);
         }
@@ -1670,6 +1681,7 @@ public final class FarServer {
         if (edits.isEmpty()) return;
         int perCube = 16 >> level, cubes = 1 << level;
         boolean blocks = level == Far.FINEST_LEVEL;
+        FarBeds beds = FarBeds.of(level, columnX, columnZ, column);
         long touched = 0; // Far.MAX_SECTIONS is 64.
         int minX = columnX * cubes, minZ = columnZ * cubes;
         for (LongIterator it = edits.iterator(); it.hasNext();) {
@@ -1684,6 +1696,7 @@ public final class FarServer {
                     () -> column.provisional = true);
             LevelChunkSection target = section(column, sectionIndex);
             touched |= 1L << sectionIndex;
+            if (beds != null) beds.cube(CubeKey.x(key), CubeKey.y(key), CubeKey.z(key), cube);
             int baseX = (CubeKey.x(key) - minX) * perCube, baseY = voxelY & 15, baseZ = (CubeKey.z(key) - minZ) * perCube;
             for (int y = 0; y < perCube; y++) for (int z = 0; z < perCube; z++) for (int x = 0; x < perCube; x++) {
                 BlockState state = blocks ? blockVoxel(cube.getBlockState(x, y, z)) : downsample(cube, x << level, y << level, z << level, 1 << level);
@@ -2313,8 +2326,9 @@ public final class FarServer {
             Platform.INSTANCE.sendToPlayer(player, session.said = said);
             size += CubePayloads.FarAsOf.SIZE;
         }
-        Platform.INSTANCE.sendToPlayer(player, wire);
-        return size;
+        boolean deep = wire.deep() && Platform.INSTANCE.canSendToPlayer(player, CubePayloads.FarDeepColumn.TYPE);
+        Platform.INSTANCE.sendToPlayer(player, deep ? new CubePayloads.FarDeepColumn(wire) : wire);
+        return deep ? size : size - wire.depths().length;
     }
 
     public int cached() { return cache.size(); }
