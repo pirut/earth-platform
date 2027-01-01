@@ -466,12 +466,17 @@ class EarthLakeLevelsTest {
                 : Math.abs(x) < 140 && Math.abs(z) < 140 ? -25 : 2 + 30 * Math.sin(x / 55.0 + 1) * Math.cos(z / 60.0);
         try (SyntheticWorld world = new SyntheticWorld(ground, water)) {
             EarthGenerator generator = generator(world, 4);
-            int[] out = new int[2];
+            int[] out = new int[2], near = new int[2];
             for (int far = 0; far <= 7; far++) for (int dz = -576; dz <= 576; dz += 64) for (int dx = -576; dx <= 576; dx += 64) {
                 double off = Math.hypot(dx, dz);
                 if (far == 0) generator.ground(world.homeX + dx, world.homeZ + dz, out); else generator.farGround(far, world.homeX + dx, world.homeZ + dz, out);
                 String at = "level " + far + " at " + dx + ", " + dz + ": " + out[0] + " " + out[1];
                 if (off < 560 && Math.max(Math.abs(dx), Math.abs(dz)) > 200) assertEquals(SEA, out[1], at);
+                // And its own bed, not the shallows of a sea, whose color is another.
+                if (far > 5 && off < 560 && Math.max(Math.abs(dx), Math.abs(dz)) > 200) {
+                    generator.farGround(5, world.homeX + dx, world.homeZ + dz, near);
+                    assertEquals(near[0], out[0], 3, at);
+                }
                 if (Math.max(Math.abs(dx), Math.abs(dz)) <= 64) assertTrue(out[1] == DRY && out[0] >= SEA, at);
             }
         }

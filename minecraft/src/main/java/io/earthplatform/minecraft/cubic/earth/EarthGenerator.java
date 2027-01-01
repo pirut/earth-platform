@@ -1658,9 +1658,7 @@ public class EarthGenerator extends SurfaceGenerator {
                     seaCliff(dem, x, z, held, voxel, out);
                     if (out[1] != DRY || out[0] < held) return;
                 }
-                int shallow = held - inlandLakeDepth(x, z, held, voxel), surveyedBed = Mth.floor(SEA + 0.5 + metres);
-                out[0] = surveyedBed < shallow && metres >= lakeAnswer(x, z, voxel).lowest() ? surveyedBed : shallow;
-                out[1] = held;
+                lakeBed(x, z, held, metres, lakeAnswer(x, z, voxel), voxel, out);
                 return;
             }
             // A mountainside the land cover maps as water (#254) is land, whatever level the water round it has,
@@ -1698,11 +1696,14 @@ public class EarthGenerator extends SurfaceGenerator {
                 shadow = cliffShadowWater(dem, memo, x, z, voxel, sample[0], sample[1], steep, isGlacial, isFalling);
             }
             // Checked before hydrology-v2 shadow-reach stripping so coastal fjord water near a mountain shadow stays SEA.
-            // A lagoon is no shadow from afar either: near by it has its level whatever its ground reads.
-            if (!shadow && isCoastalSea(dem, x, z, metres, sample[2], steep, voxel, surface)
-                    || !river && farLagoon(x, z, voxel, mountainside ? Mth.floor(SEA + 0.5 + metres) : surface)) {
+            if (!shadow && isCoastalSea(dem, x, z, metres, sample[2], steep, voxel, surface)) {
                 out[0] = lagoonBed(x, z, metres, voxel);
                 out[1] = SEA;
+                return;
+            }
+            // A lagoon is no shadow from afar either: near by it has its level, and a lake's bed, whatever its ground reads.
+            if (!river && farLagoon(x, z, voxel, mountainside ? Mth.floor(SEA + 0.5 + metres) : surface)) {
+                lakeBed(x, z, SEA, metres, foundLake(x, z, LAKE_VOXEL), voxel, out);
                 return;
             }
             if (!shadow && surface != SEA) {
@@ -5709,6 +5710,13 @@ public class EarthGenerator extends SurfaceGenerator {
         return lakeSurface(dem, x, z, voxel, null);
     }
 
+
+    /** Water of a lake at its level, over the survey's bed if that is the deeper one and some of the lake's. */
+    private void lakeBed(int x, int z, int level, double metres, LakeLevels.Answer lake, int voxel, int[] out) {
+        int shallow = level - inlandLakeDepth(x, z, level, voxel), surveyedBed = Mth.floor(SEA + 0.5 + metres);
+        out[0] = surveyedBed < shallow && metres >= lake.lowest() ? surveyedBed : shallow;
+        out[1] = level;
+    }
 
     /**
      * Whether water in a voxel too wide for the lakes' own levels, which the older rules give {@code surface}, is a lagoon that has
