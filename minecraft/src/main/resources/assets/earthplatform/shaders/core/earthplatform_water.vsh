@@ -41,7 +41,18 @@ void main() {
         vec2 outward = vec2(corner >= 2 ? 1.0 : -1.0, corner == 1 || corner == 2 ? 1.0 : -1.0);
         float far = max(length(pos), 0.001);
         vec3 view = pos / far;
-        pos.xz += outward * EarthGrow * far * sqrt(max(1.0 - view.zx * view.zx, 0.0)) / max(abs(view.y), 1.0 / 256.0);
+        vec2 reach = EarthGrow * far * sqrt(max(1.0 - view.zx * view.zx, 0.0)) / max(abs(view.y), 1.0 / 1024.0);
+        // An edge lying exactly level or upright on screen, as at a yaw of 0 or 90 degrees, rounds alike in both
+        // rectangles, and reaching over it would draw a whole row twice. The curve bends edges, so none stays level.
+        if (EarthCurvature == 0.0) {
+            mat4 clip = ProjMat * ModelViewMat;
+            vec4 at = clip * vec4(pos, 1.0);
+            vec2 alongX = clip[0].xy * at.w - at.xy * clip[0].w, alongZ = clip[2].xy * at.w - at.xy * clip[2].w;
+            vec2 tilt = vec2(min(abs(alongZ.x), abs(alongZ.y)) / max(length(alongZ), 1e-12),
+                    min(abs(alongX.x), abs(alongX.y)) / max(length(alongX), 1e-12));
+            reach *= step(vec2(1e-6), tilt);
+        }
+        pos.xz += outward * reach;
     }
     height = pos.y;
     earthFrom = pos;
