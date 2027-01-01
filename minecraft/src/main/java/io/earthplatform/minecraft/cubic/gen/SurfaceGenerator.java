@@ -862,6 +862,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                                boolean materialize, boolean dense, boolean preview, FarGrid grid) {
         out.packet = null;
         out.depths = null;
+        out.poured = null;
         out.provisional = false;
         int v = 1 << level, width = 16 * v, x0 = columnX * width, z0 = columnZ * width, half = v >> 1;
         // Level 0 shares the exact 18x18 ground + 16x16 surface + layers cache with near cubes.
@@ -979,6 +980,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 // From the top that is drawn: water pouring in from beside stands whole voxels over this column's own.
                 int pour = grid.pours[cz * 16 + cx], over = pour == DRY ? 0 : Math.max(0, (pour >> level) - (water[g] >> level)) * v;
                 out.depths[cz * 16 + cx] = (byte) Math.min(255L, (long) water[g] - ground[g] + over);
+                if (over > 0) (out.poured == null ? out.poured = new int[256] : out.poured)[cz * 16 + cx] = over;
             }
         }
         boolean ranTrees = !preview && (giants || (v <= 4 && (anyTrees || mayHaveTreesNear(x0, z0, width))));

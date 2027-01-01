@@ -1126,7 +1126,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             }
         }
         for (int i = 0; i < changed.length; i++) if (changed[i]) out.sections.get(i).recalcBlockCounts();
-        out.depths = CityFarOverlay.depths(level, layout, out.bottom, out.depths, (cell, row) -> {
+        CityFarOverlay.depths(level, layout, out, (cell, row) -> {
             LevelChunkSection section = row >> 4 < out.sections.size() ? out.sections.get(row >> 4) : null;
             return section != null && section.getBlockState(cell & 15, row & 15, cell >> 4).getBlock() == net.minecraft.world.level.block.Blocks.WATER;
         });

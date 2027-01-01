@@ -234,11 +234,12 @@ class CityFarOverlayTest {
             runs.depths = terrain == null ? null : terrain.clone();
             FarColumn sections = dense(level, p, runs);
             assertTrue(CityFarOverlay.apply(level, p, runs));
-            byte[] other = CityFarOverlay.depths(level, p, sections.bottom, terrain, (cell, row) -> {
+            sections.depths = terrain == null ? null : terrain.clone();
+            CityFarOverlay.depths(level, p, sections, (cell, row) -> {
                 LevelChunkSection section = row >> 4 < sections.sections.size() ? sections.sections.get(row >> 4) : null;
                 return section != null && section.getBlockState(cell & 15, row & 15, cell >> 4).is(Blocks.WATER);
             });
-            assertArrayEquals(other, runs.depths);
+            assertArrayEquals(sections.depths, runs.depths);
             int dredged = 0, dry = 0;
             for (int i = 0; i < 256; i++) {
                 var cell = p.cells[i];

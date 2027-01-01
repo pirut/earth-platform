@@ -1579,6 +1579,7 @@ public final class FarServer {
             column.bottom = dense.bottom;
             System.arraycopy(dense.drops, 0, column.drops, 0, 256);
             column.depths = dense.depths;
+            column.poured = dense.poured;
             column.packet = null;
             column.sections.addAll(dense.sections);
         }
@@ -1633,6 +1634,8 @@ public final class FarServer {
      */
     private void foldSavedCubes(int level, int columnX, int columnZ, FarColumn column, LongList edits) throws IOException {
         if (edits.isEmpty()) return;
+        // From above, as the depth of water is measured.
+        edits.sort((it.unimi.dsi.fastutil.longs.LongComparator) (a, b) -> Integer.compare(CubeKey.y(b), CubeKey.y(a)));
         int perCube = 16 >> level, cubes = 1 << level;
         boolean blocks = level == Far.FINEST_LEVEL;
         FarBeds beds = FarBeds.of(level, columnX, columnZ, column);

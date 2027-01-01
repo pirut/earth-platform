@@ -29,6 +29,8 @@ public final class FarColumn {
      * column has any, and from a generator that does not say; the water then goes by its voxels.
      */
     @javax.annotation.Nullable public byte[] depths;
+    /** For each voxel column, how many blocks of its {@link #depths} are water pouring in from beside, over its own. Null for none; not sent. */
+    @javax.annotation.Nullable public int[] poured;
     /**
      * Set by the generator where the terrain is real but one input was guessed, as its data could not be had. The
      * column is sent as any other, is neither cached nor kept on disk, and is made again once
