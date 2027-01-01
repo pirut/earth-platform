@@ -17,6 +17,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ForkJoinPool;
 import java.util.function.DoubleBinaryOperator;
 import java.util.function.Predicate;
 import net.minecraft.world.level.block.Block;
@@ -48,7 +50,9 @@ class CanyonBedsTest {
                 if (k == 0) earth.enableReliefV2(); else earth.enableReliefV3();
                 made.add(earth);
             }
-            use.run(made.get(0), made.get(1), world.homeX, world.homeZ);
+            // On threads of its own, few and gone afterwards: each thread that asked a generator keeps what it read, and the common pool's outlive every world.
+            try (var threads = new ForkJoinPool(8)) { threads.submit(() -> { use.run(made.get(0), made.get(1), world.homeX, world.homeZ); return null; }).get(); }
+            catch (ExecutionException e) { for (Throwable t = e.getCause(); ; t = t.getCause()) { if (t instanceof Error error) throw error; if (t.getCause() == null) throw (Exception) t; } }
         } finally { chelsa.stop(0); }
     }
 
