@@ -22,7 +22,7 @@ final class FarBeds {
     private static final int NONE = Integer.MIN_VALUE, CORAL = 4;
     private final FarColumn column;
     private final int level, minX, minZ, step, across;
-    /** The highest block of water in each voxel column and the ground under it, as generated. On dry land both are a voxel under its top, as the ground is uneven within one. */
+    /** The highest block of water in each voxel column and the ground under it, as generated. On dry land both are a voxel under its top, as the ground is uneven within one; NONE for water whose generator does not say how deep it is. */
     private final int[] water = new int[256], ground = new int[256];
     /** For each place: the highest solid block in the water's top, as a hull or a dock, or NONE; the water's highest block, or NONE; its depth, or NONE until the ground is met; and the height down to which it is read. */
     private final int[] afloat, surface, depth, read;
@@ -45,6 +45,8 @@ final class FarBeds {
         int voxel = 1 << level, base = column.bottom * 16 * voxel;
         for (int cell = 0; cell < 256; cell++) {
             int deep = generated(cell);
+            water[cell] = NONE;
+            if (deep == 0 && top(cell, true) > top(cell, false)) continue;
             float top = base + (top(cell, deep > 0) + 1) * voxel - Short.toUnsignedInt(column.drops[cell]) / (float) Far.DROP_UNIT;
             water[cell] = deep > 0 ? Math.round(top - Far.WATER_SURFACE) - poured(cell) : Math.round(top) - 1 - voxel;
             ground[cell] = water[cell] - (deep == 0 || deep == 255 ? deep : deep - poured(cell));
@@ -78,6 +80,7 @@ final class FarBeds {
         int x0 = (cubeX - minX) * 16, z0 = (cubeZ - minZ) * 16, y0 = cubeY * 16;
         for (int z = step >> 1; z < 16; z += step) for (int x = step >> 1; x < 16; x += step) {
             int cell = (z0 + z >> level) << 4 | x0 + x >> level, at = (z0 + z) / step * 16 * across + (x0 + x) / step;
+            if (water[cell] == NONE) continue;
             asGenerated(at, cell, y0 + 16);
             read[at] = y0;
             for (int y = y0 + 15; y >= y0 && depth[at] == NONE; y--) {
@@ -118,6 +121,7 @@ final class FarBeds {
         int moved = Math.max(2, 1 << level >> 2);
         int[] deep = new int[across * across];
         for (int cell = 0; cell < 256; cell++) {
+            if (water[cell] == NONE) continue;
             int wet = 0, sum = 0, was = generated(cell);
             for (int j = 0; j < across; j++) for (int i = 0; i < across; i++) {
                 int at = ((cell >> 4) * across + j) * 16 * across + (cell & 15) * across + i;

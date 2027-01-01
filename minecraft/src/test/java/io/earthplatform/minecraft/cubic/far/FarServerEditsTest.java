@@ -394,6 +394,15 @@ class FarServerEditsTest {
             org.junit.jupiter.api.Assertions.assertNull(none);
     }
 
+    /** From a generator that does not say how deep its water is, all of it goes by its voxels, in saved cubes as round them. */
+    @Test void depthsTheGeneratorDoesNotSayStayUnsaid(@TempDir Path world) throws Exception {
+        Pool silent = new Pool() {
+            @Override public void farColumn(int level, int x, int z, FarColumn out) { super.farColumn(level, x, z, out); out.depths = null; }
+            @Override public void farColumnCompact(int level, int x, int z, FarColumn out) { super.farColumnCompact(level, x, z, out); out.depths = null; }
+        };
+        for (byte[] none : depths(world, silent, 3, 3, (x, y, z) -> y == BED + 1 ? Blocks.SAND : null)) org.junit.jupiter.api.Assertions.assertNull(none);
+    }
+
     /** One shaft sixty blocks and more down into a bed eight deep. */
     @Test void aNarrowShaftDoesNotDarkenTheWaterRoundIt(@TempDir Path world) throws Exception {
         byte[][] depths = depths(world, new Pool(), -14, 3, (x, y, z) -> x >= 4 && x < 8 && z >= 4 && z < 8 ? sea(y, -200, POOL) : sea(y, BED, POOL));
