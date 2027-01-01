@@ -20,7 +20,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 /** The order finished far columns are sent in: the newest plan's first, in its order, whenever they were finished. */
 class FarOutboxTest {
-    private static FarServer.Entry made(long key) { return FarServer.Entry.ofSections(key, 0, new short[256], new LevelChunkSection[0], false); }
+    private static FarServer.Entry made(long key) { return FarServer.Entry.ofSections(key, 0, new short[256], null, new LevelChunkSection[0], false); }
 
     private static List<Long> drain(FarOutbox outbox) {
         List<Long> out = new ArrayList<>();
