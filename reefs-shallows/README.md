@@ -7,7 +7,7 @@ Before (integration at a341e7b2) and after, in pairs, for worlds pinned to `eart
 - `3-from-afar.jpg`: Looe Key, Green Island, Bermuda, Bora Bora, Belize, Biscayne Bay, Florida Bay, Clearwater
 - `4-shores-near.jpg`: Nahant, Clearwater Memorial Causeway, Campbell Causeway, NASA Causeway
 - `5-horseshoe-bay.jpg`: the round shoal off Horseshoe Bay (a pier the land cover has as built-up), 512 m
-- `6-far-water-cause.jpg`: why far water has straight edges off Jandia, Hana and in New York harbour. Left the depth as the engine reads it, in whole voxels of each far level; middle and right the same floor with its exact depth. Nothing in this folder's pull request changes that; it is the engine's (Chunks3).
+- `6-far-water-cause.jpg`: why far water has straight edges at the NASA Causeway, Clearwater, Jandia, Hana and in New York harbour. Left the depth as the engine reads it, in whole voxels of each far level; middle and right the same floor with its exact depth. Nothing in this folder's pull request changes that; it is the engine's (Chunks3).
 
 Blue, pink, purple, red and yellow are corals, dark green is seagrass, grey-beige is sand under water.
 
