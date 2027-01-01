@@ -1706,7 +1706,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /**
      * The level of a column's water, in shore v2 no farther from the sea's than the way by water into a town's docks
-     * allows ({@link EarthDocks#slack}). A lake with a level of its own is not asked here but by {@link #basin}.
+     * allows ({@link EarthDocks#slack}). A lake with a level of its own is never asked.
      */
     private int docked(int x, int z, int voxel, int surface) {
         EarthDocks docks = surface == SEA ? null : docks(voxel);
@@ -1721,8 +1721,8 @@ public class EarthGenerator extends SurfaceGenerator {
         return docks != null && askDocks(docks, x, z, DOCK_JOINED) != 0;
     }
 
-    /** What {@link #askDocks} asks: the slack over and under the sea's level and beside the water, whether it is joined to the sea, and the slack of a lake. */
-    private static final int DOCK_OVER = 0, DOCK_UNDER = 1, DOCK_BESIDE = 2, DOCK_JOINED = 3, DOCK_BASIN = 4;
+    /** What {@link #askDocks} asks: the slack over and under the sea's level and beside the water, and whether it is joined to the sea. */
+    private static final int DOCK_OVER = 0, DOCK_UNDER = 1, DOCK_BESIDE = 2, DOCK_JOINED = 3;
 
     /**
      * An answer of the docks. Where a server refused the land cover to tell by there are none, for now, as with
@@ -1734,7 +1734,6 @@ public class EarthGenerator extends SurfaceGenerator {
             return switch (what) {
                 case DOCK_BESIDE -> docks.beside(x, z);
                 case DOCK_JOINED -> docks.joined(x, z) ? 1 : 0;
-                case DOCK_BASIN -> docks.opened(x, z);
                 default -> docks.slack(x, z, what == DOCK_OVER);
             };
         } catch (RefusedDataException refused) {
@@ -1769,16 +1768,12 @@ public class EarthGenerator extends SurfaceGenerator {
             // Where a bridge was taken away there is water, and the way goes on under it.
             @Override public int cover(int x, int z) {
                 int code = EarthGenerator.this.cover(x, z, 1);
-                return bridge(code, x, z) ? WorldCoverSource.WATER : code;
-            }
-            @Override public boolean opened(int x, int z) { return bridges != null && bridge(EarthGenerator.this.cover(x, z, 1), x, z); }
-            private boolean bridge(int code, int x, int z) {
-                return bridges != null && code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA && letThrough(x, z, 1);
+                return bridges != null && code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA && letThrough(x, z, 1) ? WorldCoverSource.WATER : code;
             }
             @Override public boolean sea(int sx, int sz) { return seaSample(sx, sz); }
             @Override public int level(int x, int z) {
                 if (EarthGenerator.this.cover(x, z, 1) == WorldCoverSource.NO_DATA || seaWater(x, z, 1)) return 0;
-                int held = bridges == null ? lakeLevel(coverMemo(), x, z, 1) : findLakeLevel(x, z, 1);
+                int held = lakeLevel(coverMemo(), x, z, 1);
                 return held != DRY ? EarthDocks.HELD + held - SEA : waterSurface(elevation(zoom(1), 1), x, z, 1) - SEA;
             }
             @Override public int ground(int x, int z) { return Mth.floor(0.5 + elevation(zoom(1), 1).metres(x, z)); }
@@ -4760,7 +4755,6 @@ public class EarthGenerator extends SurfaceGenerator {
         if (memo.levelKeys[slot] == key) return memo.levels[slot];
         long lacked = lackMark();
         int level = findLakeLevel(x, z, voxel);
-        if (bridges != null && EarthDocks.basin(level - SEA)) level = basin(x, z, voxel, level);
         // What was found for want of a file is told of each time, and never remembered.
         if (lackMark() != lacked) return level;
         memo.levelKeys[slot] = key;
@@ -4768,14 +4762,7 @@ public class EarthGenerator extends SurfaceGenerator {
         return level;
     }
 
-    /** A lake's level, or the docks' where water leads to it from a harbour through a bridge that was taken away ({@link EarthDocks#opened}). */
-    private int basin(int x, int z, int voxel, int level) {
-        EarthDocks docks = docks(voxel);
-        return docks == null ? level : Math.min(level, SEA + Math.min(EarthDocks.MOST, askDocks(docks, x, z, DOCK_BASIN)));
-    }
-
     private int findLakeLevel(int x, int z, int voxel) {
-        if (lakeLevels == null) return DRY;
         if (rivers != null && rawCover(x, z, voxel) == RIVER) return DRY;
         LakeLevels.Answer answer = lakeAnswer(x, z, voxel);
         return answer.level() ? Mth.floor(SEA + 0.5 + answer.surface()) : DRY;

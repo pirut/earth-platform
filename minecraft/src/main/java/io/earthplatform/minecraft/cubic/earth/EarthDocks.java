@@ -23,10 +23,8 @@ import net.minecraft.util.Mth;
  *
  * <p>The way starts at the sea's samples and never crosses dry ground, not even a lock's gates between two points, and from
  * a point to a column it goes by water too, block by block where dry ground lies near. A lake with a level of its own ends
- * it, and near the lake water may stand as high as the lake does. Only through a bridge that was taken away does it lead on
- * into a lake a little over the sea ({@link #opened}): that one had a level of its own for the bridge alone. Water more than
- * {@link EarthGenerator#TIDAL} blocks over the sea is a river: it keeps its level but for its mouth, where it climbs from the
- * sea.
+ * it, and near the lake water may stand as high as the lake does. Water more than {@link EarthGenerator#TIDAL} blocks over
+ * the sea is a river: it keeps its level but for its mouth, where it climbs from the sea.
  *
  * <p>Water the sea does not reach has the sea's level too where it lies beside the sea and little over it, and past that its
  * own, behind the same straight steps. In a town it climbs from the one to the other as a river's mouth does. It is never
@@ -48,8 +46,6 @@ final class EarthDocks {
         boolean sea(int sx, int sz);
         /** Blocks a water column stands over the sea by the older rules, plus {@link #HELD} in a lake with one level. */
         int level(int x, int z);
-        /** Whether a block of {@link #cover}'s water was a bridge that is taken away. */
-        default boolean opened(int x, int z) { return false; }
         /** Blocks the survey's ground stands over the sea at a column of land. */
         int ground(int x, int z);
         /** Blocks the water stands over the sea that takes the place of a bridge's deck at a column of land, or {@link #NO_DECK}. */
@@ -137,19 +133,18 @@ final class EarthDocks {
     /** Neither the sea nor joined to it; and joined to it outside any town. */
     private static final int FAR = 255, WILDS = 254;
     /** A tile's layers: the way from the sea to each point; the way from water that has the sea's level only for lying beside
-     * it; how much less than {@value #LAKE} blocks a lake near lets it stand; whether all the ground about it is open water; and
-     * whether it is a lake's the way led into. */
-    private static final int BESIDE = KEPT * KEPT, LAKES = 2 * BESIDE, CLEAR = 3 * BESIDE, BASIN = 4 * BESIDE, LAYERS = 5 * BESIDE;
+     * it; how much less than {@value #LAKE} blocks a lake near lets it stand; and whether all the ground about it is open water. */
+    private static final int BESIDE = KEPT * KEPT, LAKES = 2 * BESIDE, CLEAR = 3 * BESIDE, LAYERS = 4 * BESIDE;
     private static final byte[] NONE = new byte[0];
     /** In a patch, no dock near, and a column the land cover has no water at. */
     private static final byte FREE = 127, LAND = -1;
 
     private final World world;
-    private final Store tiles = new Store(128), waters = new Store(1024), banks = new Store(512), joins = new Store(256), basins = new Store(256);
+    private final Store tiles = new Store(128), waters = new Store(1024), banks = new Store(512), joins = new Store(256);
 
     EarthDocks(World world) { this.world = world; }
 
-    void shed() { for (Store store : new Store[] {tiles, waters, banks, joins, basins}) store.made.shed(); }
+    void shed() { for (Store store : new Store[] {tiles, waters, banks, joins}) store.made.shed(); }
 
     /**
      * The most blocks a column's water may stand over the sea's level, or under it; {@link Integer#MAX_VALUE} where no dock
@@ -178,26 +173,6 @@ final class EarthDocks {
         byte slack = patch == NONE ? FREE : patch[column(x, z)];
         return slack == FREE ? Integer.MAX_VALUE : slack;
     }
-
-    /**
-     * {@link #slack} over the sea's level for a column of a lake with a level of its own; {@link Integer#MAX_VALUE} unless water
-     * leads there from a dock, the shortest way through a bridge that was taken away. However near another dock lies, over land or by water the
-     * lake was always open to, it says nothing of the lake.
-     */
-    int opened(int x, int z) {
-        byte[] tile = tile(x, z);
-        if (tile == NONE) return Integer.MAX_VALUE;
-        int k = point(x, z), basin = 0;
-        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) basin += tile[BASIN + k + j * KEPT + i];
-        if (basin == 9 && tile[CLEAR + k] != 0) return direct(tile, k, x, z, false);
-        byte[] patch = patch(basins, x, z, () -> basin(corner(x), corner(z)));
-        byte slack = patch == NONE ? FREE : patch[column(x, z)];
-        // Far levels have water where the finest land cover has none.
-        return slack == LAND ? basin > 0 ? direct(tile, k, x, z, false) : Integer.MAX_VALUE : slack == FREE ? Integer.MAX_VALUE : slack;
-    }
-
-    /** Whether a lake's {@link World#level} is so little over the sea that a bridge alone may have parted it from a harbour. */
-    static boolean basin(int level) { return level > 0 && level <= EarthGenerator.TIDAL; }
 
     /** Whether water at a column is joined to the sea by water, in a town or near one. */
     boolean joined(int x, int z) {
@@ -302,17 +277,6 @@ final class EarthDocks {
         return all;
     }
 
-    /** The slack of a patch's columns by ways that enter a lake only through a bridge that was taken away. */
-    private byte[] basin(int x, int z) {
-        Around around = new Around(x, z, CREEK);
-        if (!around.docks) return NONE;
-        around.levels = new int[around.across * around.across];
-        Arrays.fill(around.levels, NO_DECK);
-        byte[] slack = around.water(false), all = new byte[PATCH * PATCH];
-        for (int k = 0; k < all.length; k++) all[k] = around.wet(around.at(k)) ? slack[around.at(k)] : LAND;
-        return all;
-    }
-
     /** How far under the sea's level the ground of a patch may lie. */
     private byte[] bank(int x, int z) {
         Around around = new Around(x, z, CREEK + BANK);
@@ -385,22 +349,6 @@ final class EarthDocks {
             if (wet[at] == 0) wet[at] = (byte) (EarthDocks.water(world.cover(x0 + at % across, z0 + at / across)) ? 1 : 2);
             return wet[at] == 1;
         }
-
-        /** The water's {@link World#level} by column, {@link #NO_DECK} where not asked yet; null where lakes end no way. */
-        @Nullable private int[] levels;
-
-        private int level(int at) {
-            if (levels[at] == NO_DECK) levels[at] = world.level(x0 + at % across, z0 + at / across);
-            return levels[at];
-        }
-
-        /** As {@link Reading#enters}, for columns side by side: a lake farther on is told of by its own points. */
-        private boolean enters(int from, int to) {
-            int level = level(to);
-            return level <= HELD / 2 || basin(level - HELD) && (level(from) == level || opened(from) || opened(to));
-        }
-
-        private boolean opened(int at) { return world.opened(x0 + at % across, z0 + at / across); }
 
         /** The slack at every column with a dock's water by water within {@value #CREEK} blocks, else {@link #FREE}. */
         byte[] water(boolean over) {
@@ -513,7 +461,7 @@ final class EarthDocks {
                     if (n >= 4 && (open >> n - 4 & 1 & open >> (n - 3 & 3)) == 0) continue;
                     if (wet(to) == land) continue;
                     if (n < 4 && (!land || low(to, way + cost))) open |= 1 << n;
-                    if (d + cost > reach || levels != null && !enters(k, to)) continue;
+                    if (d + cost > reach) continue;
                     // What is not close counts twice, so that no seed's part ends with a step at the reach.
                     int then = land ? deck(to) ? 2 * SIDE * Math.max(0, -heights[to]) : way + cost
                             : way + cost + Math.max(0, d + cost - 2 * CLOSE) - Math.max(0, d - 2 * CLOSE);
@@ -589,24 +537,17 @@ final class EarthDocks {
             }
             if (!towns()) return NONE;
 
-            byte[] near = near(true), far = new byte[SPAN * SPAN], beside = new byte[SPAN * SPAN], lake = new byte[SPAN * SPAN];
+            byte[] near = near(across), far = new byte[SPAN * SPAN], beside = new byte[SPAN * SPAN], lake = new byte[SPAN * SPAN];
             IntArrayList[] at = lists(SIDE * REACH + 1), climbs = lists(SIDE * CLIMB + 1), held = lists(2 * SIDE * LAKE + 1);
-            seed(at, near);
-            IntArrayList shores = new IntArrayList();
-            follow(at, far, SIDE * (LEVEL / STEP), true, true, shores);
+            for (int k = 0; k < near.length; k++) if (near[k] != (byte) FAR && town(k)) at[0].add(k);
+            follow(at, far, SIDE * (LEVEL / STEP), held);
             int from = MARGIN - EDGE - 2 * LAKE - CLIMB;
             for (int j = from; j < SPAN - from; j++) for (int i = from; i < SPAN - from; i++) {
                 int k = j * SPAN + i;
                 // A climb begins where the level part ends, so it says nothing new of that.
                 if ((far[k] & 0xFF) > SIDE * LEVEL / STEP && town(k) && wet(k) && world.beside(x(k), z(k)) && tidal(k) && level(k) >= 0) climbs[0].add(k);
             }
-            follow(climbs, beside, 0, false, true, shores);
-            for (int q = 0; q < shores.size(); q += 2) {
-                int to = shores.getInt(q + 1), stands = Math.abs(levels[to] - HELD);
-                // A lake the way leads into elsewhere stands no higher than that lets it.
-                if (far[to] != (byte) FAR) stands = Math.min(stands, height((far[to] & 0xFF) * STEP / 2.0 - CLOSE - LEVEL));
-                held[2 * SIDE * (LAKE - Math.min(LAKE, stands))].add(shores.getInt(q));
-            }
+            follow(climbs, beside, 0, held);
             // From the lakes' shores the leave to stand as high as they do wears off, half a block to a point.
             Arrays.fill(lake, (byte) FAR);
             for (int d = 0; d < held.length; d++) for (int q = 0; q < held[d].size(); q++) {
@@ -626,7 +567,6 @@ final class EarthDocks {
                 kept[BESIDE + to] = beside[k];
                 kept[LAKES + to] = lake[k];
                 kept[CLEAR + to] = (byte) (clear(k, far) ? 1 : 0);
-                kept[BASIN + to] = (byte) (far[k] != (byte) FAR && levels[k] != UNREAD && levels[k] > HELD / 2 ? 1 : 0);
                 any |= kept[to] != (byte) FAR || beside[k] != (byte) FAR;
             }
             return any ? kept : NONE;
@@ -647,11 +587,9 @@ final class EarthDocks {
 
         /**
          * Fills {@code far} with the ways by water from the points at 0, a list for each length. A river's are more than
-         * {@code level}, the length up to which water is level. Points beside a lake that ends the way go to {@code shores}, each
-         * with the lake's. {@code basins} tells whether ways lead into lakes at all, and {@code bridges} whether they pass where
-         * one was taken away.
+         * {@code level}, the length up to which water is level. Points beside a lake go to {@code held} by its height.
          */
-        private void follow(IntArrayList[] at, byte[] far, int level, boolean basins, boolean bridges, IntArrayList shores) {
+        private void follow(IntArrayList[] at, byte[] far, int level, IntArrayList[] held) {
             Arrays.fill(far, (byte) FAR);
             for (int d = 0; d < at.length; d++) for (int q = 0; q < at[d].size(); q++) {
                 int k = at[d].getInt(q);
@@ -661,13 +599,10 @@ final class EarthDocks {
                 int times = d >= level || town(k) ? 1 : WILD;
                 for (int n = 0; n < 8; n++) {
                     int to = next(k, n), step = n < 4 ? SIDE : SLANT;
-                    if (to < 0 || far[to] != (byte) FAR || d + times * step + home(to) >= at.length || !wet(to) || !open(k, to) || !bridges && opened(k, to)) continue;
+                    if (to < 0 || far[to] != (byte) FAR || d + times * step + home(to) >= at.length || !wet(to) || !open(k, to)) continue;
                     int height = level(to);
-                    if (height > HELD / 2 && !(basins && enters(k, d, to))) {
-                        shores.add(k);
-                        shores.add(to);
-                    } else {
-                        if (height > HELD / 2) height -= HELD;
+                    if (height > HELD / 2) held[2 * SIDE * (LAKE - Math.min(LAKE, Math.abs(height - HELD)))].add(k);
+                    else {
                         // A river leaves the sea's level at once.
                         int then = height > EarthGenerator.TIDAL ? Math.max(d + times * step, level + step) : d + times * step;
                         if (then < at.length) at[then].add(to);
@@ -676,39 +611,8 @@ final class EarthDocks {
             }
         }
 
-        private void seed(IntArrayList[] at, byte[] near) { for (int k = 0; k < near.length; k++) if (near[k] != (byte) FAR && town(k)) at[0].add(k); }
-
-        /** The ways as they were with all the bridges, made when a lake first asks. */
-        @Nullable private byte[] shut;
-
-        /**
-         * Whether a way of length {@code d} to a point leads on into the lake at the next: from the same lake, or if a bridge that
-         * was taken away lay on the way, so that it was longer before or there was none. Lengths tell the same in every tile
-         * that reads the two points, while whether there was any way at all depends on how far a tile looks.
-         */
-        private boolean enters(int from, int d, int to) {
-            int level = level(to);
-            if (!basin(level - HELD)) return false;
-            if (level(from) == level || opened(from, to)) return true;
-            if (shut == null) {
-                IntArrayList[] at = lists(SIDE * REACH + 1);
-                seed(at, near(false));
-                follow(at, shut = new byte[SPAN * SPAN], SIDE * (LEVEL / STEP), false, false, new IntArrayList());
-            }
-            return (shut[from] & 0xFF) > d;
-        }
-
-        /** Whether a bridge was taken away between two points side by side. */
-        private boolean opened(int a, int b) {
-            if (wet[a] == SEA && wet[b] == SEA) return false;
-            int xa = x(a), za = z(a), xb = x(b), zb = z(b), steps = (Math.abs(xb - xa) + Math.abs(zb - za)) / 2;
-            for (int s = 0; s <= steps; s++) if (world.opened(xa + (xb - xa) * s / steps, za + (zb - za) * s / steps)) return true;
-            return false;
-        }
-
-        /** The points joined to one of the sea's samples by at most {@value #NEAR} blocks of water, no river's nor a lake's. {@code bridges} as in {@link #follow}. */
-        private byte[] near(boolean bridges) {
-            int across = SPAN / EVERY + 2;
+        /** The points joined to one of the sea's samples by at most {@value #NEAR} blocks of water, no river's nor a lake's. */
+        private byte[] near(int across) {
             byte[] near = new byte[SPAN * SPAN];
             Arrays.fill(near, (byte) FAR);
             IntArrayList[] at = lists(SIDE * NEAR / STEP + 1);
@@ -728,7 +632,7 @@ final class EarthDocks {
                 near[k] = (byte) d;
                 for (int n = 0; n < 8; n++) {
                     int to = next(k, n), then = d + (n < 4 ? SIDE : SLANT);
-                    if (to >= 0 && then < at.length && near[to] == (byte) FAR && then + home(to) < at.length + SIDE * REACH && wet(to) && open(k, to) && tidal(to) && (bridges || !opened(k, to))) at[then].add(to);
+                    if (to >= 0 && then < at.length && near[to] == (byte) FAR && then + home(to) < at.length + SIDE * REACH && wet(to) && open(k, to) && tidal(to)) at[then].add(to);
                 }
             }
             return near;
