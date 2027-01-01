@@ -40,6 +40,7 @@ import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
+import io.earthplatform.minecraft.cubic.gen.SeaLife;
 import io.earthplatform.minecraft.cubic.gen.Strata;
 import io.earthplatform.minecraft.cubic.gen.Towers;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
@@ -227,6 +228,8 @@ public class EarthGenerator extends SurfaceGenerator {
     private boolean reliefV3, forestV2;
     /** The sea's floor in worlds pinned to it, or null in every other. */
     @Nullable private SeaFloor seaFloor;
+    /** Where that sea's water is clear enough for reefs. */
+    @Nullable private ReefWaters reefWaters;
 
     /** Keeps hydrology caches registered with {@link MemoryPressure} once all cache fields are initialized. */
     @SuppressWarnings("unused")
@@ -689,7 +692,10 @@ public class EarthGenerator extends SurfaceGenerator {
         levelCells.shed();
         saltPans.shed();
         surveys.shed();
-        if (seaFloor != null) seaFloor.shed();
+        if (seaFloor != null) {
+            seaFloor.shed();
+            reefWaters.shed();
+        }
         wideCaps.shed();
         cones.shed();
         canopyColumns.shed();
@@ -991,7 +997,7 @@ public class EarthGenerator extends SurfaceGenerator {
         GlobalElevation floor = GlobalElevation.certain(grid, composite, coarse), detail = fine == coarse ? floor : GlobalElevation.certain(grid, composite, fine);
         // Worlds whose hydrology is older than v4 wait for no refused file but the land cover's.
         if (coverSlopes == null) mapArrivals = cover.arrivalCounter();
-        seaFloor = new SeaFloor(new SeaFloor.World() {
+        SeaFloor.World sea = new SeaFloor.World() {
             @Override public double coarse(double x, double z) { return floor.metres(x, z); }
             @Override public double fine(double x, double z) { return detail.metres(x, z); }
             @Override public long[] water(int cx, int cz, boolean roads) {
@@ -1006,7 +1012,9 @@ public class EarthGenerator extends SurfaceGenerator {
             @Override public boolean deepSea(double x, double z, double half) { return EarthGenerator.this.deepSea(composite, coarse, fine, x, z, half); }
             @Override public long lackMark() { return EarthGenerator.this.lackMark(); }
             @Override @Nullable public java.util.function.BooleanSupplier lackedSince(long mark) { return EarthGenerator.this.lackedSince(mark); }
-        });
+        };
+        seaFloor = new SeaFloor(sea);
+        reefWaters = new ReefWaters(sea, grid::groundMetresPerBlock, 40_075_017 / grid.worldWidthBlocks());
     }
 
     /** Adds to a cell's water samples those under the map's bridges and causeways: a bridge that is gone has no shore. */
@@ -1049,6 +1057,7 @@ public class EarthGenerator extends SurfaceGenerator {
         for (GeoBox box : boxes)
             if (box.minLon() > box.maxLon() || Math.abs(box.minLat()) > 85 || Math.abs(box.maxLat()) > 85
                     || !onTheMap(pixels(box, coarse, 3), coarse) || !onTheMap(pixels(box, fine, 2), fine)) return false;
+        boolean abyss = true;
         for (GeoBox box : boxes) {
             int[] in = pixels(box, coarse, 3);
             int wide = in[2] - in[0] + 1, high = in[3] - in[1] + 1;
@@ -1061,8 +1070,11 @@ public class EarthGenerator extends SurfaceGenerator {
             for (int j = 1; j < high - 1; j++) for (int i = 1; i < wide - 1; i++) {
                 int k = j * wide + i;
                 if (!SeaFloor.plain(-at[k], Math.abs(at[k - 1] + at[k + 1] + at[k - wide] + at[k + wide] - 4 * at[k]), pixel)) return false;
+                abyss &= -at[k] > SeaFloor.ABYSS;
             }
         }
+        // A ship's soundings of a floor nobody sees do not matter either.
+        float unseen = abyss ? (float) -SeaFloor.ABYSS : Float.NEGATIVE_INFINITY;
         int asOf = mapArrivals.getAsInt();
         for (GeoBox box : boxes) {
             int code = cover.scanBox(box.minLat(), box.minLon(), box.maxLat(), box.maxLon(), WATER_OVERVIEW, WorldCoverSource.GRASSLAND);
@@ -1075,7 +1087,7 @@ public class EarthGenerator extends SurfaceGenerator {
             }
             // Where the finer tiles have no depths of their own they read exactly 0.
             if (fine != coarse && !eachRow(composite, fine, pixels(box, fine, 2), (values, from, count, row, column) -> {
-                for (int k = from; k < from + count; k++) if (values[k] != 0) return false;
+                for (int k = from; k < from + count; k++) if (values[k] != 0 && !(values[k] < unseen)) return false;
                 return true;
             })) return false;
         }
@@ -2953,13 +2965,19 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final int DEEP_VOXEL = 32;
     private final ThreadLocal<SeaFloor.Spot> floorAt = ThreadLocal.withInitial(SeaFloor.Spot::new);
 
-    /** Depth of the sea in worlds pinned to its floor, at least one block: {@link SeaFloor}'s, on a shelf down from the shore. */
-    private int floorDepth(int x, int z, int voxel) {
+    /** The sea's floor and the way to its shore at a column, as its level reads them. */
+    private SeaFloor.Spot seaFloorAt(int x, int z, int voxel) {
         SeaFloor.Spot at = floorAt.get();
         if (voxel < DEEP_VOXEL || !seaFloor.deep(x + 0.5, z + 0.5, at)) {
             if (voxel > SeaFloor.STEP) seaFloor.at(x + 0.5, z + 0.5, Math.min(4, voxel / SeaFloor.STEP), at);
             else seaFloor.at(x + 0.5, z + 0.5, at);
         }
+        return at;
+    }
+
+    /** Depth of the sea in worlds pinned to its floor, at least one block: {@link SeaFloor}'s, on a shelf down from the shore. */
+    private int floorDepth(int x, int z, int voxel) {
+        SeaFloor.Spot at = seaFloorAt(x, z, voxel);
         double floor = at.depth;
         // The shelf is hardly wider than the widest columns: the way to the shore by the points does for them.
         if (at.shore < SeaFloor.SHORE) floor = Math.min(floor, voxel >= SeaFloor.STEP ? SeaFloor.shelf(at.shore, 0) : shelf(x, z, voxel, floor));
@@ -2979,13 +2997,13 @@ public class EarthGenerator extends SurfaceGenerator {
                 // ring's sight changed the shelf of the beach beside the column at a stroke.
                 if ((met >> k & 1) != 0) continue;
                 double px = x + RING_X[k] * radius, pz = z + RING_Z[k] * radius;
-                if (wetNow(px, pz, voxel)) continue;
+                if (noShore(px, pz, voxel)) continue;
                 met |= 1 << k;
                 boolean built = cover(px, pz, voxel) == WorldCoverSource.BUILT_UP;
                 double low = inner, high = radius;
                 for (int step = 0; step < 4; step++) {
                     double middle = (low + high) * 0.5;
-                    if (wetNow(x + RING_X[k] * middle, z + RING_Z[k] * middle, voxel)) low = middle; else high = middle;
+                    if (noShore(x + RING_X[k] * middle, z + RING_Z[k] * middle, voxel)) low = middle; else high = middle;
                 }
                 most = Math.min(most, SeaFloor.shelf((low + high) * 0.5, built ? 1 : 0));
             }
@@ -2993,6 +3011,25 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         return most;
     }
+
+    /**
+     * Whether the sea's shelf passes under a point: water, or a pier or a moored ship the land cover has as built-up where the survey
+     * reads the sea's floor. {@link #surveyed} lays water there ({@link #bridged}), and shelved down from as a shore, one off Horseshoe
+     * Bay stood on a round shoal a block under the water.
+     */
+    boolean noShore(double x, double z, int voxel) {
+        if (wetNow(x, z, voxel)) return true;
+        int px = Mth.floor(x), pz = Mth.floor(z);
+        if (cover(x, z, voxel) != WorldCoverSource.BUILT_UP) return false;
+        // The height first: quays and towns are built up too, and a deck's walk reads dozens of columns.
+        GlobalElevation dem = elevation(zoom(Math.max(1, Integer.numberOfTrailingZeros(voxel))), voxel);
+        if (dem.metres(px + 0.5, pz + 0.5) > SUNK) return false;
+        // Along its edge a point between two columns can be the pier's, and its own column water. A polder's canal is not the sea.
+        return openWater(px, pz, voxel) || bridged(dem, coverMemo(), px, pz, voxel) == SEA;
+    }
+
+    /** Height in metres under which ground is the sea's floor, whatever the land cover has over it. */
+    private static final double SUNK = -1;
 
     /** {@link #wideDepthCap}'s answers in worlds pinned to the sea's floor. */
     private final HydroCache<SeaFloor.Kept<Double>> wideCaps = new HydroCache<>(1 << 10);
@@ -3010,13 +3047,22 @@ public class EarthGenerator extends SurfaceGenerator {
         if (known != null && known.holds()) return known.value();
         long mark = lackMark();
         double cap = wideDepthCap(cx, cz, surveyProbe);
-        wideCaps.put(key, new SeaFloor.Kept<>(cap, lackedSince(mark)));
+        wideCaps.putOrReplace(key, new SeaFloor.Kept<>(cap, lackedSince(mark)));
         return cap;
     }
 
     /** What {@link #wideDepthCap} asks of a cell, from its survey alone: the levels of its water cost many times more, and play no part. */
     private final CellProbe surveyProbe = (cx, cz) -> {
         int asOf = floorArrivals();
+        // A cell that is mostly water is asked for nothing but that, which the land cover knows. Its survey reads 256 heights besides, and
+        // round every column of a wide shallow sea lie dozens of such cells.
+        long[] mask = coverWater(cx, cz);
+        int covered = 0;
+        for (int w = 0; w < NO_SEA.length; w++) covered += Long.bitCount(mask[w] | mask[NO_SEA.length + w]);
+        if (covered > RELIEF_WATER_LIMIT) {
+            if (mask.length > 2 * NO_SEA.length) lacksMap(asOf);
+            return new WaterCell(0, covered, 0, NO_SEA, NO_SEA);
+        }
         Survey survey = survey(cx, cz);
         if (survey.lacking) lacksMap(asOf);
         // The open sea has no land cover.
@@ -3663,7 +3709,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (hydrologyV2 && code == WorldCoverSource.BARE && !rivers.drained(lat, lon) && volcanic(Mth.floor(x), Mth.floor(z))) {
                 return code;
             }
-            if (seaFloor != null && spit(riverX - 0.5, riverZ - 0.5, voxel, lat, lon)) return code;
+            if (seaFloor != null && spit(riverX - 0.5, riverZ - 0.5, voxel, lat, lon, code)) return code;
             if (code != WorldCoverSource.BUILT_UP) return RIVER;
             if (point == null) point = new GeoPoint(lat, lon);
             if (narrowRiver(point) && !climbingTownRiver(x, z, point)) return RIVER;
@@ -3900,35 +3946,102 @@ public class EarthGenerator extends SurfaceGenerator {
      * its pixels, that water begins, and how much farther out it still is; and the least height, in
      * metres, of such ground over the sea.
      */
-    private static final int SPIT_WATER = 40, SPIT_NEAR = 5, SPIT_WIDE = 6;
+    private static final int SPIT_WATER = 40, SPIT_NEAR = 8, SPIT_WIDE = 6;
     private static final double SPIT_HEIGHT = 1;
+    /** The same of sand that slopes to the sea, and of ground the record saw wet up to so many percent of the time: what tides and storms wash. */
+    private static final double BEACH_HEIGHT = 1.2;
+    private static final int BEACH_WET = 5, BEACH_TIDES = 30, BEACH_SEA = 80;
+    /** Steps the eight ways round, in turn; those south and north are the same a quarter on. */
+    private static final int[] COMPASS_X = {1, 1, 0, -1, -1, -1, 0, 1};
 
     /**
      * Whether a river the river map draws over land runs down the middle of a spit, a bar or a causeway. The map closes gaps
      * of a few pixels between water in line, so that trees do not cut a river in pieces, and closed the ground between two
      * seas the same way: a channel ran lengthwise down every strip some fifty to a hundred metres wide, as from Lynn to
      * Nahant. Such ground stands clear of the water, lies between wide water on two opposite sides, and is part of a core two
-     * pixels across that the record never saw under water, as no bridge's deck is. A stream's own channel stays.
+     * pixels across that the record never saw under water, as no bridge's deck is, or is a beach. A stream's own channel stays.
      */
-    private boolean spit(double x, double z, int voxel, double lat, double lon) {
+    private boolean spit(double x, double z, int voxel, double lat, double lon, int code) {
         if (waterRecord == null) return false;
         int px = Mth.floor((lon + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE), pz = Mth.floor((SurfaceWaterSource.NORTH - lat) * SurfaceWaterSource.PIXELS_PER_DEGREE);
         int asOf = mapArrivals.getAsInt();
         try {
-            if (!neverWet(px, pz) || !betweenWater(px, pz) || rivers.drained(lat, lon)) return false;
+            double height = neverWet(px, pz, 0) ? SPIT_HEIGHT
+                    : code == WorldCoverSource.BARE && (neverWet(px, pz, BEACH_WET) || beach(px, pz)) && !channel(px, pz) ? BEACH_HEIGHT : Double.NaN;
+            return plain[zoom(Math.max(1, Integer.numberOfTrailingZeros(voxel)))].metres(x + 0.5, z + 0.5) >= height && betweenWater(px, pz) && !rivers.drained(lat, lon);
         } catch (RefusedDataException refused) {
             // As shadedSlope: the older rule stands for now, and the ground is made anew once the file has come.
             if (coverSlopes == null || Thread.currentThread().isInterrupted()) throw refused;
             lacksMap(asOf);
             return false;
         }
-        return plain[zoom(Math.max(1, Integer.numberOfTrailingZeros(voxel)))].metres(x + 0.5, z + 0.5) >= SPIT_HEIGHT;
     }
 
     /** Whether wide water lies close by on two opposite sides of a pixel of the surface water record. */
     private boolean betweenWater(int px, int pz) {
         for (int k = 0; k < 4; k++)
             if (wideWater(px, pz, RING_STEP_X[k], RING_STEP_Z[k]) && wideWater(px, pz, -RING_STEP_X[k], -RING_STEP_Z[k])) return true;
+        return false;
+    }
+
+    /** Whether a pixel is wet much of the time because the tides come up to it: every one from it to the water, over a broad front, is at least as wet. A creek has drier ground beside it. */
+    private boolean beach(int px, int pz) {
+        int own = waterRecord.certainOccurrence(px, pz), front = 0;
+        if (own < BEACH_TIDES || own >= BEACH_SEA) return false;
+        for (int k = 0; k < 10 && front < 3; k++) {
+            int dx = COMPASS_X[k & 7], dz = COMPASS_X[k + 2 & 7], out = 1, wet;
+            while ((wet = waterRecord.certainOccurrence(px + dx * out, pz + dz * out)) >= own && wet < BEACH_SEA && out < SPIT_NEAR) out++;
+            front = wet >= BEACH_SEA ? front + 1 : 0;
+        }
+        return front >= 3;
+    }
+
+    /** Pixels a narrow channel is wide at most, and along which one is followed from a bar's middle to the water. */
+    private static final int CHANNEL_WIDE = 3, CHANNEL_LONG = 24;
+
+    /**
+     * Whether a pixel lies in a narrow channel through a bar: a trace a few pixels wide, wet at least twice as often as the ground on both
+     * sides of it, that can be followed both ways to the water. The tide runs through such an inlet, though the record saw its
+     * sand under water only a few times.
+     */
+    private boolean channel(int px, int pz) {
+        if (waterRecord.certainOccurrence(px, pz) == 0) return false;
+        for (int k = 0; k < 4; k++)
+            if (narrow(px, pz, COMPASS_X[k + 2 & 7], COMPASS_X[k + 4 & 7]) && leadsToWater(px, pz, k) && leadsToWater(px, pz, k + 4)) return true;
+        return false;
+    }
+
+    /** Whether ground wet no more than half as often lies on both sides of a pixel, no farther apart than a channel is wide. */
+    private boolean narrow(int px, int pz, int dx, int dz) {
+        int drier = waterRecord.certainOccurrence(px, pz) / 2, apart = 0;
+        for (int side = -1; side <= 1; side += 2) {
+            int out = 1;
+            while (waterRecord.certainOccurrence(px + side * dx * out, pz + side * dz * out) > drier) if (++out + apart > CHANNEL_WIDE + 1) return false;
+            apart += out;
+        }
+        return apart <= CHANNEL_WIDE + 1;
+    }
+
+    /**
+     * Whether a trace runs on from a pixel, one way of the compass or a step to either side of it, to water. At its mouth it may widen,
+     * and it may be drier than where it was begun: an inlet is driest at its sill.
+     */
+    private boolean leadsToWater(int px, int pz, int way) {
+        int wide = 0;
+        for (int step = 0; step < CHANNEL_LONG; step++) {
+            int most = -1, next = 0;
+            // Straight on before either side.
+            for (int turn = 0; turn < 3; turn++) {
+                int to = way + (turn == 2 ? -1 : turn) & 7, wet = waterRecord.certainOccurrence(px + COMPASS_X[to], pz + COMPASS_X[to + 2 & 7]);
+                if (wet > most) { most = wet; next = to; }
+            }
+            if (most >= SPIT_WATER) return true;
+            if (most < 1) return false;
+            px += COMPASS_X[next];
+            pz += COMPASS_X[next + 2 & 7];
+            wide = narrow(px, pz, COMPASS_X[way + 2 & 7], COMPASS_X[way + 4 & 7]) ? 0 : wide + 1;
+            if (wide > 2) return false;
+        }
         return false;
     }
 
@@ -3943,13 +4056,13 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * Whether a pixel of the surface water record is one of some two by two that never were under water. A cut or a creek of a
-     * pixel's width, seen wet but a few times, stays, however dry the ground beside it.
+     * Whether a pixel of the surface water record is one of some two by two that never were under water, or no more than {@code most}
+     * percent of the time. A cut or a creek of a pixel's width, seen wet but a few times, stays, however dry the ground beside it.
      */
-    private boolean neverWet(int px, int pz) {
+    private boolean neverWet(int px, int pz, int most) {
         for (int j = -1; j <= 0; j++) for (int i = -1; i <= 0; i++)
-            if (waterRecord.certainOccurrence(px + i, pz + j) == 0 && waterRecord.certainOccurrence(px + i + 1, pz + j) == 0
-                    && waterRecord.certainOccurrence(px + i, pz + j + 1) == 0 && waterRecord.certainOccurrence(px + i + 1, pz + j + 1) == 0) return true;
+            if (waterRecord.certainOccurrence(px + i, pz + j) <= most && waterRecord.certainOccurrence(px + i + 1, pz + j) <= most
+                    && waterRecord.certainOccurrence(px + i, pz + j + 1) <= most && waterRecord.certainOccurrence(px + i + 1, pz + j + 1) <= most) return true;
         return false;
     }
 
@@ -7706,6 +7819,9 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     @Override protected Surface farCover(Surface near, int x, int z) {
+        // A meadow's floor, on which no blades are drawn: as the levels farther out have it. No other floor of the sea is mud.
+        if (seaFloor != null && near.top().is(Blocks.MUD) && (near.biome() == warmOcean || near.biome() == lukewarmOcean || near.biome() == ocean || near.biome() == deepLukewarmOcean || near.biome() == deepOcean || near.biome() == coldOcean || near.biome() == deepColdOcean))
+            return new Surface(near.biome(), Blocks.MOSS_BLOCK.defaultBlockState(), Blocks.MOSS_BLOCK.defaultBlockState(), 0, 0, 0, 0, 0, false);
         FieldRules rules = fields;
         if (rules == null || cover == null || !(near.top().is(Blocks.FARMLAND) || near.top().is(Blocks.GRASS_BLOCK) || near.top().is(Blocks.ROOTED_DIRT))) return near;
         FieldRules.Plot plot = rules.known(x, z);
@@ -8301,13 +8417,19 @@ public class EarthGenerator extends SurfaceGenerator {
             boolean frozen = state == LakeIce.State.ICE;
             Surface lake = lake(x, z, y, water, t, frozen, voxel);
             // Keep the ice and glacial-flour biomes, and the lagoon classifier, exactly as before.
-            if (shoreV1 && !frozen && lake.biome() != glacialLake && lake.biome() != warmOcean) lake = shoreBed(lake, x, z, water - y, t, slope / 2.4, false, false);
-            if (lake.biome() == warmOcean && !reefs(local)) lake = lukewarm(lake);
+            if (shoreV1 && !frozen && lake.biome() != glacialLake && lake.biome() != warmOcean) lake = shoreBed(lake, x, z, water - y, t, slope / 2.4, false, 0, voxel);
+            if (lake.biome() == warmOcean && seaFloor != null) {
+                double reefs = reefShare(x, z, water - y, water, t);
+                if (!reefs(local) && reefs == 0) lake = lukewarm(lake);
+                // A lagoon at the sea's own level has the sea's reefs and seagrass.
+                if (shoreV1) lake = shoreBed(lake, x, z, water - y, t, slope / 2.4, true, reefs, voxel);
+            }
             columnMemo.get().floe = state == LakeIce.State.FLOE;
             return lake;
         }
         if (water != DRY) {
-            return seaSurface(x, z, water - y, t, slope / 2.4, reefs(local));
+            double reefs = seaFloor == null ? 1 : reefShare(x, z, water - y, water, t);
+            return seaSurface(x, z, water - y, t, slope / 2.4, reefs(local), reefs, voxel);
         }
         // Summed block steps over two blocks each way, as a rough rise per run.
         double steep = slope / 2.4;
@@ -8454,47 +8576,102 @@ public class EarthGenerator extends SurfaceGenerator {
         return new Surface(b, floor, floor, 0, 0, 0, 0, 0, false);
     }
 
-    /** The sea's biome and floor at a depth. @param reefs whether coral may grow */
-    Surface seaSurface(int x, int z, int depth, double t, double slope, boolean reefs) {
+    /** The sea's biome and floor at a depth. @param warm whether winters are warm @param reefs {@link #reefShare} */
+    Surface seaSurface(int x, int z, int depth, double t, double slope, boolean warm, double reefs, int voxel) {
         Surface ocean = oceanSurface(x, z, depth, t);
-        if (ocean.biome() == warmOcean && !reefs) ocean = lukewarm(ocean);
-        return shoreV1 && t >= -2 ? shoreBed(ocean, x, z, depth, t, slope, true, reefs) : ocean;
+        if (ocean.biome() == warmOcean && !warm && reefs == 0) ocean = lukewarm(ocean);
+        return shoreV1 && t >= -2 ? shoreBed(ocean, x, z, depth, t, slope, true, reefs, voxel) : ocean;
     }
 
-    /** Mean of the coldest quarter, in degrees, that reef corals need. */
+    /** Mean of the coldest quarter, in degrees, of a warm sea. */
     private static final double REEF_WINTER = 18.2;
 
     /**
-     * Whether winters are mild enough for coral, in worlds pinned to the sea's floor; others go by the year's mean alone. The coldest
+     * Whether winters are mild enough for a warm sea, in worlds pinned to the sea's floor; others go by the year's mean alone. The coldest
      * quarter is estimated as {@link #mangroveClimate} does: 22 degrees off Key West and 19 off Naples, but 17 at Tampa Bay and
-     * Clearwater, whose floor is sand and seagrass and was a reef from shore to shore.
+     * Clearwater. Where corals grow in it is for {@link #reefShare} to say.
      */
     boolean reefs(@Nullable Local local) {
         return seaFloor == null || local == null || 2 * local.temperature() - local.warmest() >= REEF_WINTER;
     }
 
+    private final ThreadLocal<ReefWaters.Spot> reefAt = ThreadLocal.withInitial(ReefWaters.Spot::new);
+
+    /** How good a place's sea is for reefs, 0 to 1: warm the whole year and clear ({@link ReefWaters}). Only in worlds pinned to the sea's floor. */
+    double reefShare(int x, int z) {
+        // The climate at the sea's surface, unfrayed: the floor and what grows on it ask apart, and must hear the same.
+        Local local = local(x, z, SEA, false);
+        double mild = ReefWaters.mild(local.temperature(), local.warmest());
+        return mild == 0 ? 0 : mild * reefWaters.clear(x + 0.5, z + 0.5, local.warmest(), reefAt.get());
+    }
+
+    /**
+     * {@link #reefShare} at a column of water, 0 where the cold, the depth or the water's level rules coral out. Its floor and what grows on it
+     * both ask here. @param t the year's mean there, frayed or not: far under what coral needs the climate is not asked again
+     */
+    private double reefShare(int x, int z, int depth, int water, double t) {
+        return t > 12 && depth <= SeaLife.REEF_FOOT && Math.abs(water - SEA) <= 1 ? reefShare(x, z) : 0;
+    }
+
+    /** Blocks from the shore within which no coral grows, and from which nothing hinders it: surf and sand, and every harbour and canal. */
+    private static final double SURF = 40, OFF_SHORE = 110;
+    private final ThreadLocal<double[]> reefFalls = ThreadLocal.withInitial(() -> new double[2]);
+
+    /** {@link SeaLife#reef} at a column of the sea, by its {@link #reefShare}: over 0 where coral stands. */
+    private double reef(int x, int z, int depth, double share, int voxel) {
+        if (share == 0 || depth < SeaLife.REEF_TOP || depth > SeaLife.REEF_FOOT) return Double.NEGATIVE_INFINITY;
+        SeaFloor.Spot at = seaFloorAt(x, z, voxel);
+        share *= SeaFloor.ramp(at.shore, SURF, OFF_SHORE);
+        if (share == 0) return Double.NEGATIVE_INFINITY;
+        double[] falls = reefFalls.get();
+        falls[0] = falls[1] = 0;
+        // Columns wider than a spur show none.
+        if (voxel <= 8) seaFloor.falls(x + 0.5, z + 0.5, at, falls);
+        return SeaLife.reef(patches::getValue, x, z, depth, share, falls[0], falls[1]);
+    }
+
+    private int coralKind(int x, int z) { return SeaLife.kind(patches::getValue, x, z, mix(x, 0x434F52L, z)); }
+
+    /** Seas warmer than this, in degrees, have no kelp. */
+    private static final double KELP_WARMTH = 19;
+
+    @Override @Nullable protected SeaLife.Growth seaLife(Surface surface, int x, int z, int depth, int water) {
+        Holder<Biome> biome = surface.biome();
+        if (seaFloor == null || !shoreV1 || biome == river || biome == glacialLake || biome == frozenRiver) return null;
+        double t = local(x, z, SEA, false).temperature();
+        double reef = reef(x, z, depth, reefShare(x, z, depth, water, t), 1);
+        // The floor says where: coral stands on coral.
+        if (reef > 0 && surface.top().is(SeaLife.coralBlock(coralKind(x, z)).getBlock()))
+            return new SeaLife.Growth(SeaLife.height(patches::getValue, x, z, depth, reef), coralKind(x, z), 0, 0);
+        double meadow = SeaLife.meadow(patches::getValue, x, z, depth, reef);
+        return new SeaLife.Growth(-1, 0, SeaLife.seagrass(depth, reef, meadow), t > KELP_WARMTH ? 0 : (int) (190 * SeaLife.kelp(patches::getValue, x, z, depth) * (1 - meadow)));
+    }
+
     /** Warm sea without reefs: in the warm ocean's biome corals are planted. */
     private Surface lukewarm(Surface sea) { return new Surface(lukewarmOcean, sea.top(), sea.under(), 0, 0, 0, 0, 0, false); }
 
-    /** Which of three corals the floor of a reef has: in patches of any shape, or in the squares of worlds made before. */
-    private int coral(int x, int z) {
-        if (seaFloor == null) return (int) Math.floorMod(mix(Math.floorDiv(x, 7), 101, Math.floorDiv(z, 7)), 3);
-        double kind = patches.getValue(x / 9.0 + 23.7, z / 9.0 - 51.9);
-        return kind < -0.12 ? 0 : kind > 0.12 ? 1 : 2;
-    }
-
     /** Substrate changes only: sea zero, drainage, biome water colours and ice remain authoritative. */
-    private Surface shoreBed(Surface surface, int x, int z, int depth, double t, double slope, boolean salt, boolean reefs) {
+    private Surface shoreBed(Surface surface, int x, int z, int depth, double t, double slope, boolean salt, double reefs, int voxel) {
         double patch = patches.getValue(x / 71.0 + 13.1, z / 71.0 - 7.3);
         ShoreRules.Bed bed = ShoreRules.bed(salt, depth, t, slope, patch);
-        if (bed == ShoreRules.Bed.REEF && !reefs) bed = ShoreRules.Bed.SAND;
+        if (salt && seaFloor != null && (bed == ShoreRules.Bed.REEF || bed == ShoreRules.Bed.SAND)) {
+            double reef = reef(x, z, depth, reefs, voxel);
+            if (reef > 0) return new Surface(surface.biome(), SeaLife.coralBlock(coralKind(x, z)), SAND, 0, 0, 0, 0, 0, false);
+            bed = ShoreRules.Bed.SAND;
+            if (SeaLife.meadow(patches::getValue, x, z, depth, reef) > 0.6) {
+                // Dense seagrass holds mud. Far columns draw no blades: moss has their colour there, so that a meadow is green from afar too.
+                BlockState floor = voxel == 1 ? MUD : Blocks.MOSS_BLOCK.defaultBlockState();
+                return new Surface(surface.biome(), floor, floor, 0, 0, 0, 0, 0, false);
+            }
+        }
         BlockState floor = switch (bed) {
             case ROCK -> STONE;
             case GRAVEL -> GRAVEL;
             case MUD -> MUD;
             case CLAY -> CLAY;
             case SAND -> SAND;
-            case REEF -> switch (coral(x, z)) {
+            // Worlds pinned to the sea's floor have had theirs above.
+            case REEF -> switch ((int) Math.floorMod(mix(Math.floorDiv(x, 7), 101, Math.floorDiv(z, 7)), 3)) {
                 case 0 -> Blocks.BRAIN_CORAL_BLOCK.defaultBlockState();
                 case 1 -> Blocks.TUBE_CORAL_BLOCK.defaultBlockState();
                 default -> Blocks.HORN_CORAL_BLOCK.defaultBlockState();
@@ -11269,7 +11446,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
         if (islandPlants) appendStamp(stamp, "islandPlants=" + ISLAND_PLANTS_V1);
         if (lakeLevels != null) appendStamp(stamp, "hydrology=" + HYDROLOGY_V4);
-        if (seaFloor != null) appendStamp(stamp, "seaFloor=" + SEA_FLOOR_V1 + ".2");
+        if (seaFloor != null) appendStamp(stamp, "seaFloor=" + SEA_FLOOR_V1 + ".3");
         if (roads != null) appendStamp(stamp, "roads=" + RoadlessGround.ID);
         if (fields != null) appendStamp(stamp, "farmland=" + FieldRules.PIN);
         return stamp.toString();

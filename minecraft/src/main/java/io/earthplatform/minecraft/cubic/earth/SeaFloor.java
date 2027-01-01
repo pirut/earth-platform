@@ -69,22 +69,24 @@ final class SeaFloor {
     /** What a thread may remember: nothing made while data was lacking, for its test holds the world, which an idle shared thread outlives. */
     @Nullable private static <T> Kept<T> lasting(Kept<T> made) { return made.good == null ? made : null; }
 
-    private <T> Kept<T> kept(EarthGenerator.HydroCache<Kept<T>> cache, long key, Supplier<T> make) {
+    private <T> Kept<T> kept(EarthGenerator.HydroCache<Kept<T>> cache, long key, Supplier<T> make) { return kept(world, cache, key, make); }
+
+    static <T> Kept<T> kept(World world, EarthGenerator.HydroCache<Kept<T>> cache, long key, Supplier<T> make) {
         Kept<T> known = cache.get(key);
         if (known != null && known.holds()) return known;
         long mark = world.lackMark();
         T value = make.get();
         // Two threads may both make it: they make the same.
         Kept<T> made = new Kept<>(value, world.lackedSince(mark));
-        cache.put(key, made);
+        // In place of one made while data was lacking: that one stayed, and all was worked out again at every asking.
+        cache.putOrReplace(key, made);
         return made;
     }
 
-    /** Depths in metres, down, at a cell's points. */
-    private record Readings(float[] coarse, float[] fine) {}
 
     private final World world;
-    private final EarthGenerator.HydroCache<Kept<Readings>> readings = new EarthGenerator.HydroCache<>(1 << 11);
+    /** The bathymetry's depths in metres, down, at a cell's points, and the finer tiles'. */
+    private final EarthGenerator.HydroCache<Kept<float[]>> readings = new EarthGenerator.HydroCache<>(1 << 11), details = new EarthGenerator.HydroCache<>(1 << 11);
     /** Depths, then the way to the nearest shore in blocks if any is near, for a cell's points and those just outside it. */
     private final EarthGenerator.HydroCache<Kept<float[]>> floors = new EarthGenerator.HydroCache<>(1 << 11);
 
@@ -102,6 +104,7 @@ final class SeaFloor {
         deeps.shed();
         sparse.shed();
         readings.shed();
+        details.shed();
         floors.shed();
     }
 
@@ -111,6 +114,8 @@ final class SeaFloor {
         double depth, shore;
         private int cx, cz, px, pz, apart, sx, sz;
         @Nullable private Kept<float[]> floor, points;
+        /** The cell's floor as read last, for {@link #falls}. */
+        private float[] last;
         @Nullable private Kept<Boolean> deep;
     }
 
@@ -146,7 +151,7 @@ final class SeaFloor {
             out.cx = cx;
             out.cz = cz;
         }
-        float[] floor = made.value;
+        float[] floor = out.last = made.value;
         double tx = fx - ix, tz = fz - iz;
         // The quadratic B-spline: smooth, and never outside the range of the nine points it reads.
         double ax = 0.5 * (1 - tx) * (1 - tx), cxw = 0.5 * tx * tx, bx = 1 - ax - cxw;
@@ -154,6 +159,18 @@ final class SeaFloor {
         int at = (iz - cz * SIDE) * SPAN + ix - cx * SIDE;
         out.depth = spline(floor, at, ax, bx, cxw, az, bz, czw);
         out.shore = spline(floor, at + SPAN * SPAN, ax, bx, cxw, az, bz, czw);
+    }
+
+    /** Puts the way the floor falls, in metres down per block east and south, into {@code falls}: at the point {@link #at} put into {@code spot} last. */
+    void falls(double x, double z, Spot spot, double[] falls) {
+        double tx = x / STEP, tz = z / STEP;
+        int ix = Mth.floor(tx), iz = Mth.floor(tz), at = (iz - spot.cz * SIDE) * SPAN + ix - spot.cx * SIDE;
+        tx -= ix;
+        tz -= iz;
+        float[] floor = spot.last;
+        // The spline's own slope, from the nine points the depth is made of.
+        falls[0] = spline(floor, at, (tx - 1) / STEP, (1 - 2 * tx) / STEP, tx / STEP, part(tz, -1), part(tz, 0), part(tz, 1));
+        falls[1] = spline(floor, at, part(tx, -1), part(tx, 0), part(tx, 1), (tz - 1) / STEP, (1 - 2 * tz) / STEP, tz / STEP);
     }
 
     /**
@@ -185,16 +202,16 @@ final class SeaFloor {
 
     private static long key(int cx, int cz) { return it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL); }
 
-    private Readings readings(int cx, int cz) { return kept(readings, key(cx, cz), () -> read(cx, cz)).value; }
+    private float[] readings(int cx, int cz) { return kept(readings, key(cx, cz), () -> read(cx, cz, false)).value; }
+    private float[] details(int cx, int cz) { return kept(details, key(cx, cz), () -> read(cx, cz, true)).value; }
 
-    private Readings read(int cx, int cz) {
-        float[] coarse = new float[SIDE * SIDE], fine = new float[SIDE * SIDE];
+    private float[] read(int cx, int cz, boolean fine) {
+        float[] depths = new float[SIDE * SIDE];
         for (int j = 0; j < SIDE; j++) for (int i = 0; i < SIDE; i++) {
             double x = cx * (double) CELL + (i + 0.5) * STEP, z = cz * (double) CELL + (j + 0.5) * STEP;
-            coarse[j * SIDE + i] = (float) -world.coarse(x, z);
-            fine[j * SIDE + i] = (float) -world.fine(x, z);
+            depths[j * SIDE + i] = (float) -(fine ? world.fine(x, z) : world.coarse(x, z));
         }
-        return new Readings(coarse, fine);
+        return depths;
     }
 
     /** 0 up to {@code from}, 1 from {@code to} on, and smooth between. */
@@ -287,8 +304,12 @@ final class SeaFloor {
         }
 
         private static int in(int i, int j) { return Math.floorMod(j, SIDE) * SIDE + Math.floorMod(i, SIDE); }
-        private Readings cell(int i, int j) { return readings(cx + Math.floorDiv(i, SIDE), cz + Math.floorDiv(j, SIDE)); }
-        private float fine(int i, int j) { return cell(i, j).fine[in(i, j)]; }
+        /** Few points are wanted ({@link #sparse}), so the finer tiles are read for them alone. */
+        private boolean few;
+        private float fine(int i, int j) {
+            return few ? (float) -world.fine(cx * (double) CELL + (i + 0.5) * STEP, cz * (double) CELL + (j + 0.5) * STEP)
+                    : details(cx + Math.floorDiv(i, SIDE), cz + Math.floorDiv(j, SIDE))[in(i, j)];
+        }
         private float coarse(int i, int j) {
             int at = (j + NEAR) * READ + i + NEAR;
             float depth = coarse[at];
@@ -297,10 +318,10 @@ final class SeaFloor {
 
         /** Reads the depths of all points in the same cell. */
         private float read(int i, int j, int wanted) {
-            Readings cell = cell(i, j);
+            float[] cell = readings(cx + Math.floorDiv(i, SIDE), cz + Math.floorDiv(j, SIDE));
             int ox = Math.floorDiv(i, SIDE) * SIDE, oz = Math.floorDiv(j, SIDE) * SIDE;
             for (int pz = Math.max(oz, -NEAR); pz < Math.min(oz + SIDE, SIDE + NEAR); pz++) for (int px = Math.max(ox, -NEAR); px < Math.min(ox + SIDE, SIDE + NEAR); px++)
-                coarse[(pz + NEAR) * READ + px + NEAR] = cell.coarse[(pz - oz) * SIDE + px - ox];
+                coarse[(pz + NEAR) * READ + px + NEAR] = cell[(pz - oz) * SIDE + px - ox];
             return coarse[wanted];
         }
 
@@ -402,6 +423,7 @@ final class SeaFloor {
 
         /** The same for only every {@code apart}th point, whose way over to the finer tiles hangs on the point alone. */
         float[] sparse(int apart) {
+            few = true;
             look(false);
             int side = SIDE / apart;
             float[] out = new float[2 * side * side];
@@ -520,6 +542,8 @@ final class SeaFloor {
     private static final double UNSEEN = 40;
     /** Depth, in metres, from which water is deep sea: deeper than any that lies as deep as water the bathymetry does not know ({@link #UNKNOWN}). */
     static final double DEEP = 10;
+    /** Depth, in metres, from which nobody sees the floor's shape from any level: the lattice's rounding of its hills and pits does not matter. */
+    static final double ABYSS = 100;
 
     /**
      * Whether the bathymetry at a pixel is that of deep sea, whose floor the lattice has as the bathymetry itself has it.
@@ -530,7 +554,7 @@ final class SeaFloor {
     static boolean plain(double depth, double bend, double pixel) {
         // The spline rounds a floor off by an eighth of the points' distance squared times its bend, which leaves it well within a block.
         // And no depth that bends by so little of itself is a pit.
-        return depth > DEEP && bend <= Math.min(depth / 10, 0.4 * 8 * pixel * pixel / (STEP * STEP));
+        return depth > ABYSS || depth > DEEP && bend <= Math.min(depth / 10, 0.4 * 8 * pixel * pixel / (STEP * STEP));
     }
 
     /** The floor's block depth, with a little natural unevenness, so that no line of equal depth runs smooth and crisp. */
