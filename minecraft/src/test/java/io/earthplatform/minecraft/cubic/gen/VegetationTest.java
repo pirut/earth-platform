@@ -109,6 +109,40 @@ class VegetationTest {
         assertTrue(section.getBlockState(8, 1, 0).is(Blocks.CACTUS));
     }
 
+    @Test void pumpkinsObserveTheGeneratorsRange() {
+        var biomes = SurfacePacketFixtures.biomes();
+        var grass = Blocks.GRASS_BLOCK.defaultBlockState();
+        var meadow = new SurfaceGenerator.Surface(biomes.getHolderOrThrow(Biomes.PLAINS), grass, grass, 0, 0, 0, 0, 0, false);
+        for (int mode = 0; mode < 3; mode++) {
+            int some = mode;
+            var generator = new SurfaceGenerator(0, biomes, RandomSource.create(0)) {
+                // Everywhere by default, nowhere, and in the east.
+                @Override protected boolean pumpkins(int x, int z) { return some == 0 ? super.pumpkins(x, z) : some == 2 && x >= 800; }
+                @Override protected void ground(int x, int z, int[] out) { out[0] = 0; out[1] = DRY; }
+                @Override protected Surface surface(int x, int z, int ground, int water, int slope) { return meadow; }
+                @Override public String id() { return "test_pumpkin_range"; }
+                @Override public int seaLevel() { return 0; }
+                @Override protected int shoreLevel() { return 0; }
+                @Override protected boolean emeralds(int maxGround) { return false; }
+            };
+            int[] height = new int[18 * 18], water = new int[18 * 18];
+            Arrays.fill(water, SurfaceGenerator.DRY);
+            var surface = new SurfaceGenerator.Surface[16 * 16];
+            Arrays.fill(surface, meadow);
+            int west = 0, east = 0;
+            for (int cz = 0; cz < 20; cz++) for (int cx = 0; cx < 100; cx++) {
+                var section = new LevelChunkSection(biomes);
+                new Vegetation(generator).decorate(section, cx * 16, 0, cz * 16, height, water, surface);
+                for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) if (section.getBlockState(x, 1, z).is(Blocks.PUMPKIN)) {
+                    if (cx < 50) west++;
+                    else east++;
+                }
+            }
+            assertEquals(some == 0, west > 0, "west, mode " + some);
+            assertEquals(some != 1, east > 0, "east, mode " + some);
+        }
+    }
+
     /** Dry winters give gum savanna more grass than flowers: every green plant is still the region's own. */
     @Test void theFloorsPlantsReachAsFarAsTheGrass() {
         var biomes = SurfacePacketFixtures.biomes();

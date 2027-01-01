@@ -405,12 +405,12 @@ class CubicSettingsWorldDetailPinTest {
             CubicSettings.pinEarth(off, EarthSettings.defaults(), "", true);
             assertNull(loadProps(off).getProperty("earth.landmarks"));
             // The save decides, not today's setting. A city world from before landmarks has no pin and stays as it is.
-            assertTrue(open(city).farFingerprint().contains(",landmarks=v1"));
+            assertTrue(open(city).farFingerprint().contains(",landmarks=v1.2"));
             System.setProperty(flag, "v1");
             byte[] saved = Files.readAllBytes(off.resolve("generator.properties"));
             assertFalse(open(off).farFingerprint().contains("landmarks"));
             assertArrayEquals(saved, Files.readAllBytes(off.resolve("generator.properties")));
-            assertEquals(open(city).farFingerprint(), open(off).farFingerprint().replace(",cityStyle=", ",landmarks=v1,cityStyle="));
+            assertEquals(open(city).farFingerprint(), open(off).farFingerprint().replace(",cityStyle=", ",landmarks=v1.2,cityStyle="));
             // A pin without cities means nothing.
             Path stray = tempDir.resolve("stray-landmarks");
             writeEarthProperties(stray, Map.of("earth.landmarks", "v1"));

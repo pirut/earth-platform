@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.earth;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import javax.annotation.Nullable;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -24,6 +25,8 @@ final class LandmarkModel {
     record Matter(BlockState near, BlockState far, int weight, double thin, double from) {
         static Matter of(Block block) { return of(block, block, 1); }
         static Matter of(Block near, Block far, int weight) { return thin(near, far, weight, 0); }
+        /** One block of a {@link Carving}, and what it is from afar. */
+        static Matter carved(BlockState near, Block far) { return new Matter(near, far.defaultBlockState(), 1, 0, 0); }
         static Matter thin(Block near, Block far, int weight, double thick) {
             return new Matter(near.defaultBlockState(), far.defaultBlockState(), weight, thick, 0);
         }
@@ -90,9 +93,27 @@ final class LandmarkModel {
      * them otherwise. So it stands on the middle of a block and looks the nearest of eight ways, and where blocks are nearly a metre it is
      * drawn as if they were one. All that is over {@code low} within
      * {@code half} metres of its middle is part of it, and it is then {@code blocks} wide.
+     *
+     * @param carving how it is laid out block by block where a block is about a metre, or null where it is sampled there as elsewhere.
+     *                One that is 0 blocks wide is only that, and stands as the rest of its model does in every other world and voxel
      */
-    record Figure(double x, double z, double half, double low, int blocks) {
+    record Figure(double x, double z, double half, double low, int blocks, @Nullable Carving carving) {
         boolean has(double px, double pz) { return Math.abs(px-x) < half && Math.abs(pz-z) < half; }
+    }
+
+    /**
+     * A statue made of single blocks, among them stairs, slabs and walls, which half a metre of matter cannot tell. It looks south
+     * here and is turned to the nearest of four ways, as those blocks know no other: {@code side} goes east from its middle block,
+     * {@code up} from its foot and {@code ahead} south.
+     */
+    interface Carving {
+        /** What is in a block, or null for nothing. */
+        @Nullable Matter at(int side, int up, int ahead);
+        /** How many quarters of a turn it looks to the right of the model it is a part of. */
+        default int turn() { return 0; }
+        /** How many blocks it goes out from its middle one, and how high it is. */
+        int reach();
+        int high();
     }
 
     /**
@@ -313,8 +334,8 @@ final class LandmarkModel {
             part = 0;
             return this;
         }
-        Builder figure(double x, double z, double half, double low, int blocks) {
-            figures.add(new Figure(x, z, half, low, blocks));
+        Builder figure(double x, double z, double half, double low, int blocks, @Nullable Carving carving) {
+            figures.add(new Figure(x, z, half, low, blocks, carving));
             return this;
         }
         Builder yard(Yard yard) {
