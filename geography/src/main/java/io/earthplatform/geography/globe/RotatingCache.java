@@ -96,7 +96,8 @@ public final class RotatingCache<K, V> {
 
     /**
      * As {@link #singleFlight(ConcurrentHashMap, Object, Supplier)}; {@code beforeWaiting} runs on a caller that is about
-     * to wait for another's unfinished flight, and every few milliseconds while it waits; it may throw instead of letting it wait on.
+     * to wait for another's unfinished flight, and on the server thread every few milliseconds while it waits; it may throw
+     * instead of letting it wait on.
      */
     public static <K, V> V singleFlight(ConcurrentHashMap<K, CompletableFuture<V>> inflight, K key, Supplier<V> supplier,
             Runnable beforeWaiting) {
@@ -134,10 +135,12 @@ public final class RotatingCache<K, V> {
     private static <V> V join(CompletableFuture<V> future, Runnable beforeWaiting, boolean data) {
         boolean interrupted = false;
         try {
-            while (beforeWaiting != null && !interrupted && !future.isDone()) {
-                beforeWaiting.run();
+            if (beforeWaiting != null && !future.isDone()) beforeWaiting.run();
+            // Only the server thread may have to let go of a wait: others sleep until the flight is done.
+            while (beforeWaiting != null && !interrupted && !future.isDone() && "Server thread".equals(Thread.currentThread().getName())) {
                 try { future.get(ASK_AGAIN_MILLIS, TimeUnit.MILLISECONDS); }
-                catch (TimeoutException | ExecutionException asked) { /* Told below, or waited for on. */ }
+                catch (TimeoutException late) { beforeWaiting.run(); }
+                catch (ExecutionException told) { /* Told below. */ }
                 catch (InterruptedException stop) { interrupted = true; }
             }
             return data ? DataWaits.join(future) : future.join();
