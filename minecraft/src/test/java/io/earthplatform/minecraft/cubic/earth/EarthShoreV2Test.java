@@ -598,13 +598,17 @@ class EarthShoreV2Test {
     /** Beyond an arm of a reservoir and its dry dam the river lies far lower. The level by the beach is the arm's. */
     @Test
     void riverBelowADamIsNotTheLakesLevel() throws Exception {
-        IntBinaryOperator arm = (x, z) -> x < 0 && x > -6000 || x < 190 && x >= 0 && (Math.abs(z) < 8 || z < -16 && x > 60) ? WorldCoverSource.WATER
+        DoubleBinaryOperator river = (x, z) -> x > 60 && x < 190 && z < -16 && z > -70 ? 1 : 0;
+        IntBinaryOperator cover = (x, z) -> x < 0 && x > -6000 || x < 190 && x >= 0 && Math.abs(z) < 8 || river.applyAsDouble(x, z) > 0 ? WorldCoverSource.WATER
                 : x >= 0 && x < 190 && z >= 8 && z < 50 ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND;
-        try (SyntheticWorld world = byLake((x, z) -> x > 60 && z < -16 ? 150 : arm.applyAsInt((int) x, (int) z) == WorldCoverSource.WATER ? 176 : 178, arm)) {
-            for (int level = 0; level <= 2; level++) {
-                double share = sandShare(world, level, 0, -128, 256, (x, z) -> x > 165 && x < 185 && z > 20 && z < 38);
-                assertTrue(share > 0.8, "by the dam, level " + level + ": " + share);
-            }
+        try (SyntheticWorld world = byLake((x, z) -> river.applyAsDouble(x, z) > 0 ? 150 : cover.applyAsInt((int) x, (int) z) == WorldCoverSource.WATER ? 176 : 178, cover)) {
+            var field = EarthGenerator.class.getDeclaredField("shoreV2");
+            field.setAccessible(true);
+            EarthShoreV2 coast = (EarthShoreV2) field.get(world.generator);
+            assertEquals(SEA + 176, world.generator.waterLevelAt(0, world.homeX + 175, world.homeZ));
+            assertTrue(world.generator.waterLevelAt(0, world.homeX + 175, world.homeZ - 40) < SEA + 160, "the river lies lower");
+            for (int v = 1; v <= 4; v *= 2) for (int z = 20; z < 38; z++) for (int x = 166; x < 185; x++)
+                assertTrue(coast.lakeBeach(world.homeX + x, world.homeZ + z, SEA + 178, v), "at " + x + " " + z + ", voxels of " + v);
         }
     }
 
