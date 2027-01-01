@@ -252,9 +252,8 @@ class CityCanalsTest {
                 for (int i = 0; i < made.was.length; i++) {
                     if (!made.wasWet(i)) continue;
                     lake++;
-                    assertTrue(made.wet(i) && Math.abs(made.water[i] - 60) <= 1, "the lake at " + made.place(i) + " with its edge at " + edge);
-                    // Only where a canal comes in does it stand higher, and no further than a canal is wide.
-                    if (Math.hypot(made.x0 + i % made.wide - edge - out, made.z0 + i / made.wide - 32) > 62) assertEquals(60, made.water[i]);
+                    assertTrue(made.wet(i), "the lake at " + made.place(i) + " with its edge at " + edge);
+                    assertEquals(60, made.water[i], "the lake at " + made.place(i) + " with its edge at " + edge);
                 }
                 assertEquals(230 * 300, lake);
             }

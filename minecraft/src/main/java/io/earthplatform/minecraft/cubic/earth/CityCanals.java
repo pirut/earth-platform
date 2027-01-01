@@ -57,8 +57,9 @@ final class CityCanals {
      */
     private static final double JOIN = .4;
     /**
-     * Blocks under its level up to which water that was there is a canal's. What is lower is a river or a lake beside it. Above it that is
-     * {@value #MEET}: the elevation has roofs and bridges in it, and lifts small pieces of a canal between them.
+     * Blocks under its level up to which water that was there can be a canal's, where the same water doesn't go on beside it: small pieces
+     * that the elevation has too low. What is lower is a river or a lake. Above its level any such piece is, for the elevation has roofs and
+     * bridges in it and lifts pieces of a canal between them.
      */
     private static final int OWN = 3;
     /** Metres that the land cover draws water wider than it is: one of its cells. */
@@ -267,7 +268,7 @@ final class CityCanals {
             short[] smooth = new short[SIDE * SIDE];
             for (int i = 0; i < smooth.length; i++) smooth[i] = eighths(height[(SIDE + i / SIDE) * JOINED + SIDE + i % SIDE]);
 
-            // A look at every fourth column each way tells whether other water is in it, and then all are looked at.
+            // A look at every fourth column each way tells whether water of another level is in it, and then all are looked at.
             byte[] water = own.water;
             short[] stands = null;
             int[] at = new int[2];
@@ -275,14 +276,17 @@ final class CityCanals {
             for (int i = 0; i < smooth.length && water == own.water; i++) {
                 if ((i % SIDE & 3) != 2 || (i / SIDE & 3) != 2 || water[i] != CANAL) continue;
                 ground.at(0, x0 + i % SIDE, z0 + i / SIDE, at);
-                if (foreign(at, smooth[i])) water = water.clone();
+                if (at[1] > at[0] && Math.abs(at[1] - smooth[i] / 8.) > .5) water = water.clone();
             }
+            Map<Integer, float[]> further = new HashMap<>();
             for (int i = 0; i < smooth.length; i++) {
                 int k = (SIDE + i / SIDE) * JOINED + SIDE + i % SIDE;
                 boolean beside = water[i] == OTHER && (map[k - 1] == CANAL || map[k + 1] == CANAL || map[k - JOINED] == CANAL || map[k + JOINED] == CANAL);
                 if (!beside && (water == own.water || water[i] != CANAL)) continue;
                 ground.at(0, x0 + i % SIDE, z0 + i / SIDE, at);
-                if (beside ? at[1] <= at[0] : !foreign(at, smooth[i])) continue;
+                if (at[1] <= at[0]) continue;
+                double over = at[1] - smooth[i] / 8.;
+                if (!beside && over >= -OWN && (Math.abs(over) <= .5 || further.computeIfAbsent(at[1], level -> goesOn(map, x0 - SIDE, z0 - SIDE, level))[k] > SIDE)) continue;
                 if (stands == null) Arrays.fill(stands = new short[smooth.length], NONE);
                 stands[i] = (short) at[1];
                 water[i] = OTHER;
@@ -291,8 +295,19 @@ final class CityCanals {
         }).value();
     }
 
-    /** Whether there was water already, too far from a canal's level to be its. */
-    private static boolean foreign(int[] at, short height) { return at[1] > at[0] && (at[1] - height / 8. > MEET || height / 8. - at[1] > OWN); }
+    /** How many blocks from each column water of a level is that was there already and that the map has as no canal's. */
+    private float[] goesOn(byte[] map, int x0, int z0, int level) {
+        float[] away = new float[map.length];
+        int[] at = new int[2];
+        for (int i = 0; i < map.length; i++) {
+            away[i] = 1e6f;
+            if (map[i] != OTHER || (i % JOINED & 3) != 2 || (i / JOINED & 3) != 2) continue;
+            ground.at(0, x0 + i % JOINED, z0 + i / JOINED, at);
+            if (at[1] == level && at[1] > at[0]) away[i] = 0;
+        }
+        spread(away, JOINED, 1);
+        return away;
+    }
 
     // Level ---------------------------------------------------------------------------------------
 
