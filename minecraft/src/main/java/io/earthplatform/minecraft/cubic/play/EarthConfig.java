@@ -29,6 +29,8 @@ public final class EarthConfig {
     public static final ModConfigSpec CLIENT_SPEC;
     public static final ModConfigSpec.IntValue FAR_DETAIL;
     public static final ModConfigSpec.EnumValue<Sharpness> FAR_SHARPNESS;
+    /** Which version of the far settings the file holds: below 2, its sharpness is moved once (see {@link #keptSharpness}). */
+    public static final ModConfigSpec.IntValue SETTINGS_VERSION;
     public static final ModConfigSpec.IntValue FAR_TARGET_FPS;
     public static final ModConfigSpec.IntValue FAR_TEXTURED_LEVELS;
     public static final ModConfigSpec.BooleanValue SHOW_DOWNLOADS;
@@ -89,6 +91,9 @@ public final class EarthConfig {
                         "Extreme and Ultra are for very powerful computers: several times the far columns, GPU memory and fill-in time of Balanced,",
                         "and single-digit frame rates even on fast ones, Ultra most of all.")
                 .translation(key("farSharpness")).defineEnum("sharpness", Sharpness.BALANCED);
+        // Starts at 1: a file saved before it had this gets it so, and is told from one already moved.
+        SETTINGS_VERSION = client.comment("Which version of these settings this is; leave it as it is.")
+                .translation(key("settingsVersion")).defineInRange("settingsVersion", 1, 1, 2);
         FAR_TARGET_FPS = client.comment("A frame rate to hold, in frames per second, or 0 for off (the default). When set, far terrain sharpness",
                         "steps down, a choice at a time and no lower than Fast, while the game runs slower than this, and back up",
                         "to the sharpness chosen above when there is room again. It never goes sharper than that choice, and it",
@@ -244,7 +249,7 @@ public final class EarthConfig {
      * distance, at about 4.6 and 7.8 times its far columns.
      */
     public enum Sharpness implements TranslatableEnum {
-        FAST(1.0), BALANCED(1.3), SHARP(1.6), SHARPEST(2.0), EXTREME(3.0), ULTRA(4.0);
+        FAST(1.0), BALANCED(1.3), SHARP(1.6), SHARPEST(2.0), SHARPEST_PLUS(Far.EXTREME_SCALE), EXTREME(3.0), ULTRA(4.0);
 
         final double scale;
 
@@ -300,6 +305,30 @@ public final class EarthConfig {
         Far.sharpness(all[Math.max(0, FAR_SHARPNESS.get().ordinal() - steps)].scale);
     }
 
+    /**
+     * The sharpness that keeps a setting from before version 2 as sharp as it was: then the normal choices scaled the
+     * whole distance, up to {@link Far#NORMAL_DETAIL} columns, now no more of it than {@link Far#DEFAULT_DETAIL}. The
+     * first choice with the middle it had, or the next one wider; {@code sharpness} itself where nothing changed.
+     */
+    static Sharpness keptSharpness(Sharpness sharpness, int detail) {
+        int reached = Math.clamp(detail, 4, Far.MAX_DETAIL);
+        if (reached <= Far.DEFAULT_DETAIL || sharpness.scale > Far.EXTREME_SCALE) return sharpness;
+        long had = Math.clamp(Math.round(Math.min(reached, Far.NORMAL_DETAIL) * sharpness.scale), 4, Far.NORMAL_DETAIL);
+        for (Sharpness choice : Sharpness.values())
+            if (Far.hole(choice.scale, reached) >= had) return choice;
+        return sharpness;
+    }
+
+    /** Moves a file from before version 2 once, by the distance it starts with: the command line's where given. */
+    private static void keepPicture() {
+        if (SETTINGS_VERSION.get() >= 2) return;
+        int detail = FROM_COMMAND_LINE.contains("earthplatform.far.detail")
+                ? Integer.getInteger("earthplatform.far.detail", Far.DEFAULT_DETAIL) : FAR_DETAIL.get();
+        FAR_SHARPNESS.set(keptSharpness(FAR_SHARPNESS.get(), detail));
+        SETTINGS_VERSION.set(2);
+        CLIENT_SPEC.save();
+    }
+
     private static String key(String name) { return EarthPlatformMod.MOD_ID + ".configuration." + name; }
 
     /** Settings for a home written as a place id or "latitude,longitude", or null when it is neither. */
@@ -320,6 +349,7 @@ public final class EarthConfig {
     /** Hands the file's values to the engine through its system properties, unless the command line set them. Runs on loading and reloading. */
     public static void apply(ModConfig config) {
         if (config.getSpec() == CLIENT_SPEC) {
+            keepPicture();
             property("earthplatform.far.detail", Integer.toString(FAR_DETAIL.get()));
             if (!FROM_COMMAND_LINE.contains("earthplatform.far.detail")) Far.detail(FAR_DETAIL.get());
             property("earthplatform.far.textured", Integer.toString(FAR_TEXTURED_LEVELS.get()));

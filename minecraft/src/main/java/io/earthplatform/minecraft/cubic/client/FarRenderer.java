@@ -2138,7 +2138,9 @@ public final class FarRenderer {
      * backdrop, then the levels' own rings from the coarsest in, nearest first in each. The real
      * columns come from the player outward, so the two meet in the middle, and the ground round
      * the player, which the real columns reach in a second or two anyway, does not wait behind
-     * stand-ins for it. The finer levels' middles last.
+     * stand-ins for it. Then the edge a distance past the default adds (see {@link Far#DEFAULT_OUTER}),
+     * which is several times the columns of the backdrop inside it: asked for with that, it held up the
+     * stand-ins near by. The finer levels' middles last.
      */
     private long standInOrder(long key, int bx, int bz) {
         return standInOrder(key, bx, bz, lookX, lookZ, finest, Far.hole(), outer);
@@ -2148,7 +2150,9 @@ public final class FarRenderer {
         int level = Far.level(key), width = Far.width(level);
         long x0 = (long) Far.x(key) * width, z0 = (long) Far.z(key) * width;
         long dx = Math.max(0, Math.max(x0 - bx, bx - (x0 + width))), dz = Math.max(0, Math.max(z0 - bz, bz - (z0 + width)));
-        int tier = level >= BACKDROP_LEVEL ? 0 : Far.refined(level, Far.x(key), Far.z(key), bx, bz, finest, hole, outer) ? 2 : 1;
+        boolean edge = level == Far.MAX_LEVEL
+                && Math.max(Math.abs(Far.x(key) - Far.column(bx, level)), Math.abs(Far.z(key) - Far.column(bz, level))) > Far.DEFAULT_OUTER;
+        int tier = level >= BACKDROP_LEVEL ? edge ? 2 : 0 : Far.refined(level, Far.x(key), Far.z(key), bx, bz, finest, hole, outer) ? 3 : 1;
         return (inView(key, bx, bz, lookX, lookZ) ? 0 : 4L << 40) + ((long) tier << 40) + ((long) (Far.MAX_LEVEL - level) << 32) + Math.min(Math.max(dx, dz), (1L << 32) - 1);
     }
 

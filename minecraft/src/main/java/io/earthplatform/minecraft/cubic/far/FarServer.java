@@ -577,11 +577,16 @@ public final class FarServer {
     public void warmPreviews(int bx, int bz) {
         if (closed || !previews) return;
         // The backdrop alone: the finer levels' stand-ins read far more, and fetched ahead they held up the landing itself.
-        Far.around(bx, bz, Math.max(Far.PREVIEW_LEVEL, Far.BACKDROP_LEVEL), key -> {
+        backdrop(bx, bz, key -> {
             if (cache.containsKey(key) || previewCache.containsKey(key)) return;
             PreviewJob job = new PreviewJob(key, null);
             if (previewMaking.putIfAbsent(key, job) == null) previewWorkers.execute(job);
         });
+    }
+
+    /** The backdrop's columns round a place, as far as the default distance: a farther one's edge is asked for in its turn. */
+    private static void backdrop(int bx, int bz, LongConsumer out) {
+        Far.around(bx, bz, Math.max(Far.PREVIEW_LEVEL, Far.BACKDROP_LEVEL), Far.hole(), Math.min(Far.outer(), Far.DEFAULT_OUTER), out);
     }
 
     /** Whether the first real columns round a landing are made during the wait for it; {@code -Dearthplatform.far.warmGround=false} for comparing. */
@@ -636,7 +641,7 @@ public final class FarServer {
         int[] counts = new int[2];
         // Before what is left of the place the player came from.
         session.outbox.again();
-        Far.around(bx, bz, Math.max(Far.PREVIEW_LEVEL, Far.BACKDROP_LEVEL), key -> {
+        backdrop(bx, bz, key -> {
             counts[1]++;
             if (session.sent.contains(key)) return;
             Entry real = cache.get(key);

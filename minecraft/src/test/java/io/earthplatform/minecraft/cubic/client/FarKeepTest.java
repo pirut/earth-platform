@@ -389,6 +389,23 @@ class FarKeepTest {
         assertEquals(Far.MIN_LEVEL, stay(FarRenderer.REST_TICKS + 1), "at rest once the speed is gone");
     }
 
+    /** The edge a farther distance adds waits behind the stand-ins of the rings near by; the backdrop inside it does not. */
+    @Test void theStandInsOfAFartherEdgeComeAfterTheRingsNearBy() {
+        int before = Far.detail();
+        try {
+            Far.detail(22);
+            // Looking south, at columns straight ahead.
+            long ring = FarRenderer.standInOrder(Far.key(3, 0, 12), 0, 0, 0, 1, Far.MIN_LEVEL, Far.hole(), Far.outer());
+            long backdrop = FarRenderer.standInOrder(Far.key(Far.MAX_LEVEL, 0, 23), 0, 0, 0, 1, Far.MIN_LEVEL, Far.hole(), Far.outer());
+            long edge = FarRenderer.standInOrder(Far.key(Far.MAX_LEVEL, 0, 24), 0, 0, 0, 1, Far.MIN_LEVEL, Far.hole(), Far.outer());
+            long middle = FarRenderer.standInOrder(Far.key(3, 0, 1), 0, 0, 0, 1, Far.MIN_LEVEL, Far.hole(), Far.outer());
+            long behind = FarRenderer.standInOrder(Far.key(Far.MAX_LEVEL, 0, -2), 0, 0, 0, 1, Far.MIN_LEVEL, Far.hole(), Far.outer());
+            assertTrue(backdrop < ring && ring < edge && edge < middle && middle < behind, backdrop + " " + ring + " " + edge + " " + middle + " " + behind);
+        } finally {
+            Far.detail(before);
+        }
+    }
+
     /** A height that swings a few blocks over a threshold, or crosses it slowly, changes the level once at most. */
     @Test void aHeightRoundAThresholdDoesNotFlap() throws Exception {
         double coarser = (double) Far.hole() * Far.width(Far.MIN_LEVEL);

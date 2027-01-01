@@ -243,4 +243,52 @@ class FarSharpnessTest {
             Far.sharpness(1.0);
         }
     }
+
+    private static final double[] SCALES = {1.0, 1.3, 1.6, 2.0, 24.0 / 11, 3.0, 4.0};
+
+    /** The middle each level keeps is the sharpness's alone past the default distance, and up to it what it always was. */
+    @Test void theHoleAtEveryDetailAndSharpness() {
+        for (double scale : SCALES) {
+            for (int detail = 4; detail <= Far.MAX_DETAIL; detail++) {
+                long expected = scale > 24.0 / 11 ? Math.clamp(Math.round(11 * scale), 25, Far.MAX_HOLE)
+                        : Math.clamp(Math.round(Math.min(detail, 11) * scale), 4, Math.min(2 * detail, Far.NORMAL_DETAIL));
+                assertEquals(expected, Far.hole(scale, detail), "scale " + scale + " detail " + detail);
+            }
+        }
+    }
+
+    /**
+     * A distance changed while playing leaves no gap and no column over another, and past the default only the coarsest
+     * level grows or shrinks: every level inside it keeps the columns it had.
+     */
+    @Test void aDistanceChangedWhilePlayingMovesOnlyTheEdge() {
+        int before = Far.detail(), bx = 12_345, bz = -6_789;
+        try {
+            for (double scale : new double[] {1.0, 1.3, 1.6, 2.0}) {
+                Far.detail(Far.DEFAULT_DETAIL);
+                Far.sharpness(scale);
+                LongOpenHashSet inside = new LongOpenHashSet();
+                Far.around(bx, bz, key -> { if (Far.level(key) < Far.MAX_LEVEL) inside.add(key); });
+                for (int detail : new int[] {22, 48, 12, 11, 24}) {
+                    Far.detail(detail);
+                    LongOpenHashSet planned = new LongOpenHashSet(), now = new LongOpenHashSet();
+                    Far.around(bx, bz, planned::add);
+                    long area = 0;
+                    for (long key : planned) {
+                        int level = Far.level(key), x = Far.x(key), z = Far.z(key);
+                        if (level < Far.MAX_LEVEL) now.add(key);
+                        if (!Far.refined(level, x, z, bx, bz)) area += (long) Far.width(level) * Far.width(level);
+                        else for (int side = 0; side < 4; side++)
+                            assertTrue(planned.contains(Far.key(level - 1, 2 * x + (side & 1), 2 * z + (side >> 1))));
+                    }
+                    long side = (2L * Far.outer() + 1) * Far.width(Far.MAX_LEVEL);
+                    assertEquals(side * side, area, "scale " + scale + " detail " + detail);
+                    assertEquals(inside, now, "inside the coarsest level, scale " + scale + " detail " + detail);
+                }
+            }
+        } finally {
+            Far.detail(before);
+            Far.sharpness(1.0);
+        }
+    }
 }

@@ -36,9 +36,11 @@ public final class Far {
     public static final int NORMAL_DETAIL = 24;
     /**
      * Most detail at all, for the extreme distances past {@link #NORMAL_DETAIL}: 48 is about 397 km.
-     * Past the normal settings only the coarsest level grows (see {@link #sharpness}).
+     * Past {@link #DEFAULT_DETAIL} only the coarsest level grows (see {@link #sharpness}).
      */
     public static final int MAX_DETAIL = 48;
+    /** The {@link #outer()} of the default detail: the coarsest columns past it are those a farther distance adds. */
+    public static final int DEFAULT_OUTER = 2 * DEFAULT_DETAIL + 1;
     /** Widest middle any sharpness gives a level, in its own columns. */
     public static final int MAX_HOLE = 48;
     /**
@@ -57,10 +59,10 @@ public final class Far {
     /**
      * Half-width, in columns, of the middle of each level that the next finer level takes over:
      * how many voxels each level keeps before coarser ones take over, so how many pixels a voxel
-     * covers on screen. Starts at the detail; the sharpness setting scales it (see
-     * {@link #sharpness}), which leaves the reach as it is.
+     * covers on screen. It follows the detail up to {@link #DEFAULT_DETAIL} only, so a farther distance moves the
+     * edge and nothing else; the sharpness setting scales it (see {@link #sharpness}), which leaves the reach as it is.
      */
-    private static volatile int hole = Math.min(detail, NORMAL_DETAIL);
+    private static volatile int hole = Math.min(detail, DEFAULT_DETAIL);
 
     public static int detail() { return detail; }
 
@@ -86,17 +88,16 @@ public final class Far {
     }
 
     /** The sharpness choices past this scale are the extreme ones (see {@link #sharpness}). */
-    public static final double EXTREME_SCALE = 2.0;
+    public static final double EXTREME_SCALE = (double) NORMAL_DETAIL / DEFAULT_DETAIL;
 
     /**
      * Scales the detail by {@code scale}: below 1 coarser levels take over closer, for speed, above
      * 1 every finer level keeps more columns, so the land looks sharper further out. The normal
-     * choices scale the detail, up to {@link #NORMAL_DETAIL}, and keep the coarsest level at least
-     * one ring of its own, so an extreme distance only adds rings to the coarsest level. The
-     * extreme ones, past {@link #EXTREME_SCALE}, scale the default detail instead, for the same
-     * voxel size on screen at every distance; a level's square is then cut to its parent's middle,
-     * and the coarsest level still keeps its outer ring (see {@link #hole(int)}). The server's
-     * slack covers every value.
+     * choices scale the detail, but no more of it than {@link #DEFAULT_DETAIL}: a distance past that only adds
+     * rings to the coarsest level, which it keeps at least one of. They give at most {@link #NORMAL_DETAIL}. The
+     * extreme ones, past {@link #EXTREME_SCALE}, scale the default detail at every distance; a level's square is
+     * then cut to its parent's middle, and the coarsest level still keeps its outer ring (see {@link #hole(int)}).
+     * The server's slack covers every value.
      */
     public static synchronized void sharpness(double scale) {
         Far.scale = scale;
@@ -107,7 +108,7 @@ public final class Far {
     public static int hole(double scale, int detail) {
         return scale > EXTREME_SCALE
                 ? Math.clamp(Math.round(DEFAULT_DETAIL * scale), NORMAL_DETAIL + 1, MAX_HOLE)
-                : Math.clamp(Math.round(Math.min(detail, NORMAL_DETAIL) * scale), 4, Math.min(outer(detail) - 1, NORMAL_DETAIL));
+                : Math.clamp(Math.round(Math.min(detail, DEFAULT_DETAIL) * scale), 4, Math.min(outer(detail) - 1, NORMAL_DETAIL));
     }
 
     /**
