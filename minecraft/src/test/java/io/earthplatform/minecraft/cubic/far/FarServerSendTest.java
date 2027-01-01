@@ -30,6 +30,8 @@ class FarServerSendTest {
     private static final class Land extends SurfacePacketFixtures.Country {
         /** Holds a column up before its ground is read, after it was, and a stand-in. */
         volatile CountDownLatch hold, holdMade, holdStandIns;
+        /** Holds up the stand-ins of the coarsest level's columns 20 to 59 east: an edge whose downloads do not come. */
+        volatile CountDownLatch holdEdge;
         volatile boolean missing;
         /** Whether the missing data is behind other failures, as it is when it comes off another thread. */
         volatile boolean wrapped;
@@ -39,11 +41,14 @@ class FarServerSendTest {
         volatile boolean uneven;
         private void uneven() { if (uneven) java.util.concurrent.locks.LockSupport.parkNanos(java.util.concurrent.ThreadLocalRandom.current().nextInt(400_000)); }
         volatile int raised;
+        /** Blocks of water over all of it, if any. */
+        volatile int sunk;
         final AtomicInteger failures = new AtomicInteger(), started = new AtomicInteger();
         Land() { super(0); }
         @Override protected void ground(int x, int z, int[] out) {
             super.ground(x, z, out);
             out[0] += raised;
+            if (sunk > 0) out[0] = (out[1] = seaLevel()) - sunk;
         }
         @Override public boolean farPreviews(int level) { return true; }
         private RuntimeException failure() {
@@ -56,6 +61,7 @@ class FarServerSendTest {
         }
         @Override public void farPreview(int level, int columnX, int columnZ, FarColumn out) {
             await(holdStandIns);
+            if (level == Far.MAX_LEVEL && columnX > 20 && columnX < 60) await(holdEdge);
             super.farColumnCompact(level, columnX, columnZ, out);
         }
         @Override public void farColumnCompact(int level, int columnX, int columnZ, FarColumn out) {
@@ -85,7 +91,7 @@ class FarServerSendTest {
     }
 
     @AfterEach void close() throws Exception {
-        for (CountDownLatch held : new CountDownLatch[] {land.hold, land.holdMade, land.holdStandIns}) if (held != null) held.countDown();
+        for (CountDownLatch held : new CountDownLatch[] {land.hold, land.holdMade, land.holdStandIns, land.holdEdge}) if (held != null) held.countDown();
         server.close();
         storage.close();
     }
@@ -353,6 +359,25 @@ class FarServerSendTest {
         assertFalse(Arrays.equals(before, FarServer.stored(sent.get(0))), "not as it was");
         assertArrayEquals(FarServer.stored(server.make(key, false, true).wire(SurfacePacketFixtures.biomes().asHolderIdMap())), FarServer.stored(sent.get(0)));
         assertEquals(List.of(), columns(tick(viewer)));
+    }
+
+    @Test void clientsOlderThanTheDepthsOfWaterGetTheirColumnsAsEver() throws Exception {
+        land.sunk = 11;
+        FakeViewer now = FakeViewer.at(0, 0, true), older = FakeViewer.at(0, 0, true);
+        older.knowsDepths(false);
+        for (FakeViewer viewer : List.of(now, older)) {
+            ask(viewer, keys(0, 4));
+            made();
+            var sent = land(tick(viewer));
+            assertEquals(4, sent.size());
+            for (var column : sent) {
+                int wet = 0;
+                // Iced water has none, and nothing of it is seen.
+                for (byte depth : column.depths()) if (depth != 0) { wet++; assertEquals(11, depth & 255, "blocks of water, in voxels of thirty-two"); }
+                assertTrue(wet > 128, wet + " of 256 with water");
+            }
+            assertEquals(viewer == now ? 4 : 0, viewer.deepColumns());
+        }
     }
 
     @Test void aStandInThatWillNotComeIsSaidAndOneLetGoIsNotSent() throws Exception {
@@ -651,18 +676,84 @@ class FarServerSendTest {
         FakeViewer viewer = FakeViewer.at(0, 0, true);
         land.holdStandIns = new CountDownLatch(1);
         var queue = FakeViewer.pools(server).get(1).getQueue();
+        var edge = FakeViewer.pools(server).get(2).getQueue();
         for (int round = 0; round < 200; round++) {
             long[] some = new long[2048];
             for (int i = 0; i < some.length; i++) some[i] = Far.key(1, round * 64 + i % 64 - 6400, i / 64);
             server.requestPreviews(viewer, some);
             for (int from = 0; from < some.length; from += 512) server.forget(viewer, Arrays.copyOfRange(some, from, from + 512));
             tick(viewer);
-            assertTrue(queue.size() <= FarServer.PREVIEW_QUEUE, queue.size() + " jobs");
+            assertTrue(queue.size() + edge.size() <= FarServer.PREVIEW_QUEUE, queue.size() + edge.size() + " jobs");
             assertEquals(0, standIns(viewer));
         }
         land.holdStandIns.countDown();
         idle();
         assertTrue(server.previewCached() < 100, "nobody waited for them: " + server.previewCached() + " made");
+    }
+
+    /** Ticks until a player has been sent a column's stand-in. */
+    private void standInArrives(FakeViewer viewer, long key) throws InterruptedException {
+        for (long end = System.nanoTime() + 20_000_000_000L; ; Thread.sleep(1)) {
+            for (var column : land(tick(viewer))) if (column.preview() && column.key() == key) return;
+            assertTrue(System.nanoTime() < end, "never made: " + FakeViewer.pools(server));
+        }
+    }
+
+    /** Stand-ins of the edge a farther distance adds, their downloads never ending, hold their own threads only. */
+    @Test void standInsNearByAreMadeWhileTheEdgesWaitForTheirData() throws Exception {
+        land.holdEdge = new CountDownLatch(1);
+        FakeViewer viewer = FakeViewer.at(0, 0, true);
+        long[] edge = new long[256];
+        for (int i = 0; i < edge.length; i++) edge[i] = Far.key(Far.MAX_LEVEL, 30 + i % 16, i / 16 - 8);
+        server.requestPreviews(viewer, edge);
+        server.requestPreviews(viewer, keys(0, 1));
+        standInArrives(viewer, key(0));
+        assertTrue(FakeViewer.pools(server).get(2).getQueue().size() > 0, "precondition: the edge still waits");
+    }
+
+    /** One still in the edge's queue for a player who has come near it does not wait there. */
+    @Test void aStandInOfTheEdgeThatAPlayerComesNearLeavesItsQueue() throws Exception {
+        land.holdEdge = new CountDownLatch(1);
+        FakeViewer viewer = FakeViewer.at(0, 0, true);
+        long[] edge = new long[256];
+        for (int i = 0; i < edge.length; i++) edge[i] = Far.key(Far.MAX_LEVEL, 30 + i % 16, i / 16 - 8);
+        long ahead = Far.key(Far.MAX_LEVEL, 60, 0);
+        server.requestPreviews(viewer, edge);
+        server.requestPreviews(viewer, new long[] {ahead});
+        viewer.move(60 * Far.width(Far.MAX_LEVEL), 0);
+        server.requestPreviews(viewer, new long[] {ahead});
+        standInArrives(viewer, ahead);
+    }
+
+    /** The client holds a column asked for back for ten seconds: a player coming near it must not have to ask again. */
+    @Test void aStandInOfTheEdgeLeavesItsQueueWhenItsPlayerComesNearWithoutAskingAgain() throws Exception {
+        land.holdEdge = new CountDownLatch(1);
+        FakeViewer viewer = FakeViewer.at(0, 0, true);
+        long[] edge = new long[256];
+        // All still in an edge from where the player goes: only the one asked for below comes near.
+        for (int i = 0; i < edge.length; i++) edge[i] = Far.key(Far.MAX_LEVEL, 30 + i % 6, i / 6 - 21);
+        long ahead = Far.key(Far.MAX_LEVEL, 60, 0);
+        server.requestPreviews(viewer, edge);
+        server.requestPreviews(viewer, new long[] {ahead});
+        viewer.move(60 * Far.width(Far.MAX_LEVEL), 0);
+        standInArrives(viewer, ahead);
+    }
+
+    /** The real columns give processors to the stand-ins near by, never to the edge, which comes after everything else. */
+    @Test void theEdgeTakesNoProcessorFromTheRealColumns() throws Exception {
+        land.holdEdge = new CountDownLatch(1);
+        FakeViewer viewer = FakeViewer.at(0, 0, true);
+        server.requestPreviews(viewer, new long[] {Far.key(Far.MAX_LEVEL, 30, 0)});
+        var edge = FakeViewer.pools(server).get(2);
+        for (long end = System.nanoTime() + 20_000_000_000L; edge.getActiveCount() == 0; Thread.sleep(1)) assertTrue(System.nanoTime() < end);
+        Thread.sleep(50);
+        assertEquals(0, count("previewsAtWork"));
+        Thread thread = edge.getThreadFactory().newThread(() -> {});
+        assertEquals(Thread.MIN_PRIORITY, thread.getPriority());
+        // One near by still counts.
+        land.holdStandIns = new CountDownLatch(1);
+        server.requestPreviews(viewer, keys(0, 1));
+        for (long end = System.nanoTime() + 20_000_000_000L; count("previewsAtWork") != 1; Thread.sleep(1)) assertTrue(System.nanoTime() < end);
     }
 
     @Test void standInsReadyAndNotSentAreBounded() throws Exception {
