@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A far distance past the default (11, about 94 km) now only moves the edge of the far terrain. It no longer also makes
+  every level sharper, which made twice the distance cost about four times the columns. If you had saved a farther
+  distance, you keep that distance, the land inside it is now as sharp as at the default distance, and it is much faster.
+  A higher far terrain sharpness brings back about the old picture.
+- Landing with a farther distance set no longer waits for the Earth data of the whole distance first: the new edge
+  loads its data as it is drawn.
+
 ## 0.1.0 (unreleased, first public alpha)
 
 The first release of Earth Platform for Minecraft 1.21.1 and NeoForge 21.1.
