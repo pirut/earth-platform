@@ -4832,8 +4832,8 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Widest voxels, in blocks, whose lakes take their one level: these lie within some eleven kilometres, and wider ones would read the finest land cover for the whole view. */
     private static final int LAKE_VOXEL = 32;
-    /** How far off the sea's level, in blocks, the older rules put the water of a {@link #farLagoon}. */
-    private static final int LAGOON_READS = 60;
+    /** How far over and under the sea's level, in blocks, the older rules put the water of a {@link #farLagoon}: higher ones are lakes among hills, whose files a far view should not read. */
+    private static final int LAGOON_OVER = 30, LAGOON_UNDER = 60;
     /** Range of the ground round a {@link #farLagoon}, in metres as {@link #relief}: 24 and more in Rio and 15 at Florianopolis, under 8 in Holland and round most of Miami. */
     private static final double LAGOON_RELIEF = 14;
     /** Blocks the ground beside a lake with one level may lie under it and still rise to it; ground lower than that lies behind a dam. */
@@ -5225,7 +5225,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * anyway, nothing is asked: a lake's level takes the finest land cover and all the ground under it.
      */
     private boolean farLagoon(double x, double z, int voxel, int surface) {
-        if (lakeLevels == null || voxel <= LAKE_VOXEL || quick() || surface == SEA || Math.abs(surface - SEA) > LAGOON_READS) return false;
+        if (lakeLevels == null || voxel <= LAKE_VOXEL || quick() || surface == SEA || surface > SEA + LAGOON_OVER || surface < SEA - LAGOON_UNDER) return false;
         int bx = Mth.floor(x), bz = Mth.floor(z);
         if (relief(bx, bz) <= LAGOON_RELIEF || !seaNear(bx, bz, SEA_ABOUT)) return false;
         LakeLevels.Answer lake = foundLake(bx, bz, LAKE_VOXEL);
