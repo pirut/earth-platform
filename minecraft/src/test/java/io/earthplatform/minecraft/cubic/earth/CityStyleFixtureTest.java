@@ -485,6 +485,8 @@ class CityStyleFixtureTest {
     }
 
     @Test void aHeightSourceDecidesTheRaisedSkyline() throws Exception {
+        // The ground close by asks the map for canals, and there are none.
+        for (int x = 8191; x <= 8194; x++) for (int z = 8191; z <= 8194; z++) CityFixture.write(save, x, z, new byte[0]);
         try (var map = land()) {
             for (int level = 0; level <= 8; level++) {
                 int[] inferred = {0, EarthGenerator.DRY}, fixed = {0, EarthGenerator.DRY};

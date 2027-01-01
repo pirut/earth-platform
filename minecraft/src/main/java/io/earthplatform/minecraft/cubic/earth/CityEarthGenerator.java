@@ -92,6 +92,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         roomPlans.shed();
         plans.shed();
         grounds.shed();
+        bridged.shed();
         buildings.shed();
         massings.shed();
         districts.shed();
@@ -150,7 +151,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         this.bridges = this.detailed ? new CityBridges(source) : null;
         this.streets = style.atLeast(Style.STREETS_V4) ? new CityStreets(this, source::query, (x, z, width) -> refine(source.query(x, z, width)), this::building) : null;
         this.canals = style.atLeast(Style.STREETS_V4) ? new CityCanals(source::canals, source::waterfront, source::buildings,
-                this::bareGround, this::scale, (x, z) -> streets.coverage(x, z)) : null;
+                this::naturalGround, this::scale, (x, z) -> streets.coverage(x, z)) : null;
         this.cityClimate = climate;
         this.cityCover = cover;
         lawn = biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.SPARSE_JUNGLE);
@@ -917,12 +918,25 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         } finally { if (job != null) job.depth--; }
     }
 
-    /** The ground as it is without canals. */
-    private void bareGround(int level, int x, int z, int[] out) {
+    @Override void naturalGround(int level, int x, int z, int[] out) {
+        if (canals == null) { super.naturalGround(level, x, z, out); return; }
         FarJob job = farJob.get();
         if (job != null) job.depth++;
         try { super.farGround(level, x, z, out); }
         finally { if (job != null) job.depth--; }
+    }
+
+    /** A canal is not the sea, and levels without canals never look for one. */
+    @Override boolean sea(int x, int z, int voxel) {
+        if (canals == null) return super.sea(x, z, voxel);
+        if (voxel <= 1 << LAST_CITY_LEVEL) {
+            if (!super.sea(x, z, voxel)) return false;
+            if (onTick() && !canals.ready(x, z)) await(x, z);
+            return !canals.wet(x, z);
+        }
+        int[] at = new int[2];
+        naturalGround(0, x, z, at);
+        return at[1] == SEA;
     }
 
     private final Set<Long> canalRequests = ConcurrentHashMap.newKeySet();

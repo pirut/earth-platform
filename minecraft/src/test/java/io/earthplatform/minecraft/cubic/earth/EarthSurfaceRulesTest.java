@@ -512,7 +512,7 @@ class EarthSurfaceRulesTest {
             int waterX = Integer.MIN_VALUE, waterZ = Integer.MIN_VALUE;
             for (int dz = 0; dz <= 128 && waterX == Integer.MIN_VALUE; dz++) {
                 int x = world.homeX, z = world.homeZ + dz;
-                if (gen.cover(x, z, 1) == WorldCoverSource.WATER && gen.nearSea(x, z, 1) && !gen.seaSurrounded(x, z)) {
+                if (gen.cover(x, z, 1) == WorldCoverSource.WATER && gen.nearSea(x, z, 1) && !gen.seaSurrounded(x, z, 1)) {
                     waterX = x;
                     waterZ = z;
                 }
@@ -537,7 +537,7 @@ class EarthSurfaceRulesTest {
                     "estuary NO_DATA fixture center must genuinely sample NO_DATA");
             assertTrue(gen.nearSea(world.homeX, world.homeZ, 1),
                     "estuary NO_DATA fixture center must have nearSea() == true to exercise the early beach decision");
-            assertFalse(gen.seaSurrounded(world.homeX, world.homeZ),
+            assertFalse(gen.seaSurrounded(world.homeX, world.homeZ, 1),
                     "estuary NO_DATA fixture center on flat shoreline must not be seaSurrounded()");
             for (int y : new int[]{gen.seaLevel() + 1, gen.seaLevel() + 3}) {
                 Surface s = gen.surface(world.homeX, world.homeZ, y, EarthGenerator.DRY, 0, 1, null);

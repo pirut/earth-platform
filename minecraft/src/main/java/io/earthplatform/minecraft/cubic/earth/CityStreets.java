@@ -43,6 +43,10 @@ final class CityStreets {
     private static final int RAMP = 6;
     /** Blocks by which a street is brought to the end of a bridge at most, and how many it takes for each of them. */
     private static final int LIFT = 4, EASE = 4;
+    /** Blocks by which a street is kept low under a bridge at most, and how far from its middle in full at most. */
+    private static final int DIP = 8, UNDER = 24;
+    /** Clear blocks a street keeps under a bridge, where the ground has them. */
+    private static final int CLEAR = 3;
     private static final int GREEN = CityWaterfront.GRASS | CityWaterfront.PITCH | CityWaterfront.SAND | CityWaterfront.OCEAN
             | CityWaterfront.LAKE | CityWaterfront.PIER | CityWaterfront.POOL;
     private static final Set<String> SETTS = Set.of("Germany", "Austria", "Switzerland", "Czechia", "Czech Republic", "Poland", "Slovakia",
@@ -82,8 +86,16 @@ final class CityStreets {
     private record Lots(long[] rows, int count, int houses, int height, String country) {}
     /** A doorway: the middle of its wall, the way along it, half its width, and the block people stand on inside. */
     private record Door(double x, double z, double ax, double az, double half, int ground) {}
-    /** Where a street meets the end of a bridge: by how much the smoothed ground is brought up or down, and up to where in full. */
-    private record End(double x, double z, double by, double flat) {}
+    /**
+     * Where a street meets the end of a bridge: by how much the smoothed ground is brought up or down, and up to where in full.
+     * The bridge goes on in the direction given.
+     */
+    private record End(double x, double z, double dx, double dz, double by, double flat) {}
+    /** Where a street passes under a bridge in a cutting too narrow for the smoothed ground, and by how much it lies below that. */
+    private record Pass(double x, double z, double dx, double dz, double by, double flat) {}
+    /** The bridges of a 64-block square. */
+    private record Joints(End[] ends, Pass[] passes) {}
+    private static final Joints NONE = new Joints(new End[0], new Pass[0]);
 
     private final CityPlan.Terrain terrain;
     private final Query query, houses;
@@ -92,7 +104,7 @@ final class CityStreets {
     private final RotatingCache<Long, Lots> lots = new RotatingCache<>(2048);
     private final RotatingCache<Long, Double> cores = new RotatingCache<>(2048);
     private final RotatingCache<Long, Door[]> doors = new RotatingCache<>(1024);
-    private final RotatingCache<Long, End[]> ends = new RotatingCache<>(1024);
+    private final RotatingCache<Long, Joints> joints = new RotatingCache<>(1024);
     private final RotatingCache<Road, CityRoads> designs = new RotatingCache<>(8192);
 
     /** {@code houses} gives the buildings as they are built, where tall ones can be in parts, and {@code resolve} makes one. */
@@ -108,7 +120,7 @@ final class CityStreets {
         lots.shed();
         cores.shed();
         doors.shed();
-        ends.shed();
+        joints.shed();
         designs.shed();
     }
 
@@ -124,12 +136,12 @@ final class CityStreets {
         private final int x0, z0, side;
         private final double[] value;
         private final boolean[] wet;
-        private final List<End> ends;
+        private final List<Joints> joints;
 
         Field(double x, double z, double width) { this(x, z, width, near(x, z, width)); }
 
-        private Field(double x, double z, double width, List<End> ends) {
-            this.ends = ends;
+        private Field(double x, double z, double width, List<Joints> joints) {
+            this.joints = joints;
             x0 = Math.floorDiv((int) Math.floor(x), GRID) - 1;
             z0 = Math.floorDiv((int) Math.floor(z), GRID) - 1;
             side = (int) Math.ceil(width / GRID) + 5;
@@ -138,12 +150,14 @@ final class CityStreets {
             Arrays.fill(value, Double.NaN);
         }
 
-        double at(double x, double z) {
+        double at(double x, double z) { return base(x, z) + lift(x, z); }
+
+        private double base(double x, double z) {
             double u = x / GRID - x0, v = z / GRID - z0;
             int i = (int) Math.floor(u), j = (int) Math.floor(v);
             u -= i;
             v -= j;
-            double sum = 0, whole = 0, by = 0, weight = 0;
+            double sum = 0, whole = 0;
             for (int b = 0; b < 4; b++) {
                 double wv = spline(b, v);
                 for (int a = 0; a < 4; a++) {
@@ -154,15 +168,37 @@ final class CityStreets {
                     whole += w;
                 }
             }
-            for (End end : ends) {
+            double height = sum / whole;
+            return terrain.canals() == null ? height : terrain.canals().street(x, z, height);
+        }
+
+        /** What the ends of bridges change. */
+        private double lift(double x, double z) {
+            double by = 0, weight = 0;
+            for (Joints square : joints) for (End end : square.ends) {
                 double w = Math.min(1, 1 - (Math.hypot(x - end.x, z - end.z) - end.flat) / (EASE * Math.abs(end.by)));
                 if (!(w > 0)) continue;
+                // What passes below the bridge isn't lifted with the street that leads to it.
+                if (end.by > 0) w *= Math.clamp(1 - ((x - end.x) * end.dx + (z - end.z) * end.dz) / end.flat, 0, 1);
                 by += w * end.by;
                 weight += w;
             }
-            double height = sum / whole;
-            if (terrain.canals() != null) height = terrain.canals().street(x, z, height);
-            return height + by / Math.max(1, weight);
+            return by / Math.max(1, weight);
+        }
+
+        /** The height of a street that runs in a direction: that ground, or less where it passes under a bridge. */
+        double at(double x, double z, double dx, double dz) {
+            double by = 0;
+            for (Joints square : joints) for (Pass pass : square.passes) {
+                double along = Math.abs((x - pass.x) * pass.dx + (z - pass.z) * pass.dz);
+                // The street may bend on the way, but the one up to the bridge and those beside it stay.
+                double w = Math.min(1, 1 - (along - pass.flat) / (EASE * -pass.by))
+                        * Math.clamp(2 - (Math.abs((x - pass.x) * pass.dz - (z - pass.z) * pass.dx) - along / 2) / 2, 0, 1)
+                        * Math.clamp(3 * Math.abs(dx * pass.dx + dz * pass.dz) - 1.5, 0, 1);
+                if (w > 0) by = Math.min(by, w * pass.by);
+            }
+            double lift = lift(x, z);
+            return base(x, z) + (lift > 0 ? lift + by : Math.min(lift, by));
         }
 
         private double node(int k) {
@@ -205,21 +241,35 @@ final class CityStreets {
         return square[k] = 2 * Math.max(land, water) + (water > land ? 1 : 0);
     }
 
-    /** The ends of bridges that can be felt in an area. */
-    private List<End> near(double x, double z, double width) {
-        int far = REACH + EASE * LIFT;
-        List<End> out = new ArrayList<>();
-        for (int cz = Math.floorDiv((int) Math.floor(z) - far, LOT); cz <= Math.floorDiv((int) Math.ceil(z + width) + far, LOT); cz++)
-            for (int cx = Math.floorDiv((int) Math.floor(x) - far, LOT); cx <= Math.floorDiv((int) Math.ceil(x + width) + far, LOT); cx++)
-                out.addAll(Arrays.asList(ends(cx, cz)));
+    /** The bridges that can be felt in an area, by square. */
+    private List<Joints> near(double x, double z, double width) {
+        int far = UNDER + EASE * DIP;
+        List<Joints> out = new ArrayList<>();
+        int east = Math.floorDiv((int) Math.ceil(x + width) + far, LOT), south = Math.floorDiv((int) Math.ceil(z + width) + far, LOT);
+        for (int cz = Math.floorDiv((int) Math.floor(z) - far, LOT); cz <= south; cz++)
+            for (int cx = Math.floorDiv((int) Math.floor(x) - far, LOT); cx <= east; cx++) {
+                Joints square = joints(cx, cz);
+                if (square != NONE) out.add(square);
+            }
         return out;
     }
 
-    private End[] ends(int cx, int cz) {
+    private Joints joints(int cx, int cz) {
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
-        End[] known = ends.get(key);
+        Joints known = joints.get(key);
         if (known != null) return known;
         List<Road> roads = query.at(cx * LOT, cz * LOT, LOT).roads();
+        Joints made = NONE;
+        if (roads.stream().anyMatch(Road::bridge)) {
+            End[] ends = ends(cx, cz, roads);
+            Pass[] passes = passes(cx, cz, roads);
+            if (ends.length + passes.length > 0) made = new Joints(ends, passes);
+        }
+        Joints raced = joints.putIfAbsent(key, made);
+        return raced == null ? made : raced;
+    }
+
+    private End[] ends(int cx, int cz, List<Road> roads) {
         // Copies from two tiles are one end.
         Map<List<Double>, End> found = new TreeMap<>(Comparator.<List<Double>>comparingDouble(List::getFirst).thenComparingDouble(List::getLast));
         for (Road bridge : roads) if (bridge.bridge()) for (int side = 0; side < 2; side++) {
@@ -231,15 +281,59 @@ final class CityStreets {
             int[] ground = terrain.groundAndWater(bx, bz);
             double flat = CityRoads.design(bridge, CityPlan.rank(bridge.kind()), scale(bridge)).extent;
             // The deck ends in a half circle. The street comes out from under it that far before the end of the line.
-            double length = Math.hypot(bridge.endX() - bridge.x(), bridge.endZ() - bridge.z()), out = (side == 0 ? -flat : flat) / Math.max(length, .01);
-            double rimX = x + out * (bridge.endX() - bridge.x()), rimZ = z + out * (bridge.endZ() - bridge.z());
+            double length = (side == 0 ? 1 : -1) * Math.max(Math.hypot(bridge.endX() - bridge.x(), bridge.endZ() - bridge.z()), .01);
+            double dx = (bridge.endX() - bridge.x()) / length, dz = (bridge.endZ() - bridge.z()) / length;
+            double rimX = x - flat * dx, rimZ = z - flat * dz;
             int footing = Math.max(ground[0], ground[1]);
             if (terrain.canals() != null) footing = terrain.canals().footing(bx, bz, footing);
             double by = footing + 1 - new Field(rimX, rimZ, 1, List.of()).at(rimX, rimZ);
-            found.merge(List.of(x, z), new End(x, z, Math.clamp(by, -LIFT, LIFT), flat), (a, b) -> a.flat >= b.flat ? a : b);
+            found.merge(List.of(x, z), new End(x, z, dx, dz, Math.clamp(by, -LIFT, LIFT), flat), CityStreets::wider);
         }
-        End[] made = found.values().toArray(End[]::new), raced = ends.putIfAbsent(key, made);
-        return raced == null ? made : raced;
+        return found.values().toArray(End[]::new);
+    }
+
+    /** Of the bridges that end at one point, in an order that doesn't depend on the map's. */
+    private static End wider(End a, End b) {
+        return a.flat != b.flat ? a.flat > b.flat ? a : b : a.dx != b.dx ? a.dx < b.dx ? a : b : a.dz <= b.dz ? a : b;
+    }
+
+    /**
+     * Where streets pass under a bridge between its ends and the smoothed ground would leave them too little room. There they
+     * keep to the ground itself, if that is lower, as before streets-v4.
+     */
+    private Pass[] passes(int cx, int cz, List<Road> roads) {
+        List<Pass> found = new ArrayList<>();
+        for (Road bridge : roads) if (bridge.bridge()) for (Road road : roads) {
+            if (road.bridge()) continue;
+            double bx = bridge.endX() - bridge.x(), bz = bridge.endZ() - bridge.z(), span = Math.hypot(bx, bz);
+            double dx = road.endX() - road.x(), dz = road.endZ() - road.z(), length = Math.hypot(dx, dz);
+            if (span < .01 || length < .01) continue;
+            bx /= span;
+            bz /= span;
+            dx /= length;
+            dz /= length;
+            double sine = bx * dz - bz * dx;
+            if (Math.abs(sine) < .3) continue;
+            double s = ((road.x() - bridge.x()) * dz - (road.z() - bridge.z()) * dx) / sine;
+            double t = ((road.x() - bridge.x()) * bz - (road.z() - bridge.z()) * bx) / sine;
+            if (s < 0 || s > span || t < 0 || t > length) continue;
+            double x = bridge.x() + s * bx, z = bridge.z() + s * bz;
+            int ix = (int) Math.floor(x), iz = (int) Math.floor(z);
+            if (Math.floorDiv(ix, LOT) != cx || Math.floorDiv(iz, LOT) != cz) continue;
+            double wide = CityRoads.design(bridge, CityPlan.rank(bridge.kind()), scale(bridge)).extent;
+            double run = Math.min(bridge.before() + s, bridge.after() + span - s);
+            // A street the bridge ends at goes over to its deck.
+            if (run <= wide) continue;
+            int[] ground = terrain.groundAndWater(ix, iz);
+            if (ground[1] > ground[0]) continue;
+            int deck = (terrain.canals() == null ? ground[0] : terrain.canals().footing(ix, iz, ground[0])) + CityPlan.rise(bridge, run);
+            double smooth = new Field(x, z, 1, List.of()).at(x, z), by = CityPlan.grade(terrain, ix, iz, dx, dz) - smooth;
+            if (by >= 0 || Math.round(2 * smooth) >> 1 < deck - 1 - CLEAR) continue;
+            double half = design(road, CityPlan.rank(road.kind())).radius;
+            double flat = Math.min(UNDER, (wide + half * Math.abs(bx * dx + bz * dz)) / Math.abs(sine));
+            found.add(new Pass(x, z, dx, dz, Math.max(by, -DIP), flat));
+        }
+        return found.toArray(Pass[]::new);
     }
 
     Field field(int x0, int z0, int width) { return new Field(x0 - REACH - 1, z0 - REACH - 1, width + 2 * REACH + 2); }
@@ -268,8 +362,9 @@ final class CityStreets {
     /** What the streets that reach a column make of its height. Streets blend where they cross, so none ends in a step. */
     static final class Grade {
         private static final int WIDE = 7;
-        /** For each street: height at the centre line, distance from it, radius, direction, and whether it is on this column. */
+        /** For each street: height at the centre line, distance from it, radius, direction, whether it is on this column, and rank. */
         private double[] data = new double[3 * WIDE];
+        private Road[] roads = new Road[3];
         private int n;
         /** Whether one is on this column, and one that isn't a path. */
         private boolean covered, street, raised, on;
@@ -279,10 +374,19 @@ final class CityStreets {
         /** Blocks from its centre line up to which a street bends others. */
         static double fade(double radius) { return Math.min(radius + FADE, REACH); }
 
-        void add(Field field, CityRoads design, int rank, double distance, double side, double px, double pz, double dx, double dz, boolean covers) {
-            if (n * WIDE == data.length) data = Arrays.copyOf(data, 2 * data.length);
-            int i = n++ * WIDE;
-            data[i] = field.at(px, pz);
+        void add(Field field, CityRoads design, Road road, int rank, double distance, double side, double px, double pz, double dx, double dz, boolean covers) {
+            if (n == roads.length) {
+                data = Arrays.copyOf(data, 2 * data.length);
+                roads = Arrays.copyOf(roads, 2 * n);
+            }
+            int k = 0;
+            while (k < n && !(data[k * WIDE + 6] == rank && copies(roads[k], road))) k++;
+            int i = k * WIDE;
+            // Two tiles can each have their piece of one street. It counts once, as the piece that is closer.
+            if (k < n && (data[i + 5] > 0 != covers ? !covers : data[i + 1] <= distance)) return;
+            if (k == n) n++;
+            roads[k] = road;
+            data[i] = field.at(px, pz, dx, dz);
             data[i + 1] = distance;
             data[i + 2] = design.radius;
             data[i + 3] = dx;
@@ -304,6 +408,19 @@ final class CityStreets {
             }
         }
 
+        /** Whether two roads run along one line for a block or more, as the copies of one do that two tiles cut at their edges. */
+        static boolean copies(Road a, Road b) {
+            if (!a.kind().equals(b.kind()) || a.layer() != b.layer()) return false;
+            double dx = a.endX() - a.x(), dz = a.endZ() - a.z(), length = Math.hypot(dx, dz);
+            dx /= length;
+            dz /= length;
+            double from = (b.x() - a.x()) * dx + (b.z() - a.z()) * dz, to = (b.endX() - a.x()) * dx + (b.endZ() - a.z()) * dz;
+            double low = Math.clamp(from, 0, length), high = Math.clamp(to, 0, length);
+            if (Math.abs(high - low) < 1) return false;
+            double off = (b.x() - a.x()) * dz - (b.z() - a.z()) * dx, change = ((b.endX() - a.x()) * dz - (b.endZ() - a.z()) * dx - off) / (to - from);
+            return Math.abs(off + (low - from) * change) < .8 && Math.abs(off + (high - from) * change) < .8;
+        }
+
         /** Adds a street that isn't on this column but close enough to bend one that is. */
         void near(Field field, CityRoads design, Road road, int rank, double length, double x, double z) {
             reach(field, design, road, rank, length, x, z, false);
@@ -319,7 +436,7 @@ final class CityStreets {
             double distance = Math.hypot(x - px, z - pz), side = (x - road.x()) * dz - (z - road.z()) * dx;
             boolean covers = design.contains(distance, side);
             if (covers && !both || !covers && (rank < 2 || distance >= fade(design.radius))) return;
-            add(field, design, rank, distance, side, px, pz, dx, dz, covers);
+            add(field, design, road, rank, distance, side, px, pz, dx, dz, covers);
         }
 
         /** Beside a doorway the paving keeps to heights one can walk in from. */
@@ -760,7 +877,7 @@ final class CityStreets {
                     Arrays.fill(most, 1e9);
                 }
                 // The first column is one step from the paving at most, with or without a kerb.
-                double level = Math.round(2 * field.at(px, pz)) >> 1, room = .8 * Math.max(0, out - 1);
+                double level = Math.round(2 * field.at(px, pz, dx / length, dz / length)) >> 1, room = .8 * Math.max(0, out - 1);
                 least[i] = Math.max(least[i], level - room);
                 most[i] = Math.min(most[i], level + 1 + room);
             }

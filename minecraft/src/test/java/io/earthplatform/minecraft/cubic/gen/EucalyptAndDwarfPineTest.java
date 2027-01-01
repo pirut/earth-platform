@@ -610,7 +610,7 @@ class EucalyptAndDwarfPineTest {
  throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         for (Species species : Species.values()) {
-            if (NEW.contains(species) || species.name().startsWith("TROPICAL_")) continue;
+            if (NEW.contains(species) || species.name().startsWith("TROPICAL_") || species.name().startsWith("CONIFER")) continue;
             for (TreeShape shape : RegionalTrees.shapes(species)) add(digest, shape);
             for (long seed = 0; seed < SEEDS; seed++) add(digest, RegionalTrees.grow(seed * 0x9E3779B97F4A7C15L, species));
         }

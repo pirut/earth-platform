@@ -4,6 +4,7 @@ import io.earthplatform.geography.globe.CityFixture;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CityWaterfront;
 import io.earthplatform.geography.globe.MercatorGrid;
+import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -339,6 +340,37 @@ class CityCanalsTest {
             assertEquals(CityStyleFixtureTest.digests(none), CityStyleFixtureTest.digests(CityStyleFixtureTest.city(map, without, now)));
             assertNotEquals(CityStyleFixtureTest.digests(none).get("near"), CityStyleFixtureTest.digests(CityStyleFixtureTest.city(map, with, now)).get("near"));
             assertTrue(none.farFingerprint().endsWith(",canals=v1"));
+        }
+    }
+
+    @Test void onlyLevelsWithHousesReadTheMap() throws Exception {
+        // No tile is there, and reading one throws.
+        try (var map = CityStyleFixtureTest.land()) {
+            CityEarthGenerator city = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
+            for (int level = 4; level <= 8; level++) for (int k = 0; k < 9; k++) {
+                city.farColumn(level, k % 3 - 1, k / 3 - 1, new FarColumn());
+                city.farPreview(level, k % 3 - 1, k / 3 - 1, new FarColumn());
+                // Nor does the question whether the sea is near.
+                city.nearSea(k * 97, k * 31, 1 << level);
+            }
+            assertThrows(io.earthplatform.geography.MissingTerrainException.class, () -> city.farColumn(3, 0, 0, new FarColumn()));
+        }
+    }
+
+    @Test void aCanalIsNotTheSea() throws Exception {
+        town(save, line("canal"));
+        try (var map = CityStyleFixtureTest.land()) {
+            CityEarthGenerator city = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
+            int seen = 0;
+            for (int x = 20; x < 260; x += 3) {
+                if (!city.canals().wet(x, 128)) continue;
+                seen++;
+                assertFalse(city.sea(x, 128, 1));
+                int[] natural = new int[2];
+                city.naturalGround(0, x, 128, natural);
+                assertTrue(natural[1] <= natural[0], "dry without the canal");
+            }
+            assertTrue(seen > 50);
         }
     }
 }

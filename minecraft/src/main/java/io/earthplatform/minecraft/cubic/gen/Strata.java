@@ -44,6 +44,17 @@ public final class Strata {
         boolean arid(double x, double z);
     }
 
+    /**
+     * What a world lays in one column's layers in place of its sequence's own even beds. It changes only what the layers are made of:
+     * the ground keeps the cliffs, ledges and slopes of the sequence's formations.
+     */
+    public interface Rock {
+        /** The rock {@code depth} whole metres under the column's datum, 0 or more, through the sequence and the basement under it. */
+        BlockState at(int depth);
+        /** A depth, {@code depth} itself or shallower, from which on all is one rock down to {@code depth}, so that far columns can be written band by band. */
+        default int top(int depth) { return depth; }
+    }
+
     /** How a formation weathers. */
     enum Weathering { SLOPE, LEDGES, CLIFF }
 
@@ -220,16 +231,23 @@ public final class Strata {
     public final class Layers {
         private final Built built;
         private final double datum, sea, x, z, strength;
+        /** The world's own rock for this column, or null for the sequence's beds. */
+        @Nullable private final Rock rock;
 
-        private Layers(Built built, double datum, double sea, double x, double z, double strength) {
-            this.built = built; this.datum = datum; this.sea = sea; this.x = x; this.z = z; this.strength = strength;
+        private Layers(Built built, double datum, double sea, double x, double z, double strength, @Nullable Rock rock) {
+            this.rock = rock; this.built = built; this.datum = datum; this.sea = sea; this.x = x; this.z = z; this.strength = strength;
         }
 
-        String sequenceName() { return built.sequence.name(); }
+        /** The name of the column's sequence, such as "Grand Canyon". */
+        public String sequenceName() { return built.sequence.name(); }
+
+        /** These layers made of {@code rock}, or of their sequence's own beds where it is null. Datum, ledges and cover stay as they are. */
+        public Layers with(@Nullable Rock rock) { return new Layers(built, datum, sea, x, z, strength, rock); }
 
         /** The rock at block height {@code y}. */
         public BlockState at(int y) {
             int d = Mth.floor(datum - (y - sea));
+            if (rock != null) return rock.at(Math.max(0, d));
             if (d < 0) return built.rock[0];
             return d < built.rock.length ? built.rock[d] : built.basement;
         }
@@ -238,13 +256,13 @@ public final class Strata {
         void emit(SurfaceRuns out, int firstY, int step, int rows) {
             for (int row = 0; row < rows && !out.full();) {
                 int d = Mth.floor(datum - (firstY + row * step - sea));
-                if (d < 0) { out.until(rows, built.rock[0]); break; }
+                if (d < 0) { out.until(rows, rock != null ? rock.at(0) : built.rock[0]); break; }
                 boolean basement = d >= built.rock.length;
-                int top = basement ? built.rock.length : built.bandTop[d];
+                int top = rock != null ? rock.top(d) : basement ? built.rock.length : built.bandTop[d];
                 int end = Math.min(rows, row + (d - top) / step + 1);
                 // Near exact integral datums subtraction may round differently at the boundary.
                 if (end > row + 1 && Mth.floor(datum - (firstY + (end - 1) * step - sea)) < top) end--;
-                out.until(end, basement ? built.basement : built.rock[d]);
+                out.until(end, rock != null ? rock.at(d) : basement ? built.basement : built.rock[d]);
                 row = end;
             }
         }
@@ -376,7 +394,7 @@ public final class Strata {
             }
         }
         double datum = datum(x, z) + 3 * wiggle.getValue(x / 700.0, z / 700.0);
-        return new Layers(built[seq], datum, sea, x, z, Math.min(outerFade, seqFade));
+        return new Layers(built[seq], datum, sea, x, z, Math.min(outerFade, seqFade), null);
     }
 
     /** Deterministic per-column dither in [-1, 1] for feathering strata boundaries. */

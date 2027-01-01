@@ -4,6 +4,7 @@ import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CityWaterfront;
 import io.earthplatform.geography.globe.RotatingCache;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -40,6 +41,8 @@ final class CityCanals {
     private static final int RUN = 8;
     /** Blocks between the low and the high banks of a square mile from which a canal is left alone. */
     private static final int STEEP = 48;
+    /** Blocks between the heights of a cell and of those round it up to which they are taken for the same. */
+    private static final double ALIKE = 1.5;
     /** Blocks beside a canal in which the ground is fitted to it. */
     private static final int BANK = 32;
     /** Share of the ground that is built on from which a canal has walls. */
@@ -80,6 +83,7 @@ final class CityCanals {
     private final RotatingCache<Long, Square> squares = new RotatingCache<>(2048);
     private final RotatingCache<Long, Banks> banks = new RotatingCache<>(1024);
     private final RotatingCache<Long, double[]> nodes = new RotatingCache<>(1024);
+    private final RotatingCache<Long, double[]> towns = new RotatingCache<>(1024);
 
     /** @param built the share of the ground that is built on in a town at a place */
     CityCanals(Lines lines, Mapped map, Houses houses, Ground ground, Scale scale, DoubleBinaryOperator built) {
@@ -96,6 +100,7 @@ final class CityCanals {
         squares.shed();
         banks.shed();
         nodes.shed();
+        towns.shed();
         last = null;
     }
 
@@ -241,6 +246,28 @@ final class CityCanals {
         return raced == null ? made : raced;
     }
 
+    /**
+     * A node as a town has it: where its height is within {@value #ALIKE} of that in the middle of its neighbours', it is that one,
+     * so that a flat town has one level although its ground is read a little differently from cell to cell.
+     */
+    private double[] town(int cx, int cz) {
+        double[] known = towns.get(key(cx, cz));
+        if (known != null) return known;
+        double[] made = node(cx, cz);
+        if (made[1] > 0) {
+            double[][] near = new double[9][];
+            double whole = 0, below = 0;
+            for (int k = 0; k < 9; k++) whole += (near[k] = node(cx - 1 + k % 3, cz - 1 + k / 3))[1];
+            Arrays.sort(near, Comparator.comparingDouble(n -> n[0]));
+            for (double[] n : near) if (n[1] > 0 && 2 * (below += n[1]) >= whole) {
+                if (Math.abs(n[0] - made[0]) <= ALIKE) made = new double[] {Math.round(n[0]), made[1], made[2]};
+                break;
+            }
+        }
+        double[] raced = towns.putIfAbsent(key(cx, cz), made);
+        return raced == null ? made : raced;
+    }
+
     private static int[] joined(int[] a, int[] b) {
         int[] out = Arrays.copyOf(a, a.length + b.length);
         System.arraycopy(b, 0, out, a.length, b.length);
@@ -255,7 +282,7 @@ final class CityCanals {
         v -= j;
         double sum = 0, whole = 0, before = 0;
         for (int b = 0; b < 2; b++) for (int a = 0; a < 2; a++) {
-            double[] node = node(i + a, j + b);
+            double[] node = town(i + a, j + b);
             double w = (a == 0 ? 1 - u : u) * (b == 0 ? 1 - v : v) * node[1];
             sum += w * node[0];
             whole += w;
@@ -512,8 +539,8 @@ final class CityCanals {
         int i = index(bx, bz);
         double away = s.away[i], water = s.height[i];
         if (away > BANK) return height;
-        // Half a block more, as the water is rounded, up to that much above its smooth height.
-        double low = water + 2.5 - Math.max(0, away - 3) / 4, high = water + 2.75 + Math.max(0, away - 3) / 4;
-        return Math.clamp(height, low, Math.max(low, high));
+        // With the pavement and a railing's foot on it this stays within three blocks of the water, however that was rounded.
+        double low = water + 2 - Math.max(0, away - 3) / 4, high = water + 2 + Math.max(0, away - 3) / 4;
+        return Math.clamp(height, low, high);
     }
 }
