@@ -352,6 +352,66 @@ class HarborWallsTest {
         }
     }
 
+    /** Far north, where pixels are a fifth as wide as they are high, a pier's round head is many of them across and lies over a tile's border. */
+    @Test void aRoundHeadFarNorthIsWholeOverATilesBorder() {
+        for (double latitude : new double[] {72.5, 78}) for (int shift = -60; shift <= 60; shift += 12) {
+            long row = Math.round((90 - latitude) * WorldCoverSource.PIXELS_PER_DEGREE / 256) * 256;
+            double east = Math.cos(Math.toRadians(latitude)) * PIXEL, half = 86;
+            int s = shift;
+            Pixels pier = (x, y) -> Math.hypot((x - s) * east, (y - 30) * PIXEL) < half || Math.abs((x - s) * east) < 20 && y >= 30 && y < 90 ? BUILT : WATER;
+            assertTrue(new Scene(256 * 2000, row, pier, (x, y) -> 1).check(0, 300, 120, "at " + latitude + ", moved by " + shift) > 0);
+        }
+    }
+
+    /** As far to the east and the west as to the north and the south: twelve pixels are 120 metres by the equator alone. */
+    @Test void theSeaIsLookedForAsFarOutFarNorth() {
+        long row = Math.round((90 - 78) * WorldCoverSource.PIXELS_PER_DEGREE / 256.0) * 256 + 60;
+        double east = Math.cos(Math.toRadians(78)) * PIXEL;
+        // Most of the places looked from lie farther from the side than twelve pixels reach there, 23 metres.
+        for (int shift = 0; shift < 12; shift++) {
+            int s = shift;
+            Scene scene = new Scene(256 * 2000 + 20, row, (x, y) -> y >= 0 && y < 30 && Math.abs((x - s) * east) < 50 ? BUILT : WATER, (x, y) -> 1);
+            double per = WorldCoverSource.PIXELS_PER_DEGREE;
+            int[] asked = {0};
+            HarborWalls walls = new HarborWalls((latitude, longitude, overview) -> scene.codes.at((int) ((long) Math.floor((longitude + 180) * per) - scene.column), (int) ((long) Math.floor((90 - latitude) * per) - scene.row)),
+                    (latitude, longitude, overview) -> false, scene.tiles(), new Lacking((x, z) -> 0, () -> 0) {
+                @Override public boolean sea(double latitude, double longitude) {
+                    asked[0]++;
+                    return false;
+                }
+            });
+            walls.make(Math.floorDiv(scene.column, 256L) * 256, Math.floorDiv(row, 256L) * 256, 0, 0);
+            assertTrue(asked[0] >= 24, "each of 12 places has water to the east and the west: " + asked[0]);
+        }
+    }
+
+    /** What the world keeps of the land cover may turn on a file far off, and nothing tells of that: walls go when all that goes. */
+    @Test void wallsGoWithWhatTheWorldKeptOfTheLandCover() {
+        int[] age = {0};
+        boolean[] sea = {true}, comes = {false};
+        HarborWalls walls = new HarborWalls(cover(wall(75, BUILT)), (latitude, longitude, overview) -> false, tiles(LOW), new Lacking(LOW, () -> 0) {
+            @Override public boolean sea(double latitude, double longitude) {
+                boolean was = sea[0];
+                if (comes[0]) { comes[0] = false; sea[0] = false; age[0]++; }
+                return was;
+            }
+            @Override public int age() { return age[0]; }
+        });
+        int all = count(walls, 0);
+        assertTrue(all > 0);
+        sea[0] = false;
+        assertEquals(all, count(walls, 0), "kept while nothing has come");
+        age[0]++;
+        assertEquals(0, count(walls, 0), "made anew once it has");
+        sea[0] = true;
+        age[0]++;
+        assertEquals(all, count(walls, 0));
+        // And while one is being made: what it has read by then is of the old.
+        sea[0] = comes[0] = true;
+        age[0]++;
+        assertEquals(0, count(walls, 0), "the answer it began with is not kept, by the thread that made it either");
+    }
+
     @Test void randomHarboursAreTheSameFromEveryTileAtEveryOverview() {
         int[] held = new int[HarborWalls.LAST_OVERVIEW + 1];
         for (int seed = 0; seed < 60; seed++) {

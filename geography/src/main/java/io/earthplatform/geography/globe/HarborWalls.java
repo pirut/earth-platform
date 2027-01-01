@@ -84,6 +84,8 @@ public final class HarborWalls {
         /** A mark on what this thread has lacked so far, and the test of whether what it made since may still be used, or null if it lacked nothing. */
         long lackMark();
         BooleanSupplier lackedSince(long mark);
+        /** Another number each time the world has dropped what it kept of the land cover: what was made by that goes with it. */
+        default int age() { return 0; }
     }
 
     private final Cover cover;
@@ -103,11 +105,11 @@ public final class HarborWalls {
      * The pixels of a tile that are walls, or null for none.
      *
      * @param good where something was lacking, the test of whether they may still be used: it notes the lack again for whatever is made of them
+     * @param age  the {@link World#age} they were begun at: {@link World#sea} looks far along the water, where nothing tells of a file it lacks
      */
-    private record Walls(BitSet pixels, BooleanSupplier good) {
-        static final Walls NONE = new Walls(null, null);
-        boolean stand() { return good == null || good.getAsBoolean(); }
-    }
+    private record Walls(BitSet pixels, BooleanSupplier good, int age) {}
+
+    private boolean stand(Walls walls) { return walls.age == world.age() && (walls.good == null || walls.good.getAsBoolean()); }
 
     /** One piece of narrow land of some pixels, in metres. */
     record Piece(int pixels, double latitude, double longitude, double length, double width, double built, double bared, int roots, boolean bridge, double ground, double highest,
@@ -167,22 +169,22 @@ public final class HarborWalls {
     private Walls walls(long tx, long ty, int overview) {
         long key = (long) overview << 58 | tx << 29 | ty;
         Recent last = recent.get();
-        if (last.key == key && last.walls.stand()) return last.walls;
+        if (last.key == key && stand(last.walls)) return last.walls;
         while (true) {
             Walls walls;
             synchronized (memory) { walls = memory.get(key); }
-            if (walls == null || !walls.stand()) {
+            if (walls == null || !stand(walls)) {
                 walls = RotatingCache.singleFlight(making, key, () -> {
                     synchronized (memory) {
                         Walls hit = memory.get(key);
-                        if (hit != null && hit.stand()) return hit;
+                        if (hit != null && stand(hit)) return hit;
                     }
                     Walls made = make(tx * TILE, ty * TILE, overview);
                     synchronized (memory) { memory.putAndTrim(key, made, KEPT); }
                     return made;
                 });
                 // Those who waited for another thread lack what it lacked. What came while they were made makes them anew.
-                if (!walls.stand()) continue;
+                if (!stand(walls)) continue;
             }
             last.key = key;
             last.walls = walls;
@@ -191,8 +193,8 @@ public final class HarborWalls {
     }
 
     private Walls make(long left, long top, int overview) {
+        int age = world.age(), asOf = world.arrivals();
         long mark = world.lackMark();
-        int asOf = world.arrivals();
         BitSet pixels = null;
         try { pixels = make(left, top, overview, 0); }
         catch (RefusedDataException refused) {
@@ -201,7 +203,7 @@ public final class HarborWalls {
         }
         // The bridges, and the sea, may have stood in for what was refused, too, and told of it.
         BooleanSupplier good = world.lackedSince(mark);
-        return good == null && pixels.isEmpty() ? Walls.NONE : new Walls(pixels == null || pixels.isEmpty() ? null : pixels, good);
+        return new Walls(pixels == null || pixels.isEmpty() ? null : pixels, good, age);
     }
 
     /** The walls of a tile, looked for with some room round it first and with more until all of each is seen. */
@@ -277,6 +279,8 @@ public final class HarborWalls {
             int[] piece = new int[codes.length], box = new int[4];
             for (int j = down; j < down + TILE; j++) for (int i = across; i < across + TILE; i++) {
                 int at = j * width + i;
+                // A head of its own, or a part of one: whether it is a wall's hangs on the rest.
+                if (unsure[at]) return null;
                 if (!narrow[at] || seen[at]) continue;
                 int count = flood(narrow, at, seen, piece, box);
                 // These two hold for the whole of it as for a part.
@@ -465,7 +469,7 @@ public final class HarborWalls {
                 for (int d = 0; d < 4; d++) {
                     int dx = d < 2 ? 2 * d - 1 : 0, dy = d < 2 ? 0 : 2 * d - 5;
                     // The next water that way.
-                    for (int step = 1; step * north <= WIDE && inside(x + step * dx, y + step * dy); step++) {
+                    for (int step = 1; step * (dx == 0 ? north : east[y]) <= WIDE && inside(x + step * dx, y + step * dy); step++) {
                         int i = x + step * dx, j = y + step * dy, code = codes[j * width + i];
                         if (code != WATER && code != NO_DATA) continue;
                         if (world.sea(latitude(top + j), longitude(left + i))) return true;
