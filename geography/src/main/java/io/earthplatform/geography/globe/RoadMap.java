@@ -178,6 +178,31 @@ public final class RoadMap {
         return leaning.at(tx, ty).large((x - tx) * EXTENT, (y - ty) * EXTENT);
     }
 
+    /** Whether the map has homes at a place. */
+    boolean homes(double latitude, double longitude) {
+        double n = 1 << ZOOM, x = (longitude + 180) / 360 * n, y = row(latitude) * n;
+        int tx = (int) Math.floor(x), ty = (int) Math.floor(y);
+        for (RoadLines.Area area : at(tx, ty).homes) if (area.has((x - tx) * EXTENT, (y - ty) * EXTENT)) return true;
+        return false;
+    }
+
+    /** Whether the tile a place lies in is lacking, or was judged without one that is: what {@link #homes} or a bridge says there may be wrong. */
+    boolean unsure(double latitude, double longitude) {
+        if (!lacksAny()) return false;
+        long key = tile(latitude, longitude);
+        return lacked.contains(key) || leaning.contains(key);
+    }
+
+    /** {@link #leans} for the tile a place lies in. */
+    void leans(double latitude, double longitude) {
+        leaning.add(tile(latitude, longitude));
+        anyLeaning = true;
+    }
+
+    private static long tile(double latitude, double longitude) {
+        return key(Math.floorMod((int) Math.floor((longitude + 180) / 360 * (1 << ZOOM)), 1 << ZOOM), (int) Math.floor(row(latitude) * (1 << ZOOM)));
+    }
+
     /** The map as it is read for one answer, noting whether a tile it hangs on is lacking. */
     final class Leaning {
         boolean lacks;
