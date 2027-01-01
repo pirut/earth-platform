@@ -579,7 +579,7 @@ final class Causeways {
             seen++;
             Set<RoadLines.Area> here = areas(s, 0, map);
             if (here.isEmpty()) continue;
-            if (here.stream().anyMatch(a -> a.kind() == RoadLines.SETTLED || a.kind() == RoadLines.HOMES)) settled++;
+            if (here.stream().anyMatch(a -> a.kind() == RoadLines.SETTLED)) settled++;
             Set<RoadLines.Area> left = areas(s, s.left + OPEN * 0.75, map), right = areas(s, -s.right - OPEN * 0.75, map);
             if (here.stream().anyMatch(a -> (a.kind() == RoadLines.SHORE || a.kind() == RoadLines.PARK && !parks) && !left.contains(a) && !right.contains(a))) wild++;
         }

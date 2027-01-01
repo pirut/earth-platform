@@ -5,21 +5,21 @@ import java.util.Arrays;
 import java.util.BitSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.IntConsumer;
-import java.util.function.IntSupplier;
 
 /**
  * Breakwaters, harbour walls and piers, for worlds without cities. The land cover has them as built-up land, as it has the deck of
  * a bridge, and the rule that clears decks back to the water cut them up.
  *
  * <p>Told apart by shape, on the land cover's own pixels. A wall is land narrower than {@link #WIDE} metres, long for its width,
- * most of it built-up, low, with open water along most of its sides, and joined to the land beyond at one place or at none. A
- * bridge ends on land at both ends. What lies beside a bridge of the road map ({@link BridgeWater}) is never a wall, as the land
+ * most of it built-up, low, with open water along most of its sides, and joined to the land beyond at one place or at none. The
+ * water beside it is the sea's, at the sea's level, and not a lake's or the Caspian's. A bridge ends on land at both ends. What lies beside a bridge of the road map ({@link BridgeWater}) is never a wall, as the land
  * cover may show half a deck. Each wall is judged whole, and one longer than {@link #LONGEST} is left as it is: so every tile
- * that holds a part of one comes to the same answer, whatever is asked first.
+ * that holds a part of one comes to the same answer, whatever is asked first. Nothing is settled by a part of a place that goes
+ * on past what has been looked at, but for what the whole can only have more of.
  *
- * <p>Where a server refuses the land cover there are no walls for now, and who made something so is told ({@code lacks}).
+ * <p>Where a server refuses the land cover there are no walls for now, and who made something so is told ({@link World}).
  */
 public final class HarborWalls {
     /** Coarsest overview with walls: the one that far terrain reads for the widest voxels shore v2 has. */
@@ -58,6 +58,8 @@ public final class HarborWalls {
     private static final int LEVEL_ZOOM = 12;
     /** Pixels across a tile, and those round it that are looked at first. */
     private static final int TILE = 256, FIRST = 64;
+    /** Places along a wall at which the sea is looked for. */
+    private static final int SEAS = 12;
     /** Pixels between the places where the ground's height is read. */
     private static final int EVERY = 3;
 
@@ -67,13 +69,27 @@ public final class HarborWalls {
     interface Bridges {
         boolean opens(double latitude, double longitude, int overview);
         default boolean homes(double latitude, double longitude) { return false; }
+        /** Whether either may be wrong at a place, as a tile of the map is lacking; and told of each place whose ground was made by such an answer. */
+        default boolean unsure(double latitude, double longitude) { return false; }
+        default void leans(double latitude, double longitude) {}
+    }
+
+    /** What the world has that the walls stand in. */
+    public interface World {
+        /** Whether water at a place, in the finest land cover, is the sea at its own level. It must ask for no walls. */
+        boolean sea(double latitude, double longitude);
+        /** How many refused files of the land cover have come since; and told, with that number, of an answer made without one. */
+        int arrivals();
+        void lacks(int asOf);
+        /** A mark on what this thread has lacked so far, and the test of whether what it made since may still be used, or null if it lacked nothing. */
+        long lackMark();
+        BooleanSupplier lackedSince(long mark);
     }
 
     private final Cover cover;
     private final Bridges bridges;
     private final GlobalElevation.Tiles tiles;
-    private final IntSupplier arrivals;
-    private final IntConsumer lacks;
+    private final World world;
     private final LruMap<Long, Walls> memory = new LruMap<>(64);
     private static final int KEPT = 256;
     private final ConcurrentHashMap<Long, CompletableFuture<Walls>> making = new ConcurrentHashMap<>();
@@ -86,34 +102,31 @@ public final class HarborWalls {
     /**
      * The pixels of a tile that are walls, or null for none.
      *
-     * @param asOf {@link #LASTING}, or the {@link #arrivals} as of which it stands in for an answer that could not be had
+     * @param good where something was lacking, the test of whether they may still be used: it notes the lack again for whatever is made of them
      */
-    private record Walls(BitSet pixels, int asOf) {
-        static final int LASTING = -1;
-        static final Walls NONE = new Walls(null, LASTING);
+    private record Walls(BitSet pixels, BooleanSupplier good) {
+        static final Walls NONE = new Walls(null, null);
+        boolean stand() { return good == null || good.getAsBoolean(); }
     }
 
-    /** One piece of narrow land, in metres. */
-    record Piece(double latitude, double longitude, double length, double width, double built, double bared, int roots, boolean bridge, double ground, double highest,
+    /** One piece of narrow land of some pixels, in metres. */
+    record Piece(int pixels, double latitude, double longitude, double length, double width, double built, double bared, int roots, boolean bridge, double ground, double highest,
                  double water, double wild, double homes, boolean wall) {}
 
-    /**
-     * @param lacks told each time the calling thread is given an answer made without land cover that a server refused, with the
-     *              {@link WorldCoverSource#arrivalCounter} as of which it was made: once that moves on the answer is a new one
-     */
-    public HarborWalls(WorldCoverSource cover, BridgeWater bridges, GlobalElevation.Tiles tiles, IntConsumer lacks) {
+    public HarborWalls(WorldCoverSource cover, BridgeWater bridges, GlobalElevation.Tiles tiles, World world) {
         this(cover::certainCode, new Bridges() {
             @Override public boolean opens(double latitude, double longitude, int overview) { return bridges.opens(latitude, longitude, overview); }
             @Override public boolean homes(double latitude, double longitude) { return bridges.homes(latitude, longitude); }
-        }, tiles, cover.arrivalCounter(), lacks);
+            @Override public boolean unsure(double latitude, double longitude) { return bridges.unsure(latitude, longitude); }
+            @Override public void leans(double latitude, double longitude) { bridges.leans(latitude, longitude); }
+        }, tiles, world);
     }
 
-    HarborWalls(Cover cover, Bridges bridges, GlobalElevation.Tiles tiles, IntSupplier arrivals, IntConsumer lacks) {
+    HarborWalls(Cover cover, Bridges bridges, GlobalElevation.Tiles tiles, World world) {
         this.cover = cover;
         this.bridges = bridges;
         this.tiles = tiles;
-        this.arrivals = arrivals;
-        this.lacks = lacks;
+        this.world = world;
     }
 
     private static double perDegree(int overview) { return (double) WorldCoverSource.PIXELS_PER_DEGREE / (1 << overview); }
@@ -135,7 +148,7 @@ public final class HarborWalls {
         long y0 = Math.max(0, (long) Math.floor((90 - north) * per) - ROOM), y1 = (long) Math.floor((90 - south) * per) + ROOM;
         for (long ty = Math.floorDiv(y0, TILE); ty <= Math.floorDiv(y1, TILE); ty++) for (long tx = Math.floorDiv(x0, TILE); tx <= Math.floorDiv(x1, TILE); tx++) {
             // A world's width is not a whole number of tiles: the last one is narrower, and its pixels past the edge are nobody's.
-            long turn = Math.floorDiv(tx * TILE, round) * round, left = tx * TILE;
+            long left = tx * TILE;
             if (left < 0 || left + TILE > round) return true;
             BitSet pixels = walls(tx, ty, overview).pixels;
             if (pixels == null) continue;
@@ -154,38 +167,48 @@ public final class HarborWalls {
     private Walls walls(long tx, long ty, int overview) {
         long key = (long) overview << 58 | tx << 29 | ty;
         Recent last = recent.get();
-        Walls walls = last.walls;
-        if (last.key != key || stale(walls)) {
+        if (last.key == key && last.walls.stand()) return last.walls;
+        while (true) {
+            Walls walls;
             synchronized (memory) { walls = memory.get(key); }
-            if (walls == null || stale(walls)) walls = RotatingCache.singleFlight(making, key, () -> {
-                synchronized (memory) {
-                    Walls hit = memory.get(key);
-                    if (hit != null && !stale(hit)) return hit;
-                }
-                int asOf = arrivals.getAsInt();
-                Walls made;
-                try { made = make(tx * TILE, ty * TILE, overview); }
-                catch (RefusedDataException refused) {
-                    if (Thread.currentThread().isInterrupted()) throw refused;
-                    made = new Walls(null, asOf);
-                }
-                synchronized (memory) { memory.putAndTrim(key, made, KEPT); }
-                return made;
-            });
+            if (walls == null || !walls.stand()) {
+                walls = RotatingCache.singleFlight(making, key, () -> {
+                    synchronized (memory) {
+                        Walls hit = memory.get(key);
+                        if (hit != null && hit.stand()) return hit;
+                    }
+                    Walls made = make(tx * TILE, ty * TILE, overview);
+                    synchronized (memory) { memory.putAndTrim(key, made, KEPT); }
+                    return made;
+                });
+                // Those who waited for another thread lack what it lacked. What came while they were made makes them anew.
+                if (!walls.stand()) continue;
+            }
             last.key = key;
             last.walls = walls;
+            return walls;
         }
-        if (walls.asOf != Walls.LASTING) lacks.accept(walls.asOf);
-        return walls;
     }
 
-    private boolean stale(Walls walls) { return walls.asOf != Walls.LASTING && walls.asOf != arrivals.getAsInt(); }
-
     private Walls make(long left, long top, int overview) {
-        for (int round = 0; ; round++) {
-            Window window = new Window(left, top, overview, round);
-            BitSet pixels = window.walls();
-            if (pixels != null) return pixels.isEmpty() ? Walls.NONE : new Walls(pixels, Walls.LASTING);
+        long mark = world.lackMark();
+        int asOf = world.arrivals();
+        BitSet pixels = null;
+        try { pixels = make(left, top, overview, 0); }
+        catch (RefusedDataException refused) {
+            if (Thread.currentThread().isInterrupted()) throw refused;
+            world.lacks(asOf);
+        }
+        // The bridges, and the sea, may have stood in for what was refused, too, and told of it.
+        BooleanSupplier good = world.lackedSince(mark);
+        return good == null && pixels.isEmpty() ? Walls.NONE : new Walls(pixels == null || pixels.isEmpty() ? null : pixels, good);
+    }
+
+    /** The walls of a tile, looked for with some room round it first and with more until all of each is seen. */
+    BitSet make(long left, long top, int overview, int first) {
+        for (int round = first; ; round++) {
+            BitSet pixels = new Window(left, top, overview, round).walls();
+            if (pixels != null) return pixels;
         }
     }
 
@@ -199,10 +222,10 @@ public final class HarborWalls {
         final byte[] codes;
         /** Land too wide for a wall, that is no wall's head either; and water wide enough to be open. */
         boolean[] wide, open;
-        /** Land that may be walls. */
-        boolean[] narrow;
+        /** Land that may be walls; and wide land that may yet be a wall's head, as it goes on past what is seen. */
+        boolean[] narrow, unsure;
 
-        /** @param round 0 for a little room round the tile, 1 for more, 2 for all that any wall in it can need */
+        /** @param round 0 for a little room round the tile, 1 for more, 2 for all that a wall in it can need, and so on */
         Window(long tileLeft, long tileTop, int overview, int round) {
             this.overview = overview;
             per = perDegree(overview);
@@ -210,9 +233,9 @@ public final class HarborWalls {
             double least = Math.min(eastAt(tileTop), eastAt(tileTop + TILE - 1)), reach = WIDE + OPEN + 2 * north;
             edgeX = (int) Math.ceil(1.1 * reach / least) + 2;
             edgeY = (int) Math.ceil(reach / north) + 2;
-            int room = FIRST << 2 * round, mostX = (int) Math.ceil(1.1 * (LONGEST + 2 * HEAD) / least) + 2, mostY = (int) Math.ceil((LONGEST + 2 * HEAD) / north) + 2;
-            across = edgeX + (round >= 2 ? mostX : Math.min(room, mostX));
-            down = edgeY + (round >= 2 ? mostY : Math.min(room, mostY));
+            int room = FIRST << 2 * Math.min(round, 2), mostX = (int) Math.ceil(1.1 * (LONGEST + 2 * HEAD) / least) + 2, mostY = (int) Math.ceil((LONGEST + 2 * HEAD) / north) + 2;
+            across = edgeX + (round >= 2 ? (round - 1) * mostX : Math.min(room, mostX));
+            down = edgeY + (round >= 2 ? (round - 1) * mostY : Math.min(room, mostY));
             left = tileLeft - across;
             top = tileTop - down;
             width = TILE + 2 * across;
@@ -240,25 +263,26 @@ public final class HarborWalls {
             if (wet == 0 || wet == codes.length) return walls;
             wide = opened(water, WIDE);
             narrow = new boolean[codes.length];
+            unsure = new boolean[codes.length];
             boolean any = false;
-            for (int at = 0; at < codes.length; at++) any |= narrow[at] = land[at] && !wide[at];
+            // By the window's edge land looks wider or narrower than it is: nothing there is told.
+            for (int at = 0; at < codes.length; at++) {
+                if (!seen(at)) wide[at] = false;
+                else any |= narrow[at] = land[at] && !wide[at];
+            }
             if (!any) return walls;
             open = opened(land, OPEN);
             heads();
             boolean[] seen = new boolean[codes.length];
-            int[] piece = new int[codes.length];
+            int[] piece = new int[codes.length], box = new int[4];
             for (int j = down; j < down + TILE; j++) for (int i = across; i < across + TILE; i++) {
                 int at = j * width + i;
                 if (!narrow[at] || seen[at]) continue;
-                int[] box = new int[4];
                 int count = flood(narrow, at, seen, piece, box);
-                double high = (box[3] - box[1] + 1) * north, broad = (box[2] - box[0] + 1) * east[box[1]];
-                if (high > LONGEST || broad > LONGEST) continue;
-                if (towers(piece, count)) continue;
-                // Past what has been seen it may go on, or meet a head that looks wide from here.
-                int headX = (int) Math.ceil(HEAD / east[box[1]]) + 2, headY = (int) Math.ceil(HEAD / north) + 2;
-                if (box[0] - headX < edgeX || box[1] - headY < edgeY || box[2] + headX >= width - edgeX || box[3] + headY >= height - edgeY) return null;
-                if (!wall(piece, count)) continue;
+                // These two hold for the whole of it as for a part.
+                if (longer(box, LONGEST) || towers(piece, count)) continue;
+                if (cut(box) || unsure(piece, count)) return null;
+                if (longest(box) > LONGEST || !wall(piece, count)) continue;
                 for (int k = 0; k < count; k++) {
                     int x = piece[k] % width - across, y = piece[k] / width - down;
                     if (x >= 0 && y >= 0 && x < TILE && y < TILE) walls.set(y * TILE + x);
@@ -267,11 +291,39 @@ public final class HarborWalls {
             return walls;
         }
 
+        private boolean seen(int at) {
+            int x = at % width, y = at / width;
+            return x >= edgeX && y >= edgeY && x < width - edgeX && y < height - edgeY;
+        }
+
+        /** Whether something reaches the end of what is seen, so that there may be more of it. */
+        private boolean cut(int[] box) { return box[0] <= edgeX || box[1] <= edgeY || box[2] >= width - edgeX - 1 || box[3] >= height - edgeY - 1; }
+
+        /** The metres of a box along the longer axis, once all of it is seen: its width goes by the narrowest pixels in it, which lie in its first or last row. */
+        private double longest(int[] box) {
+            return Math.max((box[3] - box[1] + 1) * north, (box[2] - box[0] + 1) * Math.min(east[box[1]], east[box[3]]));
+        }
+
+        /**
+         * Whether something is {@link #longest longer} than some metres, however much more of it there is past what is seen: one that
+         * is not reaches no row farther off than that, and so has no narrower pixels than those rows.
+         */
+        private boolean longer(int[] box, double metres) {
+            int rows = (int) Math.ceil(metres / north);
+            return (box[3] - box[1] + 1) * north > metres || (box[2] - box[0] + 1) * Math.min(eastAt(top + box[1] - rows), eastAt(top + box[3] + rows)) > metres;
+        }
+
+        /** Whether a piece meets wide land that may be its head, or may be the land it comes from. */
+        private boolean unsure(int[] piece, int count) {
+            for (int k = 0; k < count; k++) for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) if (unsure[piece[k] + b * width + a]) return true;
+            return false;
+        }
+
         /** Whether the ground of a piece is somewhere too high for a wall: told from what is seen of it, as inland most of it lies farther out. */
         private boolean towers(int[] piece, int count) {
             for (int k = 0; k < count; k++) {
                 int x = piece[k] % width, y = piece[k] / width;
-                if (x >= edgeX && y >= edgeY && x < width - edgeX && y < height - edgeY && reads(x, y) && metres(x, y) > HIGHEST) return true;
+                if (reads(x, y) && metres(x, y) > HIGHEST) return true;
             }
             return false;
         }
@@ -303,15 +355,20 @@ public final class HarborWalls {
             return out;
         }
 
-        /** Gives the walls the small wide places that may be their heads. */
+        /** Gives the walls the small wide places that are their heads, and notes those of which too little is seen to say. */
         private void heads() {
             boolean[] seen = new boolean[codes.length];
             int[] piece = new int[codes.length], box = new int[4];
             for (int at = 0; at < codes.length; at++) {
                 if (!wide[at] || seen[at]) continue;
                 int count = flood(wide, at, seen, piece, box);
-                if ((box[3] - box[1] + 1) * north > HEAD || (box[2] - box[0] + 1) * east[box[1]] > HEAD) continue;
-                for (int k = 0; k < count; k++) { narrow[piece[k]] = true; wide[piece[k]] = false; }
+                if (longer(box, HEAD)) continue;
+                boolean cut = cut(box);
+                if (!cut && longest(box) > HEAD) continue;
+                for (int k = 0; k < count; k++) {
+                    if (cut) unsure[piece[k]] = true;
+                    else { narrow[piece[k]] = true; wide[piece[k]] = false; }
+                }
             }
         }
 
@@ -371,7 +428,11 @@ public final class HarborWalls {
                 }
             }
             if (grounds == 0) { ground = highest = metres(first % width, first / width); grounds = 1; }
-            if (water == Double.POSITIVE_INFINITY) water = 0;
+            // A pier a pixel wide may slip between the places that are read.
+            if (water == Double.POSITIVE_INFINITY) for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) {
+                int next = first + b * width + a;
+                if (codes[next] == WATER || codes[next] == NO_DATA) water = Math.min(water, metres(next % width, next / width));
+            }
             boolean bridge = decks > DECK * count;
             int places = places(root, roots);
             // Out from the land: the blunt tip of a headland is long along the shore alone.
@@ -382,10 +443,35 @@ public final class HarborWalls {
             double homes = 0;
             if (wall) for (int k = 0; k < count; k++) if (bridges.homes(latitude(top + piece[k] / width), longitude(left + piece[k] % width))) homes++;
             wall &= homes <= HOMES * count;
-            judged.accept(new Piece(latitude(top + first / width), longitude(left + first % width), length, across, (double) built / count, (double) bared / Math.max(1, sides),
+            wall = wall && atSea(piece, count);
+            // Homes and decks only ever speak against a wall: one that stands for want of them makes all the ground it lies on unsure.
+            boolean leans = false;
+            for (int k = 0; wall && k < count && !leans; k++) leans = bridges.unsure(latitude(top + piece[k] / width), longitude(left + piece[k] % width));
+            for (int k = 0; leans && k < count; k++) bridges.leans(latitude(top + piece[k] / width), longitude(left + piece[k] % width));
+            judged.accept(new Piece(count, latitude(top + first / width), longitude(left + first % width), length, across, (double) built / count, (double) bared / Math.max(1, sides),
                     places, bridge, ground / grounds, highest, water, (double) wild / count, homes / count, wall));
             return wall;
         }
+
+        /** Whether the sea lies beside a piece: at one of {@value #SEAS} places along it at most, in the order of its pixels. */
+        private boolean atSea(int[] piece, int count) {
+            int every = Math.max(1, count / SEAS);
+            for (int k = every / 2; k < count; k += every) {
+                int x = piece[k] % width, y = piece[k] / width;
+                for (int d = 0; d < 4; d++) {
+                    int dx = d < 2 ? 2 * d - 1 : 0, dy = d < 2 ? 0 : 2 * d - 5;
+                    // The next water that way.
+                    for (int step = 1; step * north <= WIDE && inside(x + step * dx, y + step * dy); step++) {
+                        int i = x + step * dx, j = y + step * dy, code = codes[j * width + i];
+                        if (code != WATER && code != NO_DATA) continue;
+                        if (world.sea(latitude(top + j), longitude(left + i))) return true;
+                        break;
+                    }
+                }
+            }
+            return false;
+        }
+        private boolean inside(int x, int y) { return x >= 0 && y >= 0 && x < width && y < height; }
 
         /** The length of a piece alone in the water: from the pixel farthest from its first to the one farthest from that. */
         private double lone(int[] piece, int count, int first) {

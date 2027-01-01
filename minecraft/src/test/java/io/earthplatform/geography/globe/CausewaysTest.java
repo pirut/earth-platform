@@ -83,6 +83,9 @@ class CausewaysTest {
         assertTrue(map.homes(lat(0), lon(-250)));
         assertFalse(map.homes(lat(0), lon(250)), "a port");
         assertFalse(map.homes(lat(200), lon(-250)), "the water beside them");
+        byte[] homes = area("landuse", "residential", -500, -40, 0, 40);
+        assertTrue(bridges(fill(60, GRASS), LOW, SEA, homes).homes(lat(0), lon(-250)), "a tile without roads has them, too");
+        assertTrue(bridges(fill(60, GRASS), LOW, homes).homes(lat(0), lon(-250)), "and one with nothing else");
     }
 
     @Test void fillThroughTheSeaOrOneLakeGoes() throws IOException {

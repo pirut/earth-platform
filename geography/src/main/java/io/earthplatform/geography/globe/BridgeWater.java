@@ -148,6 +148,10 @@ public final class BridgeWater {
 
     /** Whether the map has homes at a place. */
     boolean homes(double latitude, double longitude) { return map.homes(latitude, longitude); }
+    /** Whether {@link #opens} or {@link #homes} may be wrong at a place for a lacking tile of the map. */
+    boolean unsure(double latitude, double longitude) { return map.unsure(latitude, longitude); }
+    /** Notes that the ground at a place was made by what may be wrong somewhere else ({@link RoadMap#lacking}). */
+    void leans(double latitude, double longitude) { map.leans(latitude, longitude); }
 
     /** Whether {@link #opens} may say yes for a place some pixels from this one. Quick, and where it says no none does. */
     public boolean mayOpen(double latitude, double longitude, int overview) { return mayOpen(latitude, longitude, latitude, longitude, overview); }

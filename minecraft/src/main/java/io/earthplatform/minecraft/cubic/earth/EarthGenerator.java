@@ -796,7 +796,13 @@ public class EarthGenerator extends SurfaceGenerator {
             this.ground = new RoadlessGround(bare, roads, cover, this::lacksCover);
             asIs = bare == bareEarth ? ((RoadlessGround) ground).of(asIs) : ground;
             bridges = new BridgeWater(cover, roads, tiles::tile, this::lacksCover);
-            walls = new HarborWalls(cover, bridges, tiles::tile, this::lacksCover);
+            walls = new HarborWalls(cover, bridges, tiles::tile, new HarborWalls.World() {
+                @Override public boolean sea(double latitude, double longitude) { return seaLevelAt(latitude, longitude); }
+                @Override public int arrivals() { return cover.arrivalCounter().getAsInt(); }
+                @Override public void lacks(int asOf) { lacksCover(asOf); }
+                @Override public long lackMark() { return EarthGenerator.this.lackMark(); }
+                @Override @Nullable public java.util.function.BooleanSupplier lackedSince(long mark) { return EarthGenerator.this.lackedSince(mark); }
+            });
         }
         this.climate = climate;
         this.imagery = cover == null ? null : imagery;
@@ -1511,7 +1517,8 @@ public class EarthGenerator extends SurfaceGenerator {
         if (cover != null && bridgeDeck(memo, x, z, voxel)) {
             int surface = bridged(dem, memo, x, z, voxel);
             if (surface == SEA && causeway(SEA + 0.5 + metres - surface)) surface = DRY;
-            if (surface == DRY) surface = crumb(dem, memo, x, z, voxel);
+            // Under a deck of the map the river has its own level and bed.
+            if (surface == DRY && !(bridges != null && underDeck(x, z, voxel))) surface = crumb(dem, memo, x, z, voxel);
             if (surface != DRY) {
                 out[0] = surface == SEA ? lagoonBed(x, z, metres, voxel) : surface - inlandLakeDepth(x, z, surface, voxel);
                 out[1] = surface;
@@ -2689,6 +2696,26 @@ public class EarthGenerator extends SurfaceGenerator {
         if (overview > HarborWalls.LAST_OVERVIEW) return false;
         GeoPoint at = coverPixel(x, z, voxel, metresPerBlock, overview);
         return at != null && walls.holds(at.latitude(), at.longitude(), overview);
+    }
+
+    /**
+     * Whether water at a place stands at the sea's level, by the rules {@link #surveyed} has for cubes, but for the docks', which
+     * ask for walls themselves. The Caspian, lakes and polders have levels of their own.
+     */
+    private boolean seaLevelAt(double latitude, double longitude) {
+        int[] at = block(latitude, longitude);
+        int x = at[0], z = at[1], asOf = mapArrivals.getAsInt();
+        // What a refused file beside it would change is made anew once it comes.
+        for (int k = 0; k < 9; k++) if (coverWater(Math.floorDiv(x, WATER_CELL) + k % 3 - 1, Math.floorDiv(z, WATER_CELL) + k / 3 - 1).length > 2 * NO_SEA.length) lacksMap(asOf);
+        GlobalElevation dem = elevation(zoom(1), 1);
+        double[] sample = new double[3];
+        double metres = dem.sample(x + 0.5, z + 0.5, sample), steep = Math.min(2.5, Math.sqrt(sample[0] * sample[0] + sample[1] * sample[1]));
+        if (sample[2] > 0.5 || offshore(x, z, metres, 1)) return true;
+        if (seaWater(x, z, 1) && seaGround(dem, x, z, metres, steep, 1)) return true;
+        int held = lakeLevel(coverMemo(), x, z, 1);
+        if (held != DRY) return held == SEA;
+        int surface = lakeSurface(dem, x, z, 1);
+        return surface == SEA || isCoastalSea(dem, x, z, metres, sample[2], steep, 1, surface);
     }
 
     /** By cells of {@link #near}, whether a harbour wall may lie in one. */
@@ -7615,7 +7642,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (roads == null || !roads.lacksAny()) return;
         int width = Far.width(level), x = columnX * width, z = columnZ * width;
         // The coarser levels read no roads and have nothing to wait for. The sea's floor reads them for all but the widest columns.
-        if ((seaFloor == null || 1 << level > SeaFloor.STEP) && zoom(Math.max(1, level)) < RoadlessGround.FROM_ZOOM && overview(grid.groundMetresPerBlock(x + width / 2, z + width / 2), 1 << level) > BridgeWater.LAST_OVERVIEW) return;
+        if ((seaFloor == null || 1 << level > SeaFloor.STEP) && zoom(Math.max(1, level)) < RoadlessGround.FROM_ZOOM && overview(grid.groundMetresPerBlock(x + width / 2, z + width / 2), 1 << level) > (walls != null && shoreV2(1 << level) != null ? HarborWalls.LAST_OVERVIEW : BridgeWater.LAST_OVERVIEW)) return;
         for (int j = 0; j <= 2; j++) for (int i = 0; i <= 2; i++) if (lacksRoads(x + i * width / 2, z + j * width / 2)) return;
     }
 

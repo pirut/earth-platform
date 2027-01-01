@@ -3,9 +3,16 @@ package io.earthplatform.geography.globe;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.earthplatform.geography.RefusedDataException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.BitSet;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 import org.junit.jupiter.api.Test;
 
 /** What the land cover has of breakwaters, harbour walls and piers, and what looks like one and is none. */
@@ -44,10 +51,31 @@ class HarborWallsTest {
         });
     }
 
+    /** Water is the sea's within two metres of its level; what a thread lacks is noted as the generator does. */
+    private static class Lacking implements HarborWalls.World {
+        private final Place heights;
+        final IntSupplier arrivals;
+        final List<Integer> lacked = new ArrayList<>();
+        Lacking(Place heights, IntSupplier arrivals) { this.heights = heights; this.arrivals = arrivals; }
+
+        @Override public boolean sea(double latitude, double longitude) { return Math.abs(heights.at(metres(longitude - LON), metres(LAT - latitude))) <= 2; }
+        @Override public int arrivals() { return arrivals.getAsInt(); }
+        @Override public void lacks(int asOf) { lacked.add(asOf); }
+        @Override public long lackMark() { return lacked.size(); }
+        @Override public BooleanSupplier lackedSince(long mark) {
+            List<Integer> since = List.copyOf(lacked.subList((int) mark, lacked.size()));
+            return since.isEmpty() ? null : () -> {
+                if (since.stream().anyMatch(asOf -> asOf != arrivals())) return false;
+                lacked.addAll(since);
+                return true;
+            };
+        }
+    }
+
     private static HarborWalls walls(Place codes, Place heights) { return walls(codes, heights, (latitude, longitude, overview) -> false); }
 
     private static HarborWalls walls(Place codes, Place heights, HarborWalls.Bridges bridges) {
-        return new HarborWalls(cover(codes), bridges, tiles(heights), () -> 0, asOf -> {});
+        return new HarborWalls(cover(codes), bridges, tiles(heights), new Lacking(heights, () -> 0));
     }
 
     /** A coast to the south of 600, and a wall from it to the north, {@code wide} metres across. */
@@ -164,22 +192,193 @@ class HarborWallsTest {
 
     @Test void withoutTheLandCoverThereIsNoneForNowAndItIsNoted() {
         boolean[] refused = {true};
-        AtomicInteger arrivals = new AtomicInteger(), noted = new AtomicInteger();
+        AtomicInteger arrivals = new AtomicInteger();
         HarborWalls.Cover codes = cover(wall(75, BUILT));
+        Lacking world = new Lacking(LOW, arrivals::get);
         HarborWalls walls = new HarborWalls((latitude, longitude, overview) -> {
             if (refused[0]) throw new RefusedDataException("refused");
             return codes.code(latitude, longitude, overview);
-        }, (latitude, longitude, overview) -> false, tiles(LOW), arrivals::get, asOf -> noted.incrementAndGet());
-        assertFalse(walls.holds(lat(0), lon(0), 0));
-        assertEquals(1, noted.get());
-        refused[0] = false;
-        arrivals.incrementAndGet();
-        assertTrue(walls.holds(lat(0), lon(0), 0));
-        assertEquals(1, noted.get(), "the new answer lacks nothing");
+        }, (latitude, longitude, overview) -> false, tiles(LOW), world);
+        itIsMadeAgain(walls, world, false, () -> { refused[0] = false; arrivals.incrementAndGet(); });
+    }
+
+    /** A bridge, whose land cover is refused, says for now that it opens nothing: its half deck looks like a wall until the file comes. */
+    @Test void whatABridgeStoodInForIsNotedEachTimeAndMadeAgain() {
+        boolean[] refused = {true};
+        AtomicInteger arrivals = new AtomicInteger();
+        Lacking world = new Lacking(LOW, arrivals::get);
+        HarborWalls walls = new HarborWalls(cover(wall(40, BUILT)), (latitude, longitude, overview) -> {
+            if (refused[0]) world.lacks(arrivals.get());
+            return !refused[0] && Math.abs(metres(longitude - LON)) < 60;
+        }, tiles(LOW), world);
+        itIsMadeAgain(walls, world, true, () -> { refused[0] = false; arrivals.incrementAndGet(); });
+    }
+
+    /** So does the sea. */
+    @Test void whatTheSeaStoodInForIsNotedEachTimeAndMadeAgain() {
+        boolean[] refused = {true};
+        AtomicInteger arrivals = new AtomicInteger();
+        Lacking world = new Lacking(LOW, arrivals::get) {
+            @Override public boolean sea(double latitude, double longitude) {
+                if (refused[0]) lacks(arrivals());
+                return !refused[0] && super.sea(latitude, longitude);
+            }
+        };
+        itIsMadeAgain(new HarborWalls(cover(wall(75, BUILT)), (latitude, longitude, overview) -> false, tiles(LOW), world), world, false,
+                () -> { refused[0] = false; arrivals.incrementAndGet(); });
+    }
+
+    private static void itIsMadeAgain(HarborWalls walls, Lacking world, boolean before, Runnable comes) {
+        // Places of two tiles by turns, so that none is read from what a thread remembers alone.
+        for (int k = 0; k < 6; k++) {
+            int was = world.lacked.size();
+            assertEquals(before, walls.holds(lat(k % 2 == 0 ? 100 : -100), lon(0), 0));
+            assertTrue(world.lacked.size() > was, "it is told each time: " + k);
+        }
+        comes.run();
+        for (int k = 0; k < 6; k++) {
+            int was = world.lacked.size();
+            assertEquals(!before, walls.holds(lat(k % 2 == 0 ? 100 : -100), lon(0), 0), "made again once it has come");
+            assertEquals(was, world.lacked.size(), "the new answer lacks nothing");
+        }
     }
 
     @Test void aMissingElevationTileThrows() {
-        HarborWalls walls = new HarborWalls(cover(wall(75, BUILT)), (latitude, longitude, overview) -> false, (zoom, x, y) -> { throw new IllegalStateException("no tile"); }, () -> 0, asOf -> {});
+        HarborWalls walls = new HarborWalls(cover(wall(75, BUILT)), (latitude, longitude, overview) -> false, (zoom, x, y) -> { throw new IllegalStateException("no tile"); }, new Lacking(LOW, () -> 0));
         assertThrows(IllegalStateException.class, () -> walls.holds(lat(0), lon(0), 0));
+    }
+
+    /** As the piers of Baku, 28 metres under the sea, of the Dead Sea, a polder and a lake. */
+    @Test void onlyTheSeaAtItsOwnLevelHasWalls() {
+        for (double level : new double[] {-430, -28, -5, 5}) for (double wide : new double[] {9, 75}) {
+            HarborWalls walls = walls((x, z) -> z > 600 ? GRASS : x > 0 && x < wide && z > -600 ? BUILT : WATER, (x, z) -> level + (z > 600 ? 4 : 1));
+            for (double z = -560; z < 600; z += 40) assertFalse(walls.holds(lat(z), lon(5), 0), wide + " m wide, at " + level);
+        }
+        assertTrue(walls((x, z) -> z > 600 ? GRASS : x > 0 && x < 9 && z > -600 ? BUILT : WATER, LOW).holds(lat(0), lon(5), 0), "a pier a pixel wide in the sea");
+    }
+
+    /** What stands for want of the map's homes or bridges makes its ground unsure from end to end, in the tiles that have the map, too. */
+    @Test void aWallThatLeansOnALackingTileSaysSoEverywhere() {
+        List<Double> told = new ArrayList<>();
+        HarborWalls.Bridges map = new HarborWalls.Bridges() {
+            @Override public boolean opens(double latitude, double longitude, int overview) { return false; }
+            @Override public boolean unsure(double latitude, double longitude) { return metres(LAT - latitude) < -500; }
+            @Override public void leans(double latitude, double longitude) { told.add(metres(LAT - latitude)); }
+        };
+        assertTrue(walls(wall(75, BUILT), LOW, map).holds(lat(500), lon(0), 0));
+        assertTrue(told.stream().anyMatch(z -> z > 550) && told.stream().anyMatch(z -> z < -550), "from end to end");
+        told.clear();
+        assertFalse(walls(wall(200, BUILT), LOW, map).holds(lat(500), lon(0), 0));
+        assertEquals(List.of(), told, "what is no wall anyhow leans on nothing");
+    }
+
+    // Any tile tells the same of a wall ---------------------------------------------------------
+
+    /** Land cover by the finest pixels, from a corner of four tiles of every overview. */
+    private interface Pixels { int at(int column, int row); }
+    private static final int CORNER = 256 * 8;
+
+    private record Scene(long column, long row, Pixels codes, Pixels heights) {
+        HarborWalls walls() {
+            double per = WorldCoverSource.PIXELS_PER_DEGREE;
+            return new HarborWalls((latitude, longitude, overview) -> codes.at((int) ((long) Math.floor((longitude + 180) * per) - column), (int) ((long) Math.floor((90 - latitude) * per) - row)),
+                    (latitude, longitude, overview) -> false, tiles(), new Lacking((x, z) -> 0, () -> 0));
+        }
+
+        private GlobalElevation.Tiles tiles() {
+            Map<Long, float[]> made = new HashMap<>();
+            return (zoom, x, y) -> made.computeIfAbsent((long) x << 29 | y, key -> {
+                int size = TerrariumTileSource.TILE_SIZE;
+                double side = (double) size * (1 << zoom), per = WorldCoverSource.PIXELS_PER_DEGREE;
+                float[] tile = new float[size * size];
+                for (int j = 0; j < size; j++) for (int i = 0; i < size; i++) {
+                    double longitude = (x * size + i + 0.5) / side * 360, latitude = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * (y * size + j + 0.5) / side))));
+                    tile[j * size + i] = heights.at((int) ((long) Math.floor(longitude * per) - column), (int) ((long) Math.floor((90 - latitude) * per) - row));
+                }
+                return tile;
+            });
+        }
+
+        /** Asks every tile with something in some finest pixels round the corner: each wall found must be whole, whichever tile found it, and each tile see what it would from afar. */
+        int check(int overview, int reach, int down, String name) {
+            HarborWalls walls = walls(), again = walls();
+            Map<String, HarborWalls.Piece> pieces = new HashMap<>();
+            walls.judged = piece -> {
+                HarborWalls.Piece other = pieces.put(piece.latitude() + "," + piece.longitude(), piece);
+                if (other != null) assertEquals(other, piece, name);
+            };
+            int held = 0, tile = 256 << overview;
+            boolean afar = true;
+            for (long ty = Math.floorDiv(row - down, (long) tile); ty <= Math.floorDiv(row + down, (long) tile); ty++)
+                for (long tx = Math.floorDiv(column - reach, (long) tile); tx <= Math.floorDiv(column + reach, (long) tile); tx++) {
+                    BitSet seen = walls.make(tx * 256, ty * 256, overview, 0);
+                    held += seen.cardinality();
+                    // Once a scene, as it looks at a lot: with room for all of any wall at once.
+                    if (afar && !seen.isEmpty()) assertEquals(again.make(tx * 256, ty * 256, overview, 2), seen, name + ", tile " + tx + "," + ty);
+                    afar &= seen.isEmpty();
+                }
+            assertEquals(pieces.values().stream().filter(HarborWalls.Piece::wall).mapToInt(HarborWalls.Piece::pixels).sum(), held, name + ": whole or not at all");
+            return held;
+        }
+    }
+
+    /**
+     * As wide as the longest wall: by its northern pixels a little less, by those that a tile in the south sees of it at first a
+     * little more. Over its bar a stem runs north out of the first window.
+     */
+    @Test void aWidePieceIsMeasuredTheSameFromEveryTile() {
+        int tried = 0;
+        for (int wide = 340; wide <= 383; wide++) {
+            // The row in whose pixels the bar is as long as that, but for some that lie between the stem's end and the window's.
+            long row = Math.round((90 - Math.toDegrees(Math.acos(HarborWalls.LONGEST / wide / PIXEL))) * WorldCoverSource.PIXELS_PER_DEGREE) + 150, tile = Math.round(row / 256.0) * 256;
+            if (Math.abs(tile - row) > 60) continue;
+            tried++;
+            int across = wide;
+            Scene scene = new Scene(256 * 2000, tile, (x, y) -> y >= 0 && y < 6 && x >= -60 && x < across - 60 || y >= -240 && y < 0 && x >= 100 && x < 108 ? BUILT : WATER, (x, y) -> 1);
+            assertTrue(scene.check(0, 400, 260, "a T " + wide + " pixels across") > 0, wide + " pixels");
+        }
+        assertTrue(tried > 5, "tried " + tried);
+    }
+
+    /** A long wall that ends at a corner of the mainland, flat or below a ridge, or has a wide head: a tile's window cuts either to any size. */
+    @Test void whatAWindowCutsIsNoHeadAndNoLandYet() {
+        for (int length : new int[] {86, 262}) for (int shift = length == 86 ? 32 : 216; shift < (length == 86 ? 72 : 256); shift += 3) {
+            int s = shift;
+            Pixels wall = (x, y) -> Math.abs(y - 100) < 4 && x > s - length && x <= s ? BUILT : WATER, corner = (x, y) -> x > s && Math.abs(y - 100) < 8 + Math.max(0, x - s - 30) ? GRASS : wall.at(x, y);
+            String where = " of a wall of " + length + " pixels, moved by " + shift;
+            assertTrue(new Scene(256 * 2008, 256 * 3504, corner, (x, y) -> 1).check(0, 400, 10, "a corner" + where) > 0);
+            assertTrue(new Scene(256 * 2008, 256 * 3504, corner, (x, y) -> x > s + 9 ? 25 : 1).check(0, 400, 10, "a ridge" + where) > 0);
+            if (length == 86) assertTrue(new Scene(256 * 2008, 256 * 3504, (x, y) -> x > s && x <= s + 16 && Math.abs(y - 100) < 8 ? BUILT : wall.at(x, y), (x, y) -> 1).check(0, 400, 10, "a head" + where) > 0);
+        }
+    }
+
+    @Test void randomHarboursAreTheSameFromEveryTileAtEveryOverview() {
+        int[] held = new int[HarborWalls.LAST_OVERVIEW + 1];
+        for (int seed = 0; seed < 60; seed++) {
+            Random random = new Random(seed);
+            int overview = seed % (HarborWalls.LAST_OVERVIEW + 1), n = 6, room = 320;
+            double[][] walls = new double[n][];
+            for (int k = 0; k < n; k++) {
+                double turn = random.nextDouble() * 2 * Math.PI, length = 20 + random.nextInt(260), wide = (1.5 + random.nextDouble() * 4.5) * (overview < 2 ? 1 : 1.3);
+                walls[k] = new double[] {random.nextInt(2 * room) - room, random.nextInt(2 * room) - room, Math.cos(turn), Math.sin(turn), length, wide};
+            }
+            // A mainland with a straight shore and corners, and small squares as wide as a pier's head or wider; some ground rises.
+            double shore = random.nextInt(300) - 150, slope = random.nextDouble() * 2 - 1;
+            int[][] blocks = new int[5][];
+            for (int k = 0; k < 5; k++) blocks[k] = new int[] {random.nextInt(2 * room) - room, random.nextInt(2 * room) - room, 7 + random.nextInt(14)};
+            boolean ridge = random.nextInt(3) == 0;
+            Pixels codes = (x, y) -> {
+                for (double[] w : walls) {
+                    double a = (x - w[0]) * w[2] + (y - w[1]) * w[3], b = (y - w[1]) * w[2] - (x - w[0]) * w[3];
+                    if (a >= 0 && a <= w[4] && Math.abs(b) <= w[5]) return BUILT;
+                }
+                for (int[] b : blocks) if (x >= b[0] && x < b[0] + b[2] && y >= b[1] && y < b[1] + b[2]) return BUILT;
+                return y > shore + slope * x && x > -250 ? GRASS : WATER;
+            };
+            // At latitudes from 60 south to 60 north.
+            long row = CORNER * (Math.round((30 + random.nextInt(121)) * 12000.0) / CORNER);
+            held[overview] += new Scene(CORNER * 300L, row, codes, (x, y) -> ridge && x + y > 300 ? 25 : 1).check(overview, 620, 620, "seed " + seed + ", overview " + overview);
+        }
+        for (int count : held) assertTrue(count > 200, "it has walls at every overview: " + Arrays.toString(held));
     }
 }

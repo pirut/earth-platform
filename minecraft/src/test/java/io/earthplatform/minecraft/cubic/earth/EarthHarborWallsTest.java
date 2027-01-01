@@ -93,6 +93,42 @@ class EarthHarborWallsTest {
         }
     }
 
+    /** Water shut in by land, as the Caspian 28 metres under the sea, the Dead Sea, a polder and a lake: its piers are no walls that stand at the sea's level. */
+    @Test void waterAtAnotherLevelHasNone() throws Exception {
+        for (int level : new int[] {0, -28, -430, -5, 5}) try (var world = new EarthShorelineTest.SyntheticWorld(
+                (x, z) -> level + (Math.abs(x) > 2500 || z > 700 || z < -2500 ? 8 : Math.abs(x) < 28 && z > -700 ? 0.6 : -0.2),
+                (x, z) -> Math.abs(x) > 2500 || z > 700 || z < -2500 ? WorldCoverSource.GRASSLAND : Math.abs(x) < 28 && z > -700 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER)) {
+            EarthGenerator earth = EarthRoadlessTest.earth(world, RoadFixture.map(folder.resolve("level" + level), EarthRoadlessTest.piece(world, "", "motorway", -300, 300, 1000)));
+            earth.enableShoreV2();
+            earth.enableHydrologyV4();
+            int[] at = new int[2];
+            for (int far = 0; far <= 4; far++) for (int z = -640; z <= 560; z += 40) {
+                earth.farGround(far, world.homeX, world.homeZ + z, at);
+                boolean stone = at[1] == DRY && earth.farSurface(far, world.homeX, world.homeZ + z, at[0], at[1], 0).top().is(Blocks.STONE);
+                assertEquals(level == 0, stone && at[0] == TOP, "water at " + level + ", far level " + far + ", at " + z + ": " + at[0] + ", " + at[1]);
+                if (level != 0) assertTrue(Math.abs(at[0] - EarthGenerator.SEA - level) <= 12, "the ground there is by its own water: " + at[0]);
+            }
+        }
+    }
+
+    /** Walls are read from wider pixels than bridges are: a column of those that stands without the map is not for keeps. */
+    @Test void theWidestVoxelsWithWallsWaitForTheMap() throws Exception {
+        EarthSettings wide = new EarthSettings(36.2, -75.8, 2.5);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, wide, (x, z) -> z > 700 ? 6 : Math.abs(x) < 22 && z > -500 ? 0.6 : -10,
+                (x, z) -> z > 700 ? WorldCoverSource.GRASSLAND : Math.abs(x) < 22 && z > -500 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER)) {
+            for (boolean v2 : new boolean[] {true, false}) {
+                EarthGenerator lacking = new EarthGenerator(1234L, EarthShorelineTest.biomes, wide, world.tiles, world.cover, null, null, null, null, RoadFixture.none(folder.resolve("none" + v2)));
+                if (v2) lacking.enableShoreV2(); else lacking.enableShoreV1();
+                int level = 6, width = io.earthplatform.minecraft.cubic.far.Far.width(level);
+                var out = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+                // Asked near by first, so that the map knows what it lacks.
+                lacking.ground(world.homeX, world.homeZ, new int[2]);
+                lacking.farColumn(level, Math.floorDiv(world.homeX, width), Math.floorDiv(world.homeZ, width), out);
+                assertEquals(v2, out.provisional, v2 ? "shore v2" : "shore v1 has no walls");
+            }
+        }
+    }
+
     @Test void anyOrderGivesTheSame() throws Exception {
         try (var world = wall()) {
             EarthGenerator one = earth(world, "a", true), other = earth(world, "b", true);
