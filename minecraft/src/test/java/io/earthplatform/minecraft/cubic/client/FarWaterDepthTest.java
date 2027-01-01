@@ -255,6 +255,8 @@ class FarWaterDepthTest {
         byte[] times = new byte[to - from];
         int[] quads = built.quads();
         for (int group : FarMesher.STORED) for (int n = 0; n < built.counts()[group]; n++, at += 4) {
+            // Walls for seams against other levels are not drawn where the next column of the same level is there.
+            if (group >= FarMesher.FIRST_WALL) continue;
             int q = quads[at], qx = q & 31, qz = q >>> 5 & 31, width = (q >>> 13 & 15) + 1;
             if ((q >>> 10 & 7) != side.get3DDataValue() || (side.getAxis() == Direction.Axis.X ? qx : qz) != plane) continue;
             int first = side.getAxis() == Direction.Axis.X ? qz : qx;
