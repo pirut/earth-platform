@@ -141,8 +141,10 @@ final class CityShore {
             if (!candidate[i]) continue;
             int x = x0 + (i & 15)*step + (step >> 1), z = z0 + (i >> 4)*step + (step >> 1);
             int f = flags[i];
+            boolean canal = terrain.canals() != null && terrain.canals().wet(step,x,z);
             boolean wetLake = (f & LAKE) != 0 && (f & (OCEAN | PIER | POOL)) == 0;
-            if (wetLake && (!developed.near(x,z,192,false) || !broadWater(rootMap,x,z))) continue;
+            // A canal has a bed of its own.
+            if (wetLake && (canal || !developed.near(x,z,192,false) || !broadWater(rootMap,x,z))) continue;
             double influence = waterEvidence == null ? 0 : waterEvidence.at(x,z);
             if ((f & OCEAN) != 0 && (f & PIER) == 0 && influence <= 0) continue;
             int y = terrain.land(x,z);
@@ -187,7 +189,7 @@ final class CityShore {
                 c = new Column(y,y-3,y, y-1,edge ? Kind.POOL_EDGE : Kind.POOL,false,WHITE_CONCRETE);
             } else {
                 int coast = distance(map,x,z,OCEAN,6);
-                boolean quay = coast <= 3 && y >= SEA-1 && y <= SEA+6
+                boolean quay = !canal && coast <= 3 && y >= SEA-1 && y <= SEA+6
                         && distance(map,x,z,SAND,4) > 4 && developed.near(x,z,96,false);
                 if (!quay && terrain.water(x,z) > y) continue;
                 if (quay) {

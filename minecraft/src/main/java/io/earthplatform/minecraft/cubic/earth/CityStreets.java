@@ -160,7 +160,9 @@ final class CityStreets {
                 by += w * end.by;
                 weight += w;
             }
-            return sum / whole + by / Math.max(1, weight);
+            double height = sum / whole;
+            if (terrain.canals() != null) height = terrain.canals().street(x, z, height);
+            return height + by / Math.max(1, weight);
         }
 
         private double node(int k) {
@@ -231,7 +233,9 @@ final class CityStreets {
             // The deck ends in a half circle. The street comes out from under it that far before the end of the line.
             double length = Math.hypot(bridge.endX() - bridge.x(), bridge.endZ() - bridge.z()), out = (side == 0 ? -flat : flat) / Math.max(length, .01);
             double rimX = x + out * (bridge.endX() - bridge.x()), rimZ = z + out * (bridge.endZ() - bridge.z());
-            double by = Math.max(ground[0], ground[1]) + 1 - new Field(rimX, rimZ, 1, List.of()).at(rimX, rimZ);
+            int footing = Math.max(ground[0], ground[1]);
+            if (terrain.canals() != null) footing = terrain.canals().footing(bx, bz, footing);
+            double by = footing + 1 - new Field(rimX, rimZ, 1, List.of()).at(rimX, rimZ);
             found.merge(List.of(x, z), new End(x, z, Math.clamp(by, -LIFT, LIFT), flat), (a, b) -> a.flat >= b.flat ? a : b);
         }
         End[] made = found.values().toArray(End[]::new), raced = ends.putIfAbsent(key, made);
@@ -540,7 +544,7 @@ final class CityStreets {
     /** Whether paved courts are possible in an area, even one without a building or street of its own. */
     boolean centre(int x0, int z0, int width) { return new Cover(x0, z0, width).most >= CENTRE; }
 
-    private static boolean bricks(String country, double latitude) {
+    static boolean bricks(String country, double latitude) {
         return country.equals("Netherlands") || country.equals("Belgium") || country.equals("Germany") && latitude > 52.9;
     }
 

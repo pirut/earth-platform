@@ -70,6 +70,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Nullable private final ClimateSource cityClimate;
     @Nullable private final WorldCoverSource cityCover;
     @Nullable private final CityStreets streets;
+    @Nullable private final CityCanals canals;
     @Nullable private final Landmarks landmarks;
     /** What a bamboo jungle is where a landmark keeps it clear. Grass has nearly the same green in both. */
     private final net.minecraft.core.Holder<Biome> lawn;
@@ -148,6 +149,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         this.detailed = style.atLeast(Style.WATERFRONT_V2);
         this.bridges = this.detailed ? new CityBridges(source) : null;
         this.streets = style.atLeast(Style.STREETS_V4) ? new CityStreets(this, source::query, (x, z, width) -> refine(source.query(x, z, width)), this::building) : null;
+        this.canals = style.atLeast(Style.STREETS_V4) ? new CityCanals(source::canals, (x, z, width) -> source.query(x, z, width, true),
+                this::bareGround, this::scale, (x, z) -> streets.coverage(x, z)) : null;
         this.cityClimate = climate;
         this.cityCover = cover;
         lawn = biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.SPARSE_JUNGLE);
@@ -166,7 +169,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,skyline=" + heights.stamp() + ",streets=v1";
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,skyline=" + heights.stamp() + ",streets=v1,canals=v1";
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -228,7 +231,11 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Override public boolean streetCities() { return style.atLeast(Style.STREETS_V4); }
     @Override public CityBridges bridges() { return bridges; }
     @Override public CityStreets streets() { return streets; }
-    private void shedStreets() { if (streets != null) streets.shed(); }
+    @Override public CityCanals canals() { return canals; }
+    private void shedStreets() {
+        if (streets != null) streets.shed();
+        if (canals != null) canals.shed();
+    }
     @Override public String country(int x, int z) {
         var p = grid().tryBlockCentre(x, z);
         return p == null ? "" : CityRegions.at(p.latitude(), p.longitude());
@@ -375,6 +382,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         @Override public double scale(int x,int z) { return CityEarthGenerator.this.scale(x,z); }
         @Override public boolean detailedCities() { return detailed; }
         @Override public CityStreets streets() { return streets; }
+        @Override public CityCanals canals() { return canals; }
         @Override public boolean horizonCities() { return CityEarthGenerator.this.horizonCities(); }
         @Override public boolean streetCities() { return CityEarthGenerator.this.streetCities(); }
         @Override public boolean warmCoast(int x,int z) { return CityEarthGenerator.this.warmCoast(x,z); }
@@ -522,7 +530,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     // stamped lot. The near surface is also used to choose individual trees at fine LODs.
     // Preview and coarse canopy sampling use farSurface, which never enters this method.
     @Override protected Surface placementSurface(int x, int z, int y, int water, int slope) {
-        Surface s = super.placementSurface(x, z, y, water, slope);
+        Surface s = canalSurface(0, x, z, super.placementSurface(x, z, y, water, slope));
         // Before all that asks which thread this is: whoever keeps the answer keeps it for all of them.
         if (landmarks != null && overgrown(s) && landmarks.open(x, z, footings)) return bare(s);
         if (s.trees() == 0) return s;
@@ -900,8 +908,48 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         if (job != null) job.depth++;
         try {
             super.farGround(level, x, z, out);
+            if (canals != null && level <= LAST_CITY_LEVEL) {
+                // A tick never waits for a map tile.
+                if (onTick() && !canals.ready(x, z)) await(x, z);
+                canals.lay(1 << level, x, z, out);
+            }
             if (lattice) job.sampled(x, z, out);
         } finally { if (job != null) job.depth--; }
+    }
+
+    /** The ground as it is without canals. */
+    private void bareGround(int level, int x, int z, int[] out) {
+        FarJob job = farJob.get();
+        if (job != null) job.depth++;
+        try { super.farGround(level, x, z, out); }
+        finally { if (job != null) job.depth--; }
+    }
+
+    private final Set<Long> canalRequests = ConcurrentHashMap.newKeySet();
+    /** Has a worker look for canals, for the next attempt. */
+    private void await(int x, int z) {
+        long key = ((long) (x >> 6) << 32) ^ (z >> 6 & 0xffffffffL);
+        if (canalRequests.size() < 64 && canalRequests.add(key)) net.minecraft.Util.ioPool().execute(() -> {
+            try { canals.wet(x, z); }
+            catch (MissingTerrainException pending) { /* The next attempt asks again. */ }
+            finally { canalRequests.remove(key); }
+        });
+        throw new MissingTerrainException("Awaiting canals at " + x + ", " + z);
+    }
+
+    /** The walls and beds of canals, with nothing growing on them. */
+    private Surface canalSurface(int level, int x, int z, Surface s) {
+        if (canals == null || level > LAST_CITY_LEVEL) return s;
+        net.minecraft.world.level.block.Block[] made = canals.blocks(1 << level, x, z, () -> CityStreets.bricks(country(x, z), latitude(x, z)));
+        return made == null ? s : new Surface(s.biome(), made[0].defaultBlockState(), made[1].defaultBlockState(), 0, 0, 0, 0, 0, false);
+    }
+
+    @Override protected Surface nearSurface(int x, int z, int ground, int water, int slope) {
+        return canalSurface(0, x, z, super.nearSurface(x, z, ground, water, slope));
+    }
+
+    @Override protected boolean underwaterPlants(Surface surface, int x, int z) {
+        return (canals == null || !canals.wet(x, z)) && super.underwaterPlants(surface, x, z);
     }
 
     @Override protected void previewGround(int level, int x, int z, int[] out) {
@@ -926,7 +974,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
                 ground = job.naturalGround[index];
                 slope = job.naturalSlope(index);
             }
-            Surface original = super.farSurface(level, x, z, ground, water, slope);
+            Surface original = canalSurface(level, x, z, super.farSurface(level, x, z, ground, water, slope));
             if (!lattice) return original;
             job.surfaceCursor++;
             return cleared(job, x, z, job.horizon == null ? original : job.horizon.surface(x, z, ground, water, slope, original));

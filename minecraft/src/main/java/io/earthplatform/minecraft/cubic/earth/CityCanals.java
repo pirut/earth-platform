@@ -3,12 +3,14 @@ package io.earthplatform.minecraft.cubic.earth;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CityWaterfront;
 import io.earthplatform.geography.globe.RotatingCache;
-import java.awt.geom.Line2D;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.DoubleBinaryOperator;
+import javax.annotation.Nullable;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 
 import static io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.DRY;
 
@@ -30,6 +32,8 @@ final class CityCanals {
     private static final int EVERY = 16, BESIDE = 6;
     /** Blocks along which the water changes by one at most. */
     private static final int RUN = 8;
+    /** Blocks between the low and the high banks of a square mile from which a canal is left alone. */
+    private static final int STEEP = 48;
     /** Blocks beside a canal in which the ground is fitted to it. */
     private static final int BANK = 32;
     /** Share of the ground that is built on from which a canal has walls. */
@@ -48,9 +52,10 @@ final class CityCanals {
      */
     private record Square(byte[] kind, float[] away, short[] level, float[] height) {}
     private static final Square NOTHING = new Square(null, null, null, null);
-    static final byte GROUND = 0, WATER = 1, DEEP = 2, SILL = 3, FALL = 4, WALL = 5, STAYS = 6;
-    /** Mapped water of a square: 1 is a canal's, 2 is any other, 3 is under a building. */
-    private static final byte[] DRYLAND = {};
+    static final byte GROUND = 0, WATER = 1, DEEP = 2, SILL = 3, WALL = 4, STAYS = 5;
+    /** Mapped water of a square, 1 is a canal's, 2 is any other, 3 is under a building, and how high it stands in canals. */
+    private record Mask(byte[] water, float[] height) {}
+    private static final Mask NO_CANAL = new Mask(new byte[0], new float[0]);
     static final byte CANAL = 1, OTHER = 2, BUILT = 3;
     /** Banks of a cell, sorted, and the levels of the water that was in its canals already, sorted, out of so many looks. */
     private record Banks(int[] ground, int[] water, int looks) {}
@@ -60,7 +65,7 @@ final class CityCanals {
     private final Ground ground;
     private final Scale scale;
     private final DoubleBinaryOperator built;
-    private final RotatingCache<Long, byte[]> masks = new RotatingCache<>(4096);
+    private final RotatingCache<Long, Mask> masks = new RotatingCache<>(4096);
     private final RotatingCache<Long, Square> squares = new RotatingCache<>(2048);
     private final RotatingCache<Long, Banks> banks = new RotatingCache<>(1024);
     private final RotatingCache<Long, double[]> nodes = new RotatingCache<>(1024);
@@ -88,28 +93,46 @@ final class CityCanals {
 
     // Water ---------------------------------------------------------------------------------------
 
-    private static boolean near(List<double[]> lines, double x, double z, double reach) {
-        for (double[] s : lines) if (Line2D.ptSegDistSq(s[0], s[1], s[2], s[3], x, z) <= reach * reach) return true;
-        return false;
+    /** The place nearest to a point on the middle lines of canals, or null if none is in reach. Never depends on the order of the lines. */
+    @Nullable private static double[] middle(List<double[]> lines, double x, double z, double reach) {
+        double[] best = null;
+        double least = reach * reach;
+        for (double[] s : lines) {
+            double dx = s[2] - s[0], dz = s[3] - s[1], square = dx * dx + dz * dz;
+            double t = square < 1e-9 ? 0 : Math.clamp(((x - s[0]) * dx + (z - s[1]) * dz) / square, 0, 1);
+            double px = s[0] + t * dx, pz = s[1] + t * dz, away = (px - x) * (px - x) + (pz - z) * (pz - z);
+            if (away > least || best != null && away == least && (px > best[0] || px == best[0] && pz >= best[1])) continue;
+            if (best == null) best = new double[2];
+            best[0] = px;
+            best[1] = pz;
+            least = away;
+        }
+        return best;
     }
 
-    /** The mapped water of a square with a canal in it, or nothing. */
-    byte[] mask(int cx, int cz) {
-        byte[] known = masks.get(key(cx, cz));
+    /** What the map has in each column of a square with a canal in it, or nothing. */
+    byte[] mask(int cx, int cz) { return mapped(cx, cz).water; }
+
+    private Mask mapped(int cx, int cz) {
+        Mask known = masks.get(key(cx, cz));
         if (known != null) return known;
         int x0 = cx * SIDE, z0 = cz * SIDE;
         double reach = REACH / scale.at(x0 + SIDE / 2, z0 + SIDE / 2);
-        byte[] made = DRYLAND;
+        Mask made = NO_CANAL;
         List<double[]> near = lines.at(x0, z0, SIDE, (int) Math.ceil(reach));
         if (!near.isEmpty()) {
             CitySource.Features features = map.at(x0, z0, SIDE);
             CityWaterfront water = features.waterfront();
             byte[] out = new byte[SIDE * SIDE];
+            float[] height = new float[out.length];
             boolean any = false;
             for (int i = 0; i < out.length; i++) {
                 int x = x0 + i % SIDE, z = z0 + i / SIDE;
                 if (!water.has(x, z, CityWaterfront.LAKE | CityWaterfront.OCEAN)) continue;
-                boolean canal = !water.has(x, z, CityWaterfront.OCEAN) && near(near, x + .5, z + .5, reach);
+                double[] middle = water.has(x, z, CityWaterfront.OCEAN) ? null : middle(near, x + .5, z + .5, reach);
+                // One height from bank to bank, so that a step in the water always goes across it. Where nothing tells the height it stays dry.
+                if (middle != null) height[i] = (float) height(middle[0], middle[1]);
+                boolean canal = middle != null && !Float.isNaN(height[i]);
                 out[i] = canal ? CANAL : OTHER;
                 any |= canal;
             }
@@ -118,10 +141,10 @@ final class CityCanals {
                 long[] rows = new long[SIDE];
                 for (var b : features.buildings()) if (b.base() == 0) CityStreets.fill(rows, b.rings(), x0, z0);
                 for (int i = 0; i < out.length; i++) if (out[i] == CANAL && (rows[i / SIDE] >>> i % SIDE & 1) != 0) out[i] = BUILT;
-                made = out;
+                made = new Mask(out, height);
             }
         }
-        byte[] raced = masks.putIfAbsent(key(cx, cz), made);
+        Mask raced = masks.putIfAbsent(key(cx, cz), made);
         return raced == null ? made : raced;
     }
 
@@ -201,7 +224,8 @@ final class CityCanals {
             if (land.length == 0) share = 1;
             if (share < 1) height += (1 - share) * (land[(land.length - 1) / 4] - .5);
             if (share > 0 && wet.length > 0) height += share * wet[wet.length / 2];
-            if (share > 0 && wet.length == 0) looks = 0;
+            // Nor can one height be right for a canal in the mountains.
+            if (share > 0 && wet.length == 0 || land.length > 0 && land[land.length * 9 / 10] - land[land.length / 10] > STEEP) looks = 0;
         }
         double[] made = {height, looks}, raced = nodes.putIfAbsent(key(cx, cz), made);
         return raced == null ? made : raced;
@@ -240,14 +264,19 @@ final class CityCanals {
     }
 
     private Square make(int cx, int cz) {
-        byte[][] masks = new byte[9][];
+        Mask[] masks = new Mask[9];
         boolean any = false;
-        for (int k = 0; k < 9; k++) any |= (masks[k] = mask(cx - 1 + k % 3, cz - 1 + k / 3)) != DRYLAND;
+        for (int k = 0; k < 9; k++) any |= (masks[k] = mapped(cx - 1 + k % 3, cz - 1 + k / 3)) != NO_CANAL;
         if (!any) return NOTHING;
         int x0 = (cx - 1) * SIDE, z0 = (cz - 1) * SIDE;
         byte[] map = new byte[WIDE * WIDE];
-        for (int k = 0; k < 9; k++) if (masks[k] != DRYLAND)
-            for (int row = 0; row < SIDE; row++) System.arraycopy(masks[k], row * SIDE, map, (k / 3 * SIDE + row) * WIDE + k % 3 * SIDE, SIDE);
+        float[] height = new float[map.length];
+        for (int k = 0; k < 9; k++) if (masks[k] != NO_CANAL) for (int row = 0; row < SIDE; row++) {
+            int to = (k / 3 * SIDE + row) * WIDE + k % 3 * SIDE;
+            System.arraycopy(masks[k].water, row * SIDE, map, to, SIDE);
+            System.arraycopy(masks[k].height, row * SIDE, height, to, SIDE);
+        }
+        meet(map, height, x0, z0);
         // Nearest canal column of each, by sweeping its place over the window.
         int[] nearest = new int[map.length];
         Arrays.fill(nearest, -1);
@@ -259,20 +288,6 @@ final class CityCanals {
             close = nearest[k] >= 0 && away(k, nearest[k]) <= BANK;
         }
         if (!close) return NOTHING;
-
-        // The smooth height, on the corners of 16-block squares that are the same for every window.
-        int side = WIDE / 16 + 1;
-        double[] corner = new double[side * side];
-        for (int i = 0; i < corner.length; i++) corner[i] = height(x0 + i % side * 16, z0 + i / side * 16);
-        float[] height = new float[map.length];
-        for (int i = 0; i < map.length; i++) {
-            if (map[i] != CANAL) continue;
-            int x = i % WIDE, z = i / WIDE, k = (z >> 4) * side + (x >> 4);
-            double u = (x & 15) / 16.0, v = (z & 15) / 16.0;
-            height[i] = (float) ((1 - v) * ((1 - u) * corner[k] + u * corner[k + 1]) + v * ((1 - u) * corner[k + side] + u * corner[k + side + 1]));
-            if (Float.isNaN(height[i])) return NOTHING;
-        }
-        meet(map, height, x0, z0);
 
         short[] level = new short[map.length];
         for (int i = 0; i < map.length; i++) if (map[i] == CANAL) level[i] = (short) Math.round(height[i]);
@@ -286,7 +301,7 @@ final class CityCanals {
             smooth[i] = height[n];
             levels[i] = level[n];
             if (map[k] == CANAL) {
-                kind[i] = sill(map, level, k) ? SILL : falls(map, level, k) ? FALL
+                kind[i] = sill(map, level, k) ? SILL
                         : map[k - 2] == CANAL && map[k + 2] == CANAL && map[k - 2 * WIDE] == CANAL && map[k + 2 * WIDE] == CANAL ? DEEP : WATER;
             } else if (map[k] == OTHER) kind[i] = STAYS;
             else if (away[i] < 1.5 && (map[k] == BUILT || built.applyAsDouble(x0 + x + .5, z0 + z + .5) >= TOWN)) kind[i] = WALL;
@@ -294,15 +309,9 @@ final class CityCanals {
         return new Square(kind, away, levels, smooth);
     }
 
-    /** Whether a canal is dammed here, as the water beside is lower. */
+    /** Whether the water beside is lower, so that it falls over the edge there: the low sill of a lock. */
     private static boolean sill(byte[] map, short[] level, int k) {
         for (int d : new int[] {1, -1, WIDE, -WIDE}) if (map[k + d] == CANAL && level[k + d] < level[k]) return true;
-        return false;
-    }
-
-    /** Whether water comes down over a sill beside this column. */
-    private static boolean falls(byte[] map, short[] level, int k) {
-        for (int d : new int[] {1, -1, WIDE, -WIDE}) if (map[k + d] == CANAL && level[k + d] > level[k]) return true;
         return false;
     }
 
@@ -380,7 +389,7 @@ final class CityCanals {
     /** Whether the water of a canal is in a column. */
     boolean wet(int x, int z) {
         byte kind = kind(x, z);
-        return kind == WATER || kind == DEEP || kind == FALL;
+        return kind == WATER || kind == DEEP || kind == SILL;
     }
 
     /** The top of the water in the nearest canal, for a column that isn't further than {@value #BANK} blocks from it. */
@@ -389,13 +398,38 @@ final class CityCanals {
     /** How much of a distant voxel a canal takes from which all of it is drawn as water. */
     private static final double DRAWN = .3;
 
+    /** Whether a canal is drawn as water in a column, or in a distant voxel of so many blocks round a place. */
+    boolean wet(int step, int x, int z) {
+        if (step == 1) return wet(x, z);
+        Square s = square(x, z);
+        return s != NOTHING && s.away[index(x, z)] <= step && drawn(step, x, z);
+    }
+
+    /** Whether a street's middle crosses the water about a place on it, rather than only running along the bank. */
+    boolean crossed(int step, double x, double z, double dx, double dz) {
+        for (int d = -4; d <= 4; d += 4) if (wet(step, (int) Math.floor(x + d * dx), (int) Math.floor(z + d * dz))) return true;
+        return false;
+    }
+
+    /** What the ground is made of in a column, or null where it keeps its own. The top block, then those under it. */
+    @Nullable Block[] blocks(int step, int x, int z, java.util.function.BooleanSupplier country) {
+        byte kind = kind(x, z);
+        if (wet(step, x, z) && (step > 1 || kind != SILL)) {
+            long n = ((x >> 2) * 0x632BE59BD9B4E019L ^ (z >> 2) * 0x9E3779B97F4A7C15L) * 0x94D049BB133111EBL >>> 60;
+            return new Block[] {n < 9 ? Blocks.MUD : n < 13 ? Blocks.GRAVEL : Blocks.CLAY, Blocks.DIRT};
+        }
+        if (step > 2 || kind != WALL && kind != SILL) return null;
+        boolean bricks = country.getAsBoolean();
+        return new Block[] {bricks && kind == WALL ? Blocks.SMOOTH_STONE : Blocks.STONE_BRICKS, bricks ? Blocks.BRICKS : Blocks.STONE_BRICKS};
+    }
+
     /** Whether a voxel round a place is drawn as a canal. */
     private boolean drawn(int step, int x, int z) {
         int wet = 0, all = 0, stride = Math.max(1, step / 4), half = step >> 1;
         for (int b = -half; b < step - half; b += stride) for (int a = -half; a < step - half; a += stride) {
             all++;
             byte kind = kind(x + a, z + b);
-            if (kind == WATER || kind == DEEP || kind == FALL || kind == SILL) wet++;
+            if (kind == WATER || kind == DEEP || kind == SILL) wet++;
         }
         return wet >= DRAWN * all;
     }
@@ -409,22 +443,30 @@ final class CityCanals {
         if (away > BANK || s.kind[i] == STAYS && out[1] > out[0]) return;
         int level = s.level[i];
         byte kind = s.kind[i];
-        boolean water = kind == WATER || kind == DEEP || kind == FALL;
-        if (step > 1) water = away <= step && drawn(step, x, z);
+        boolean water = wet(step, x, z);
         if (water) {
-            out[0] = Math.min(level - (kind == DEEP ? 3 : 2), level - step);
+            out[0] = step > 1 ? level - Math.max(2, step) : level - (kind == DEEP ? 3 : kind == SILL ? 1 : 2);
             out[1] = level;
         } else {
             // What the land cover calls water here is none on the map, only the rim of the canal in its coarse cells.
             int land = out[1] > out[0] ? out[1] : out[0];
-            out[0] = kind == SILL ? level : (int) Math.round(Math.clamp(land, level + least(away), s.kind[i] == STAYS ? Math.max(land, level + 2) : level + most(away)));
+            out[0] = (int) Math.round(Math.clamp(land, level + least(away), s.kind[i] == STAYS ? Math.max(land, level + 2) : level + most(away)));
             out[1] = DRY;
         }
     }
 
-    /** Blocks over the water that the ground beside it has at least, and at most. */
+    /**
+     * Blocks over the water that the ground beside it has at least, and at most. Right at the edge that is one, or the slope from
+     * there to the bed would be steep enough for the mouth of a cave. A street is laid on top of it.
+     */
     private static double least(double away) { return 1 - Math.max(0, away - 4) / 3; }
-    private static double most(double away) { return 2 + Math.max(0, Math.min(away, 16) - 4) / 3 + Math.max(0, away - 16) * .75; }
+    private static double most(double away) { return away < 3 ? 1 : 2 + Math.max(0, Math.min(away, 16) - 4) / 3 + Math.max(0, away - 16) * .75; }
+
+    /** What a bridge stands on at a place with this ground or water: over a canal and right beside it always two blocks over the water. */
+    int footing(int x, int z, int height) {
+        Square s = square(x, z);
+        return s == NOTHING || s.away[index(x, z)] >= 3 ? height : Math.max(height, s.level[index(x, z)] + 2);
+    }
 
     /** The height of a street that has this one without canals: high enough beside and over the water, and not too high. */
     double street(double x, double z, double height) {
