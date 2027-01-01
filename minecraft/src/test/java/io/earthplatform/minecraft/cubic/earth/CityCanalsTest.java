@@ -1,11 +1,13 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.globe.CityFixture;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CityWaterfront;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -407,5 +409,13 @@ class CityCanalsTest {
             }
             assertTrue(seen > 50);
         }
+    }
+
+    /** From streets-v4 on, what is land follows the map's canals too. This gives a world a map that has nothing round a place. */
+    static void mapWithout(Path world, EarthGenerator generator, int x, int z) throws IOException {
+        GeoPoint at = generator.grid().tryBlockCentre(x, z);
+        int tx = (int) ((at.longitude() + 180)*16384/360);
+        int ty = (int) ((.5 - Math.log(Math.tan(Math.PI/4 + Math.toRadians(at.latitude())/2))/(2*Math.PI))*16384);
+        for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) CityFixture.write(world, tx+i, ty+j, new byte[0]);
     }
 }

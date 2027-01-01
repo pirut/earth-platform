@@ -575,6 +575,7 @@ class EarthShoreV2Test {
     void nothingReadFromARefusedMapIsKept(@TempDir Path save) throws Exception {
         IntBinaryOperator map = (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > 0 || Math.abs(z - 200) < 14 && x > -900 ? WorldCoverSource.WATER : x > -100 ? WorldCoverSource.BARE : WorldCoverSource.BUILT_UP;
         try (SyntheticWorld world = world((x, z) -> x > 0 ? -3 : z > 100 ? 6 : 1.2, map, true)) {
+            CityCanalsTest.mapWithout(save, world.generator, world.homeX, world.homeZ);
             refused(world, (cover, arrive) -> {
                 var city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(), world.tiles, cover, null, null, null, null,
                         save, false, CityEarthGenerator.Style.STREETS_V4);
