@@ -383,14 +383,15 @@ class CityPlotsTest {
         var model = Turbines.model(100, 0);
         var with = avenue(1);
         with.marks = new Landmarks(new io.earthplatform.geography.globe.MercatorGrid(1), EarthGenerator.SEA,
-                List.of(new Landmark("turbine", 0, 0, 270, Landmark.Footing.MAST, 100, 0, 0, 0, () -> model, (x, z) -> false)));
+                List.of(new Landmark("turbine", -19 / 111319.0, 0, 0, Landmark.Footing.MAST, 100, 0, 0, 0, () -> model, (x, z) -> false)));
         var without = avenue(1);
         List<Tree> trees = without.streets.plots.trees(-64, -64, 128);
-        int under = 0;
+        int under = 0, trunks = 0;
         for (Tree tree : trees) {
             var stamp = with.landmarks(tree.x() & ~15, tree.z() & ~15, 1);
             var mark = stamp == null ? null : stamp.cells[(tree.z() & 15) * 16 + (tree.x() & 15)];
             if (mark != null && !mark.airy) continue;
+            if (mark != null) trunks++;
             assertTrue(with.streets.plots.trees(-64, -64, 128).contains(tree), tree + " is gone");
         }
         for (int level = 0; level <= 2; level++) {
@@ -408,7 +409,7 @@ class CityPlotsTest {
                 }
             }
         }
-        assertTrue(under > 3, "" + under);
+        assertTrue(under > 3 && trunks > 0, under + " " + trunks);
     }
 
     private static BlockState shownAt(CityPlan.Cell cell, int y, int step) {
