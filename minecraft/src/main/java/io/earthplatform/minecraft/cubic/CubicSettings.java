@@ -238,6 +238,8 @@ public final class CubicSettings {
                 if (TROPICS_SEASONAL.equals(properties.getProperty("earth.tropics"))) earth.enableSeasonalTropics();
                 // Worlds made before the green tree line keep snow under their last trees.
                 if (TREE_LINE_GREEN.equals(properties.getProperty("earth.treeLine"))) earth.enableGreenTreeLine();
+                // Worlds made before keep pumpkins in all of their grass.
+                if (PUMPKINS_FIELDS.equals(properties.getProperty("earth.pumpkins"))) earth.enableFieldPumpkins();
                 // Worlds keep vanilla's cave lava depth unless they were made with another (#345).
                 earth.caveLavaDepth(caveLavaDepth(properties));
                 // Saved detail pins are authoritative; absent pins preserve Build 98 behavior.
@@ -328,6 +330,7 @@ public final class CubicSettings {
         properties.setProperty("earth.farmland", FARMLAND_FIELDS);
         properties.setProperty("earth.tropics", TROPICS_SEASONAL);
         properties.setProperty("earth.treeLine", TREE_LINE_GREEN);
+        properties.setProperty("earth.pumpkins", PUMPKINS_FIELDS);
         // New worlds pin current detail versions; existing worlds keep their saved choices.
         pinRelief(properties, reliefSetting());
         pinShore(properties, shoreSetting());
@@ -359,6 +362,9 @@ public final class CubicSettings {
 
     /** The tree line pin of new worlds: the last trees under it stand on the ground of the forest below, not in a band of snow. */
     static final String TREE_LINE_GREEN = "green";
+
+    /** The pumpkin pin of new worlds: they grow wild only where the land cover map has farmland, and not in all grass on Earth. */
+    static final String PUMPKINS_FIELDS = "fields";
 
     /** Whether new worlds get coarse dirt: they do unless {@code -Dearthplatform.earth.coarseDirt=false} (or its setting) says not. */
     private static boolean coarseDirtOn() { return !"false".equals(System.getProperty("earthplatform.earth.coarseDirt")); }
