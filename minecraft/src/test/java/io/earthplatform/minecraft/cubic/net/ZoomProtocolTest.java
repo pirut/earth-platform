@@ -141,10 +141,11 @@ class ZoomProtocolTest {
 
         // So are the far terrain's, which came later.
         assertFalse(reqS2C.contains(CubePayloads.FarRefused.TYPE));
+        assertFalse(reqS2C.contains(CubePayloads.FarDeepColumn.TYPE));
         assertFalse(reqC2S.contains(CubePayloads.FarForget.TYPE));
 
         assertEquals(List.of(CubePayloads.ZoomCaps.TYPE, CubePayloads.ZoomPlan.TYPE, CubePayloads.ZoomTile.TYPE, CubePayloads.FarRefused.TYPE,
-                CubePayloads.FarAsOf.TYPE, CubePayloads.FarSame.TYPE), optS2C);
+                CubePayloads.FarDeepColumn.TYPE, CubePayloads.FarAsOf.TYPE, CubePayloads.FarSame.TYPE), optS2C);
         assertEquals(List.of(CubePayloads.ZoomAim.TYPE, CubePayloads.ZoomRetry.TYPE, CubePayloads.FarForget.TYPE, CubePayloads.FarCheck.TYPE), optC2S);
     }
 
