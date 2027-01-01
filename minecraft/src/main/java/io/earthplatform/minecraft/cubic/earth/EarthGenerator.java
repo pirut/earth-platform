@@ -10244,6 +10244,15 @@ public class EarthGenerator extends SurfaceGenerator {
         return realm == Ecoregions.NEARCTIC || realm == Ecoregions.NEOTROPIC;
     }
 
+    /** Whether pumpkins grow wild only among mapped fields; older worlds have them in all grass. */
+    private volatile boolean fieldPumpkins;
+
+    /** Keeps wild pumpkins to mapped farmland, in a world pinned so before its first cube. */
+    public void enableFieldPumpkins() { fieldPumpkins = true; }
+    public boolean fieldPumpkins() { return fieldPumpkins; }
+
+    @Override protected boolean pumpkins(int x, int z) { return !fieldPumpkins || cover != null && landCover(x, z, 1) == WorldCoverSource.CROPLAND; }
+
     // The canopy map for far voxels of 16 blocks and more ---------------------------------------
 
     /** The smallest voxel that reads the canopy map as {@link #farReading} does: finer ones read what near blocks read. */

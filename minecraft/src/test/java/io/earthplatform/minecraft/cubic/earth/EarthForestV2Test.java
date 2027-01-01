@@ -17,6 +17,7 @@ import io.earthplatform.geography.globe.FieldShapes;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.CubicSettings;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
@@ -481,6 +482,41 @@ class EarthForestV2Test {
         var chunk = trees.getClass().getDeclaredMethod("chunk", int.class, int.class);
         chunk.setAccessible(true);
         return chunk.invoke(trees, cx, cz);
+    }
+
+    /** Like the tree line's: no flag, in every new world, and a world without it keeps what it has. */
+    @Test void onlyNewWorldsKeepPumpkinsToFields(@TempDir Path folder) throws Exception {
+        CubicSettings.pinEarth(folder, EarthSettings.defaults(), "", false);
+        Path file = folder.resolve("generator.properties");
+        List<String> lines = java.nio.file.Files.readAllLines(file);
+        assertTrue(lines.contains("earth.pumpkins=fields"));
+        assertTrue(((EarthGenerator) CubicSettings.open(folder, 1, EarthShorelineTest.biomes)).fieldPumpkins());
+        java.nio.file.Files.write(file, lines.stream().filter(line -> !line.startsWith("earth.pumpkins")).toList());
+        assertFalse(((EarthGenerator) CubicSettings.open(folder, 1, EarthShorelineTest.biomes)).fieldPumpkins());
+    }
+
+    /** Pumpkins are a crop: one square in ninety of all grass had a patch of them, from Easter Island to the steppe. Now only farmland does. */
+    @Test void pumpkinsGrowWildOnlyAmongFields() throws Exception {
+        try (Forest at = new Forest(50.3, 9.3, 10, 18, 700, ClimateSource.CFB,
+                (dx, dz) -> dx < 0 ? WorldCoverSource.CROPLAND : WorldCoverSource.GRASSLAND,
+                (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
+            for (int version = 0; version <= 2; version++) for (boolean pinned : new boolean[] {false, true}) {
+                EarthGenerator earth = at.generator(version, (cx, cz) -> 0);
+                if (pinned) earth.enableFieldPumpkins();
+                int field = 0, grass = 0;
+                for (int cz = (at.z >> 4) - 20; cz < (at.z >> 4) + 20; cz++) for (int cx = (at.x >> 4) - 20; cx < (at.x >> 4) + 20; cx++) {
+                    // The two kinds meet in the middle, where the map's edge is blurred.
+                    if (Math.abs(cx - (at.x >> 4)) < 3) continue;
+                    var section = earth.generate(cx, earth.surfaceY((cx << 4) + 8, (cz << 4) + 8) + 1 >> 4, cz);
+                    for (int i = 0; i < 4096; i++) if (section.getBlockState(i & 15, i >> 8, i >> 4 & 15).is(Blocks.PUMPKIN)) {
+                        if (cx < at.x >> 4) field++;
+                        else grass++;
+                    }
+                }
+                assertTrue(field > 0, "among fields, v" + version + ": " + field);
+                assertEquals(!pinned, grass > 0, "in wild grass, v" + version + ": " + grass);
+            }
+        }
     }
 
     /** A far column that lacked its canopy and its fields waits for both; one that lacked its canopy alone for that. */

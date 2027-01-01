@@ -149,6 +149,12 @@ public interface CubeGenerator {
      */
     default String farFingerprint() { return ""; }
 
+    /**
+     * Places in this world to draw finer from afar than the ground round them, such as landmarks; empty by default. Asked once for
+     * each player whose far terrain starts, and not to wait for any data.
+     */
+    default java.util.List<io.earthplatform.minecraft.cubic.far.Far.Sight> sights() { return java.util.List.of(); }
+
     /** Top block of the sea: players arrive on ground above it. */
     int seaLevel();
     /** Ground too cold or high for a new arrival to start on. */
