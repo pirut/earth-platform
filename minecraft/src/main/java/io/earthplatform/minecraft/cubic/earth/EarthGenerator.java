@@ -7986,7 +7986,8 @@ public class EarthGenerator extends SurfaceGenerator {
         BlockState top = s.top();
         if (top == SNOW_BLOCK || top == POWDER_SNOW) return Look.SNOW;
         if (top == GRASS || top == MOSS || top == PODZOL || top == COARSE_DIRT || top == DIRT) return s.trees() > 0 ? Look.WOOD : Look.TURF;
-        return top == STONE || top == ANDESITE || top == DIORITE || top == CALCITE || top == TUFF || top == GRAVEL ? Look.ROCK : null;
+        return top == STONE || top == ANDESITE || top == DIORITE || top == CALCITE || top == TUFF || top == GRAVEL
+                || top == BASALT || top == BLACKSTONE || top.is(Blocks.SMOOTH_BASALT) ? Look.ROCK : null;
     }
 
     private Surface surface(int x, int z, int y, int water, int slope, int voxel) { return surface(x, z, y, water, slope, voxel, imageryGround); }
