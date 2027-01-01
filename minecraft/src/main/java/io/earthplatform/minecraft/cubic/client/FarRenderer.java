@@ -1845,7 +1845,9 @@ public final class FarRenderer {
                 int level = Far.level(key), x = Far.x(key), z = Far.z(key);
                 boolean held = want(key);
                 if (previews && level >= Far.PREVIEW_LEVEL) {
-                    if (!held && level >= BACKDROP_LEVEL) bare.add(key);
+                    // The edge a farther distance adds waits with the nearer rings, behind them (see standInOrder): each list
+                    // is asked for after the one before it, whatever the ranks in them.
+                    if (!held && level >= BACKDROP_LEVEL) (pastEdge(key, bx, bz) ? bareLater : bare).add(key);
                     else if (!held && level > finest + 1 && !Far.refined(level, x, z, bx, bz, finest, hole, outer)) bareLater.add(key);
                     else { Column column = columns.get(key); if (column != null && column.preview) missing.add(key); }
                 }
@@ -2164,13 +2166,17 @@ public final class FarRenderer {
         return standInOrder(key, bx, bz, lookX, lookZ, finest, Far.hole(), outer);
     }
 
+    /** Whether a column is of the edge a distance past the default adds to the coarsest level. */
+    private static boolean pastEdge(long key, int bx, int bz) {
+        return Far.level(key) == Far.MAX_LEVEL && Math.max(Math.abs(Far.x(key) - Far.column(bx, Far.MAX_LEVEL)),
+                Math.abs(Far.z(key) - Far.column(bz, Far.MAX_LEVEL))) > Far.DEFAULT_OUTER;
+    }
+
     static long standInOrder(long key, int bx, int bz, double lookX, double lookZ, int finest, int hole, int outer) {
         int level = Far.level(key), width = Far.width(level);
         long x0 = (long) Far.x(key) * width, z0 = (long) Far.z(key) * width;
         long dx = Math.max(0, Math.max(x0 - bx, bx - (x0 + width))), dz = Math.max(0, Math.max(z0 - bz, bz - (z0 + width)));
-        boolean edge = level == Far.MAX_LEVEL
-                && Math.max(Math.abs(Far.x(key) - Far.column(bx, level)), Math.abs(Far.z(key) - Far.column(bz, level))) > Far.DEFAULT_OUTER;
-        int tier = level >= BACKDROP_LEVEL ? edge ? 2 : 0 : Far.refined(level, Far.x(key), Far.z(key), bx, bz, finest, hole, outer) ? 3 : 1;
+        int tier = level >= BACKDROP_LEVEL ? pastEdge(key, bx, bz) ? 2 : 0 : Far.refined(level, Far.x(key), Far.z(key), bx, bz, finest, hole, outer) ? 3 : 1;
         return (inView(key, bx, bz, lookX, lookZ) ? 0 : 4L << 40) + ((long) tier << 40) + ((long) (Far.MAX_LEVEL - level) << 32) + Math.min(Math.max(dx, dz), (1L << 32) - 1);
     }
 

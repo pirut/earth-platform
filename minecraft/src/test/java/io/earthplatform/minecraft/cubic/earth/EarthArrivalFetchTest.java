@@ -14,6 +14,7 @@ import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.CubicEvents;
+import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.CubeGenerator;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.net.URI;
@@ -208,6 +209,51 @@ class EarthArrivalFetchTest {
         } finally {
             chelsa.stop(0);
         }
+    }
+
+    /**
+     * A distance past the default adds an edge the landing does not wait for the data of: the fetch ahead asks for what it
+     * asks at the default, and a stand-in out there loads its own, and is the one a generator with nothing read makes.
+     */
+    @Test void aFartherDistanceLeavesTheEdgesDataToItsStandIns() throws Exception {
+        Home home = Home.TOWN;
+        HttpServer chelsa = home.chelsa();
+        int before = Far.detail();
+        try (var world = home.world()) {
+            int east = (world.homeX >> 12) + 40, south = world.homeZ >> 12;
+            Far.detail(Far.DEFAULT_DETAIL);
+            Set<String> usual = visit(home, world, chelsa, visitor -> {
+                visitor.earth.preparePreview(world.homeX, world.homeZ, Far.BACKDROP_LEVEL);
+                return visitor.asked();
+            });
+            assertFalse(usual.isEmpty());
+            Far.detail(48);
+            String alone = visit(home, world, chelsa, visitor -> standIn(visitor.earth, east, south));
+            visit(home, world, chelsa, visitor -> {
+                visitor.earth.preparePreview(world.homeX, world.homeZ, Far.BACKDROP_LEVEL);
+                assertEquals(usual, visitor.asked(), "fetched ahead at a farther distance");
+                assertEquals(alone, standIn(visitor.earth, east, south));
+                return null;
+            });
+        } finally {
+            Far.detail(before);
+            chelsa.stop(0);
+        }
+    }
+
+    /** What a stand-in of the coarsest level holds. */
+    private static String standIn(EarthGenerator earth, int x, int z) {
+        FarColumn out = new FarColumn();
+        earth.farPreview(Far.MAX_LEVEL, x, z, out);
+        long hash = 31L * out.bottom + java.util.Arrays.hashCode(out.drops);
+        for (LevelChunkSection section : out.sections)
+            for (int i = 0; i < 4096; i++) hash = hash * 31 + Block.getId(section.getBlockState(i & 15, i >> 8, i >> 4 & 15));
+        if (out.packet != null) {
+            for (int row = 0; row < out.packet.height(); row++)
+                for (int i = 0; i < 256; i++) hash = hash * 31 + Block.getId(out.packet.block(i & 15, row, i >> 4));
+        }
+        assertTrue(out.packet != null || !out.sections.isEmpty(), "an empty stand-in");
+        return Long.toHexString(hash);
     }
 
     /** The world's load and the first player's wait ask for the same home; a server spawn moved elsewhere is its own fetch. */

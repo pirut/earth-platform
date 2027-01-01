@@ -406,6 +406,56 @@ class FarKeepTest {
         }
     }
 
+    /** What the finished plan asks for, in its order: the rings near by before the edge, and the edge all the same. */
+    @Test void thePlanAsksForTheEdgesStandInsAfterTheRingsNearBy() {
+        int before = Far.detail();
+        try {
+            Far.detail(22);
+            int outer = Far.outer(), backdrop = Far.DEFAULT_OUTER;
+            // Standing still, and moved on by more than a column of the coarsest level.
+            for (int bx : new int[] {8, 3 * Far.width(Far.MAX_LEVEL) + 8}) {
+                // The near gate shut: the ground round the player is still missing, so only the backdrop is asked for.
+                var shut = previews(bx, false);
+                assertTrue(shut.size() > 0);
+                for (long key : shut) assertTrue(Far.level(key) >= 7 && fromPlayer(key, bx) <= backdrop, Far.level(key) + " " + fromPlayer(key, bx));
+                // Open, whenever that is: the rings near by, then the edge, all of it. What is in view comes first, as
+                // ever, so the order is looked at among that.
+                var open = previews(bx, true);
+                int firstEdge = -1, lastRing = -1, edge = 0;
+                for (int i = 0; i < open.size(); i++) {
+                    long key = open.getLong(i);
+                    boolean past = Far.level(key) == Far.MAX_LEVEL && fromPlayer(key, bx) > backdrop;
+                    boolean seen = FarRenderer.standInOrder(key, bx, 8, 0, 1, Far.MIN_LEVEL, Far.hole(), Far.outer()) < 4L << 40;
+                    if (past) {
+                        edge++;
+                        if (seen && firstEdge < 0) firstEdge = i;
+                    } else if (seen && Far.level(key) < 7) lastRing = i;
+                }
+                assertEquals((2 * outer + 1) * (2 * outer + 1) - (2 * backdrop + 1) * (2 * backdrop + 1), edge);
+                assertTrue(lastRing >= 0 && lastRing < firstEdge, "last ring " + lastRing + ", first of the edge " + firstEdge);
+            }
+        } finally {
+            Far.detail(before);
+        }
+    }
+
+    private static int fromPlayer(long key, int bx) {
+        return Math.max(Math.abs(Far.x(key) - Far.column(bx, Far.level(key))), Math.abs(Far.z(key) - Far.column(8, Far.level(key))));
+    }
+
+    /** The stand-ins a plan asks for at (bx, 8), with the two finest levels' columns held or not. */
+    private static it.unimi.dsi.fastutil.longs.LongArrayList previews(int bx, boolean near) {
+        var columns = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<FarRenderer.Column>();
+        if (near) new Far.Window(bx, 8, Far.MIN_LEVEL, Far.hole(), Far.outer()).forEach(key -> {
+            if (Far.level(key) <= Far.MIN_LEVEL + 1 && !Far.refined(Far.level(key), Far.x(key), Far.z(key), bx, 8, Far.MIN_LEVEL))
+                columns.put(key, new FarRenderer.Column(key, 0, new net.minecraft.world.level.chunk.LevelChunkSection[0], new char[256], null, false));
+        });
+        var none = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+        return new FarRenderer.PlanSnapshot(bx, 8, null, Far.MIN_LEVEL, Far.hole(), Far.outer(), 0, 1, null,
+                net.minecraft.world.phys.Vec3.ZERO, 0, 0, FarZoom.Motion.STILL, 0, 0, null, columns, none, none, none, none, true,
+                new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(), 0, new FarRenderer.PlanResult(), null, false, java.util.List.of()).compute().out().previews;
+    }
+
     /** A height that swings a few blocks over a threshold, or crosses it slowly, changes the level once at most. */
     @Test void aHeightRoundAThresholdDoesNotFlap() throws Exception {
         double coarser = (double) Far.hole() * Far.width(Far.MIN_LEVEL);

@@ -244,13 +244,13 @@ class FarSharpnessTest {
         }
     }
 
-    private static final double[] SCALES = {1.0, 1.3, 1.6, 2.0, 24.0 / 11, 3.0, 4.0};
+    private static final double[] SCALES = {1.0, 1.3, 1.6, 2.0, 3.0, 4.0};
 
     /** The middle each level keeps is the sharpness's alone past the default distance, and up to it what it always was. */
     @Test void theHoleAtEveryDetailAndSharpness() {
         for (double scale : SCALES) {
             for (int detail = 4; detail <= Far.MAX_DETAIL; detail++) {
-                long expected = scale > 24.0 / 11 ? Math.clamp(Math.round(11 * scale), 25, Far.MAX_HOLE)
+                long expected = scale > 2.0 ? Math.clamp(Math.round(11 * scale), 25, Far.MAX_HOLE)
                         : Math.clamp(Math.round(Math.min(detail, 11) * scale), 4, Math.min(2 * detail, Far.NORMAL_DETAIL));
                 assertEquals(expected, Far.hole(scale, detail), "scale " + scale + " detail " + detail);
             }

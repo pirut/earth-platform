@@ -88,7 +88,7 @@ public final class Far {
     }
 
     /** The sharpness choices past this scale are the extreme ones (see {@link #sharpness}). */
-    public static final double EXTREME_SCALE = (double) NORMAL_DETAIL / DEFAULT_DETAIL;
+    public static final double EXTREME_SCALE = 2.0;
 
     /**
      * Scales the detail by {@code scale}: below 1 coarser levels take over closer, for speed, above

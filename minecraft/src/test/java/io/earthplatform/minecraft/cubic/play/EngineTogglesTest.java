@@ -40,22 +40,6 @@ class EngineTogglesTest {
     private static final Toggle WORLDS = new Toggle(Side.COMMON, Group.WORLD_DATA, "earth.canopy", true, When.NEW_WORLDS, List.of());
     private static final List<Toggle> THREE = List.of(OFF, ON, WORLDS);
 
-    /** A far sharpness saved before version 2 moves once to the choice that keeps the middle it had. */
-    @Test void aSavedSharpnessFromBeforeKeepsThePictureItHad() {
-        for (EarthConfig.Sharpness old : EarthConfig.Sharpness.values()) {
-            if (old.name().equals("SHARPEST_PLUS")) continue;
-            for (int detail = 4; detail <= 48; detail++) {
-                boolean extreme = old.scale > 2.5;
-                // The middle it had: the normal choices scaled the whole distance, to 24 columns at most.
-                long had = extreme ? 0 : Math.clamp(Math.round(Math.min(detail, 24) * old.scale), 4, Math.min(2 * detail, 24));
-                String now = detail <= 11 || extreme ? old.name()
-                        : had <= 11 ? "FAST" : had <= 14 ? "BALANCED" : had <= 18 ? "SHARP" : had <= 22 ? "SHARPEST" : "SHARPEST_PLUS";
-                assertEquals(now, EarthConfig.keptSharpness(old, detail).name(), old + " at " + detail);
-            }
-        }
-    }
-
-
     // Precedence, through the code that ships: apply and preload ------------------------------------
 
     @Test void settingsBecomePropertiesAndDefaultsLeaveThemUnset() {

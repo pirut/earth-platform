@@ -1405,7 +1405,7 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private void askCanopy(int x, int z) {
         if (canopy == null || !forestV2 || canopyReadings != null) return;
-        double outer = (Far.outer() + 2) * (double) Far.width(Far.MAX_LEVEL);
+        double outer = preparedReach();
         for (int level = Integer.numberOfTrailingZeros(COARSE_VOXEL); level <= Far.MAX_LEVEL; level++) {
             double reach = level == Far.MAX_LEVEL ? outer : Math.min(outer, (Far.hole(level + 1) + 2) * (double) Far.width(level + 1));
             // Under half a block of the map at any overview, so that no block is stepped over.
@@ -1413,6 +1413,15 @@ public class EarthGenerator extends SurfaceGenerator {
             for (int j = -steps; j <= steps; j++) for (int i = -steps; i <= steps; i++)
                 askCanopyAt(x + reach * i / steps, z + reach * j / steps, 1 << level);
         }
+    }
+
+    /**
+     * How far the stand-ins' data is fetched ahead: the backdrop of the default distance, as the server makes them
+     * ahead of being asked. A farther distance adds an edge whose stand-ins each load their own as they are asked for, in
+     * their turn: fetched with the rest, the landing waited for the data of the whole distance first.
+     */
+    private static double preparedReach() {
+        return (Math.min(Far.outer(), Far.DEFAULT_OUTER) + 2) * (double) Far.width(Far.MAX_LEVEL);
     }
 
     /**
@@ -1432,7 +1441,7 @@ public class EarthGenerator extends SurfaceGenerator {
             failed.incrementAndGet();
             first.compareAndSet(null, piece + ": " + failure.getMessage());
         };
-        double outer = (Far.outer() + 2) * (double) Far.width(Far.MAX_LEVEL);
+        double outer = preparedReach();
         // The backdrop's few pieces first, then from the finest level out, a few at a time: all asked at once,
         // the near ground's tiles waited their turn behind the whole view's, and the ground round the player came last.
         int[] levels = java.util.stream.IntStream.rangeClosed(Math.max(finest, Far.PREVIEW_LEVEL), Far.MAX_LEVEL).boxed()
