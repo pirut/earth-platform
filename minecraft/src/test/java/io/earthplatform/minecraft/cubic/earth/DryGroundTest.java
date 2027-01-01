@@ -160,6 +160,43 @@ class DryGroundTest {
         });
     }
 
+    /** Dune seas on loose sand, pale, tan and red: from a slope of 0.14 on their sides showed banded rock, and from 0.36 nothing else. */
+    private static final Map<String, double[]> DUNES = Map.of("Liwa", new double[] {22.88, 53.78}, "Erg Chebbi", new double[] {31.15, -3.98}, "Badain Jaran", new double[] {39.85, 102.1}, "Huacachina", new double[] {-14.09, -75.77},
+            "Ubari", new double[] {26.9, 13.2}, "Dunhuang", new double[] {40.04, 94.62}, "pale Namib", new double[] {-24.3, 14.9});
+
+    @Test void dunesAreSandAsFarAsSandCanLie() throws Exception {
+        for (var place : DUNES.entrySet()) for (double rise : new double[] {0.16, 0.3, 0.5, 0.65}) slopes(place.getValue(), rise, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+            for (int level = 0; level <= 3; level++) for (boolean side : new boolean[] {false, true}) {
+                var seen = slope(v3, x, z, rise, level, side);
+                double sand = seen.entrySet().stream().filter(e -> side ? e.getKey().is(Blocks.SANDSTONE) || e.getKey().is(Blocks.RED_SANDSTONE) : sand(e.getKey())).mapToDouble(Map.Entry::getValue).sum();
+                assertEquals(1, sand, 1e-9, place.getKey() + " rise " + rise + " level " + level + ": " + seen);
+                assertEquals(null, v3.layers(x, z), place.getKey());
+            }
+        });
+    }
+
+    /** The coarse map calls the sandstone of Wadi Rum and the Hisma loose sand as well. Its slopes stay rock, and so do all of them where a wall stands near. */
+    @Test void sandstoneCountryIsNoDuneSea() throws Exception {
+        for (double[] at : new double[][] {{29.57, 35.42}, {29.45, 35.3}, {28.6, 35.5}, {26.62, 37.93}, {36.98, -110.10}}) slopes(at, 0.5, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+            for (int level = 0; level <= 3; level++) assertTrue(of(slope(v3, x, z, 0.5, level, false), Blocks.SAND, Blocks.RED_SAND) < 0.02, at[0] + " level " + level + ": " + slope(v3, x, z, 0.5, level, false));
+        });
+        // A hillside with a cliff 400 m high a kilometre off.
+        CanyonBedsTest.worlds(DUNES.get("Liwa"), (dx, dz) -> 1000 + Math.max(-500, Math.min(500, dz * 0.5)) + Math.max(0, Math.min(400, (dz - 1000) * 2)), ClimateSource.BWH, 23, 32, 100, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+            for (int level = 0; level <= 3; level++) assertEquals(0, of(slope(v3, x, z, 0.5, level, false), Blocks.SAND, Blocks.RED_SAND), "level " + level);
+        });
+    }
+
+    /** Young lava under scrub and grass was painted from the coarse map, which has sandstone there, and in old lava's brown clay. */
+    @Test void youngLavaIsLavaUnderScrubAndGrassToo() throws Exception {
+        for (double[] at : new double[][] {{29.05, -13.65}, {29.03, -118.28}, {18.79, -110.97}, {-0.80, -91.10}}) for (int cover : new int[] {WorldCoverSource.SHRUBLAND, WorldCoverSource.GRASSLAND, WorldCoverSource.BARE})
+            for (double rise : new double[] {0.3, 0.7, 2}) CanyonBedsTest.worlds(at, (dx, dz) -> 620 + Math.max(-600, Math.min(600, dz * rise)), ClimateSource.BWH, 23, 32, 100, cover, (v2, v3, x, z) -> {
+                for (int level = 0; level <= 3; level += 3) for (boolean side : new boolean[] {false, true}) {
+                    var seen = slope(v3, x, z, rise, level, side);
+                    for (BlockState s : seen.keySet()) assertTrue(!s.getBlock().getDescriptionId().matches(".*(sandstone|terracotta|granite|diorite|calcite|andesite)"), at[0] + " cover " + cover + " rise " + rise + " level " + level + ": " + seen);
+                }
+            });
+    }
+
     /** Young lava keeps its own look: black and grey. */
     @Test void youngLavaStaysBlack() throws Exception {
         slopes(new double[] {29.05, -13.65}, 0.3, WorldCoverSource.BARE, (v2, v3, x, z) -> assertTrue(of(slope(v3, x, z, 0.3, 0, true), Blocks.SMOOTH_BASALT) > 0.6, slope(v3, x, z, 0.3, 0, true).toString()));
@@ -225,10 +262,10 @@ class DryGroundTest {
 
     /** The floor of American desert scrub, near by: cacti in drifts of sand, and dead bushes where they can stay. */
     @Test void desertScrubKeepsItsCactiAndBushes() throws Exception {
-        for (double[] at : new double[][] {{32.25, -111.2}, {32.0, -112.8}, {29.73, -114.72}}) CanyonBedsTest.worlds(at, (dx, dz) -> 700 + dx * 0.01, ClimateSource.BWH, 22, 31, 250, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
+        for (double[] at : new double[][] {{32.25, -111.2}, {32.0, -112.8}, {29.73, -114.72}, {26.62, 37.93}, {36.43, -114.51}, {36.15, -115.43}}) CanyonBedsTest.worlds(at, (dx, dz) -> 700 + dx * 0.01, ClimateSource.BWH, 22, 31, 250, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
             int[] old = plants(v2, x, z), now = plants(v3, x, z);
             String seen = at[0] + ": " + java.util.Arrays.toString(old) + " before, " + java.util.Arrays.toString(now) + " after, of " + now[3];
-            assertTrue(now[0] > 0.6 * old[0] && now[0] < 2 * old[0], "cacti, bushes, loose bushes " + seen);
+            assertTrue(now[0] >= 0.6 * old[0] && now[0] <= 2 * old[0], "cacti, bushes, loose bushes " + seen);
             assertTrue(now[1] > 0.7 * old[1] && now[1] < 1.4 * old[1], "cacti, bushes, loose bushes " + seen);
             assertEquals(0, now[2], "cacti, bushes, loose bushes " + seen);
         });

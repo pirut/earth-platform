@@ -16,8 +16,8 @@ final class DryGround {
 
     private static final BlockState BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), BROWN = Blocks.BROWN_TERRACOTTA.defaultBlockState(), COARSE_DIRT = Blocks.COARSE_DIRT.defaultBlockState(),
             TUFF = Blocks.TUFF.defaultBlockState(), DRIPSTONE = Blocks.DRIPSTONE_BLOCK.defaultBlockState(), PACKED_MUD = Blocks.PACKED_MUD.defaultBlockState(), GRANITE = Blocks.GRANITE.defaultBlockState(),
-            STONE = Blocks.STONE.defaultBlockState(), ANDESITE = Blocks.ANDESITE.defaultBlockState(), DIORITE = Blocks.DIORITE.defaultBlockState(), GRAVEL = Blocks.GRAVEL.defaultBlockState(),
-            DUSTY = Blocks.LIGHT_GRAY_TERRACOTTA.defaultBlockState(), TERRACOTTA = Blocks.TERRACOTTA.defaultBlockState(), ORANGE = Blocks.ORANGE_TERRACOTTA.defaultBlockState(), SAND = Blocks.SAND.defaultBlockState(),
+            STONE = Blocks.STONE.defaultBlockState(), ANDESITE = Blocks.ANDESITE.defaultBlockState(), GRAVEL = Blocks.GRAVEL.defaultBlockState(),
+            DUSTY = Blocks.LIGHT_GRAY_TERRACOTTA.defaultBlockState(), TERRACOTTA = Blocks.TERRACOTTA.defaultBlockState(), ORANGE = Blocks.ORANGE_TERRACOTTA.defaultBlockState(), SAND = Blocks.SAND.defaultBlockState(), SANDSTONE = Blocks.SANDSTONE.defaultBlockState(),
             PINK = Blocks.WHITE_TERRACOTTA.defaultBlockState(), RED_SAND = Blocks.RED_SAND.defaultBlockState();
 
     /** Rise per run from which a hillside shows its rock in patches, and from which it is all rock. */
@@ -77,7 +77,7 @@ final class DryGround {
      */
     static BlockState massive(Noise noise, int kind, int x, int z, double fallX, double fallZ, double light, double warm, int voxel) {
         double tone = tone(noise, x, z, fallX, fallZ, light, voxel);
-        boolean grey = kind != DryMaps.VOLCANIC && warm < 0.08;
+        boolean grey = !DryMaps.volcanic(kind) && warm < 0.08;
         if (grey) return tone < 0.24 ? TUFF : tone < 0.52 ? ANDESITE : tone < 0.78 ? STONE : DUSTY;
         if (kind == DryMaps.PLUTONIC && light >= 104) return tone < 0.3 ? TUFF : tone < 0.56 ? DUSTY : tone < 0.84 ? GRANITE : DRIPSTONE;
         if (kind == DryMaps.METAMORPHIC) tone += 0.1;
@@ -92,7 +92,7 @@ final class DryGround {
         if (top == COARSE_DIRT || top == BROWN || top == BASALT) return BROWN;
         if (top == PACKED_MUD || top == GRANITE || top == DRIPSTONE || top == DUSTY) return DUSTY;
         if (top == TUFF || top == ANDESITE || top == STONE || top == GRAVEL) return STONE;
-        if (top == SAND) return Blocks.SANDSTONE.defaultBlockState();
+        if (top == SAND) return SANDSTONE;
         return top == RED_SAND ? Blocks.RED_SANDSTONE.defaultBlockState() : top;
     }
 
@@ -147,21 +147,23 @@ final class DryGround {
         double lie = Mth.clamp((light - 102) / 75, -0.25, 0.4) + 0.3 * stretch(noise, x, z + 2900, voxel);
         boolean drift = drift(noise, x, z, slope, voxel), stone = !drift && stone(x, z, voxel);
         if (kind == DryMaps.RED) return lie < 0.2 ? drift ? GRANITE : stone ? COARSE_DIRT : TERRACOTTA : drift ? TERRACOTTA : stone ? GRAVEL : PACKED_MUD;
-        // Lime with a warm cast is tan, as the floor of the Atacama: white and dusty terracotta are pinkish, and purple together.
-        if (kind == DryMaps.PALE && light > 118 && warm + 0.03 * stretch(noise, x - 2600, z + 1700, voxel) > 0.045) return drift ? DRIPSTONE : stone ? GRAVEL : PACKED_MUD;
-        // Chalk and lime dust, white where the land is brightest.
-        if (kind == DryMaps.PALE && light > 118) return lie > 0.3 ? drift ? DIORITE : PINK : drift ? PACKED_MUD : stone ? GRAVEL : DUSTY;
+        // Limestone weathers to tan gravel where the land is dull, and to buff rock and sand where it is bright, as on the Najd at Riyadh. White is for the beds of its hillsides:
+        // white and dusty terracotta are pinkish on a plain, and purple together. Lime with a warm cast is all tan, as the floor of the Atacama.
+        if (kind == DryMaps.PALE && light > 118) {
+            if (stretch(noise, x, z, voxel) < Mth.clamp((light - 143) / 30, -1, 0.5) && warm + 0.03 * stretch(noise, x - 2600, z + 1700, voxel) <= 0.045) return drift ? SAND : SANDSTONE;
+            return drift ? DRIPSTONE : stone ? GRAVEL : PACKED_MUD;
+        }
         if (lie < -0.16) return drift ? PACKED_MUD : stone ? TUFF : COARSE_DIRT;
         return stone ? GRAVEL : drift == (lie < 0.3) ? DRIPSTONE : PACKED_MUD;
     }
 
     /**
-     * The ground between the shrubs of desert scrub: a stony plain's in blocks that a dead bush can stand on, which falls off packed mud and dripstone.
-     * Dusty terracotta is hardly to be told from either.
+     * The ground between the shrubs of desert scrub: a stony plain's in blocks that a dead bush can stand on, which falls off packed mud, dripstone and sandstone.
+     * Dusty terracotta is hardly to be told from the first two, and sand from the last.
      */
     static BlockState scrub(Noise noise, int kind, int x, int z, double light, double warm, double slope, int voxel) {
         BlockState top = stony(noise, kind, x, z, light, warm, slope, voxel);
-        return top == DRIPSTONE || top == PACKED_MUD ? DUSTY : top;
+        return top == SANDSTONE ? SAND : top == DRIPSTONE || top == PACKED_MUD ? DUSTY : top;
     }
 
     /** Whether a small drift of sand lies under desert scrub, of a kind that cacti grow on: about a fifth of the ground near by, and none to be seen from afar. */

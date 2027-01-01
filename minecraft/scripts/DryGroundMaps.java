@@ -61,8 +61,17 @@ final class DryGroundMaps {
     /** Ages: Precambrian, from then to the Permian, Permian to Jurassic, Cretaceous, Paleocene to Pliocene, Quaternary. */
     private static final int OLDEST = 1, OLD = 2, MIDDLE = 3, CRETACEOUS = 4, YOUNG = 5, NEW = 6;
 
-    /** Red cliffs of the Gobi that no map tells from the grey and tan beds of their age, and that are too small to be seen from orbit: latitude, longitude, degrees round them. */
-    private static final double[][] RED_CLIFFS = {{44.14, 103.71, 0.12}, {43.47, 99.80, 0.12}};
+    /** Red cliffs that no map tells from the grey and tan beds of their age, and that are too small to be seen from orbit, in the Gobi and at Turpan: latitude, longitude, degrees round them. */
+    private static final double[][] RED_CLIFFS = {{44.14, 103.71, 0.12}, {43.47, 99.80, 0.12}, {42.94, 89.35, 0.09}, {42.95, 89.60, 0.12}, {42.93, 89.85, 0.09}};
+
+    /** Where all beds are pale limestone, and red from orbit by the earth of other rock beside them, as round Socotra's Haggier: latitude, longitude, degrees round them. */
+    private static final double[][] PALE_BEDS = {{12.50, 53.90, 0.75}};
+
+    /** Dunes that one map or the other takes for the rock beside them: Morocco's Erg Chebbi, and the Singing Sands south of Dunhuang, granite by the map of the world. */
+    private static final double[][] DUNES = {{31.11, -3.985, 0.07}, {31.19, -3.975, 0.07}, {40.03, 94.60, 0.09}, {40.02, 94.42, 0.08}, {40.05, 94.76, 0.07}};
+
+    /** The Namib's sand sea, half of it red and half not: what is red and loose there is its dunes, and not rock. */
+    private static final double[][] NAMIB = {{-24.20, 15.10, 0.70}, {-25.20, 15.20, 0.60}, {-26.00, 15.30, 0.50}};
 
     public static void main(String[] args) throws Exception {
         Path in = Path.of(args[0]), out = Path.of(args[1]);
@@ -169,8 +178,10 @@ final class DryGroundMaps {
                 else {
                     int line = mapped ? redCountry ? 1200 : 1330 : age == OLDEST || age == OLD ? 1220 : age == 0 ? rock == CARBONATE ? 1280 : 1250 : rock == CARBONATE || age > MIDDLE ? 1310 : 1270;
                     kind = r >= (between ? 1400 : line) ? 3 : rock == CARBONATE || (age == CRETACEOUS || age == YOUNG) && rock == BEDS ? 1 : 2;
-                    for (double[] cliff : RED_CLIFFS) if (Math.hypot(90 - (y + 0.5) / 20 - cliff[0], ((x + 0.5) / 20 - 180 - cliff[1]) * 0.72) < cliff[2]) kind = 3;
+                    if (within(RED_CLIFFS, x, y)) kind = 3;
+                    if (within(PALE_BEDS, x, y)) kind = 1;
                 }
+                if (within(DUNES, x, y) || kind == 3 && g == 1 && within(NAMIB, x, y)) kind = 8;
                 kinds[i] = (byte) kind;
             }
         });
@@ -181,6 +192,13 @@ final class DryGroundMaps {
             if (most < 1100) for (int j = 0; j < 10; j++) for (int i = 0; i < 10; i++) kinds[(by + j) * W + bx + i] = 0;
         }
         write(kinds, W, H, out.resolve("bedrock.png"));
+    }
+
+    /** Whether a cell lies in one of a list of circles. */
+    private static boolean within(double[][] circles, int x, int y) {
+        double lat = 90 - (y + 0.5) / 20, lon = (x + 0.5) / 20 - 180;
+        for (double[] c : circles) if (Math.hypot(lat - c[0], (lon - c[1]) * Math.cos(Math.toRadians(c[0]))) < c[2]) return true;
+        return false;
     }
 
     private static int sum(int[][] s, int west, int north, int east, int south) { return s[south][east] - s[north][east] - s[south][west] + s[north][west]; }

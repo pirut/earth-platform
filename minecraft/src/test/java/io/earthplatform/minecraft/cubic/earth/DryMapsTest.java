@@ -24,7 +24,7 @@ class DryMapsTest {
             new Place("Ennedi", 17.05, 21.9, DryMaps.RED), new Place("Tassili", 25.6, 9.0, DryMaps.RED),
             // Red quartzite that the map of the world has as old gneiss and lava, and red beds too pale from orbit.
             new Place("Ormiston Gorge", -23.63, 132.73, DryMaps.RED), new Place("Standley Chasm", -23.72, 133.47, DryMaps.RED), new Place("Simpsons Gap", -23.68, 133.72, DryMaps.RED),
-            new Place("Flaming Cliffs", 44.14, 103.71, DryMaps.RED), new Place("South Tassili", 24.60, 9.50, DryMaps.RED, DryMaps.TAN));
+            new Place("Flaming Cliffs", 44.14, 103.71, DryMaps.RED), new Place("Flaming Mountains", 42.95, 89.6, DryMaps.RED), new Place("South Tassili", 24.60, 9.50, DryMaps.RED, DryMaps.TAN));
 
     private static final List<Place> NOT_RED = List.of(
             new Place("Socotra, Diksam", 12.50, 53.98, DryMaps.PALE), new Place("Lanzarote", 29.05, -13.65, DryMaps.LAVA, DryMaps.VOLCANIC), new Place("Fuerteventura", 28.35, -14.05, DryMaps.LAVA, DryMaps.VOLCANIC),
@@ -59,6 +59,24 @@ class DryMapsTest {
             if (red > 0.2) wrong.add(place.name + " red " + red);
         }
         assertEquals(List.of(), wrong);
+    }
+
+    /** Nine cells beside the Haggier were red, from the red earth of its granite: a red canyon in grey limestone. */
+    @Test void socotraHasNoRedRock() {
+        DryMaps maps = DryMaps.get();
+        int rock = 0;
+        for (double lat = 12.28; lat < 12.73; lat += 0.01) for (double lon = 53.28; lon < 54.56; lon += 0.01) {
+            assertTrue(maps.rock(lat, lon) != DryMaps.RED, lat + ", " + lon);
+            if (maps.rock(lat, lon) == DryMaps.PALE) rock++;
+        }
+        assertTrue(rock > 1500, "pale " + rock);
+    }
+
+    /** Dunes that one map or the other has as red beds or granite. */
+    @Test void dunesTheMapsTakeForRockAreDunes() {
+        for (double[] at : new double[][] {{31.15, -3.98}, {31.10, -4.0}, {40.04, 94.62}, {-25.0, 15.5}, {-24.3, 15.4}}) assertEquals(DryMaps.DUNES, DryMaps.get().rock(at[0], at[1]), at[0] + ", " + at[1]);
+        // The hamada beside them, and the oasis of Dunhuang.
+        for (double[] at : new double[][] {{31.15, -4.25}, {40.20, 94.66}}) assertTrue(DryMaps.get().rock(at[0], at[1]) != DryMaps.DUNES, at[0] + ", " + at[1]);
     }
 
     /** Whoever made the maps is named in the game's mod list on both loaders, and where a world names its data. */
