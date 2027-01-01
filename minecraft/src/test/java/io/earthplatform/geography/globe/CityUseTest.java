@@ -2,6 +2,7 @@ package io.earthplatform.geography.globe;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import io.earthplatform.geography.globe.CitySource.Building;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -79,6 +80,45 @@ class CityUseTest {
                 CityFixture.join(longEast, landuse("industrial", 0, 0, 400, 400))), -40, 30, 75);
         // Points outside the footprint say nothing.
         bothSides(CityUse.UNKNOWN, world(CityFixture.join(west, poi("hospital", 4020, 190)), east), -40, 30, 75);
+    }
+
+    private static byte[] point(String kind, String subclass, int... points) {
+        return CityFixture.layer("poi", 1, new String[]{"class", kind, "subclass", subclass}, points);
+    }
+
+    /** The kind is that of the points that decide the use, from either side of a tile's edge, and the use is what it was without it. */
+    @Test void aBuildingKeepsItsExactKind() throws Exception {
+        byte[] west = CityFixture.building(30, box(4016, 100, 4160, 160)), east = CityFixture.building(30, box(-64, 100, 80, 160));
+        record Case(CityUse use, CityKind kind, byte[] west, byte[] east) {}
+        for (Case c : List.of(
+                new Case(CityUse.RETAIL, CityKind.CLOTHES, point("clothing_store", "clothes", 4020, 130), new byte[0]),
+                // More of one kind than of another, each on its own side.
+                new Case(CityUse.RETAIL, CityKind.BOOKS, point("clothing_store", "clothes", 4020, 130), point("library", "books", 70, 130, 60, 120)),
+                // As many of each: the earlier kind.
+                new Case(CityUse.RETAIL, CityKind.CLOTHES, point("library", "books", 4020, 130), point("clothing_store", "shoes", 70, 130)),
+                // Bars that outvote a shop say what the bar is, and the shop does not count.
+                new Case(CityUse.FOOD, CityKind.BAR, point("beer", "pub", 4020, 130, 4030, 130), point("shop", "hardware", 70, 130)),
+                // A shop of a kind without rooms of its own, alone and beside one with them.
+                new Case(CityUse.RETAIL, CityKind.OTHER, point("shop", "florist", 4020, 130), new byte[0]),
+                new Case(CityUse.RETAIL, CityKind.SALON, point("shop", "florist", 4020, 130, 4030, 130), point("hairdresser", "hairdresser", 70, 130)),
+                // A point in the overlap of both tiles is one point, so there are two of each, and cafes come first.
+                new Case(CityUse.FOOD, CityKind.CAFE, point("bakery", "bakery", 4090, 130, 4030, 130), CityFixture.join(point("bakery", "bakery", -6, 130), point("cafe", "cafe", 70, 130, 60, 130))),
+                // The hotel names the building, and its restaurant does not.
+                new Case(CityUse.LODGING, CityKind.OTHER, point("lodging", "hotel", 4020, 130), point("restaurant", "restaurant", 70, 130, 60, 130)),
+                // Land says what it is for and no more.
+                new Case(CityUse.RETAIL, CityKind.NONE, new byte[0], landuse("retail", 0, 0, 400, 400)))) {
+            byte[] longEast = c.kind == CityKind.NONE ? CityFixture.building(30, box(-64, 100, 96, 160)) : east;
+            Path world = world(CityFixture.join(west, c.west), CityFixture.join(longEast, c.east));
+            bothSides(c.use, world, -40, 30, 75);
+            for (int x : new int[]{-40, 30}) {
+                assertEquals(c.kind, source(world, true).query(x, 75, 4).buildings().getFirst().kind(), c.use + " from " + x);
+                assertEquals(CityKind.NONE, source(world, false).query(x, 75, 4).buildings().getFirst().kind(), "older styles don't read it");
+            }
+        }
+        Building shop = new Building(1, List.of(new double[]{0, 0, 9, 0, 9, 9}), 9, 0, "", null, CityUse.RETAIL, CityKind.BOOKS);
+        Building part = new Building(2, shop.rings(), 20, 9, "", shop);
+        assertEquals(CityKind.BOOKS, part.kind(), "a part is what the whole is");
+        assertEquals(CityUse.RETAIL, part.use());
     }
 
     @Test void aBuildingOnATileEdgeHasOneOutlineFromEitherSide() throws Exception {

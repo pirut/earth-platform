@@ -174,11 +174,12 @@ final class CityTile {
         boolean whole = !ruin && CityUse.whole(kind, sub);
         int x = 0, y = 0;
         if (layerKind == Layer.POI) {
+            CityKind exact = CityKind.ofPoi(kind, sub);
             while (geometry.more()) {
                 int command = geometry.integer(), count = command >>> 3;
                 if ((command & 7) != 1 || count < 1 || pois.size() + (long) count > MAX_USE_FEATURES) throw new IOException("Invalid city point");
                 for (int i = 0; i < count; i++)
-                    pois.add(new CityUses.Poi(x = coord(x, geometry.signed()), y = coord(y, geometry.signed()), use, whole));
+                    pois.add(new CityUses.Poi(x = coord(x, geometry.signed()), y = coord(y, geometry.signed()), use, whole, exact));
             }
             return;
         }
