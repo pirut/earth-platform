@@ -2705,9 +2705,9 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /**
      * Whether water at a place stands at the sea's level, by the rules {@link #surveyed} has for cubes, but for the docks', which
-     * ask for walls themselves. The Caspian, lakes and polders have levels of their own. The ground is read at the zoom that surveys
-     * of water read, as far terrain asks too. Whether the water runs on to the open sea may turn on a file far off: what is
-     * made of this is dropped with all else that is kept of the land cover once one has come ({@link #forget}).
+     * ask for walls themselves. The Caspian, lakes and polders have levels of their own. The ground is the cubes' own at every
+     * level: coarser tiles had walls in the Caspian at Baku. Whether the water runs on to the open sea may turn on a file far
+     * off: what is made of this is dropped with all else that is kept of the land cover once one has come ({@link #forget}).
      */
     boolean seaLevelAt(double latitude, double longitude) {
         freshCover();
@@ -2715,7 +2715,7 @@ public class EarthGenerator extends SurfaceGenerator {
         int x = at[0], z = at[1], asOf = mapArrivals.getAsInt();
         // What a refused file beside it would change is made anew once it comes.
         for (int k = 0; k < 9; k++) if (coverWater(Math.floorDiv(x, WATER_CELL) + k % 3 - 1, Math.floorDiv(z, WATER_CELL) + k / 3 - 1).length > 2 * NO_SEA.length) lacksMap(asOf);
-        GlobalElevation dem = levels;
+        GlobalElevation dem = elevation(zoom(1), 1);
         double[] sample = new double[3];
         double metres = dem.sample(x + 0.5, z + 0.5, sample), steep = Math.min(2.5, Math.sqrt(sample[0] * sample[0] + sample[1] * sample[1]));
         if (sample[2] > 0.5 || offshore(x, z, metres, 1)) return true;
