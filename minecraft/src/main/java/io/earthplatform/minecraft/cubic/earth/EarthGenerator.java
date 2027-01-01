@@ -509,6 +509,7 @@ public class EarthGenerator extends SurfaceGenerator {
         int ecoX = Integer.MIN_VALUE, ecoZ = Integer.MIN_VALUE, ecoVal;
         /** Whether each square of 64 blocks a far voxel asked about is rainforest, and the same as stand-ins read it. */
         final Long2BooleanOpenHashMap rainforestSquares = new Long2BooleanOpenHashMap(), previewSquares = new Long2BooleanOpenHashMap();
+        final Long2BooleanOpenHashMap urbanSquares = new Long2BooleanOpenHashMap();
         int shadeX = Integer.MIN_VALUE, shadeZ = Integer.MIN_VALUE, shadeZoom;
         boolean shaded;
         /** Whether forest v2 took the trees off the surface made last, and the near column last asked, with its own answer. */
@@ -8474,7 +8475,7 @@ public class EarthGenerator extends SurfaceGenerator {
                     Surface garden = forest(local, green, x, z, y, voxel, modded);
                     Surface planted = new Surface(plains, GRASS, DIRT, Math.min(10, garden.trees()), garden.spruce(),
                             garden.birch(), 70, 110, false, garden.broadleaf());
-                    return forestV2 ? ownKinds(planted, true, TOWN_TREES, x, z, local) : planted;
+                    return forestV2 ? townKinds(ownKinds(planted, true, TOWN_TREES, x, z, local), x, z, y, local, voxel) : planted;
                 }
                 BlockState pavement = (roll < 12 ? Blocks.ANDESITE : Blocks.SMOOTH_STONE).defaultBlockState();
                 return new Surface(plains, pavement, STONE, 0, 0, 0, 0, 0, false);
@@ -8961,10 +8962,69 @@ public class EarthGenerator extends SurfaceGenerator {
         // Before the countries' own kinds: whether these are a rainforest's crowns is one answer for a whole wood.
         Surface unmixed = s;
         s = ownKinds(s, code == WorldCoverSource.TREE_COVER || code == PARKLAND, treeRolls(code, y, x, z), x, z, local);
+        s = fuller(s, code, x, z, y, local, voxel);
         if (code == WorldCoverSource.TREE_COVER && memo.atX == x && memo.atZ == z && rainforest(unmixed, x, z, local)
                 // An island with plants of its own keeps its own woods: the rough canopy is the great rainforests'.
                 && island(x, z) == EarthIslands.Flora.NONE) memo.rainforest = true;
         return s;
+    }
+
+    /** Degrees from the equator within which South America's mountains have no conifers of the spruce's shape. */
+    private static final int ANDES = 10;
+    /** Degrees from the equator within which tussock grassland is paramo rather than steppe or alpine turf. */
+    private static final int TROPICS = 15;
+    /** Shrubs, in percent of a full cover, on that paramo, and where woods are measured. */
+    private static final int PARAMO_SHRUBS = 30, PARAMO_WOODS = 90;
+
+    /** Dry-summer rain, in mm, under which America's hills are chaparral: scrub and a few oaks, no pines. */
+    private static final int CHAPARRAL_RAIN = 600;
+    /** Metres over the sea up to which a town's trees are the lowland's, without spruce. */
+    private static final int TOWN_HEIGHT = 600;
+    /** Blocks from a column at which {@link #urban} looks eight ways, and how many of those looks must find houses. */
+    private static final int[] URBAN_REACH = {64, 192, 448};
+    private static final int URBAN_LOOKS = 3;
+
+    /**
+     * Forest v2's last word on a column's trees: closed forest closes, and town woods and chaparral have no spruces.
+     */
+    private Surface fuller(Surface s, int code, int x, int z, int y, Local local, int voxel) {
+        if (s.trees() <= 0 || island(x, z) != EarthIslands.Flora.NONE) return s;
+        s = townKinds(s, x, z, y, local, voxel);
+        int eco = ecoregion(x, z), realm = eco == 0 ? Ecoregions.NO_REALM : Ecoregions.get().realm(eco);
+        if (code != WorldCoverSource.TREE_COVER) return chaparral(local, realm) ? EarthForestV2.broadleafOnly(s) : s;
+        if (country(x, z, local).ownWoods()) return s;
+        // No spruce or fir grows wild in the northern Andes: their mountain forest is broadleaf.
+        if (chaparral(local, realm) || realm == Ecoregions.NEOTROPIC && Math.abs(latitude(x, z)) < ANDES) return EarthForestV2.broadleafOnly(s);
+        if (closedWoods(eco, x, z, local)) return s;
+        return EarthForestV2.closed(s, openStand(x, z, voxel), local, latitude(x, z), realm == Ecoregions.PALEARCTIC);
+    }
+
+    private static boolean chaparral(Local local, int realm) {
+        return realm == Ecoregions.NEARCTIC && local.zone() == ClimateZone.MEDITERRANEAN && local.rain() < CHAPARRAL_RAIN;
+    }
+
+    /** A lowland town's trees and woods are broadleaf: no spruces along a Dutch canal or in Tokyo's parks. */
+    private Surface townKinds(Surface s, int x, int z, int y, Local local, int voxel) {
+        ClimateZone zone = local.zone();
+        if (s.spruce() == 0 || y > SEA + TOWN_HEIGHT || country(x, z, local).ownWoods()
+                || zone != ClimateZone.OCEANIC && zone != ClimateZone.CONTINENTAL && zone != ClimateZone.SUBTROPICAL) return s;
+        return urban(x, z, voxel) ? EarthForestV2.broadleafOnly(s) : s;
+    }
+
+    /** Whether the land cover maps houses all round a column, as in a city's parks and a village's gardens. */
+    private boolean urban(int x, int z, int voxel) {
+        if (cover == null || quick()) return false;
+        // One answer for a square of 32 blocks, asked at its middle: 24 looks a column would cost far more than the trees.
+        int cx = (x & ~31) + 16, cz = (z & ~31) + 16, houses = 0;
+        Long2BooleanOpenHashMap squares = columnMemo.get().urbanSquares;
+        long square = (long) (cx >> 5) << 36 ^ (long) Integer.numberOfTrailingZeros(Math.max(1, voxel)) << 32 ^ cz >> 5 & 0xFFFFFFFFL;
+        if (squares.containsKey(square)) return squares.get(square);
+        for (int reach : URBAN_REACH)
+            for (int dz = -1; dz <= 1 && houses < URBAN_LOOKS; dz++) for (int dx = -1; dx <= 1; dx++)
+                if ((dx != 0 || dz != 0) && cover(cx + dx * reach, cz + dz * reach, voxel) == WorldCoverSource.BUILT_UP) houses++;
+        if (squares.size() >= 4096) squares.clear();
+        squares.put(square, houses >= URBAN_LOOKS);
+        return houses >= URBAN_LOOKS;
     }
 
     /** The lowest measured canopy, in metres, under which a rainforest has no crown taller than a small one. */
@@ -9241,6 +9301,12 @@ public class EarthGenerator extends SurfaceGenerator {
             if (cliff) return rock(x, z, y, voxel);
             // Mostly grass, with dust and scree in patches whose edges break up grain by grain.
             BlockState top = rocky != null ? rocky : patch > 0.45 + roll * 0.003 ? GRAVEL : patch < -0.3 - roll * 0.003 || roll < 6 ? COARSE_DIRT : GRASS;
+            // Forest v2's tropical paramo has low shrubs over its grass where the maps see more than bare ground, thick where
+            // the canopy map measures woods.
+            if (forestV2 && top == GRASS && (code == WorldCoverSource.TREE_COVER || code == WorldCoverSource.SHRUBLAND) && Math.abs(latitude(x, z)) < TROPICS) {
+                boolean thick = code == WorldCoverSource.TREE_COVER && openStand(x, z, voxel) >= EarthForestV2.FULL;
+                return new Surface(modded.highland, top, DIRT, thick ? PARAMO_WOODS : PARAMO_SHRUBS, 0, 0, 260, 262, false, Tree.AZALEA, true);
+            }
             return new Surface(modded.highland, top, top == GRASS ? DIRT : STONE, 0, 0, 0, 260, 262, false);
         }
         boolean ground = code == WorldCoverSource.TREE_COVER || code == WorldCoverSource.GRASSLAND || code == WorldCoverSource.SHRUBLAND
@@ -11443,7 +11509,7 @@ public class EarthGenerator extends SurfaceGenerator {
         else if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
         // The number after v2 goes up with every change to its look until it is released: saved far terrain is made again.
         if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 != null ? SHORE_V2 + ".5" : SHORE_V1));
-        if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
+        if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 + ".1" : FOREST_V1));
         if (islandPlants) appendStamp(stamp, "islandPlants=" + ISLAND_PLANTS_V1);
         if (lakeLevels != null) appendStamp(stamp, "hydrology=" + HYDROLOGY_V4);
         if (seaFloor != null) appendStamp(stamp, "seaFloor=" + SEA_FLOOR_V1 + ".3");
@@ -11491,7 +11557,12 @@ public class EarthGenerator extends SurfaceGenerator {
                         coastal, sandy, lowland, steep, openNeighbors, surface.biome(),
                         kind == Tree.SPRUCE && local != null && EarthRegionalWoods.country(eco, local.rain()).beech() && plantation(eco, x, z, local));
                 int reading = distant ? asked[1] : modulatedCanopy(x, z, 1);
-                return cone(EarthRegionalWoods.species(site, kind, chance, reading), kind, reading);
+                RegionalTrees.Species species = EarthRegionalWoods.species(site, kind, chance, reading);
+                // Vanilla's birch is one slim stem; the tall one's limbs and pads are bulky among conifers.
+                if (species == RegionalTrees.Species.TALL_BIRCH) return null;
+                // Umbrella pines and cypresses are the Old World's: America's dry hills have neither.
+                if ((species == RegionalTrees.Species.STONE_PINE || species == RegionalTrees.Species.CYPRESS) && realm != Ecoregions.PALEARCTIC) species = null;
+                return cone(species, kind, reading, x, z, chance);
             }
             return EarthForestRules.chooseRegionalTreeV1(
                     local == null ? null : local.zone(),
@@ -11507,43 +11578,52 @@ public class EarthGenerator extends SurfaceGenerator {
 
     @Override protected boolean regionalLeavesByKind() { return forestV2; }
 
-    /** Canopy readings, in blocks, under which forest v2's spruces and firs are cones of its own in place of vanilla's. */
-    private static final int CONE_UNDER = 20;
+    /** Canopy readings, in blocks, under which forest v2's young spruces and firs are the low cone. */
+    private static final int LOW_CONE_UNDER = 9, PINE_FROM = 14, CONE_UNDER = 20;
 
     /**
-     * Forest v2's low and middling conifers, where no country's own kind stands: vanilla's shortest spruces are a tuft on
-     * a bare stem or a stack of plates, which is what a low canopy reading picks among them.
+     * Forest v2's conifers, where no country's own kind stands: one-block trunks and pointed tops. Vanilla's shortest
+     * spruces are a tuft on a bare stem or a stack of plates, and its tall ones are flat caps on 2x2 trunks. Only real
+     * old growth keeps those giants, one tree in four.
      */
-    @Nullable private RegionalTrees.Species cone(@Nullable RegionalTrees.Species species, Tree kind, int canopy) {
-        if (species != null || kind != Tree.SPRUCE || canopy < 0 || canopy >= CONE_UNDER) return species;
-        return canopy < 9 ? RegionalTrees.Species.CONIFER_LOW : RegionalTrees.Species.CONIFER;
+    @Nullable private RegionalTrees.Species cone(@Nullable RegionalTrees.Species species, Tree kind, int canopy, int x, int z, int chance) {
+        if (species != null || kind != Tree.SPRUCE || canopy < 0) return species;
+        if (canopy >= CONE_UNDER && chance % 4 == 0 && oldGrowth(x, z, 1)) return null;
+        if (canopy < LOW_CONE_UNDER) return RegionalTrees.Species.CONIFER_LOW;
+        // Pines with broader heads among the taller firs, from where they fit the stand.
+        return canopy >= PINE_FROM && chance % 2 == 0 ? RegionalTrees.Species.BOREAL_PINE : RegionalTrees.Species.CONIFER;
     }
 
     /**
      * A conifer's thin head fills few of a 4-block voxel: with forest v2 four blocks of it show over a voxel that shows,
-     * so the points stay, and twelve at a crown's foot, so it spreads over no more columns than it must.
+     * so the points stay, and twelve at a crown's foot, so it spreads over no more columns than it must. From voxels of
+     * 8 blocks, half the usual share shows a voxel, or a wood of conifers thins to scattered trees there and loses its tips.
      */
     @Override protected int farTreeFill(BlockState leaves, int v, int quarter) {
-        return forestV2 && v == 4 && leaves.is(Blocks.SPRUCE_LEAVES) ? quarter / 4 : quarter;
+        if (!forestV2 || !leaves.is(Blocks.SPRUCE_LEAVES)) return quarter;
+        return v == 2 ? quarter + 1 : v == 4 ? quarter / 4 : v == 8 ? quarter / 2 : quarter;
     }
 
     @Override protected int farTreeBaseFill(BlockState leaves, int v, int quarter) {
-        return forestV2 && v == 4 && leaves.is(Blocks.SPRUCE_LEAVES) ? quarter * 3 / 4 : quarter;
+        if (!forestV2 || !leaves.is(Blocks.SPRUCE_LEAVES)) return quarter;
+        return v == 2 ? quarter + 1 : v == 4 ? quarter * 3 / 4 : v == 8 ? quarter / 2 : quarter;
     }
 
     /**
-     * Forest v2's far voxels join what looks the same from there, so that the far mesh can merge its faces: jungle and
-     * spruce leaves lose the distance to their trunk, and from voxels of 4 blocks on a rainforest's dark oak and mangrove
+     * Forest v2's far voxels join what looks the same from there, so that the far mesh can merge its faces: leaves
+     * lose the distance to their trunk, and from voxels of 4 blocks on a rainforest's dark oak and mangrove
      * crowns, the same green as jungle's, are drawn as jungle leaves. Level 1 lies against the near trees and keeps them.
      */
     @Override protected BlockState farTreeBlock(BlockState tree, int x, int z, int v) {
         if (!forestV2) return tree;
-        if (tree.is(Blocks.JUNGLE_LEAVES) || tree.is(Blocks.SPRUCE_LEAVES)) return tree.getBlock().defaultBlockState();
+        // A birch's white bark is a pale speck in a forest seen from afar; other trunks are dark.
+        if (v >= 2 && (tree.is(Blocks.BIRCH_LOG) || tree.is(Blocks.BIRCH_WOOD))) return Blocks.SPRUCE_WOOD.defaultBlockState();
         if (v >= 4 && (tree.is(Blocks.DARK_OAK_LEAVES) || tree.is(Blocks.MANGROVE_LEAVES)) && farRainforest(x, z)
                 // Mangrove swamps keep their own, wherever they are mapped.
                 && cover(x, z, v) != WorldCoverSource.MANGROVES)
             return Blocks.JUNGLE_LEAVES.defaultBlockState();
-        return tree;
+        // Any leaves: their distance to a trunk shows nowhere, and faces of one state merge.
+        return tree.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock ? tree.getBlock().defaultBlockState() : tree;
     }
 
     /**
@@ -11989,7 +12069,7 @@ public class EarthGenerator extends SurfaceGenerator {
                     // Where summers are parched, holm oak and pine woods are open, with dry dust and leaf litter between.
                     : parched(local) ? new Surface(modded.mediterraneanForest, patch > 0.3 ? COARSE_DIRT : GRASS, DIRT, 55, 1, 0, 140, 170, false)
                     : new Surface(modded.mediterraneanForest, GRASS, DIRT, 70, 1, 0, 140, 170, false);
-            case SUBTROPICAL -> patch < -0.62 && bamboo(x, z, local) ? bambooForest(patch)
+            case SUBTROPICAL -> patch < -0.62 && bamboo(x, z, local) && !(forestV2 && urban(x, z, 1)) ? bambooForest(patch)
                     // Jungle only where the ecoregion is tropical forest, as in south China; Florida's warm woods are oak and pine.
                     // Humid subtropical forest, where winters are cool, is evergreen broadleaf and laurel rather than jungle: dense,
                     // dark groves among broadleaf woods, as on south China's hills.

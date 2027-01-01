@@ -216,7 +216,7 @@ class EarthGeneratorDetailPinTest {
 
         earth.enableForestV2();
         assertTrue(earth.forestV1() && earth.forestV2(), "v2 keeps v1's rules");
-        assertEquals("vanillaTrees,relief=v1,shore=v1,forest=v2", earth.farFingerprint());
+        assertEquals("vanillaTrees,relief=v1,shore=v1,forest=v2.1", earth.farFingerprint());
         earth.enableForestV1();
         assertFalse(earth.forestV2(), "choosing v1 leaves v2");
         assertEquals("vanillaTrees,relief=v1,shore=v1,forest=v1", earth.farFingerprint());

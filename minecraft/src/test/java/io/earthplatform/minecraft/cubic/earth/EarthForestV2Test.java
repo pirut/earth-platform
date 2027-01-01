@@ -794,7 +794,10 @@ class EarthForestV2Test {
             // The forest round it stands as v1 grows it.
             for (int d = -200; d <= 200; d += 7) if (Math.abs(d) > 48) {
                 Surface old = at.surface(at.generator(1, at.hole(0)), at.x + d, at.z);
-                assertEquals(old, at.surface(earth, at.x + d, at.z), "at " + d);
+                // Only more of them, where the map reads closed forest.
+                Surface now = at.surface(earth, at.x + d, at.z);
+                assertTrue(now.trees() >= old.trees(), "at " + d);
+                assertEquals(EarthForestV2.withTrees(old, now.trees()), now, "at " + d);
             }
             // The clearing shows in the distance too, wherever a canopy reading is used.
             int[] ground = new int[2];
