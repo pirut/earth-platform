@@ -68,7 +68,7 @@ public final class MemoryPressure {
      */
     static final long FULL_NANOS = 10_000_000_000L;
     static final int FULL_COLLECTIONS = 4;
-    /** Young collections in a row that must each have left more than the one before, and by what share of the heap. See {@link Climb}. */
+    /** Collections in a row that must each have left more than the one before, and by what share of the heap. See {@link Climb}. */
     static final int CLIMBS = 4;
     static final double CLIMB_SHARE = 0.025;
     private static final long LOOK_MS = 500;
@@ -403,7 +403,7 @@ public final class MemoryPressure {
             if (kind == Kind.WHOLE && !whole) return;
             collections++;
             Sign found = kind == Kind.G1 ? span.update((double) used / limit, pauses, collections, now) : Sign.NONE;
-            boolean full = staysFull(used, now), climbs = climb.update(whole, used, most);
+            boolean full = staysFull(used, now), climbs = climb.update(used, most);
             Sign sign = Sign.SHORT;
             String why = "";
             if (whole && above(used)) why = ", after a whole-heap collection";
@@ -584,7 +584,7 @@ public final class MemoryPressure {
     }
 
     /**
-     * Whether the heap fills with things in use: {@link #CLIMBS} young collections in a row each left at least
+     * Whether the heap fills with things in use: {@link #CLIMBS} collections in a row each left at least
      * {@link #CLIMB_SHARE} of the heap more than the one before. A wave of garbage comes with three collections at most, and the
      * ones after it leave about as much or less: in none of four recorded flights, with 4 and 8 GB, was there such a climb up
      * to the last reserve.
@@ -593,9 +593,9 @@ public final class MemoryPressure {
         private long left = -1;
         private int climbs;
 
-        /** One collection, of the {@code whole} heap or not, and the bytes it left. */
-        boolean update(boolean whole, long used, long most) {
-            climbs = !whole && left >= 0 && used - left >= CLIMB_SHARE * most ? climbs + 1 : 0;
+        /** One collection, and the bytes it left. */
+        boolean update(long used, long most) {
+            climbs = left >= 0 && used - left >= CLIMB_SHARE * most ? climbs + 1 : 0;
             left = used;
             return climbs >= CLIMBS;
         }
