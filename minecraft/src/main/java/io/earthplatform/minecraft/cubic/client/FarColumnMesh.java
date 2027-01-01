@@ -7,6 +7,7 @@ import static io.earthplatform.minecraft.cubic.client.FarMesher.DIRECTIONS;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.FIRST_WALL;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.GROUND;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.GROUPS;
+import static io.earthplatform.minecraft.cubic.client.FarMesher.NO_FLOOR;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.SEAM_DEPTH;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.STORED;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.TEXTURED_WATER_LEVELS;
@@ -190,6 +191,7 @@ final class FarColumnMesh {
         boolean[] gKnown = groundHeights.known();
         int[] sHeight = scratch.solidHeight;
         int[] wBedArr = scratch.waterBed;
+        boolean floors = FarMesher.trueFloors(packet, job.sections(), job.drawn(), job.depths());
         Arrays.fill(gKnown, false);
         Arrays.fill(sHeight, Integer.MIN_VALUE);
         float invUnit = 1.0F / UNIT;
@@ -248,9 +250,11 @@ final class FarColumnMesh {
             sFloorArr[cell] = sFloor;
             fFloorArr[cell] = fFloor;
             wBedArr[cell] = wBed;
+            int floor = scratch.floor[cell] = floors ? FarMesher.floor(packet, drops, job.depths(), cell, ground, voxel) : NO_FLOOR;
+            int solidDrop = floor == NO_FLOOR ? drop : (ground + 1) * voxel - floor;
             int gIdx = ((cell >> 4) + 1) * 18 + (cell & 15) + 1;
-            gHeight[gIdx] = (ground + 1) * voxel - drop;
-            sHeight[gIdx] = solidTop < 0 ? Integer.MIN_VALUE : (solidTop + 1) * voxel - drop;
+            gHeight[gIdx] = (ground + 1) * voxel - solidDrop;
+            sHeight[gIdx] = solidTop < 0 ? Integer.MIN_VALUE : (solidTop + 1) * voxel - solidDrop;
             gKnown[gIdx] = true;
         }
     }
@@ -278,6 +282,7 @@ final class FarColumnMesh {
         Arrays.fill(sFloorArr, 0);
         Arrays.fill(fFloorArr, 0);
         Arrays.fill(wBedArr, -1);
+        Arrays.fill(scratch.floor, NO_FLOOR);
         Arrays.fill(lastSolidArr, -1);
         Arrays.fill(sOpen, true);
         Arrays.fill(fOpen, true);
@@ -368,6 +373,7 @@ final class FarColumnMesh {
 
         for (int wall = 0; wall < 4; wall++) {
             Side next = sides == null ? null : sides[wall];
+            Arrays.fill(scratch.sideFloor[wall], NO_FLOOR);
             if (next == null || next.sections() == null && next.packet() == null) {
                 Arrays.fill(sideTops[wall], Integer.MAX_VALUE);
                 Arrays.fill(sideSurfaces[wall], Integer.MIN_VALUE);
@@ -382,6 +388,7 @@ final class FarColumnMesh {
             int colourBase = wall << 4;
             FarSurfacePacket pkt = next.packet();
             if (pkt != null && pkt.editCount() == 0) {
+                boolean floors = FarMesher.trueFloors(pkt, next.sections(), next.drawn(), next.depths());
                 for (int along = 0; along < 16; along++) {
                     int sx = wall == 2 ? 15 : wall == 3 ? 0 : along;
                     int sz = wall == 0 ? 15 : wall == 1 ? 0 : along;
@@ -422,9 +429,15 @@ final class FarColumnMesh {
                     sFullFloor[wall][along] = fFloor + rowShift;
                     int gx = wall == 2 ? 0 : wall == 3 ? 17 : along + 1;
                     int gz = wall == 0 ? 0 : wall == 1 ? 17 : along + 1;
-                    int gIdx = gz * 18 + gx;
-                    gHeight[gIdx] = (ground + rowShift + 1) * voxel - nextDrops[nCell];
-                    sHeight[gIdx] = solidTop < 0 ? Integer.MIN_VALUE : (solidTop + rowShift + 1) * voxel - nextDrops[nCell];
+                    int gIdx = gz * 18 + gx, solidDrop = nextDrops[nCell];
+                    int floor = floors ? FarMesher.floor(pkt, nextDrops, next.depths(), nCell, ground, voxel) : NO_FLOOR;
+                    if (floor != NO_FLOOR) {
+                        solidDrop = (ground + 1) * voxel - floor;
+                        scratch.sideFloor[wall][along] = floor + rowShift * voxel;
+                        scratch.sideFloorRow[wall][along] = ground + rowShift;
+                    }
+                    gHeight[gIdx] = (ground + rowShift + 1) * voxel - solidDrop;
+                    sHeight[gIdx] = solidTop < 0 ? Integer.MIN_VALUE : (solidTop + rowShift + 1) * voxel - solidDrop;
                     gKnown[gIdx] = true;
                     if (needColours) {
                         sideColState[colourBase | along] = solidState;
@@ -632,6 +645,7 @@ final class FarColumnMesh {
         int[] nbShift = scratch.nbShift, nbDrop = scratch.nbDrop, nbCell = scratch.nbCell;
         int[] nbWall = scratch.nbWall, nbX = scratch.nbX, nbZ = scratch.nbZ;
         int[] dirSolidBuried = scratch.dirSolidBuried, dirWaterBuried = scratch.dirWaterBuried;
+        int[] nbFloor = scratch.nbFloor, nbFloorRow = scratch.nbFloorRow;
         byte[] nbKind = scratch.nbKind;
         BlockState[] nbState = scratch.nbState;
         FarSurfacePacket[] nbPacket = scratch.nbPacket;
@@ -645,6 +659,7 @@ final class FarColumnMesh {
                 if (tops[cell] < 0) continue;
                 int drop = drops[cell];
                 int gRow = groundRows[cell];
+                int solidDrop = solidDrop(cell);
                 int sTopCell = scratch.solidTop[cell];
                 float surf = surface[cell];
                 if (smoothMode && surf < 0.0F) continue;
@@ -662,6 +677,12 @@ final class FarColumnMesh {
                     nbWall[d] = wall;
                     int nDrop = FarMesher.drop(drops, sidesArr, nx, nz);
                     nbDrop[d] = nDrop;
+                    int nFloor = nbFloor[d] = wall < 0 ? scratch.floor[nz << 4 | nx] : scratch.sideFloor[wall][wall < 2 ? x : z];
+                    int nSolidDrop = nDrop;
+                    if (nFloor != NO_FLOOR) {
+                        nbFloorRow[d] = wall < 0 ? groundRows[nz << 4 | nx] : scratch.sideFloorRow[wall][wall < 2 ? x : z];
+                        nSolidDrop = (nbFloorRow[d] + 1) * voxel - nFloor;
+                    }
                     int sf, ff;
                     if (wall < 0) {
                         int nCell = (nz << 4) | nx;
@@ -704,12 +725,13 @@ final class FarColumnMesh {
                             ff = sFFloor[wall][along];
                         }
                     }
-                    int dropRowShift = Math.floorDiv(drop - nDrop, voxel);
+                    int dropRowShift = Math.floorDiv(drop - Math.max(nDrop, nSolidDrop), voxel);
+                    int solidRowShift = Math.floorDiv(solidDrop - nSolidDrop, voxel);
                     int sLim;
                     if (sf == Integer.MIN_VALUE) {
                         sLim = Integer.MIN_VALUE;
                     } else {
-                        sLim = sf - 1 + dropRowShift;
+                        sLim = sf - 1 + solidRowShift;
                         if (wall >= 0) sLim = Math.min(sLim, sideTops[wall][wall < 2 ? x : z] - WALL_DEPTH - 1);
                     }
                     dirSolidBuried[d] = sLim;
@@ -738,6 +760,7 @@ final class FarColumnMesh {
                         continue;
                     }
                     boolean liquid = seeThrough(state);
+                    int ownDrop = liquid ? drop : solidDrop;
                     BlockState nextState = r + 1 < after ? packet.runState(r + 1) : AIR;
                     int fillHeight = Math.round(voxel * Far.fill(state));
                     int buriedMax = liquid ? waterBuriedMax : solidBuriedMax;
@@ -746,36 +769,38 @@ final class FarColumnMesh {
                     if (endRow - 1 <= buriedMax) {
                         // Entire run is buried on all 4 sides: only DOWN at startRow and UP at endRow - 1 can emit.
                         if (!hides(state, prevState, Direction.DOWN)) {
-                            int bottom = startRow * voxel - drop;
-                            int light = verticalFaceLight(state, Direction.DOWN, liquid, dryFullSky, surf, startRow, drop, gRow, sTopCell, invUnit);
+                            int bottom = startRow * voxel - ownDrop;
+                            int light = verticalFaceLight(state, Direction.DOWN, liquid, dryFullSky, surf, startRow, ownDrop, gRow, sTopCell, invUnit);
                             emitVertical(state, cellBiome, Direction.DOWN, x, startRow, z, cell, liquid, light, bottom, gRow);
                         }
                         if (!hides(state, nextState, Direction.UP)) {
                             int vy = endRow - 1;
-                            int top = vy * voxel - drop + fillHeight;
-                            int light = verticalFaceLight(state, Direction.UP, liquid, dryFullSky, surf, vy, drop, gRow, sTopCell, invUnit);
+                            int top = vy * voxel - ownDrop + fillHeight;
+                            int light = verticalFaceLight(state, Direction.UP, liquid, dryFullSky, surf, vy, ownDrop, gRow, sTopCell, invUnit);
                             emitVertical(state, cellBiome, Direction.UP, x, vy, z, cell, liquid, light, top, gRow);
                         }
                     } else {
                         int firstActive = startRow;
                         if (startRow <= buriedMax) {
                             if (!hides(state, prevState, Direction.DOWN)) {
-                                int bottom = startRow * voxel - drop;
-                                int light = verticalFaceLight(state, Direction.DOWN, liquid, dryFullSky, surf, startRow, drop, gRow, sTopCell, invUnit);
+                                int bottom = startRow * voxel - ownDrop;
+                                int light = verticalFaceLight(state, Direction.DOWN, liquid, dryFullSky, surf, startRow, ownDrop, gRow, sTopCell, invUnit);
                                 emitVertical(state, cellBiome, Direction.DOWN, x, startRow, z, cell, liquid, light, bottom, gRow);
                             }
                             firstActive = buriedMax + 1;
                         }
                         int stepLimit = Math.max(2 * UNIT, (voxel * 3) / 4);
                         for (int vy = firstActive; vy < endRow; vy++) {
-                            int bottom = vy * voxel - drop;
+                            int bottom = vy * voxel - ownDrop;
                             int top = bottom + fillHeight;
+                            // The lowest water reaches down to the ground at its true height.
+                            if (liquid && scratch.floor[cell] != NO_FLOOR && vy == gRow + 1) bottom = scratch.floor[cell];
                             if (vy == startRow && !hides(state, prevState, Direction.DOWN)) {
-                                int light = verticalFaceLight(state, Direction.DOWN, liquid, dryFullSky, surf, vy, drop, gRow, sTopCell, invUnit);
+                                int light = verticalFaceLight(state, Direction.DOWN, liquid, dryFullSky, surf, vy, ownDrop, gRow, sTopCell, invUnit);
                                 emitVertical(state, cellBiome, Direction.DOWN, x, vy, z, cell, liquid, light, bottom, gRow);
                             }
                             if (vy == endRow - 1 && !hides(state, nextState, Direction.UP)) {
-                                int light = verticalFaceLight(state, Direction.UP, liquid, dryFullSky, surf, vy, drop, gRow, sTopCell, invUnit);
+                                int light = verticalFaceLight(state, Direction.UP, liquid, dryFullSky, surf, vy, ownDrop, gRow, sTopCell, invUnit);
                                 emitVertical(state, cellBiome, Direction.UP, x, vy, z, cell, liquid, light, top, gRow);
                             }
                             if (top <= bottom) continue;
@@ -784,13 +809,9 @@ final class FarColumnMesh {
                                 if (vy <= dirBuried[d]) continue;
                                 int wall = nbWall[d];
                                 Direction direction = DIRECTIONS[d + 2];
-                                int nDrop = nbDrop[d];
-                                int firstRow = Math.floorDiv(bottom + nDrop, voxel);
-                                int lastRow = Math.floorDiv(top - 1 + nDrop, voxel);
-                                for (int row = firstRow; row <= lastRow; row++) {
-                                    int from = Math.max(bottom, row * voxel - nDrop);
-                                    int to = Math.min(top, (row + 1) * voxel - nDrop);
-                                    if (to <= from) continue;
+                                for (int from = bottom, to; from < top; from = to) {
+                                    int row = besideRow(d, from);
+                                    to = Math.min(top, besideEnd(d, row, from));
                                     BlockState neighbour = neighborBlock(d, row, nbKind, nbPacket, nbSections, nbRun, nbEnd, nbHeight, nbShift, nbCell, nbX, nbZ, nbState);
                                     int group;
                                     if (hides(state, neighbour, direction)) {
@@ -815,7 +836,7 @@ final class FarColumnMesh {
                                         waterFace(water(), state, cellBiome, direction, x, z, cell, from, to - from);
                                     } else {
                                         boolean shortRiser = job.level() >= 1 && ground && (to - from) <= stepLimit;
-                                        int sideLight = sideFaceLight(state, false, dryFullSky, surf, vy, drop, to, nbX[d], nbZ[d], invUnit);
+                                        int sideLight = sideFaceLight(state, false, dryFullSky, surf, vy, ownDrop, to, nbX[d], nbZ[d], invUnit);
                                         int aoDark = sideAo(d, nbX[d], nbZ[d], from, to);
                                         long packedLook = look(shortRiser ? cover(cell, state) : state, cellBiome,
                                                 shortRiser ? Direction.UP : direction, sideLight, aoDark, cell);
@@ -847,6 +868,7 @@ final class FarColumnMesh {
         int[] nbShift = scratch.nbShift, nbDrop = scratch.nbDrop, nbCell = scratch.nbCell;
         int[] nbWall = scratch.nbWall, nbX = scratch.nbX, nbZ = scratch.nbZ;
         int[] dirSolidBuried = scratch.dirSolidBuried, dirWaterBuried = scratch.dirWaterBuried;
+        int[] nbFloor = scratch.nbFloor, nbFloorRow = scratch.nbFloorRow;
         byte[] nbKind = scratch.nbKind;
         BlockState[] nbState = scratch.nbState;
         FarSurfacePacket[] nbPacket = scratch.nbPacket;
@@ -864,6 +886,7 @@ final class FarColumnMesh {
                 if (smoothMode && surf < 0.0F) continue;
                 int drop = drops[cell];
                 int gRow = groundRows[cell];
+                int solidDrop = solidDrop(cell);
                 int sTopCell = scratch.solidTop[cell];
                 int seamTop = gRow >= 0 ? gRow : maxVy;
                 boolean dryFullSky = surf < 0.0F && drop <= voxel;
@@ -879,6 +902,12 @@ final class FarColumnMesh {
                     nbWall[d] = wall;
                     int nDrop = FarMesher.drop(drops, sidesArr, nx, nz);
                     nbDrop[d] = nDrop;
+                    int nFloor = nbFloor[d] = wall < 0 ? scratch.floor[nz << 4 | nx] : scratch.sideFloor[wall][wall < 2 ? x : z];
+                    int nSolidDrop = nDrop;
+                    if (nFloor != NO_FLOOR) {
+                        nbFloorRow[d] = wall < 0 ? groundRows[nz << 4 | nx] : scratch.sideFloorRow[wall][wall < 2 ? x : z];
+                        nSolidDrop = (nbFloorRow[d] + 1) * voxel - nFloor;
+                    }
                     int sf, ff;
                     if (wall < 0) {
                         int nCell = (nz << 4) | nx;
@@ -923,12 +952,13 @@ final class FarColumnMesh {
                         }
                     }
                     if (canSkipBuried) {
-                        int dropRowShift = Math.floorDiv(drop - nDrop, voxel);
+                        int dropRowShift = Math.floorDiv(drop - Math.max(nDrop, nSolidDrop), voxel);
+                        int solidRowShift = Math.floorDiv(solidDrop - nSolidDrop, voxel);
                         int sLim;
                         if (sf == Integer.MIN_VALUE) {
                             sLim = Integer.MIN_VALUE;
                         } else {
-                            sLim = sf - 1 + dropRowShift;
+                            sLim = sf - 1 + solidRowShift;
                             if (wall >= 0) sLim = Math.min(sLim, sideTops[wall][wall < 2 ? x : z] - WALL_DEPTH - 1);
                         }
                         if (hasDrawn) sLim = Math.min(sLim, seamTop - SEAM_DEPTH - 1);
@@ -1032,19 +1062,16 @@ final class FarColumnMesh {
                         if (vy <= dirBuried[d]) continue;
                         int wall = nbWall[d];
                         Direction direction = DIRECTIONS[d + 2];
-                        int nx = nbX[d], nz = nbZ[d], nDrop = nbDrop[d];
+                        int nx = nbX[d], nz = nbZ[d];
                         int nbExtTop = Integer.MIN_VALUE, nbOrigTop = Integer.MIN_VALUE;
                         if (extendedTops != null) {
                             int nbAt = (nz + 1) * 18 + nx + 1;
                             nbExtTop = extendedTops[nbAt];
                             if (nbExtTop != Integer.MIN_VALUE) nbOrigTop = groundHeights.height()[nbAt];
                         }
-                        int firstRow = Math.floorDiv(bottom + nDrop, voxel);
-                        int lastRow = Math.floorDiv(top - 1 + nDrop, voxel);
-                        for (int row = firstRow; row <= lastRow; row++) {
-                            int from = Math.max(bottom, row * voxel - nDrop);
-                            int to = Math.min(top, (row + 1) * voxel - nDrop);
-                            if (to <= from) continue;
+                        for (int from = bottom, to; from < top; from = to) {
+                            int row = besideRow(d, from);
+                            to = Math.min(top, besideEnd(d, row, from));
                             BlockState neighbour = neighborBlock(d, row, nbKind, nbPacket, nbSections, nbRun, nbEnd, nbHeight, nbShift, nbCell, nbX, nbZ, nbState);
                             if (nbExtTop > nbOrigTop && from < nbExtTop && to > nbOrigTop && neighbour.isAir()) {
                                 assert from >= nbOrigTop;
@@ -1064,6 +1091,27 @@ final class FarColumnMesh {
                 }
             }
         }
+    }
+
+    /** How far a voxel column's ground sits below the voxel grid: as far as its water, but for a floor at its true height. */
+    private int solidDrop(int cell) {
+        int floor = scratch.floor[cell];
+        return floor == NO_FLOOR ? job.drops()[cell] : (groundRows[cell] + 1) * voxel - floor;
+    }
+
+    /** The row the voxel column beside on side {@code d} has at a height: of its ground below its floor, of its water above. */
+    private int besideRow(int d, int height) {
+        int floor = scratch.nbFloor[d];
+        if (floor == NO_FLOOR) return Math.floorDiv(height + scratch.nbDrop[d], voxel);
+        int ground = scratch.nbFloorRow[d];
+        return height < floor ? Math.floorDiv(height - floor, voxel) + ground + 1
+                : Math.max(ground + 1, Math.floorDiv(height + scratch.nbDrop[d], voxel));
+    }
+
+    /** Where that row ends. */
+    private int besideEnd(int d, int row, int height) {
+        int floor = scratch.nbFloor[d];
+        return floor != NO_FLOOR && height < floor ? floor + (row - scratch.nbFloorRow[d]) * voxel : (row + 1) * voxel - scratch.nbDrop[d];
     }
 
     private BlockState neighborBlock(int d, int row, byte[] nbKind, FarSurfacePacket[] nbPacket,
@@ -1110,7 +1158,8 @@ final class FarColumnMesh {
     private int verticalFaceLight(BlockState state, Direction dir, boolean liquid, boolean dryFullSky,
                                   float surf, int vy, int drop, int gRow, int sTopCell, float invUnit) {
         if (liquid) return 15;
-        int sky = dryFullSky ? 15 : Mth.clamp(15 - (int) (surf - ((vy + 1) * voxel - drop) * invUnit), 0, 15);
+        // A level a block of water, as up close: to the nearest, as still water's surface is a ninth of a block low.
+        int sky = dryFullSky ? 15 : Mth.clamp(15 - Math.round(surf - ((vy + 1) * voxel - drop) * invUnit), 0, 15);
         if (dir == Direction.UP) {
             if (vy < gRow) {
                 sky = Math.min(sky, Math.max(8, 12 - Math.min(4, gRow - vy)));
@@ -1133,7 +1182,7 @@ final class FarColumnMesh {
     private int sideFaceLight(BlockState state, boolean liquid, boolean dryFullSky, float surf,
                               int vy, int drop, int to, int nx, int nz, float invUnit) {
         if (liquid) return 15;
-        int sky = dryFullSky ? 15 : Mth.clamp(15 - (int) (surf - ((vy + 1) * voxel - drop) * invUnit), 0, 15);
+        int sky = dryFullSky ? 15 : Mth.clamp(15 - Math.round(surf - ((vy + 1) * voxel - drop) * invUnit), 0, 15);
         int nIdx = (nz + 1) * 18 + (nx + 1);
         if (groundHeights.known()[nIdx]) {
             int nSolid = scratch.solidHeight[nIdx];
@@ -1364,11 +1413,14 @@ final class FarColumnMesh {
             for (int along = 0; along < 16; along++) {
                 int x = wall == 2 ? 0 : wall == 3 ? 15 : along, z = wall == 0 ? 0 : wall == 1 ? 15 : along;
                 int nx = x + direction.getStepX(), nz = z + direction.getStepZ();
-                int sx = nx & 15, sz = nz & 15, cell = z << 4 | x, drop = drops[cell], nDrop = next.drops()[sz << 4 | sx];
+                int sx = nx & 15, sz = nz & 15, cell = z << 4 | x, drop = solidDrop(cell), nDrop = next.drops()[sz << 4 | sx];
+                int nFloor = scratch.sideFloor[wall][along];
                 // This column's ground without rows of its own ends at the bottom of its lowest one.
                 int under = -drop;
-                for (int row = scratch.sideSolidFloor[wall][along]; row * voxel - nDrop < under; row++) {
+                for (int row = scratch.sideSolidFloor[wall][along]; ; row++) {
                     int from = row * voxel - nDrop, to = Math.min(under, from + voxel), nRow = row + shift;
+                    if (nFloor != NO_FLOOR && row == scratch.sideFloorRow[wall][along] + 1) from = nFloor;
+                    if (from >= under) break;
                     BlockState state = at(job, x, 0, z);
                     if (state.isAir() || seeThrough(state)) state = GROUND;
                     BlockState neighbour = nRow < 0 ? GROUND : nRow >= next.height() ? AIR
@@ -1402,7 +1454,7 @@ final class FarColumnMesh {
     private void sideBelow(int wall, int cell, int nx, int nz, int from, int to, BlockState state,
             @Nullable Holder<Biome> biome, Direction direction) {
         float surf = surface[cell];
-        int drop = job.drops()[cell];
+        int drop = solidDrop(cell);
         int light = sideFaceLight(state, false, surf < 0.0F && drop <= voxel, surf, -1, drop, to, nx, nz, 1.0F / UNIT);
         sidePieces.add(wall, cell, from, to, look(state, biome, direction, light, sideAo(wall, nx, nz, from, to), cell), wall + 2);
         foot = Math.min(foot, from);
@@ -1677,18 +1729,36 @@ final class FarColumnMesh {
         cachedWaterDir = direction;
     }
 
-    /** Non-linear depth-to-alpha buckets (0..32m water column depth) for Beer-Lambert absorption in {@code earthplatform_water.fsh}. */
-    private static final int[] WATER_DEPTH_ALPHA = {178, 192, 206, 218, 228, 238, 246, 252};
+    /** Water this deep or deeper looks the same: {@code earthplatform_water.fsh} reads depths up to it from the alpha. */
+    private static final int DEEPEST = io.earthplatform.minecraft.cubic.gen.FarColumn.DEEPEST;
+    /**
+     * The alpha of each whole block of depth, which {@code earthplatform_water.fsh} turns back into that depth to absorb light
+     * by. Whole blocks, as the ground under water is, so the shade steps no more than the ground does; past ten blocks,
+     * where one more changes the colour less than any of those, by twos, and past twenty by fours, to merge more faces.
+     */
+    private static final int[] WATER_DEPTH_ALPHA = new int[DEEPEST + 1];
+    static {
+        for (int depth = 0; depth <= DEEPEST; depth++) {
+            int step = depth < 10 ? 1 : depth < 20 ? 2 : 4;
+            WATER_DEPTH_ALPHA[depth] = Math.round(255 * (0.69F + 0.30F * Mth.sqrt(depth / step * step / (float) DEEPEST)));
+        }
+    }
 
-    private static int waterDepthAlpha(float depthBlocks) {
-        if (depthBlocks < 1.0F) return WATER_DEPTH_ALPHA[0];
-        if (depthBlocks < 2.5F) return WATER_DEPTH_ALPHA[1];
-        if (depthBlocks < 5.0F) return WATER_DEPTH_ALPHA[2];
-        if (depthBlocks < 9.0F) return WATER_DEPTH_ALPHA[3];
-        if (depthBlocks < 14.0F) return WATER_DEPTH_ALPHA[4];
-        if (depthBlocks < 20.0F) return WATER_DEPTH_ALPHA[5];
-        if (depthBlocks < 28.0F) return WATER_DEPTH_ALPHA[6];
-        return WATER_DEPTH_ALPHA[7];
+    static int waterDepthAlpha(float depthBlocks) {
+        return WATER_DEPTH_ALPHA[Mth.clamp(Math.round(depthBlocks), 0, DEEPEST)];
+    }
+
+    /**
+     * How deep a voxel column's water is under a face at {@code faceHeight}: as its column says, or as its voxels do
+     * where that is not known or is further from the voxels than they can be wrong, as where the ground was built on.
+     */
+    private float waterDepth(int cell, int faceHeight) {
+        int bedRow = scratch.waterBed[cell];
+        float byVoxels = bedRow < 0 ? DEEPEST
+                : Math.max(0.0F, (faceHeight - ((bedRow + 1) * voxel - job.drops()[cell])) * (1.0F / UNIT));
+        byte[] depths = job.depths();
+        int depth = depths == null ? 0 : depths[cell] & 0xFF;
+        return depth != 0 && Math.abs(depth - byVoxels) <= v + 1 ? depth : byVoxels;
     }
 
     /** Vertex ARGB for merged water quads at any level, encoding water-column depth in alpha for plain mode. */
@@ -1698,10 +1768,7 @@ final class FarColumnMesh {
         if (job.shaderIds() != null) {
             alpha = cachedWaterFaceAlpha;
         } else {
-            int bedRow = scratch.waterBed[cell];
-            float depthBlocks = bedRow < 0 ? 32.0F
-                    : Math.max(0.0F, (faceHeight - ((bedRow + 1) * voxel - job.drops()[cell])) * (1.0F / UNIT));
-            alpha = waterDepthAlpha(depthBlocks);
+            alpha = waterDepthAlpha(waterDepth(cell, faceHeight));
         }
         return alpha << 24 | cachedWaterShadedRgb;
     }
@@ -1979,6 +2046,10 @@ final class FarColumnMesh {
         final boolean[] groundKnown = new boolean[18 * 18];
         final FarMesher.GroundHeights groundHeights = new FarMesher.GroundHeights(groundHeight, groundKnown);
         final int[] waterBed = new int[256];
+        /** The true height of the ground under each voxel column's water, and along each side (see {@link FarMesher#floor}), with its row there. */
+        final int[] floor = new int[256];
+        final int[][] sideFloor = new int[4][16], sideFloorRow = new int[4][16];
+        final int[] nbFloor = new int[4], nbFloorRow = new int[4];
         final int[] denseLastSolid = new int[256];
         final BlockState[] coverA = new BlockState[256];
         final BlockState[] coverB = new BlockState[256];
