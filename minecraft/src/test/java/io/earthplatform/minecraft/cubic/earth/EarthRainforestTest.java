@@ -242,12 +242,15 @@ class EarthRainforestTest {
                     var species = earth.regionalTree(x, z, at[0] + 1, surface, Tree.SPRUCE, roll << 36);
                     if (species == RegionalTrees.Species.CONIFER_LOW || species == RegionalTrees.Species.CONIFER) cones++;
                 }
-                assertEquals(reading < 20, cones > 0, reading + " m: " + cones);
+                assertTrue(cones > 0, reading + " m: tall conifers are pointed too, outside old growth");
             BlockState spruce = Blocks.SPRUCE_LEAVES.defaultBlockState(), oak = Blocks.OAK_LEAVES.defaultBlockState();
             assertEquals(4, earth.farTreeFill(spruce, 4, 16));
             assertEquals(12, earth.farTreeBaseFill(spruce, 4, 16));
-            assertEquals(2, earth.farTreeFill(spruce, 2, 2));
-            assertEquals(2, earth.farTreeBaseFill(spruce, 2, 2));
+            // A level-1 voxel of a spruce needs one block more of it, and a level-3 one half as many.
+            assertEquals(3, earth.farTreeFill(spruce, 2, 2));
+            assertEquals(3, earth.farTreeBaseFill(spruce, 2, 2));
+            assertEquals(64, earth.farTreeFill(spruce, 8, 128));
+            assertEquals(64, earth.farTreeBaseFill(spruce, 8, 128));
             assertEquals(16, earth.farTreeFill(oak, 4, 16));
             assertEquals(16, earth.farTreeBaseFill(oak, 4, 16));
         });
@@ -287,9 +290,11 @@ class EarthRainforestTest {
                 String line = String.format("%s %d m on ground %d: level 2 %+.1f, %d of %d crowns gone", wood.name, height, at,
                         both == 0 ? 0 : gap / both, vanished, both + vanished);
                 seen.add(line);
-                // As measured: level 2 draws the trees in 4-block voxels, a mean within one voxel (4 blocks) of level 3's, and loses up
-                // to 7 crowns in 44.
-                if (Math.abs(gap / Math.max(1, both)) > 4 || vanished * 6 > both + vanished) apart.add(line);
+                // As measured: level 2 draws the trees in 4-block voxels, a mean no more than one voxel (4 blocks) under level 3's, and
+                // loses up to 7 crowns in 44. It stands up to 5 blocks over level 3 where forest v2 closes a tall temperate forest:
+                // level 2 draws each of its more trees, level 3 one estimated height.
+                double mean = gap / Math.max(1, both);
+                if (mean < -4 || mean > 5.5 || vanished * 6 > both + vanished) apart.add(line);
             });
         }
         System.out.println(String.join("\n", seen));

@@ -714,7 +714,7 @@ class CubicSettingsWorldDetailPinTest {
         String stamp = "";
         if (!relief.isEmpty()) stamp = "relief=" + relief;
         if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + (shore.equals("v2") ? "v2.6" : shore);
-        if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + forest;
+        if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + (forest.equals("v2") ? "v2.1" : forest);
         if (earth.islandPlants()) stamp += (stamp.isEmpty() ? "" : ",") + "islandPlants=v1";
         if (earth.levelLakes()) stamp += (stamp.isEmpty() ? "" : ",") + "hydrology=v4";
         if (earth.seaFloor()) stamp += (stamp.isEmpty() ? "" : ",") + "seaFloor=v1.3";

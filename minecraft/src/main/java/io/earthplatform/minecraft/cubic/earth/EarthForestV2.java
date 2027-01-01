@@ -145,6 +145,55 @@ final class EarthForestV2 {
                 && RegionalTrees.shortestShape(species) > target * 1.25;
     }
 
+    /** How many more trees stand where the canopy map reads closed forest, in temperate and boreal or in Mediterranean country. */
+    static final double CLOSED = 1.6;
+    /** The canopy reading, in metres, from which a forest is as closed as it gets; in Mediterranean country {@link #FULL}. */
+    static final double CLOSED_CANOPY = 10;
+    /** The tree number under which ground is scattered trees, which the canopy reading does not close. */
+    static final int WOODED = 20;
+    /** The most a closed forest's tree number grows to. */
+    static final int CLOSED_MOST = 150;
+
+    /**
+     * A temperate, boreal or Mediterranean forest where the canopy map reads closed: more trees, and in Europe and northern
+     * Asia beech or oak among the conifers, or a good share of birch in the north. Anything else stays as it was.
+     *
+     * @param palearctic whether the column lies in Europe, northern Asia or north Africa
+     */
+    static Surface closed(Surface s, double reading, EarthGenerator.Local local, double latitude, boolean palearctic) {
+        // Holm oak and Aleppo pine stand low: a Mediterranean wood is closed from the lower reading.
+        boolean mediterranean = local.zone() == ClimateZone.MEDITERRANEAN;
+        double from = mediterranean ? OPEN : FULL, to = mediterranean ? FULL : CLOSED_CANOPY;
+        // Grows in with the reading, so that no edge shows where the map crosses a number.
+        if (reading <= from || s.trees() < WOODED) return s;
+        double more = 1 + (CLOSED - 1) * Math.min(1, (reading - from) / (to - from));
+        switch (local.zone()) {
+            case OCEANIC, CONTINENTAL, SUBPOLAR_OCEANIC, SUBARCTIC, MEDITERRANEAN -> { }
+            default -> { return s; }
+        }
+        int spruce = s.spruce(), birch = s.birch();
+        if (palearctic && spruce >= 8) {
+            if (local.zone() == ClimateZone.MEDITERRANEAN) {
+                // Holm and downy oak among the pines.
+                if (local.temperature() >= CONIFER_MEAN) { spruce = 7; birch = 0; }
+            } else {
+                // A beech's crown is as wide as several firs': one tree in ten already shows as a fifth of the canopy and more.
+                spruce = latitude >= NORTH ? 7 : 8;
+                birch = latitude >= NORTH ? 3 : 1;
+            }
+        }
+        int trees = Math.max(s.trees(), Math.min(CLOSED_MOST, (int) Math.round(s.trees() * more)));
+        return new Surface(s.biome(), s.top(), s.under(), trees, spruce, birch, s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
+    }
+
+    /** Latitude, north, from which a conifer forest's other trees are birches rather than beeches. */
+    static final double NORTH = 55;
+
+    /** A surface with no spruces among its trees: a town's, and dry chaparral's. */
+    static Surface broadleafOnly(Surface s) {
+        return s.spruce() == 0 ? s : new Surface(s.biome(), s.top(), s.under(), s.trees(), 0, s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
+    }
+
     /** How much less of the ground conifers cover near by than the far crowns' odds give them, where all a forest is spruce. */
     static final double CONIFER_GAP = 0.52;
 
