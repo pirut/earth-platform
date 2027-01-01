@@ -1330,6 +1330,12 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return Trees.snowy(surface) && Math.floorMod(r >>> 40, 3) != 0 ? SNOW_BLOCK : farTreeBlock(Vegetation.leaves(kind), wx, wz, v);
     }
 
+    /**
+     * Whether vanilla's structures and other mods' may take some ground of the surface, as
+     * {@link VanillaStructures.Host#sites} asks it, or null where any may. The same for as long as the world is open.
+     */
+    @Nullable protected java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> structureSites() { return null; }
+
     // Cubes --------------------------------------------------------------------------------------
 
     @Override public LevelChunkSection generate(int cx, int cy, int cz) { return generate(cx, cy, cz, new ArrayList<>(), new ArrayList<>()); }
@@ -1452,6 +1458,24 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     @Override public @Nullable net.minecraft.core.BlockPos locate(java.util.function.Predicate<net.minecraft.world.level.levelgen.structure.Structure> structure, int x, int z, int radius) {
         VanillaStructures structures = vanilla;
         return structures == null ? null : structures.locate(structure, x, z, radius);
+    }
+
+    /**
+     * What a search for a structure came to: where the nearest is and which one, or nulls.
+     *
+     * @param complete false if some nearer place could not be judged, as data for it is missing. With nothing found, there
+     *                 may then be one after all
+     * @param waiting  whether one of those is a place that the world has a say in, on the server thread: it is worked out
+     *                 aside, and asking again costs nothing
+     */
+    public record Located(@Nullable net.minecraft.core.BlockPos at, @Nullable net.minecraft.world.level.levelgen.structure.Structure structure, boolean complete, boolean waiting) {
+        static final Located NONE = new Located(null, null, true, false);
+    }
+
+    /** {@link #locate} that also says what it found and whether it could look everywhere. */
+    public Located search(java.util.function.Predicate<net.minecraft.world.level.levelgen.structure.Structure> structure, int x, int z, int radius) {
+        VanillaStructures structures = vanilla;
+        return structures == null ? Located.NONE : structures.search(structure, x, z, radius);
     }
 
     @Override public List<net.minecraft.world.level.levelgen.structure.StructureStart> structureStarts(int chunkX, int chunkZ) {
@@ -1577,6 +1601,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         @Override public Holder<Biome> biome(int x, int y, int z) { return biomeAt(x, y, z); }
         @Override public int floor(int x, int z) { return below.floor(x, z); }
         @Override public int seaLevel() { return SurfaceGenerator.this.seaLevel() + 1; }
+        @Override public java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> sites() { return structureSites(); }
         @Override public java.util.stream.Stream<Holder<Biome>> possibleBiomes() {
             return biomeRegistry.holders().filter(h -> h.is(BiomeTags.IS_OVERWORLD)).map(h -> (Holder<Biome>) h);
         }
