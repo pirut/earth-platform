@@ -232,7 +232,7 @@ class FarKeepTest {
         var sections = new LevelChunkSection[(rows + 15) / 16];
         for (int s = 0; s < sections.length; s++) sections[s] = new LevelChunkSection(SurfacePacketFixtures.biomes());
         for (int i = 0; i < rows * 256; i++) sections[i >> 12].setBlockState(i & 15, i >> 8 & 15, i >> 4 & 15, Blocks.STONE.defaultBlockState(), false);
-        return new FarRenderer.Column(Far.key(level, 0, 0), 0, sections, new char[256], null, false);
+        return new FarRenderer.Column(Far.key(level, 0, 0), 0, sections, new char[256], null, null, false);
     }
 
     @SuppressWarnings("unchecked") private FarPlaces<FarRenderer.Column> places() throws Exception {
@@ -1215,8 +1215,11 @@ class FarKeepTest {
                 if (runs) {
                     var edited = made.packet.withEdits(made.packet.revision(), made.packet.revision() + 1,
                             List.of(new io.earthplatform.minecraft.cubic.gen.FarSurfacePacket.Edit(3, 2, 5, Blocks.GOLD_BLOCK.defaultBlockState())));
-                    assertNotEquals(print, FarContent.print(0, null, new char[256], edited));
-                    assertNotEquals(FarContent.print(0, null, new char[256], made.packet), FarContent.print(0, null, new char[256], edited), "a block");
+                    assertNotEquals(print, FarContent.print(0, null, new char[256], null, edited));
+                    assertNotEquals(FarContent.print(0, null, new char[256], null, made.packet), FarContent.print(0, null, new char[256], null, edited), "a block");
+                    byte[] depths = new byte[256];
+                    depths[77] = 9;
+                    assertNotEquals(FarContent.print(0, null, new char[256], new byte[256], made.packet), FarContent.print(0, null, new char[256], depths, made.packet), "a depth");
                 } else {
                     again.drops[i]--;
                     assertEquals(print, print(again));
@@ -1230,13 +1233,13 @@ class FarKeepTest {
     private static long print(io.earthplatform.minecraft.cubic.gen.FarColumn column) {
         char[] drops = new char[256];
         for (int i = 0; i < 256; i++) drops[i] = (char) column.drops[i];
-        return FarContent.print(column.bottom, column.packet != null ? null : column.sections.toArray(LevelChunkSection[]::new), drops, column.packet);
+        return FarContent.print(column.bottom, column.packet != null ? null : column.sections.toArray(LevelChunkSection[]::new), drops, column.depths, column.packet);
     }
 
     @Test void theChainOfKeptColumnsHoldsItsOrder() {
         var packet = new SurfacePacketFixtures.Country(0).column(3, 0, 0, true).packet;
         List<FarRenderer.Column> all = new ArrayList<>(), chain = new ArrayList<>();
-        for (int i = 0; i < 30; i++) all.add(new FarRenderer.Column(Far.key(3, i, 0), packet.bottom(), null, new char[256], packet, false));
+        for (int i = 0; i < 30; i++) all.add(new FarRenderer.Column(Far.key(3, i, 0), packet.bottom(), null, new char[256], null, packet, false));
         var kept = new FarKept();
         Random random = new Random(1);
         for (int step = 0; step < 5000; step++) {

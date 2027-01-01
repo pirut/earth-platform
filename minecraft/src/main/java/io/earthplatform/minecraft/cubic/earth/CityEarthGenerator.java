@@ -277,7 +277,11 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     }
     @Override public BlockState[] cover(int x, int z) {
         int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
-        Surface natural = super.surface(x, z, surfaceY(x, z), waterY(x, z), slope);
+        int y = surfaceY(x, z), water = waterY(x, z);
+        // A plan is made by whoever asks for it first: its ground must not depend on, or touch, what that thread is making.
+        FieldRules fields = rules();
+        Surface natural = fields == null ? super.surface(x, z, y, water, slope)
+                : fields.probing(() -> super.surface(x, z, y, water, slope));
         return new BlockState[] {natural.top(), natural.under()};
     }
     @Override public CitySource.Features surroundings(int x0, int z0, int width) {
@@ -382,6 +386,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Override public boolean harbours() { return shoreV2(); }
     @Override public boolean bare(int x,int z) { return cover(x,z,1) == WorldCoverSource.BARE && strand(x >> 4,z >> 4); }
 
+    @Override public boolean walled(int x,int z) { return landmarks != null && landmarks.grounds(x,z); }
+
     @Override public boolean mayHaveBare(int x0,int z0,int width) {
         for (int j=z0 >> 4; j<=z0+width >> 4; j++) for (int i=x0 >> 4; i<=x0+width >> 4; i++) if (strand(i,j)) return true;
         return false;
@@ -464,6 +470,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         @Override public boolean harbours() { return shoreV2(); }
         @Override public boolean harbour(int x,int z) { return CityEarthGenerator.this.harbour(x,z); }
         @Override public boolean bare(int x,int z) { return CityEarthGenerator.this.bare(x,z); }
+        @Override public boolean walled(int x,int z) { return CityEarthGenerator.this.walled(x,z); }
         @Override public boolean mayHaveBare(int x0,int z0,int width) { return CityEarthGenerator.this.mayHaveBare(x0,z0,width); }
         @Override public CityShore.Town town(int x,int z,CitySource.Features central) {
             return CityEarthGenerator.this.town(x,z,central);
@@ -632,6 +639,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     // Preview and coarse canopy sampling use farSurface, which never enters this method.
     @Override protected Surface placementSurface(int x, int z, int y, int water, int slope) {
         Surface s = super.placementSurface(x, z, y, water, slope);
+        if (landmarks != null && (s.grass() > 0 || s.flowers() > 0 || s.trees() > 0) && landmarks.grounds(x, z)) s = mown(s);
         // Before all that asks which thread this is: whoever keeps the answer keeps it for all of them.
         if (landmarks != null && overgrown(s) && landmarks.open(x, z, footings)) return bare(s);
         if (s.trees() == 0) return s;
@@ -640,6 +648,16 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         CityPlan.Cell cell = placementCell(x, z);
         if (cell == null || cell.keepsVegetation()) return s;
         return new Surface(s.biome(), s.top(), s.under(), 0, 0, 0, 0, 0, false);
+    }
+
+    /** Wild pumpkins are no part of a mown lawn. */
+    @Override protected boolean pumpkins(int x, int z) { return super.pumpkins(x, z) && (landmarks == null || !landmarks.grounds(x, z)); }
+
+    /** So many of a thousand rolls past those of the flowers give mushrooms, at most, where there are trees enough for shade. */
+    private static final int MUSHROOMS = 60;
+    /** The same ground with short turf, and its trees on it, but no mushrooms under them. */
+    private static Surface mown(Surface s) {
+        return new Surface(s.biome(), s.top(), s.under(), s.trees(), s.spruce(), s.birch(), 0, -MUSHROOMS, s.ferns(), s.broadleaf(), s.scrub(), s.stand());
     }
 
     /** Bamboo grows by its biome alone, also where no tree does. */
@@ -1035,7 +1053,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             }
             if (naturalGround != null) {
                 // Match SurfaceGenerator's deep-bed clipping before reconstructing natural slopes.
-                int floor = sample[1] == DRY ? Integer.MIN_VALUE : sample[1] - 16 * step;
+                int floor = sample[1] == DRY ? Integer.MIN_VALUE : sample[1] - Math.max(16 * step, FarColumn.DEEPEST);
                 naturalGround[groundCursor] = Math.max(sample[0], floor);
             }
             groundCursor++;
@@ -1179,5 +1197,9 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             }
         }
         for (int i = 0; i < changed.length; i++) if (changed[i]) out.sections.get(i).recalcBlockCounts();
+        CityFarOverlay.depths(level, layout, out, (cell, row) -> {
+            LevelChunkSection section = row >> 4 < out.sections.size() ? out.sections.get(row >> 4) : null;
+            return section != null && section.getBlockState(cell & 15, row & 15, cell >> 4).getBlock() == net.minecraft.world.level.block.Blocks.WATER;
+        });
     }
 }
