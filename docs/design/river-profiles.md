@@ -1,78 +1,63 @@
-# River profiles: one level for each stretch of a river
+# River levels: what the probe says
 
-A design for new worlds with `earth.hydrology` v4. There is no code yet, only a probe.
+For new worlds with `earth.hydrology` v4. This replaces the older design of "stretches", which the review turned down. There is no code in the mod, only a probe.
 
-Today three sources each give a level: `LakeLevels` (pools), `reachLevels` with `lakeSurface` (1,024-block cells) and `riverSurface` (32-block points). They meet along cell borders. That makes the staircase on the Rio Negro, and the pool at 245 beside the river at 242 on the Hoh.
+**Answer: no-go as asked. Go for a smaller part: plain running rivers only, once it is about a thousand times cheaper.**
 
-## 1. What a river body is, and why the answer is local
+## What was tried
 
-**Water graph.** Its nodes are world-fixed samples of the mapped water: 64 blocks apart in wide water (the survey samples we keep already), 8 blocks in narrow water and river-map channels. Neighbours are joined if their ground differs by at most 8 m (`DROP`). A fall, a dam or dry land parts them. Nobody ever walks a whole body.
+`reachLevels` gives all joined water in a cell of 1,024 blocks one number for each of its bodies. The probe gives each survey sample (64 blocks) a level of its own:
 
-**Stretches.** Each 1,024-block square with water has one *centre*, its widest sample. A front runs from each centre through the water and starts late, by a fixed random part of `R`. A sample belongs to the front that comes first. No front runs farther than `R`. Fronts are slow in narrow water and where the ground falls, so they tend to meet there.
+- It walks the joined water round the sample, up to 3,000 m and never more than 47 samples. It does not cross a drop over 8 m, a fall, a dam or dry land.
+- It works out the river's own fall along that water and takes it off, so a falling river is not read from its lower end.
+- The level is the mean of the lowest 10 to 40% of the ground, weighted `(1 - d²/R²)²`, so nothing steps where the walk ends.
+- Between a fall of 3% and 5% it fades to the ground itself.
+- Water over a valley older than its dam takes the middle of its shores, with the same weights.
 
-**Level.** One number for each stretch, read from its centre: the lowest 10 to 40% of the ground of the water within `D` along the water, weighted `(1 - d²/D²)²`.
+42 places, windows 5 to 9 km across, at the survey's samples. "Steps" are between neighbouring samples of water. "New" means a step of 2 or more that is larger than today's. A second setting (2,000 m, 15 to 50%) gave much the same.
 
-- *Fixed distance.* A level depends only on data within `R + D`: 12 km (`R` 4,096, `D` 8,192 blocks), or 24 km for water over about 2 km wide. The Amazon's length does not matter.
-- *No step at the border of that distance.* The weight is zero there, and so is its slope.
-- *Same for all who ask.* Centres, delays and samples are fixed in the world; ties go by delay, then position.
+## Gate by gate
 
-**Probe**, 64-block samples, windows of 8 km. Each place was worked out twice, from windows with different corners. The two agreed on every sample.
-
-| Place | Steps between neighbours: today | Profile |
-|---|---|---|
-| Rio Negro, `D` 8 km | 184, a staircase on the cell grid | 204, off the grid, but a zigzag in mid-river |
-| Rio Negro, `D` 16 km | 184 | 79: one line across the river, the rest on small side water |
-| Mississippi | 22 | 14 |
-| Hoh (samples too coarse to prove much) | 27 | 1 |
-| Three Gorges | 1,780, of them 319 over 8 blocks | 1,609, **of them 1,479 over 8 blocks: wrong** |
-
-Two weak points. A river may still rise by one block downstream where the survey errs; only a walk to the sea could rule that out, and the probe did not count it. Just above a fall the window sees upstream only and reads too high; the bank rule (section 3) has to catch that.
-
-## 2. Where the steps go, and what keeps a lake level
-
-- **Steps** lie only where two stretches meet: where both fronts arrive together, blended between samples, so the line is smooth and off the grid. Falls over 8 m part the graph and stay where they are.
-- **Lakes** keep the pools of `LakeLevels`. A pool is one node with one level, and no front enters it. A stretch that touches it and reads within 4 m of it takes its level.
-- **Lakes too big for that** (over 16 km) are stretches. Where most samples agree to half a metre, the survey saw the surface, and that value is taken as it is, so all stretches of the lake get the same number.
-- **Reservoirs newer than the survey** show the old valley. Their level comes from the shores, as in `drownedGround`, with the same tapered window. "Flat river water is no drowned valley" decides which case it is. This is the least certain part.
-
-## 3. Banks
-
-Walls come from water and ground that ask different sources. In this order:
-
-1. **The level respects the bank.** A stretch lies no higher than 95% of its own shore, as pools do now.
-2. **Steep water is cut short.** Where the ground under the water falls more than 1 in 20, `R` and `D` shrink, down to 32 blocks. A stream on a slope becomes a flight of short, level steps across it. This is for the Rio Negro's north bank (126 walls), Alleghe and the Hoh.
-3. **The bank knows the water.** Fronts go on over dry ground for 16 blocks. A dry column there is raised to the highest water that touches it, by at most 4 blocks. If more is missing, the stretch is lowered instead, before any column is made.
-
-Water then has air beside it only at a true step between two levels. The tests check that on every column; it is not assumed.
-
-## 4. Near and far, cost, missing data
-
-- **Same at every level.** Stretches never depend on the voxel. Beds may still differ by level (`lakeDepth`); that is not part of this.
-- **Cost.** A column does one lookup in a kept tile, at every level, instead of 4 cells and 16 samples. The work is in the tile. Probe, 8 x 8 km, one thread: Rio Negro 1.2 s (`reachLevels` today: 7.1 s), Mississippi 64 ms (45 ms), Hoh 2 ms (21 ms); with `D` 16 km up to 5 s on the Rio Negro. Reading the wider window comes on top: 0.6 to 1.1 s the first time, on all threads. The limit for the build is today's time at every level; if it is missed, wide water goes to 128-block samples.
-- **Offline or refused data.** A stretch notes what it lacked (`lackMark`, `testsSince`) and is judged again when it comes. The window is 24 km instead of 7 km, so more is fetched on arrival, and ground at the edge of saved data waits more often. That is a real price.
-
-## 5. What it replaces
-
-| Today | After, in v4 |
+| Gate | Result |
 |---|---|
-| `reachLevels`, the blending in `lakeSurface` | the stretch's level |
-| `riverSurface`, `riverNode`, `groundNode` | river-map channels are nodes of the same graph |
-| `drownedGround`, `fallingWater` | the shore rule, and the joins of the graph |
-| `LakeLevels` | stays and only names pools; its rule for scraps beside rivers goes |
-| `SlopeWater`, `FaintRivers` | stay; they say whether there is water, never how high |
+| The reservoirs keep their level, with no more steps than today | **Fails.** 14 of the 24 get new steps of 2 or more: Primavera 129 (up to 7), Mooserboden 86 (up to 24), Three Gorges west 80 (up to 10), Belo Monte 62 (up to 10), Itaipu 33, Yacyretá 21, GERD south 19, Lake Mead by the dam 13, Jirau 10 |
+| A river at about 1 in 250 lies no more than 1 under its bed | **Much better, not fully met.** Waimakariri (1 in 209): 523 of 1,159 samples too low become 44, steps of 2 or more 72 become 2. Hoh (1 in 187): 62 of 185 become 11, steps of 2 or more 3 become 0 |
+| Rivers with locks | **Steps pass, depth does not.** No new step of 2 or more on the Moselle (2 places), Danube or Rhine. But on one part of the Moselle 122 of 1,235 samples lie more than 1 too low, 3 today: the walk passes a weir lower than 8 m |
+| An estuary and a delta meet the sea at its level | **Not proven.** Gironde, Thames, Rhine and Ebro get no step of 2 or more. The Mississippi delta gets 73, up to 3, where the survey reads 2 to 6 m under the sea. The probe did not apply the mod's sea rules, so how any of them meets the sea was not measured |
+| No place slower than today | **Fails by far.** 0.3 to 26 ms for each sample of a plain river, on a busy machine. That is 0.1 to 6 seconds for a cell. Today a cell takes 0.2 to 51 ms |
+| No more data fetched | **Fails as built.** A sample's own ground is within the 7 x 7 cells read today. But the walk stops at drowned water and falls, and whether a neighbouring cell has those is worked out from *its* 7 x 7 cells. The probe read 13 x 13 |
+| At most 32 MB kept | Should pass: 1 KB for a cell's levels, about 250 KB of work space for a thread. Estimated, not measured |
 
-Older worlds keep the old code unchanged.
+## What does work
 
-## 6. Tests, and steps to build
+**Left alone, the reservoirs stop failing.** In a third run, water over an old valley kept today's level, and plain water near it or near the sea went over to the new level by degrees, over 16 samples:
 
-**Tests**, each with deliberate breaks: the same level from other windows, in any order, from many threads and at every voxel; no step on a tile, cell or chunk border; a made-up river 200 km long whose level does not move when data beyond `R + D` does; a falling river with noise; a lake with a river in and out; a fall; a dam; no water above a dry neighbour. Then the 120 places before and after, and the 54 files of older worlds unchanged.
+| | Steps of 2 or more | New |
+|---|---|---|
+| Primavera, Yacyretá, Itaipu, Belo Monte (2), Three Gorges by the dam, Baihetan, Nam Theun 2, Santo Antônio | as today, or 2 fewer | 0 |
+| Three Gorges west | 162 to 160 | 2, one of 9 |
+| GERD south | 17 to 26 | 9, up to 3 |
+| Jirau, Lake Mead by the dam, above Santo Antônio | 63 to 54, 159 to 152, 75 to 68 | 2, 1, 1 |
+| Orinoco (7.65, -66.2), with islands read as an old valley | 110 to 105 | 3, of 2 |
+| Mooserboden | 0 to 23 | 23, of 2; the mod gives a pool this size one level, which the probe does not know |
+| Itaipu north, Ticino, Rhône, Waimakariri, Hoh | 16 to 0, 7 to 0, 2 to 0, 72 to 2, 3 to 0 | 0, 0, 0, 2, 0 |
 
-**Steps**, each its own PR:
+So the gain is on **rivers that fall fast**: one big step at a cell's edge becomes several of one block, and the river lies in its bed. The total number of steps goes up, because a falling river needs them.
 
-1. The graph and its stretches as a class with tests, used by nothing.
-2. Wide water takes its level from it, with the shore rule. Ends the Rio Negro's staircase. **Go or no-go: every reservoir keeps its level.**
-3. River-map channels join. Ends the Hoh's three levels.
-4. The bank rules. Ends the walls.
-5. Remove what v4 no longer uses.
+On wide flat rivers it helps little. The Mississippi goes from 51 to 82 steps of one block, the Gironde from 133 to 287. There the level lies near the middle between two blocks, and small differences tip it over.
 
-**To decide:** Is 24 km of data round a place acceptable? Is a rare one-block rise downstream?
+## What I would do
+
+1. **Do not change water over old valleys.** The middle of near shores is not steadier than today's rule.
+2. **Plain rivers that fall more than about 1 in 1,000 only.** Flat ones keep today's level, with a smooth change between.
+3. **Solve the cost first, or stop.** One idea, not tried: one node for 4 x 4 samples (256 blocks) and levels read at those nodes, then blended between nodes of the same water. That is 256 times less work, and still not enough alone.
+4. **Solve the data reach second.** Tell drops and falls from the survey's samples themselves, not from the neighbours' finished cells.
+5. **Count weirs.** A step of 2 to 8 m in the survey across a whole river must stop the walk, or the water above a lock sinks.
+
+If 3 or 4 cannot be met, today's `reachLevels` should stay. The bank rule (PR "water banks") already takes away most of the walls a player sees, at far less cost.
+
+## Limits of this probe
+
+- It compared levels at samples, not blocks in a world. No pictures, and nothing was looked at in the game.
+- "Bed" is the middle of the survey within two samples, which is itself a guess for a narrow river.
+- Xiluodu has no mapped water in its window, so it proves nothing. Times were taken while a full test run used the machine.
