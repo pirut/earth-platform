@@ -6,6 +6,7 @@ import io.earthplatform.minecraft.cubic.CubeCodec;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import java.lang.ref.Reference;
 import java.nio.file.Path;
@@ -1023,7 +1024,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             job.sampling = false;
             overlay(level, cx, cz, out);
             noteCity(level, cx, cz, mark, out);
-            out.provisional |= job.horizon != null && job.horizon.provisional();
+            noteHeights(job, level, cx, cz, out);
         } finally { restoreFarJob(job.previous); }
     }
 
@@ -1040,7 +1041,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             job.sampling = false;
             overlay(level, cx, cz, out);
             noteCity(level, cx, cz, mark, out);
-            out.provisional |= job.horizon != null && job.horizon.provisional();
+            noteHeights(job, level, cx, cz, out);
         } finally { restoreFarJob(job.previous); }
     }
 
@@ -1058,10 +1059,30 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         } finally { restoreFarJob(job.previous); }
     }
 
+    /** The far columns last made without heights that were still to come. Any other waits for none, as for its land cover alone. */
+    private final LongLinkedOpenHashSet withoutHeights = new LongLinkedOpenHashSet();
+    private static final int MOST_WITHOUT_HEIGHTS = 1 << 17;
+
+    private boolean lackedHeights(int level, int cx, int cz) {
+        synchronized (withoutHeights) { return withoutHeights.contains(Far.key(level, cx, cz)); }
+    }
+
+    /** Notes whether a finished column had to do without its heights, and has it made again if so. */
+    private void noteHeights(FarJob job, int level, int cx, int cz, FarColumn out) {
+        if (job.horizon == null) return;
+        boolean lacked = job.horizon.provisional();
+        long key = Far.key(level, cx, cz);
+        synchronized (withoutHeights) {
+            if (!lacked) withoutHeights.remove(key);
+            else if (withoutHeights.addAndMoveToLast(key) && withoutHeights.size() > MOST_WITHOUT_HEIGHTS) withoutHeights.removeFirstLong();
+        }
+        out.provisional |= lacked;
+    }
+
     /** The skyline's heights can be missing from a column that was made, besides what the terrain itself guessed. */
     @Override public boolean farDataReady(int level, int x, int z) {
         int width = 16 << level;
-        return super.farDataReady(level, x, z) && (level <= LAST_CITY_LEVEL || heights.ready(level, x, z)
+        return super.farDataReady(level, x, z) && (level <= LAST_CITY_LEVEL || (!lackedHeights(level, x, z) || heights.ready(level, x, z))
                 && (landmarks == null || landmarks.ready(x*width, z*width, 1 << level, footings, net.minecraft.Util.ioPool())));
     }
 

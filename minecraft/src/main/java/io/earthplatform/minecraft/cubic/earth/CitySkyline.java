@@ -239,7 +239,7 @@ final class CitySkyline implements CityHeightSource {
                 sum /= lots * lots;
                 lift = near ? Math.cbrt(sum) : Math.sqrt(Math.sqrt(sum));
             }
-            tower = 2 * towers >= lots * lots;
+            tower = towers > 0;
             return Math.max(LOWEST, (int) Math.round(lift));
         }
 

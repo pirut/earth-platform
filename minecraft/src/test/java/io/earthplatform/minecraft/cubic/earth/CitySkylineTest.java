@@ -317,6 +317,34 @@ class CitySkylineTest {
         }
     }
 
+    /** A coarse voxel holds many lots, and a tower on one of them is not strewn over with streets and yards. */
+    @Test void aLoneTowerStandsInACoarseVoxelOfHouses() throws Exception {
+        try (var land = builtUp(); var server = HeightMapFixture.town((x, y) -> x % 10 == 0 && y % 10 == 0 ? 1500 : 80);
+             var map = server.map(folder.resolve("towers"), true)) {
+            CityEarthGenerator city = streets(land, map);
+            CityHeightSource heights = new CitySkyline(city.grid(), map, () -> false);
+            for (int level = 6; level <= 8; level++) {
+                int towers = 0, flat = 0, v = 1 << level;
+                for (int cz = -1; cz <= 1; cz++) for (int cx = -1; cx <= 1; cx++) {
+                    int px = column(land.homeX, level) + cx, pz = column(land.homeZ, level) + cz;
+                    // What the heights alone come to, which has no streets, and the same with them.
+                    int[] known = measured(city, heights, level, px, pz);
+                    CityHorizon drawn = new CityHorizon(city, level, px, pz, heights).real().roofs(city, 1234);
+                    int[] lifts = lifts(drawn, level, px, pz);
+                    assertFalse(drawn.provisional());
+                    for (int i = 0; i < 256; i++) {
+                        if (known[i] >= CityGrain.TOWERS) {
+                            assertEquals(known[i], lifts[i], "level " + level + ", at " + (px * 16 + i % 16) * v + ", " + (pz * 16 + i / 16) * v);
+                            towers++;
+                        } else if (lifts[i] == 0) flat++;
+                    }
+                }
+                assertTrue(towers > 20, towers + " towers at level " + level);
+                assertTrue(level == 8 || flat > 200, "no streets and yards round them, " + flat + " at level " + level);
+            }
+        }
+    }
+
     private int[] previewLifts(SyntheticWorld land, BuildingHeightMap map, int level) throws InterruptedException {
         lifts(land, map, 4);
         CityEarthGenerator city = streets(land, map);

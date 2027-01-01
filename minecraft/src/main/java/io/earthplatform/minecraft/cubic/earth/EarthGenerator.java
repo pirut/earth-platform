@@ -3657,20 +3657,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Raw ESA support for CityHorizon, without water, ice, river or hydrology classification. */
-    boolean isWorldCoverBuiltUp(int x, int z, int voxel) {
-        if (cover == null) return false;
-        // Only these full-cover answers preserve raw BUILT_UP membership. In particular, direct
-        // L0 previews are not quick(), and fine full-cover reads can replace buildings with rivers
-        // or stray water with land. Never fill the full-cover memo with this raw answer.
-        // Nor does shore v2's cover, whose waterline moves pixels.
-        if ((voxel & (voxel - 1)) == 0 && voxel > Math.max(RIVER_VOXEL, STRAY_VOXEL) && shoreV2(voxel) == null) {
-            CoverMemo memo = coverMemo();
-            long key = coverKey(x, z, voxel);
-            int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
-            if (memo.keys[slot] == key) return memo.codes[slot] == WorldCoverSource.BUILT_UP;
-        }
-        return worldCoverAt(x, z, voxel) == WorldCoverSource.BUILT_UP;
-    }
+    boolean isWorldCoverBuiltUp(int x, int z, int voxel) { return rawWorldCover(x, z, voxel, false) == WorldCoverSource.BUILT_UP; }
 
     /**
      * The land cover itself that {@link #isWorldCoverBuiltUp} goes by. Where its server refused the file, what is being made lacks it.
@@ -3679,8 +3666,17 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     int rawWorldCover(int x, int z, int voxel, boolean kept) {
         if (cover == null) return WorldCoverSource.NO_DATA;
-        int code = worldCoverAt(x, z, voxel);
-        return code == WorldCoverSource.NO_DATA && kept ? lateCover(x, z, voxel) : code;
+        // Only these full-cover answers are the raw one on land. In particular, direct
+        // L0 previews are not quick(), and fine full-cover reads can replace buildings with rivers
+        // or stray water with land. Never fill the full-cover memo with this raw answer.
+        // Nor does shore v2's cover, whose waterline moves pixels.
+        if ((voxel & (voxel - 1)) == 0 && voxel > Math.max(RIVER_VOXEL, STRAY_VOXEL) && shoreV2(voxel) == null) {
+            CoverMemo memo = coverMemo();
+            long key = coverKey(x, z, voxel);
+            int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
+            if (memo.keys[slot] == key && memo.codes[slot] != WorldCoverSource.NO_DATA) return memo.codes[slot];
+        }
+        return kept && !quick() ? lateCover(x, z, voxel) : worldCoverAt(x, z, voxel);
     }
 
     boolean isWorldCoverWater(int ix, int iz, int voxel) { return isWorldCoverWater(coverMemo(), ix, iz, voxel); }

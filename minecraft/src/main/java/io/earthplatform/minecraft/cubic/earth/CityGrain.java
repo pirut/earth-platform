@@ -30,6 +30,8 @@ final class CityGrain {
     private static final int QUARTER = 768;
     /** Of 128 dark roofs or paved spots, those that show as the gray between the two, as a voxel is wider than either. */
     private static final int MIXED = 51;
+    /** The same for towers where a voxel is wider than one, and shows what lies round it with it. */
+    private static final int WIDE_MIXED = 80;
     /** As high as this, a district is a centre of towers, which has its own look. */
     static final int TOWERS = 35;
     private static final long SALT_SPOT = 0x53706F74L, SALT_QUARTER = 0x517561727465L, SALT_STREET = 0x537472656574L, SALT_TONE = 0x546F6E65L, SALT_RUN = 0x52756E73L;
@@ -62,8 +64,9 @@ final class CityGrain {
     private static final int[] TURNS = {1, 2, 4, 5};
     /**
      * The far mesher gives a voxel the block that most of its neighbours show, so that what is strewn over much of a district grows
-     * together and swallows the rest. So all of it comes in nine kinds that look alike or nearly so, laid out so that no pair of
-     * voxels touches another of its own kind. A block in several lists has the same place in each. A full block and a double slab
+     * together and swallows the rest. So all of it comes in nine kinds that look alike or nearly so, laid out so that within
+     * a far column no pair of voxels touches another of its own kind. Across its edges two may, as each column has its own order.
+     * A block in several lists has the same place in each. A full block and a double slab
      * look the same. What a roof or a street can have is never a block that lies on open land as well, which the mesher would turn
      * to the grass beside it, and no list has leaves, which it takes for no ground.
      */
@@ -180,9 +183,10 @@ final class CityGrain {
         dry = district.dry;
         grid = looks.roofs() == CityRoofKit.AMERICAN;
         int width = 16 << level;
-        firstX = Math.floorDiv(x0 - voxel, QUARTER) - 1;
-        firstZ = Math.floorDiv(z0 - voxel, QUARTER) - 1;
-        wide = (width + 2 * voxel) / QUARTER + 4;
+        // A voxel past the edge asks for the one beside it as well.
+        firstX = Math.floorDiv(x0 - 2 * voxel, QUARTER) - 1;
+        firstZ = Math.floorDiv(z0 - 2 * voxel, QUARTER) - 1;
+        wide = (width + 4 * voxel) / QUARTER + 4;
         middles = level > STREETS ? null : new double[2 * wide * wide];
         if (middles != null) Arrays.fill(middles, Double.NaN);
         places = middles == null ? null : new int[2 * KEPT * KEPT];
@@ -294,7 +298,7 @@ final class CityGrain {
         long lot = mix(x >> 5, z >> 5, SALT_TONE);
         under = SHAFTS[(int) (lot & 3)];
         roof = true;
-        return softened(tops.flats[(int) (lot >>> 8 & 255) % tops.flats.length], lot >>> 20);
+        return softened(tops.flats[(int) (lot >>> 8 & 255) % tops.flats.length], lot >>> 20, level > STREETS ? WIDE_MIXED : MIXED);
     }
 
     private BlockState[] roof(int x, int z, int lift, long own) {
@@ -305,11 +309,11 @@ final class CityGrain {
         boolean small = (own >>> 18 & 15) < (lift < 10 ? 14 : lift < 17 ? 8 : 2), pitched = roll < (small ? .84 * kit.houses() : .55 * kit.blocks());
         under = unders[(small ? 1 : 5) + (int) (own >>> 30 & 3)];
         roof = true;
-        return softened(CityRoofKit.pick(!pitched ? tops.flats : small ? tops.tiles : tops.blockTiles, near, own >>> 22), own >>> 50);
+        return softened(CityRoofKit.pick(!pitched ? tops.flats : small ? tops.tiles : tops.blockTiles, near, own >>> 22), own >>> 50, MIXED);
     }
 
     /** A voxel is wider than a roof, and what lies round a dark one is light. */
-    private static BlockState[] softened(BlockState[] roof, long roll) { return roof == ASPHALT && (roll & 127) < MIXED ? BLENT : roof; }
+    private static BlockState[] softened(BlockState[] roof, long roll, int mixed) { return roof == ASPHALT && (roll & 127) < mixed ? BLENT : roof; }
 
     /** 2 where a wide street runs over a voxel, 1 for one of those between the wide ones, 0 for none. */
     private int street(int x, int z, double share) {

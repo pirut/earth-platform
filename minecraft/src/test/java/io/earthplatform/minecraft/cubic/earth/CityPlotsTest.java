@@ -8,6 +8,7 @@ import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CityWaterfront;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.LocalServers;
+import io.earthplatform.geography.globe.HeightMapFixture;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.CityPlots.Ground;
 import io.earthplatform.minecraft.cubic.earth.CityPlots.Tree;
@@ -623,6 +624,42 @@ class CityPlotsTest {
             if (!top.is(PODZOL)) out.put(i, top);
         }
         return out;
+    }
+
+    /** A column that lacked its land cover alone is made again when that comes, whatever has become of the server of the heights. */
+    @Test void aColumnWithoutLandCoverWaitsForNoHeights(@TempDir Path save) throws Exception {
+        boolean[] refused = {true};
+        HttpServer server = LocalServers.create();
+        server.setExecutor(Executors.newFixedThreadPool(8, Thread.ofPlatform().daemon().factory()));
+        server.start();
+        // Open country in the west, and a town east of home, which lies at 22 km.
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -.2, .2, (x, z) -> 16, (x, z) -> x < 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.BUILT_UP);
+             var houses = HeightMapFixture.town((x, y) -> 80); var map = houses.map(save.resolve("heights"), true);
+             var cover = new WorldCoverSource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(5))) {
+            houses.down = true;
+            server.createContext("/", exchange -> answer(exchange, world.coverBase, refused[0]));
+            CityEarthGenerator city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(-.2, .2), world.tiles, cover, null, null, null, null, save, false, CityEarthGenerator.Style.STREETS_V4, map);
+            city.enableShoreV1();
+            for (int level = 4; level <= 8; level++) for (int x : new int[] {0, 40_000}) {
+                var out = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+                city.farColumnCompact(level, x >> level + 4, 0, out);
+                assertTrue(out.provisional, "level " + level + " at " + x);
+                assertFalse(city.farDataReady(level, x >> level + 4, 0), "level " + level + " at " + x);
+            }
+            refused[0] = false;
+            var forget = WorldCoverSource.class.getDeclaredMethod("forgetRefusals");
+            forget.setAccessible(true);
+            forget.invoke(cover);
+            for (int level = 4; level <= 8; level++) for (int x : new int[] {0, 40_000}) {
+                for (int wait = 0; wait < 1000 && !city.farDataReady(level, x >> level + 4, 0); wait++) Thread.sleep(10);
+                assertTrue(city.farDataReady(level, x >> level + 4, 0), "the land cover is there, level " + level + " at " + x);
+                var out = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+                city.farColumnCompact(level, x >> level + 4, 0, out);
+                // Only now does a town know that it lacks heights, and waits for them.
+                assertEquals(x > 0, out.provisional, "level " + level + " at " + x);
+                assertEquals(x == 0, city.farDataReady(level, x >> level + 4, 0), "level " + level + " at " + x);
+            }
+        } finally { server.stop(0); }
     }
 
     /** San Gorgonio Pass: what the map calls built up along a freeway is the desert round it, and a desert town is still paved. */
