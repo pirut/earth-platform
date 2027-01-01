@@ -155,7 +155,7 @@ class CityIndoorsShapesTest {
                 dark++;
                 if (first < 0) first = i;
             }
-            if (dark > 0) faults.add(dark + " dark blocks, the first at height " + first / w / d + " in " + storeys.use(storeys.floor(first / w / d)));
+            if (dark > 0) faults.add(dark + " dark blocks, the first at " + (x0 + first % w) + "," + first / w / d + "," + (z0 + first / w % d) + " in " + storeys.use(storeys.floor(first / w / d)));
         }
 
         private boolean clear(int i) {
@@ -178,7 +178,7 @@ class CityIndoorsShapesTest {
                 int behind = i - facing.dx - facing.dz * w;
                 Element e = HomeCell.element(cells[i]);
                 if (e == Element.LIGHT && HomeCell.mount(cells[i]) == Mount.WALL && open(behind)) faults.add("a torch on a door or on nothing at height " + i / w / d);
-                if (e == Element.DOOR && HomeCell.frontDoor(cells[i]) && (HomeCell.element(cells[behind]) != Element.AIR && cells[behind] != 0))
+                if (e == Element.DOOR && HomeCell.frontDoor(cells[i]) && HomeCell.element(cells[behind]) != Element.AIR && HomeCell.element(cells[behind]) != Element.PASSAGE && cells[behind] != 0)
                     faults.add("before the door of a flat at height " + i / w / d + " there is " + HomeCell.element(cells[behind]));
             }
         }
@@ -262,8 +262,10 @@ class CityIndoorsShapesTest {
     @Test void twoTowersSideBySideBothHaveStairsOrNoHoleInTheFloor() {
         for (int gap = 0; gap <= 6; gap++) for (int height : new int[]{12, 16, 21}) {
             List<CityBuilding> parts = towers(CityUse.OFFICE, height, box(0, 0, 21 + gap, 14), box(1, 2, 10, 9), box(11 + gap, 2, 10, 9));
+            // At twelve blocks the lower one counts as a house, and nobody gets through a house to a tower.
+            assertEquals(height > 12, parts.getFirst().entered);
             assertEquals(List.of(), faults(parts, false), gap + " blocks between them, " + height + " high");
-            assertTrue(parts.stream().filter(b -> b.rooms().storeys != null).count() >= 2, "one of them at least can be entered");
+            if (height > 12) assertTrue(parts.stream().filter(b -> b.rooms().storeys != null).count() >= 2, "one of them at least can be entered: " + gap + " blocks between them, " + height + " high");
         }
         assertEquals(List.of(), faults(towers(CityUse.OFFICE, 16, box(0, 0, 36, 24), box(2, 4, 13, 12), box(20, 4, 13, 12)), true));
     }

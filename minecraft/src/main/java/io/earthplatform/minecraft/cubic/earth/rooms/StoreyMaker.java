@@ -32,7 +32,7 @@ final class StoreyMaker {
     private final List<Shaft> shafts = new ArrayList<>();
     private int[] ways = {};
     private int access = -1, flats;
-    /** The walls of flats with their doors in them, where a torch could get in the way. */
+    /** The walls of flats with their doors in them, and the blocks before those, where a torch would be in the way. */
     private boolean[] hung = {};
 
     StoreyMaker(Premises premises, int floor, int plan) {
@@ -88,7 +88,7 @@ final class StoreyMaker {
             for (int flat = 1; flat <= flats; flat++) if (low.has(flat)) {
                 HomePlan door = HomePlanner.door(low.shape(flat));
                 int i = door.out() == null ? -1 : p.index(door.outX() - door.out().dx, door.outZ() - door.out().dz);
-                if (i >= 0) hung[i] = true;
+                if (i >= 0) hung[i] = hung[p.index(door.outX(), door.outZ())] = true;
             }
         }
         lamps();
@@ -420,7 +420,11 @@ final class StoreyMaker {
                     continue;
                 }
             }
-            for (int i : mine) label[i] = badWay && (badGlass || badArea > 3) ? OPEN : SOLID;
+            // What lies between a corridor and another flat stays free, as it may be the only way to that.
+            boolean corridor = false, between = false;
+            for (int i : mine) for (int s : step) corridor |= label[i + s] == OPEN;
+            for (int k = 1; k < border.length; k++) between |= border[k] > 0;
+            for (int i : mine) label[i] = badWay && (badGlass || badArea > 3) || corridor && between ? OPEN : SOLID;
             pieces.changed(mine);
         }
         // Numbered in reading order.
@@ -532,9 +536,36 @@ final class StoreyMaker {
 
     private boolean place(int x, int z, Side facing, int wide, int deep, Group group) {
         boolean turned = facing == Side.EAST || facing == Side.WEST;
-        if (!fits(x, z, turned ? deep : wide, turned ? wide : deep)) return false;
+        int w = turned ? deep : wide, d = turned ? wide : deep;
+        if (!fits(x, z, w, d)) return false;
         group.put(new Spot(x, z, facing, wide, deep));
-        return true;
+        if (w == 1 || d == 1 || reached(x, z, w, d)) return true;
+        // Against a wall a place behind a counter could be shut in. All blocks of the box were free, so taking it back is simple.
+        for (int dz = 0; dz < d; dz++) for (int dx = 0; dx < w; dx++) {
+            int i = (z + dz) * width + x + dx;
+            free[i] = true;
+            for (int h = 1; h < layers; h++) cells[h * size + i] = HomeCell.AIR;
+        }
+        return false;
+    }
+
+    /** Whether all that is still free in a box can be walked to from round it. */
+    private boolean reached(int x, int z, int w, int d) {
+        long todo = 0, seen = 0;
+        for (int dz = 0; dz < d; dz++) for (int dx = 0; dx < w; dx++) {
+            int i = (z + dz) * width + x + dx;
+            if (!free[i]) continue;
+            long bit = 1L << dz * w + dx;
+            todo |= bit;
+            if (dx == 0 && free[i - 1] || dx == w - 1 && free[i + 1] || dz == 0 && free[i - width] || dz == d - 1 && free[i + width]) seen |= bit;
+        }
+        long west = 0;
+        for (int dz = 0; dz < d; dz++) west |= 1L << dz * w;
+        for (long last = 0; seen != last; ) {
+            last = seen;
+            seen |= (seen << w | seen >>> w | (seen & ~(west >>> 1 | 1L << d * w - 1)) << 1 | (seen & ~west) >>> 1) & todo;
+        }
+        return seen == todo;
     }
 
     /** Fills the floor with rows of a group, as close as they fit with a way between them. */
@@ -934,6 +965,7 @@ final class StoreyMaker {
     }
 
     private int torch(int i) {
+        if (hung.length > 0 && hung[i]) return -1;
         for (int s = 0; s < 4; s++) {
             int wall = i + step[s];
             if (hung.length > 0 && hung[wall]) continue;

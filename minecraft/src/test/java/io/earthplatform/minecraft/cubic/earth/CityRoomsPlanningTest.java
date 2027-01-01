@@ -229,7 +229,9 @@ class CityRoomsPlanningTest {
             CityPlan plan = CompletableFuture.supplyAsync(() -> CityPlan.build(32, 16, 1, town, new CitySource.Features(List.of(mapped), List.of()), b -> tower)).join();
             for (int y = 64; y < 128; y += 16) {
                 int from = y;
-                assertThrowsExactly(MissingTerrainException.class, () -> plan.rooms(from, from + 15), "nobody has planned these storeys");
+                // From the ninth storey on they share the plans of those below.
+                if (from < 96) assertThrowsExactly(MissingTerrainException.class, () -> plan.rooms(from, from + 15), "nobody has planned these storeys");
+                else try { plan.rooms(from, from + 15); } catch (MissingTerrainException later) { assertEquals(112, from, "only the highest storey is one of its own"); }
                 town.work();
                 CityRooms rooms = plan.rooms(from, from + 15).getFirst();
                 long before = rooms.storeys.bytes();

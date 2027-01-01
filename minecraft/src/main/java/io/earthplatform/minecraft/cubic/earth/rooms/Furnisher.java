@@ -712,7 +712,15 @@ final class Furnisher {
 
     /** One fixed light for a small room, more for a big one, as far apart as they go. */
     private void lights() {
-        int wanted = 1 + count / 26, placed = 0;
+        int x0 = Integer.MAX_VALUE, x1 = Integer.MIN_VALUE, z0 = x0, z1 = x1;
+        for (int k = 0; k < count; k++) {
+            x0 = Math.min(x0, site.x(list[k]));
+            x1 = Math.max(x1, site.x(list[k]));
+            z0 = Math.min(z0, site.z(list[k]));
+            z1 = Math.max(z1, site.z(list[k]));
+        }
+        // One in the middle does not reach the ends of a long passage. It takes one more for each.
+        int wanted = 1 + Math.max(count / 26, (x1 - x0 + z1 - z0) / 22 * 2), placed = 0;
         int[] lit = new int[wanted];
         // Lamps hang where three blocks are clear. In a room with no such place, or none left there, they go on a wall.
         boolean hanging = false;
