@@ -326,6 +326,9 @@ class CityCanalsTest {
             assertEquals(level + 2, canals.street(x + .5, 48.5, level - 3), 1e-6, "nor low ground moves it");
         }
         assertEquals(level + 9, canals.street(.5, 90, level + 9), "further off it is as it was");
+        // Nor does a bridge over it bring it down to the water.
+        assertEquals(.5, canals.room(.5, 48.5));
+        assertTrue(canals.room(.5, 90) > 100);
     }
 
     @Test void canalsNeedTheLineOfOne() throws Exception {

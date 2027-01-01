@@ -531,6 +531,15 @@ final class CityCanals {
         return s == NOTHING || s.away[index(x, z)] >= 3 ? height : Math.max(height, s.level[index(x, z)] + 2);
     }
 
+    /** How far a street can go down at a point of its middle line to pass under a bridge without letting a canal beside it run out. */
+    double room(double x, double z) {
+        int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
+        Square s = square(bx, bz);
+        double away = s == NOTHING ? Float.MAX_VALUE : s.away[index(bx, bz)];
+        // Its near side can be ten blocks closer, where it is two blocks over the water.
+        return away > BANK ? Double.MAX_VALUE : .5 + Math.max(0, away - 20) / 2;
+    }
+
     /** The height of a street that has this one without canals: high enough beside and over the water, and not too high. */
     double street(double x, double z, double height) {
         int bx = (int) Math.floor(x), bz = (int) Math.floor(z);

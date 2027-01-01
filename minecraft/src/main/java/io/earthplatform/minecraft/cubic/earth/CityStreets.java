@@ -221,7 +221,7 @@ final class CityStreets {
                 }
                 by = Math.min(by, -pass.depth(ways, along));
             }
-            return by;
+            return by < 0 && terrain.canals() != null ? Math.max(by, -terrain.canals().room(x, z)) : by;
         }
 
         private double node(int k) {
