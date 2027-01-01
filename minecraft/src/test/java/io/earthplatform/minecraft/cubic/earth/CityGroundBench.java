@@ -288,6 +288,23 @@ class CityGroundBench {
         }
     }
 
+    /** Any place, as name,latitude,longitude, with its real climate and the looks a new world has. */
+    @Test @EnabledIfEnvironmentVariable(named = "EARTH_STREETS_AT", matches = ".+") void anywhere() throws Exception {
+        String[] p = System.getenv("EARTH_STREETS_AT").split(",");
+        Place place = new Place(p[0], Double.parseDouble(p[1]), Double.parseDouble(p[2]));
+        try (var world = new CityStreetsBench.World(-1, 0)) {
+            Town town = new Town(world, place, CityEarthGenerator.Style.STREETS_V4);
+            count(town, place.name());
+            draw(town, place.name());
+            for (int j = 0; j < SIDE; j += 32) for (int i = 0; i < SIDE; i += 32) {
+                int x = town.x0 + i, z = town.z0 + j;
+                var at = town.city.grid().tryBlockCentre(x, z);
+                System.out.printf(Locale.ROOT, "AT %d %d | cover %d %s | %s%n", i, j, io.earthplatform.minecraft.cubic.CubicSettings.cover().certainCode(at.latitude(), at.longitude(), 0),
+                        town.on[j * SIDE + i].getBlock(), world.climate.at(at.latitude(), at.longitude(), town.walk[j * SIDE + i] / 2 - 64));
+            }
+        }
+    }
+
     @Test @EnabledIfEnvironmentVariable(named = "EARTH_FIND", matches = ".+") void find() throws Exception {
         for (String at : System.getenv("EARTH_FIND").split(";")) try (var world = new CityStreetsBench.World()) {
             String[] p = at.split(",");

@@ -131,7 +131,7 @@ public class EarthGenerator extends SurfaceGenerator {
             TERRACOTTA = Blocks.TERRACOTTA.defaultBlockState(), RED_SANDSTONE = Blocks.RED_SANDSTONE.defaultBlockState(),
             CALCITE = Blocks.CALCITE.defaultBlockState(), POWDER_SNOW = Blocks.POWDER_SNOW.defaultBlockState(),
             ORANGE_TERRACOTTA = Blocks.ORANGE_TERRACOTTA.defaultBlockState(), DIORITE = Blocks.DIORITE.defaultBlockState(),
-            POOL = Blocks.WATER.defaultBlockState(), BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), BLACKSTONE = Blocks.BLACKSTONE.defaultBlockState(), TUFF = Blocks.TUFF.defaultBlockState(),
+            POOL = Blocks.WATER.defaultBlockState(), BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), DEEPSLATE = Blocks.DEEPSLATE.defaultBlockState(), BLACKSTONE = Blocks.BLACKSTONE.defaultBlockState(), TUFF = Blocks.TUFF.defaultBlockState(),
             RED_TERRACOTTA = Blocks.RED_TERRACOTTA.defaultBlockState(), LIGHT_GRAY_TERRACOTTA = Blocks.LIGHT_GRAY_TERRACOTTA.defaultBlockState();
     /** Badlands rock colors, plain and orange the most common. */
     private static final BlockState[] BANDS = {TERRACOTTA, Blocks.ORANGE_TERRACOTTA.defaultBlockState(), Blocks.YELLOW_TERRACOTTA.defaultBlockState(),
@@ -495,9 +495,13 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final int STRATA_MEMO_SIZE = 64, STRATA_MEMO_MASK = STRATA_MEMO_SIZE - 1;
 
     private static final class ColumnMemo {
+        /** Whether the column being dressed is filled in where a town stood. */
+        boolean townFill;
         /** The column whose surface is being made, and whether it was found to be rainforest. */
         int atX = Integer.MIN_VALUE, atZ = Integer.MIN_VALUE;
         boolean rainforest;
+        /** Whether only the biome is wanted of the surfaces this thread makes. */
+        boolean biomeOnly;
         /** The column last asked whose plants it has, and the answer: several rules ask of each column. */
         int islandX, islandZ;
         @Nullable EarthIslands.Flora island;
@@ -695,6 +699,8 @@ public class EarthGenerator extends SurfaceGenerator {
         glacierFed.shed();
         levelCells.shed();
         saltPans.shed();
+        wildCells.shed();
+        marshCells.shed();
         surveys.shed();
         if (seaFloor != null) {
             seaFloor.shed();
@@ -702,6 +708,8 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         wideCaps.shed();
         cones.shed();
+        lavaFlows.shed();
+        highCells.shed();
         canopyColumns.shed();
         giantCells.shed();
         groveColumns.shed();
@@ -829,6 +837,7 @@ public class EarthGenerator extends SurfaceGenerator {
             plain[zoom] = bare == bareEarth ? new GlobalElevation(grid, asIs, zoom) : elevation[zoom];
         }
         roaded = bare;
+        broad = GlobalElevation.certain(grid, new Composite(), FAR_ZOOM);
         levels = this.roads == null ? plain[WATER_ZOOM] : new GlobalElevation(grid, tiles::tile, WATER_ZOOM);
         towerGround = this.roads == null ? plain[TOWER_ZOOM] : new GlobalElevation(grid, tiles::tile, TOWER_ZOOM);
         bank = this.roads == null ? elevation[WATER_ZOOM] : new GlobalElevation(grid, bare, WATER_ZOOM);
@@ -888,6 +897,11 @@ public class EarthGenerator extends SurfaceGenerator {
             }
         }, badlands);
         canyonBeds = new CanyonBeds(new SimplexNoise(new LegacyRandomSource(seed ^ 0x43414E594F4EL))::getValue);
+        lavaFlows = new LavaFlows(seed, new LavaFlows.Keep() {
+            @Override public <V> V get(RotatingCache<Long, Shared<V>> kept, ConcurrentHashMap<Long, CompletableFuture<Shared<V>>> inFlight, long key, Supplier<V> make) {
+                return shared(kept, inFlight, key, make).value;
+            }
+        });
         towers = new Towers(seed, new Towers.Globe() {
             @Override public double metres(double x, double z) { return towerGround.metres(x, z); }
             @Override public double metresPerBlock(double z) { return grid.groundMetresPerBlock(0, z); }
@@ -899,10 +913,10 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * In relief v3 limestone and basalt walls and the pale and grey ice of glacier fronts, calcite and diorite, are one rock from
+     * In relief v3 granite, limestone and basalt walls and the pale and grey ice of glacier fronts, calcite and diorite, are one rock from
      * top to foot. Older worlds have diorite and basalt under some tops too, and keep the stone below them.
      */
-    @Override protected boolean cliffRock(BlockState under) { return reliefV3 && (under == DIORITE || under == BASALT || under == CALCITE) || super.cliffRock(under); }
+    @Override protected boolean cliffRock(BlockState under) { return reliefV3 && (under == DIORITE || under == BASALT || under == CALCITE || under == DEEPSLATE || under == ANDESITE) || super.cliffRock(under); }
     @Override protected Strata.Layers layers(int x, int z) { return beds(x, z); }
 
     @Override public String id() { return ID; }
@@ -914,6 +928,10 @@ public class EarthGenerator extends SurfaceGenerator {
     protected boolean cities() { return false; }
     /** Whether mapped plots pave a town and lay out its gardens, so that built-up land is plain ground here. */
     protected boolean plainTowns() { return false; }
+    /** Whether a place is in dry country, for {@link #plainTowns}. */
+    protected boolean dryTown(int x, int z) { return false; }
+    /** Yearly rain in mm under which a town is in dry country, in streets-v4. */
+    static final int DRY_RAIN = 350;
     public GlobeProjection grid() { return grid; }
 
     /**
@@ -1153,9 +1171,12 @@ public class EarthGenerator extends SurfaceGenerator {
     private static int pixelY(double latitude, int zoom) { return Mth.floor(MercatorGrid.UNIT.pixelY(MercatorGrid.UNIT.blockZ(new GeoPoint(latitude, 0)), zoom)); }
 
     /** Whether the land cover has no data at a point only because its server refused the file. */
-    private boolean refused(double latitude, double longitude) {
+    private boolean refused(double latitude, double longitude) { return refused(latitude, longitude, WATER_OVERVIEW); }
+
+    /** The same, asked of the overview that was read, so that nothing more is fetched for it. */
+    private boolean refused(double latitude, double longitude, int overview) {
         try {
-            cover.certainCode(latitude, longitude, WATER_OVERVIEW);
+            cover.certainCode(latitude, longitude, overview);
             return false;
         } catch (RefusedDataException refused) {
             if (Thread.currentThread().isInterrupted()) throw refused;
@@ -1164,7 +1185,8 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** The file of the land cover a point lies in. */
-    private static long coverFile(GeoPoint point) { return Math.floorDiv((long) Math.floor(point.latitude()), WorldCoverSource.SQUARE) * 1000L + Math.floorDiv((long) Math.floor(point.longitude()), WorldCoverSource.SQUARE); }
+    private static long coverFile(GeoPoint point) { return coverFile(point.latitude(), point.longitude()); }
+    private static long coverFile(double latitude, double longitude) { return Math.floorDiv((long) Math.floor(latitude), WorldCoverSource.SQUARE) * 1000L + Math.floorDiv((long) Math.floor(longitude), WorldCoverSource.SQUARE); }
 
     /** {@link #mapArrivals} in worlds pinned to the sea's floor, whose surveys of water cells are made anew once a refused file has come. Always 0 in others: they keep what a refusal made. */
     int floorArrivals() { return seaFloor == null ? 0 : mapArrivals.getAsInt(); }
@@ -1313,6 +1335,8 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Zoom of the elevation the far terrain's surveys (strata, salt pans) read. */
     private static final int FAR_ZOOM = 11;
+    /** The composite at {@link #FAR_ZOOM} for what relief v3 keeps of wide country: it tells of every tile that still lacks a neighbour. */
+    private final GlobalElevation broad;
     /** Zoom the towers find hills in, near and far alike: pixels about 20 metres across. */
     private static final int TOWER_ZOOM = 13;
     /** Zoom of the coarsest elevation the far levels read. */
@@ -3818,6 +3842,8 @@ public class EarthGenerator extends SurfaceGenerator {
             for (HydroCache<?> cache : new HydroCache<?>[] {reaches, waterCells, strayCells, coverWater, riverNodes, townClimbs, crests, mayDrown,
                     openSea, slopeTiles, slopes, icyCells, townShares, glacierFed, levelCells, saltPans, surveys, bridgeCells, wallCells}) cache.clear();
             dryCells.clear();
+            wildCells.clear();
+            marshCells.clear();
             seaAround.clear();
             horizonSeaAround.clear();
             seaFinder = new SeaFinder(floorArrivals(), new OpenSea(this::coverWater));
@@ -4525,11 +4551,310 @@ public class EarthGenerator extends SurfaceGenerator {
      * asked at the column itself the answer changed along the coarse pixels' edges, so a town filled in as rectangles of
      * beach sand and marsh with dead straight borders. Warped, the filled-in classes meet along ragged, wandering lines.
      */
-    private int townWild(int x, int z, int voxel) {
+    private int townWild(int x, int z, int voxel, @Nullable Local local) {
+        if (roads != null) return wildTown(x, z, voxel, local);
         double dx = warpX.getValue(x / 160.0 - 21.3, z / 160.0 + 6.2) * 48 + warpX.getValue(x / 41.0 + 3.7, z / 41.0 - 12.9) * 14,
                 dz = warpZ.getValue(x / 160.0 - 21.3, z / 160.0 + 6.2) * 48 + warpZ.getValue(x / 41.0 + 3.7, z / 41.0 - 12.9) * 14;
         return wild(x + dx + grain(x, z, 0x544F57L) * 2, z + dz + grain(x, z, 0x544F5AL) * 2, voxel);
     }
+
+    /** Cells, in blocks, a world without cities decides a town's wild cover by. */
+    private static final int WILD_CELL = 64;
+    /** What a point on each of {@link #WILD_RINGS} counts for, and how many of them lie near. */
+    private static final int[] WILD_WEIGHTS = {3, 2, 2, 1};
+    private static final int VALLEY_RINGS = 3;
+    /**
+     * How far over or under the green land about it, in metres, a river valley's ground goes back to green, whatever bare lots
+     * lie nearer; and how far over it the land is the desert's.
+     */
+    private static final int VALLEY_RISE = 10, DESERT_RISE = 25;
+    /**
+     * Points of green lowland it takes to make a valley of a cell where the map has flooded grassland; and points of fields
+     * anywhere else, where a farm or two far out in the desert are no river's plain.
+     */
+    private static final int VALLEY_POINTS = 2, FIELD_POINTS = 3;
+    /** Zoom the farthest ring's heights are read at, some 300 m a pixel: the tiles in use reach no farther than the others'. */
+    private static final int WIDE_ZOOM = 9;
+    /** Most rain, in mm a year, where only a river makes a plain green, and where bare ground in the tropics is the land itself. */
+    private static final int FLOOD_PLAIN_RAIN = 300, BARE_TROPICS_RAIN = 700;
+
+    /**
+     * A cell's wild cover with a vote for open bare ground and with none, and with one but none for fields; how many points are green lowland, which scrub is not,
+     * and how high the middle one of them lies, and the same of the fields; and how high the cell itself lies, without roofs.
+     */
+    private record WildCell(int open, int green, int unfarmed, int greens, float greenHeight, int fields, float fieldHeight, float ground) {}
+    private final HydroCache<Shared<WildCell>> wildCells = new HydroCache<>(1 << 16, age);
+    private final ConcurrentHashMap<Long, CompletableFuture<Shared<WildCell>>> wildCellsInFlight = new ConcurrentHashMap<>();
+
+    /** Where a column lies among the cells of a size, which blend along a wandering line: the first cell and how far into it. */
+    private double townCellX(int x, int z, int size) {
+        return (x + warpX.getValue(x / 160.0 - 21.3, z / 160.0 + 6.2) * 48 + warpX.getValue(x / 41.0 + 3.7, z / 41.0 - 12.9) * 14) / size - 0.5;
+    }
+
+    private double townCellZ(int x, int z, int size) {
+        return (z + warpZ.getValue(x / 160.0 - 21.3, z / 160.0 + 6.2) * 48 + warpZ.getValue(x / 41.0 + 3.7, z / 41.0 - 12.9) * 14) / size - 0.5;
+    }
+
+    /**
+     * {@link #townWild} in a world without cities, where the filled-in ground is all there is to see: decided by cells that
+     * blend along a wandering line, so that it lies in calm stretches, near as from afar. A dry country's river valley
+     * goes back to its green flood plain.
+     */
+    private int wildTown(int x, int z, int voxel, Local local) {
+        int size = Math.max(WILD_CELL, voxel);
+        double fx = townCellX(x, z, size), fz = townCellZ(x, z, size);
+        int ix = Mth.floor(fx), iz = Mth.floor(fz);
+        double tx = fx - ix, tz = fz - iz;
+        ClimateZone zone = local.zone();
+        boolean hot = zone == ClimateZone.HOT_DESERT || zone == ClimateZone.HOT_STEPPE
+                || zone == ClimateZone.TROPICAL_DRY && local.rain() < BARE_TROPICS_RAIN;
+        // Open bare ground is the land itself in a dry country only; elsewhere it is cleared or dug.
+        boolean arid = hot || zone == ClimateZone.COLD_DESERT || zone == ClimateZone.COLD_STEPPE;
+        int eco = ecoregion(x, z), biome = eco == 0 ? Ecoregions.NONE : Ecoregions.get().biome(eco);
+        boolean parched = hot && local.rain() < FLOOD_PLAIN_RAIN;
+        int[] codes = new int[4], unfarmed = new int[4];
+        double valley = 0, rise = 0;
+        for (int k = 0; k < 4; k++) {
+            WildCell cell = wildCell(ix + (k & 1), iz + (k >> 1), size, voxel, chunkOf(x, z, voxel));
+            codes[k] = arid ? cell.open : cell.green;
+            unfarmed[k] = cell.unfarmed;
+            if (!parched) continue;
+            double share = share(k, tx, tz);
+            boolean marshland = biome == Ecoregions.FLOODED_GRASSLAND && cell.greens >= VALLEY_POINTS;
+            if (!marshland && cell.fields < FIELD_POINTS) continue;
+            valley += share;
+            rise += share * (cell.ground - (marshland ? cell.greenHeight : cell.fieldHeight));
+        }
+        // Along a desert's river the height tells the valley from the desert over it: a city fills the valley up to its
+        // edge, and the open ground nearest to it is often the desert's.
+        boolean farmed = false;
+        if (valley > 0.5) {
+            rise /= valley;
+            if (Math.abs(rise) <= VALLEY_RISE) return FLOOD_PLAIN;
+            if (rise > DESERT_RISE) return WorldCoverSource.BARE;
+            farmed = rise >= -DESERT_RISE;
+        }
+        int code = most(codes, tx, tz, -1);
+        // A farm or two far out in the desert do not make a town one: fields go by the same points and heights. Then it is
+        // what else lies round it, and sand where nothing does.
+        if (code == WorldCoverSource.CROPLAND && parched && !farmed && (code = most(unfarmed, tx, tz, WorldCoverSource.NO_DATA)) == WorldCoverSource.NO_DATA) return WorldCoverSource.BARE;
+        if (code == WorldCoverSource.BARE || code == WorldCoverSource.CROPLAND) return code;
+        // Mangroves stand at the water and sawgrass at the marsh, not wherever a town among them lies low: nor where nothing
+        // but them is mapped round it, and the climate would fill it in.
+        if (local.temperature() >= 10 && (biome == Ecoregions.MANGROVE && !marshNear(x, z, voxel, true)
+                || biome == Ecoregions.FLOODED_GRASSLAND && !marshNear(x, z, voxel, false)))
+            return code == WorldCoverSource.NO_DATA && parched ? WorldCoverSource.BARE : DRY_PARKLAND;
+        return code;
+    }
+
+    /** How much the k-th of the four cells round a column counts, by how far into them it lies. */
+    private static double share(int k, double tx, double tz) { return ((k & 1) == 0 ? 1 - tx : tx) * (k < 2 ? 1 - tz : tz); }
+
+    /** Of four cells' codes the one that counts for most at a column; one code has no vote unless there is no other. */
+    private static int most(int[] codes, double tx, double tz, int voteless) {
+        double[] shares = new double[4];
+        int most = 0;
+        for (int k = 0; k < 4; k++) for (int j = 0; j <= k; j++) if (codes[j] == codes[k]) { shares[j] += share(k, tx, tz); break; }
+        for (int k = 1; k < 4; k++) if (codes[k] != voteless && (codes[most] == voteless || shares[k] > shares[most])) most = k;
+        return codes[most];
+    }
+
+    /** The most trees any cover {@link #wildTown} may give a column can roll, as {@link #treeRolls}: it asks no climate. */
+    private int wildTownRolls(int x, int z, int ground) {
+        int ix = Mth.floor(townCellX(x, z, WILD_CELL)), iz = Mth.floor(townCellZ(x, z, WILD_CELL));
+        int most = Math.max(treeRolls(PARKLAND, ground, x, z), treeRolls(FLOOD_PLAIN, ground, x, z));
+        for (int k = 0; k < 4; k++) {
+            WildCell cell = wildCell(ix + (k & 1), iz + (k >> 1), WILD_CELL, 1, chunkOf(x, z, 1));
+            int open = treeRolls(cell.open, ground, x, z), green = treeRolls(cell.green, ground, x, z);
+            // Where no point has a vote the climate fills the town in, with anything.
+            if (open < 0 || green < 0) return -1;
+            most = Math.max(most, Math.max(Math.max(open, green), treeRolls(cell.unfarmed, ground, x, z)));
+        }
+        return most;
+    }
+
+    /** Cells, in blocks, and whether each has mapped marsh, or marsh or open water, within about a hundred blocks. */
+    private static final int MARSH_CELL = 32;
+    private final HydroCache<Shared<Boolean>> marshCells = new HydroCache<>(1 << 16, age);
+    private final ConcurrentHashMap<Long, CompletableFuture<Shared<Boolean>>> marshCellsInFlight = new ConcurrentHashMap<>();
+
+    /** Whether mapped marsh, or open water where that counts too, lies within about a hundred blocks. */
+    private boolean marshNear(int x, int z, int voxel, boolean orWater) {
+        int size = Math.max(MARSH_CELL, voxel);
+        // Blended between cells along a wandering line, as a salt pan's are, so its edge is no grid of squares.
+        double fx = x / (double) size - 0.5 + warpX.getValue(x / 47.0, z / 47.0) * 0.45, fz = z / (double) size - 0.5 + warpZ.getValue(x / 47.0, z / 47.0) * 0.45;
+        int ix = Mth.floor(fx), iz = Mth.floor(fz);
+        double tx = fx - ix, tz = fz - iz, share = 0;
+        for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++)
+            if (marshCell(ix + i, iz + j, size, voxel, orWater, chunkOf(x, z, voxel))) share += (i == 0 ? 1 - tx : tx) * (j == 0 ? 1 - tz : tz);
+        return share > 0.5;
+    }
+
+    private boolean marshCell(int cx, int cz, int size, int voxel, boolean orWater, long chunk) {
+        long key = townKey(cx, cz, voxel) ^ (orWater ? 1L << 61 : 0);
+        return townCell(marshCells, marshCellsInFlight, key, chunk, () -> {
+            int x = Mth.floor((cx + 0.5) * size), z = Mth.floor((cz + 0.5) * size);
+            TownCover land = new TownCover();
+            for (int reach = 0; reach <= 108; reach += 36) for (int k = 0; k < (reach == 0 ? 1 : 8); k++) {
+                int code = land.at(x + (int) (RING_X[k] * reach), z + (int) (RING_Z[k] * reach), voxel);
+                if (orWater && code == WorldCoverSource.WATER || code == WorldCoverSource.MANGROVES || code == WorldCoverSource.WETLAND) return true;
+            }
+            return false;
+        });
+    }
+
+    /** A cell's key among those read for voxels of a size: a quick stand-in reads other cover, and heights of its own level's zoom. */
+    private long townKey(int cx, int cz, int voxel) {
+        int level = previewing.get()[0];
+        return ((long) level << 57 | (long) (cx & 0x3FFFFFF) << 31 | (long) (cz & 0x3FFFFFF) << 5 | Integer.numberOfTrailingZeros(voxel)) ^ arrivalMark();
+    }
+
+    /**
+     * A cell kept, or made once for all who ask; made while a refused file was lacking, all who use it lack the same. The server
+     * thread never waits for one, not even for one that another thread is making: its cover and heights reach kilometres past
+     * the column, so it is told to ask again while another thread makes it.
+     */
+    private <V> V townCell(HydroCache<Shared<V>> cells, ConcurrentHashMap<Long, CompletableFuture<Shared<V>>> flights, long key, long chunk, Supplier<V> make) {
+        Shared<V> known = cells.get(key);
+        if (usable(known)) return known.value;
+        int made = age();
+        if (!"Server thread".equals(Thread.currentThread().getName())) {
+            if (chunk == FAR) return shared(cells, flights, key, made, make).value;
+            townsHeld.compute(chunk, (at, held) -> held == null ? new Held(1, System.nanoTime()) : new Held(held.threads + 1, held.since));
+            try { return shared(cells, flights, key, made, make).value; }
+            finally { townsHeld.compute(chunk, (at, held) -> held == null || held.threads == 1 ? null : new Held(held.threads - 1, held.since)); }
+        }
+        int level = previewing.get()[0];
+        if (!flights.containsKey(flight(key, made))) Thread.ofVirtual().start(() -> {
+            previewing(level);
+            try { shared(cells, flights, key, made, make); }
+            catch (RuntimeException later) { /* Whoever asks next meets it. */ }
+        });
+        throw new MissingTerrainException("The wild land round a town is not loaded yet");
+    }
+
+    /** The threads making or awaiting town cells for a chunk column, and since when, by {@link System#nanoTime}. */
+    private record Held(int threads, long since) {}
+    private final ConcurrentHashMap<Long, Held> townsHeld = new ConcurrentHashMap<>();
+    /** How long the server thread bears with a town cell of a column it waits for: most are made in far less. */
+    private static final long TOWN_PATIENCE = 5_000_000;
+    /** No chunk column: that of a voxel wider than a block, which nothing near waits for. */
+    private static final long FAR = Long.MIN_VALUE;
+    private static long chunkOf(int x, int z, int voxel) { return voxel > 1 ? FAR : (long) (x >> 4) << 32 | (z >> 4) & 0xFFFFFFFFL; }
+
+    /**
+     * The land cover as a town's cell reads it, which notes where it has no data only because a file was refused, or where the
+     * waterline may run otherwise for want of the next file, whose pixels shore v2 blurs with it. Asked once for each file.
+     */
+    private final class TownCover {
+        private final int asOf = cover.arrivalCounter().getAsInt();
+        private final it.unimi.dsi.fastutil.longs.LongArraySet asked = new it.unimi.dsi.fastutil.longs.LongArraySet(4);
+
+        int at(double x, double z, int voxel) {
+            int code = cover(x, z, voxel);
+            // This thread may remember it from before the file came.
+            if (code == WorldCoverSource.NO_DATA) code = water(coverAt(x, z, voxel));
+            int overview;
+            if (code == WorldCoverSource.NO_DATA && warpedCoverPoint(x, z, voxel) instanceof GeoPoint read)
+                ask(read.latitude(), read.longitude(), coverOverview(x, z, voxel));
+            if (shoreV2(voxel) == null || (overview = coverOverview(x, z, voxel)) > EarthShoreV2.WET_OVERVIEW || code != WorldCoverSource.NO_DATA && whole(x, z, voxel)) return code;
+            if (!(grid.tryGeographic(x + 0.5, z + 0.5) instanceof GeoPoint point)) return code;
+            double reach = (double) (EarthShoreV2.EVEN << overview) / WorldCoverSource.PIXELS_PER_DEGREE;
+            for (int k = 0; k < 4; k++) ask(Mth.clamp(point.latitude() + ((k & 1) == 0 ? -reach : reach), -90, 90), point.longitude() + (k < 2 ? -reach : reach), overview);
+            return code;
+        }
+
+        /** Whether the cover was told from one kind of land all round, and no waterline was looked for. Not for no data: that is read again, and a refused file reads the same. */
+        private boolean whole(double x, double z, int voxel) {
+            int ix = (int) x, iz = (int) z;
+            return ix == x && iz == z && cellCover(coverMemo(), ix, iz, voxel) >= 0;
+        }
+
+        private void ask(double latitude, double longitude, int overview) {
+            // It may have come since it was read.
+            if (asked.add(coverFile(latitude, longitude)) && (refused(latitude, longitude, overview) || cover.arrivalCounter().getAsInt() != asOf)) lacksCover(asOf);
+        }
+    }
+
+    /**
+     * The wild cover round a cell of a town: what most of the points on the rings of {@link #wild} are, the nearer counting
+     * for more, so that no single park or lawn decides. Marsh has no vote: it lies where it is mapped. Two answers, as the
+     * cell knows no climate: with a vote for bare ground that lies open, not among buildings, and without.
+     */
+    private WildCell wildCell(int cx, int cz, int size, int voxel, long chunk) {
+        int read = Math.max(16, voxel);
+        return townCell(wildCells, wildCellsInFlight, townKey(cx, cz, read), chunk, () -> {
+            double x = (cx + 0.5) * size, z = (cz + 0.5) * size;
+            TownCover land = new TownCover();
+            int[] with = new int[256], without = new int[256];
+            double[] lowland = new double[WILD_RINGS.length * 16], field = new double[WILD_RINGS.length * 8];
+            int lows = 0, fields = 0;
+            int open = WorldCoverSource.NO_DATA, unfarmed = WorldCoverSource.NO_DATA, green = WorldCoverSource.NO_DATA;
+            // The tiles as they are: no roofs stand where the map shows green land, and working out the ground under a town
+            // for every cell the far terrain reaches would cost more than all else here.
+            GlobalElevation dem = survey(FAR_ZOOM);
+            for (int ring = 0; ring < WILD_RINGS.length; ring++) {
+                int radius = WILD_RINGS[ring], pixel = Math.max(16, Integer.highestOneBit(radius / 16)), width = Math.max(read, pixel);
+                // As far as near by: a coarse voxel's own reach would find a town beside half the desert's points.
+                int lots = Math.max(40, pixel * 2);
+                boolean near = ring < VALLEY_RINGS;
+                int nearLows = lows;
+                for (int i = 0; i < 8; i++) {
+                    double px = x + RING_X[i] * radius, pz = z + RING_Z[i] * radius;
+                    int code = land.at(px, pz, width);
+                    if (code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA
+                            || code == WorldCoverSource.WETLAND || code == WorldCoverSource.MANGROVES) continue;
+                    boolean bare = code == WorldCoverSource.BARE;
+                    if (bare && inTown(land::at, px, pz, lots, width)) continue;
+                    // A town in the woods becomes open parkland, as in wild().
+                    if (code == WorldCoverSource.TREE_COVER) code = PARKLAND;
+                    if ((with[code] += WILD_WEIGHTS[ring]) > with[open]) open = code;
+                    if (code != WorldCoverSource.CROPLAND && with[code] > with[unfarmed]) unfarmed = code;
+                    if (bare) continue;
+                    if ((without[code] += WILD_WEIGHTS[ring]) > without[green]) green = code;
+                    if (code == WorldCoverSource.SHRUBLAND) continue;
+                    double height = (near ? dem : survey(WIDE_ZOOM)).metres(px, pz);
+                    lowland[lows++] = height;
+                    if (code == WorldCoverSource.CROPLAND) field[fields++] = height;
+                }
+                // The land near by says best how high the valley lies.
+                if (!near && nearLows >= VALLEY_POINTS) lows = nearLows;
+            }
+            // In the midst of a big city between river and desert too few may be found: look between those points as well.
+            int eco = lows < VALLEY_POINTS ? ecoregion(Mth.floor(x), Mth.floor(z)) : 0;
+            if (eco != 0 && Ecoregions.get().biome(eco) == Ecoregions.FLOODED_GRASSLAND) for (int ring = VALLEY_RINGS - 1; ring < WILD_RINGS.length && lows < VALLEY_POINTS; ring++) {
+                int radius = WILD_RINGS[ring], width = Math.max(read, Integer.highestOneBit(radius / 16));
+                for (int i = 0; i < 8; i++) {
+                    double angle = (i + 0.5) * Math.PI / 4, px = x + Math.cos(angle) * radius, pz = z + Math.sin(angle) * radius;
+                    int code = land.at(px, pz, width);
+                    if (code == WorldCoverSource.TREE_COVER || code == WorldCoverSource.GRASSLAND || code == WorldCoverSource.CROPLAND)
+                        lowland[lows++] = (ring < VALLEY_RINGS ? dem : survey(WIDE_ZOOM)).metres(px, pz);
+                }
+            }
+            return new WildCell(open, green, unfarmed, lows, middle(lowland, lows), fields, middle(field, fields), (float) lowGround(dem, x, z));
+        });
+    }
+
+    private static float middle(double[] heights, int count) {
+        Arrays.sort(heights, 0, count);
+        return count == 0 ? 0 : (float) heights[(count - 1) / 2];
+    }
+
+    /**
+     * The ground round a point as low as its streets and yards, in metres, from tiles that read the roofs too: so a town's
+     * height is the same at every level, where the columns' own have the roofs in them from {@value #PLAIN_VOXEL} blocks a voxel on.
+     */
+    private static double lowGround(GlobalElevation dem, double x, double z) {
+        double[] all = new double[STREET_RINGS.length * 8 + 1];
+        int n = 0;
+        all[n++] = dem.metres(x, z);
+        for (int reach : STREET_RINGS) for (int k = 0; k < 8; k++) all[n++] = dem.metres(x + RING_X[k] * reach, z + RING_Z[k] * reach);
+        Arrays.sort(all);
+        return all[STREET_RANK];
+    }
+
+    private static final int[] STREET_RINGS = {90, 180};
+    private static final int STREET_RANK = 2;
 
     /** Blocks either way that a column reads its ground cover from, up close. */
     private static final int GRAIN = 2;
@@ -4563,34 +4888,61 @@ public class EarthGenerator extends SurfaceGenerator {
         return worldCoverAt(x, z, voxel);
     }
 
-    private int worldCoverAt(double x, double z, int voxel) {
+    private int worldCoverAt(double x, double z, int voxel) { return worldCoverAt(x, z, voxel, false); }
+
+    /**
+     * Asks again for the land cover of a place that seemed to have none: its server may have refused the file. If it still does, what is
+     * being made lacks it. If it came in the meantime this is its answer, which memos of worlds without the sea's floor miss.
+     */
+    private int lateCover(int x, int z, int voxel) {
+        if (quick()) return WorldCoverSource.NO_DATA;
+        int[] code = {WorldCoverSource.NO_DATA};
+        unlessCoverRefused(() -> {
+            code[0] = worldCoverAt(x, z, voxel, true);
+            return true;
+        });
+        return code[0];
+    }
+
+    private int worldCoverAt(double x, double z, int voxel, boolean certain) {
         double metresPerBlock = grid.groundMetresPerBlock(x, z);
         double wx = warpCoverX(x, z, voxel, metresPerBlock), wz = warpCoverZ(x, z, voxel, metresPerBlock);
         int overview = overview(metresPerBlock, voxel);
         if (mercator != null) {
             double lat = mercator.latitude(wz + 0.5);
-            return Double.isNaN(lat) ? WorldCoverSource.NO_DATA : cover.code(lat, mercator.longitude(wx + 0.5), overview);
+            if (Double.isNaN(lat)) return WorldCoverSource.NO_DATA;
+            return certain ? cover.certainCode(lat, mercator.longitude(wx + 0.5), overview) : cover.code(lat, mercator.longitude(wx + 0.5), overview);
         }
         GeoPoint point = grid.tryGeographic(wx + 0.5, wz + 0.5);
-        return point == null ? WorldCoverSource.NO_DATA : cover.code(point.latitude(), point.longitude(), overview);
+        if (point == null) return WorldCoverSource.NO_DATA;
+        return certain ? cover.certainCode(point.latitude(), point.longitude(), overview) : cover.code(point.latitude(), point.longitude(), overview);
     }
 
     /** Whether bare ground lies among buildings, where it is a lot or yard rather than wild rock or sand. */
     boolean inTown(double x, double z, int voxel) {
-        int reach = Math.max(40, voxel * 2), built = 0;
-        for (int i = 0; i < 8; i += 2) if (cover(x + RING_X[i] * reach, z + RING_Z[i] * reach, voxel) == WorldCoverSource.BUILT_UP) built++;
+        return inTown(this::cover, x, z, Math.max(40, voxel * 2), voxel);
+    }
+
+    @FunctionalInterface private interface CoverAt { int cover(double x, double z, int voxel); }
+
+    private static boolean inTown(CoverAt land, double x, double z, int reach, int voxel) {
+        int built = 0;
+        for (int i = 0; i < 8; i += 2) if (land.cover(x + RING_X[i] * reach, z + RING_Z[i] * reach, voxel) == WorldCoverSource.BUILT_UP) built++;
         return built >= 2;
     }
 
     /** Blocks between the places where it is known how much of a town is built up, by level, and the share from which it is paved. */
     private static final int DENSE_CELL = 32;
     private static final double DENSE_SHARE = .4;
+    /** The same in dry country, where only what the map calls built up counts: all of a desert is bare, and a freeway through it is no town. */
+    private static final double DRY_SHARE = .6;
     private final HydroCache<Float> townShares = new HydroCache<>(1 << 14, age);
 
     /** Whether the land itself is drawn as the paved ground of a town, in streets-v4. */
     public boolean townPaved(int x, int z, int voxel) {
         if (cover == null || !plainTowns()) return false;
         int code = groundCover(x, z, voxel);
+        if (code == WorldCoverSource.NO_DATA) code = lateCover(x, z, voxel);
         return (code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE && inTown(x, z, voxel)) && townDense(x, z, voxel);
     }
 
@@ -4608,25 +4960,32 @@ public class EarthGenerator extends SurfaceGenerator {
                 + v * ((1 - u) * townShare(cx, cz + 1, voxel) + u * townShare(cx + 1, cz + 1, voxel)) >= DENSE_SHARE;
     }
 
-    /** What is built up of the dry land round a place, within 128 blocks; all of it where a lot fills most of what is within 32. */
+    /** What is built up of the dry land round a place, within 128 blocks; all of it where a lot fills most of what is within 32, but in dry country. */
     private float townShare(int cx, int cz, int voxel) {
         long key = (long) (cx & 0xFFFFFFF) << 32 | (long) (cz & 0xFFFFFFF) << 4 | Integer.numberOfTrailingZeros(voxel);
         Float known = townShares.get(key);
         if (known != null) return known;
         long mark = lackMark();
-        double wide = built(cx, cz, 64, voxel), solid = built(cx, cz, 16, voxel);
-        float made = (float) Math.max(wide, solid >= .8 ? 1 : 0);
+        float made;
+        if (dryTown(cx * DENSE_CELL, cz * DENSE_CELL)) made = (float) (built(cx, cz, 64, voxel, false) * DENSE_SHARE / DRY_SHARE);
+        else {
+            double wide = built(cx, cz, 64, voxel, true), solid = built(cx, cz, 16, voxel, true);
+            made = (float) Math.max(wide, solid >= .8 ? 1 : 0);
+        }
         if (lackMark() == mark) townShares.put(key, made);
         return made;
     }
 
-    private double built(int cx, int cz, int apart, int voxel) {
+    private double built(int cx, int cz, int apart, int voxel, boolean bare) {
         int built = 0, land = 0;
+        long mark = lackMark();
         for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
-            int code = cover(cx * DENSE_CELL + i * apart, cz * DENSE_CELL + j * apart, voxel);
+            int x = cx * DENSE_CELL + i * apart, z = cz * DENSE_CELL + j * apart, code = cover(x, z, voxel);
+            // Once is enough to have all of it made again when the map comes.
+            if (code == WorldCoverSource.NO_DATA && lackMark() == mark) code = lateCover(x, z, voxel);
             if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA) continue;
             land++;
-            if (code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE) built++;
+            if (code == WorldCoverSource.BUILT_UP || bare && code == WorldCoverSource.BARE) built++;
         }
         return land == 0 ? 0 : built / (double) land;
     }
@@ -7943,6 +8302,19 @@ public class EarthGenerator extends SurfaceGenerator {
 
     @Override protected Surface surface(int x, int z, int y, int water, int slope) { return surface(x, z, y, water, slope, 1); }
 
+    @Override public Holder<Biome> biome(int x, int y, int z) { return biomeOnly(() -> super.biome(x, y, z)); }
+    @Override public @Nullable com.mojang.datafixers.util.Pair<net.minecraft.core.BlockPos, Holder<Biome>> findBiome(
+            java.util.function.Predicate<Holder<Biome>> biomes, net.minecraft.core.BlockPos from, int radius, int step) {
+        return biomeOnly(() -> super.findBiome(biomes, from, radius, step));
+    }
+
+    private <V> V biomeOnly(Supplier<V> ask) {
+        ColumnMemo memo = columnMemo.get();
+        boolean was = memo.biomeOnly;
+        memo.biomeOnly = true;
+        try { return ask.get(); } finally { memo.biomeOnly = was; }
+    }
+
     @Override protected Surface farSurface(int level, int x, int z, int ground, int water, int slope) {
         int voxel = 1 << level;
         FieldRules rules = fields;
@@ -8048,21 +8420,26 @@ public class EarthGenerator extends SurfaceGenerator {
     // near column's cover, which has the fields, is not used.
     @Override protected Surface woodedSurface(int x, int z, int ground, int water, @Nullable Surface kept) {
         FieldRules rules = fields;
-        if (rules == null) return super.woodedSurface(x, z, ground, water, kept);
-        return rules.probing(() -> super.woodedSurface(x, z, ground, water, null));
+        // Only its plants are asked for, and no face adds any: the server thread asks at spawn, and must not follow cold lava flows.
+        return biomeOnly(() -> rules == null ? super.woodedSurface(x, z, ground, water, kept)
+                : rules.probing(() -> super.woodedSurface(x, z, ground, water, null)));
     }
 
     /**
      * With fields, what another thread is making for a column may wait up to {@link FieldRules#PATIENCE} for each square
      * it loads, and the server thread must not wait with it: it is told to ask again, unless every square under the column
-     * and the columns beside it that it reads is in memory. Those that are not are set loading.
+     * and the columns beside it that it reads is in memory. Those that are not are set loading. Nor does it wait on while
+     * the other is held up by a cell of the land round a town ({@link #townCell}), which may read kilometres of cover and
+     * heights: this is asked again every few milliseconds of the wait, so also where the other comes to such a cell later.
      */
     @Override protected void joining(int chunkX, int chunkZ) {
+        if (!"Server thread".equals(Thread.currentThread().getName())) return;
         FieldRules rules = fields;
-        if (rules == null || !"Server thread".equals(Thread.currentThread().getName())) return;
-        if (!rules.ready((chunkX << 4) - 1, (chunkZ << 4) - 1, 18)) {
+        if (rules != null && !rules.ready((chunkX << 4) - 1, (chunkZ << 4) - 1, 18)) {
             throw new MissingTerrainException("Field shapes here are not loaded yet");
         }
+        Held held = townsHeld.get((long) chunkX << 32 | chunkZ & 0xFFFFFFFFL);
+        if (held != null && System.nanoTime() - held.since > TOWN_PATIENCE) throw new MissingTerrainException("The wild land round a town is not loaded yet");
     }
 
     @Override protected boolean farWithout(RuntimeException failure) {
@@ -8157,8 +8534,8 @@ public class EarthGenerator extends SurfaceGenerator {
             // Nothing near asks for a refused file again, so a column that waits for one does: for every refused file,
             // as the column may have read across a file's edge.
             if (canopy != null) canopy.askRefused();
-            if (seaFloor != null) tiles.askUnmended();
-            if (coverSlopes != null || seaFloor != null || bridges != null || plainTowns() && cover != null) cover.askRefused();
+            if (seaFloor != null || reliefV3) tiles.askUnmended();
+            if (coverSlopes != null || seaFloor != null || bridges != null || (reliefV3 || plainTowns()) && cover != null) cover.askRefused();
             if (coverSlopes != null || seaFloor != null) {
                 if (waterRecord != null) waterRecord.askRefused();
                 // Only for parts of files, which the rivers wait for: a file that was refused whole reads dry for the session.
@@ -8545,7 +8922,9 @@ public class EarthGenerator extends SurfaceGenerator {
 
     private Surface columnSurface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
         freshCover();
-        Surface made = climateSurface(x, z, y, water, slope, voxel, imageryGround);
+        Surface made;
+        try { made = climateSurface(x, z, y, water, slope, voxel, imageryGround); }
+        finally { if (roads != null) columnMemo.get().townFill = false; }
         EarthIslands.Flora flora = water != DRY ? EarthIslands.Flora.NONE : island(x, z);
         if (flora == EarthIslands.Flora.NONE || harborWall(x, z, voxel)) return made;
         Local local = local(x, z, y);
@@ -8553,7 +8932,7 @@ public class EarthGenerator extends SurfaceGenerator {
         double[] mix = forestMix.get();
         ColumnMemo memo = frayedMemo(x, z);
         double needle = forestTypes != null && memo.frayValid && forestTypes.at(memo.frayLat, memo.frayLon, mix) ? mix[0] : -1;
-        return EarthIslands.dress(flora, made, plantedCover(x, z, voxel), cities(), palmClimate(local.zone(), local.temperature()),
+        return EarthIslands.dress(flora, made, plantedCover(x, z, voxel, local), cities(), palmClimate(local.zone(), local.temperature()),
                 local.rain(), y - SEA, needle, kindRoll(x, z), new EarthIslands.Biomes(plains, forest, jungle, savanna, windsweptSavanna, modded));
     }
 
@@ -8561,10 +8940,10 @@ public class EarthGenerator extends SurfaceGenerator {
      * The land cover an island column's plants go by, the one its ground was made and its trees are bounded by: a town
      * stays built-up where there are cities and is the wild land round it where there are none.
      */
-    private int plantedCover(int x, int z, int voxel) {
+    private int plantedCover(int x, int z, int voxel, Local local) {
         int code = groundCover(x, z, voxel);
         boolean built = code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE && inTown(x, z, voxel);
-        return !built ? code : cities() ? WorldCoverSource.BUILT_UP : townWild(x, z, voxel);
+        return !built ? code : cities() ? WorldCoverSource.BUILT_UP : townWild(x, z, voxel, local);
     }
 
     /** Whose island plants a column has: {@code NONE} off the islands, and in worlds not pinned to them. */
@@ -8713,20 +9092,22 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         if (local != null) {
             int code = groundCover(x, z, voxel);
+            // It may be the paved ground of a town.
+            if (code == WorldCoverSource.NO_DATA && plainTowns()) code = lateCover(x, z, voxel);
             int mapped = code;
             boolean built = code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE && inTown(x, z, voxel);
-            if (built && cities()) {
+            // Where nobody waters it, the edge of a town and the sides of a freeway are the desert they lie in.
+            boolean dry = local.rain() < (plainTowns() ? DRY_RAIN : 300);
+            if (built && cities() && !(dry && plainTowns() && !quick() && !townDense(x, z, voxel))) {
                 // Leave mapped green spaces alone. Break up developed ground with planted verges and paving.
                 if (voxel >= 8 && !(plainTowns() && voxel == 8)) {
-                    BlockState ground = (local.rain() < 300 ? Blocks.SMOOTH_SANDSTONE : Blocks.ANDESITE).defaultBlockState();
+                    BlockState ground = (dry ? Blocks.SMOOTH_SANDSTONE : Blocks.ANDESITE).defaultBlockState();
                     return new Surface(plains, ground, STONE, 0, 0, 0, 0, 0, false);
                 }
                 if (plainTowns()) {
                     // The plots of the houses lie over this, so here are the lots, yards and aprons of no house, and the edge of a town.
                     // Nothing that ores and pockets of dirt grow into, as they do into andesite.
-                    boolean dry = local.rain() < 300, paved = quick() || townDense(x, z, voxel);
-                    return paved ? new Surface(plains, (dry ? Blocks.GRAVEL : Blocks.LIGHT_GRAY_CONCRETE).defaultBlockState(), STONE, 0, 0, 0, 0, 0, false)
-                            : dry ? new Surface(plains, SAND, SANDSTONE, 0, 0, 0, 0, 0, false)
+                    return quick() || townDense(x, z, voxel) ? new Surface(plains, (dry ? Blocks.GRAVEL : Blocks.LIGHT_GRAY_CONCRETE).defaultBlockState(), STONE, 0, 0, 0, 0, 0, false)
                             : new Surface(plains, GRASS, DIRT, 0, 0, 0, voxel == 8 ? 0 : 40, voxel == 8 ? 0 : 46, false);
                 }
                 double green = patches.getValue(x / 38.0, z / 38.0)
@@ -8740,7 +9121,10 @@ public class EarthGenerator extends SurfaceGenerator {
                 BlockState pavement = (roll < 12 ? Blocks.ANDESITE : Blocks.SMOOTH_STONE).defaultBlockState();
                 return new Surface(plains, pavement, STONE, 0, 0, 0, 0, 0, false);
             }
-            if (built) code = townWild(x, z, voxel);
+            if (roads != null) columnMemo.get().townFill = built;
+            if (built) code = townWild(x, z, voxel, local);
+            // Nobody farms it or plants it: scrub and grass as round it, or bare ground.
+            if (built && cities() && code != WorldCoverSource.SHRUBLAND && code != WorldCoverSource.GRASSLAND) code = WorldCoverSource.BARE;
             if (coast != null) code = coast.behind(code, x, z, y, voxel, local.rain(), local.temperature());
             Surface covered = code == WorldCoverSource.NO_DATA ? null : covered(code, x, z, y, local, steep, roll, slope, voxel, modded);
             if (covered == null) {
@@ -8765,6 +9149,7 @@ public class EarthGenerator extends SurfaceGenerator {
                                 covered.grass(), covered.flowers(), covered.ferns(), covered.broadleaf(), covered.scrub());
                 }
             }
+            if (roads != null) columnMemo.get().townFill = false;
             boolean highland = reliefV3 && tropicalHighland(local, x, z);
             if (highland && covered != null && !built) covered = highlandTurf(covered, code);
             // Layered country already shows its own beds, so relief rock stays off it.
@@ -8780,8 +9165,13 @@ public class EarthGenerator extends SurfaceGenerator {
                     : imageryGround.apply(covered, code, x, z, local.zone(), steep, voxel, (mix(x, 0x494D47L, z) >>> 11) * 0x1.0p-53);
             if (reliefV3 && !(highland && code != WorldCoverSource.BARE) && rock == null && ground != null) ground = summerDrySoil(ground, code, local, x, z, voxel);
             if (reliefV3 && rock == null && ground != null && !built) {
+                if (code == WorldCoverSource.TREE_COVER && ground.top() == PODZOL && ground.broadleaf() != Tree.SEQUOIA && local.zone() == ClimateZone.MEDITERRANEAN)
+                    ground = new Surface(ground.biome(), MountainGround.duff(patches::getValue, x, z, voxel), ground.under(), ground.trees(), ground.spruce(), ground.birch(), ground.grass(), ground.flowers(), ground.ferns(), ground.broadleaf(), ground.scrub());
                 ground = alpineTurf(ground, code, local, x, z, y, steep, roll, slope, voxel, modded);
-                ground = faces(ground, code, local, x, z, steps, voxel);
+                Surface cliff = seaCliff(ground, code, local, x, z, y, voxel);
+                // A cliff of basalt is done, and no lava ground. Whoever asks only for the biome gets no faces, for a cold flow costs far too much. They
+                // change it in one place: a dry island's shrubland has a mod's dryland biome by its coarse dirt, and is told so even where lava lies there instead.
+                ground = cliff != ground && cliff.top() == BASALT || columnMemo.get().biomeOnly ? cliff : faces(cliff, code, local, x, z, steps, voxel);
             }
             Surface dressed = lone && ground.under() != modded.driedSalt && standsOut(x, z, y) ? wall(ground, rock.at(y), badlands)
                     : dressed(rock, ground, modded.driedSalt, y, rock != null && reliefV3 ? stepped(steep, voxel) : steep, voxel);
@@ -9197,6 +9587,9 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Not a WorldCover class: open parkland with scattered trees, where a town stood in the woods. */
     static final int PARKLAND = 1;
 
+    /** Nor are these: a dry country's green river valley where a town stood in it, and parkland a mangrove coast's water does not reach. */
+    static final int FLOOD_PLAIN = 2, DRY_PARKLAND = 3;
+
     /**
      * What a WorldCover class puts on dry ground in this climate, or null for classes that are not
      * ground cover. Steep ground stays bare rock whatever is mapped on it, and sheds its snow.
@@ -9221,7 +9614,7 @@ public class EarthGenerator extends SurfaceGenerator {
         s = withoutBrownRash(s, code, x, z, y, local);
         // Before the countries' own kinds: whether these are a rainforest's crowns is one answer for a whole wood.
         Surface unmixed = s;
-        s = ownKinds(s, code == WorldCoverSource.TREE_COVER || code == PARKLAND, treeRolls(code, y, x, z), x, z, local);
+        s = ownKinds(s, code == WorldCoverSource.TREE_COVER || code == PARKLAND || code == DRY_PARKLAND, treeRolls(code, y, x, z), x, z, local);
         if (code == WorldCoverSource.TREE_COVER && memo.atX == x && memo.atZ == z && rainforest(unmixed, x, z, local)
                 // An island with plants of its own keeps its own woods: the rough canopy is the great rainforests'.
                 && island(x, z) == EarthIslands.Flora.NONE) memo.rainforest = true;
@@ -9515,7 +9908,11 @@ public class EarthGenerator extends SurfaceGenerator {
             int biome = Ecoregions.get().biome(eco);
             // Mangroves are left alone: dwarf mangrove a metre or two tall, as in Florida Bay, is the real forest there.
             if (biome == Ecoregions.MANGROVE && y <= SEA + 4) return groundCovered(WorldCoverSource.MANGROVES, x, z, y, local, steep, roll, slope, voxel, modded);
-            if (biome == Ecoregions.FLOODED_GRASSLAND) {
+            // In a desert only the river makes marsh: what the map shows as grass, scrub or trees there, as along the Nile's delta
+            // and the Euphrates, is field margin and grove, and no sawgrass prairie stands on a few centimetres of rain. Beside mapped marsh it is its edge.
+            boolean desertRiver = reliefV3 && biome == Ecoregions.FLOODED_GRASSLAND && code != WorldCoverSource.WETLAND
+                    && local.rain() < FLOOD_PLAIN_RAIN && !marshNear(x, z, voxel, false);
+            if (biome == Ecoregions.FLOODED_GRASSLAND && !desertRiver) {
                 // A frost-free marsh coast, as the Everglades' Florida Bay and Ten Thousand Islands: mangrove islands among the creeks.
                 if (mangroveClimate(local) && y <= SEA + 1 && patch > 0.4 && !horizonPreview() && lagoon(x, z, waterY(x, z), 1))
                     return new Surface(mangroveSwamp, MUD, MUD, 45, 0, 0, 0, 0, false, Tree.MANGROVE);
@@ -9582,7 +9979,14 @@ public class EarthGenerator extends SurfaceGenerator {
                         s.grass() / 2, s.flowers() / 2, s.ferns(), s.broadleaf());
                 return s;
             }
-            case PARKLAND -> {
+            case FLOOD_PLAIN -> {
+                if (cliff) return rock(x, z, y, voxel);
+                // Fields gone wild: tall grass, with groves of palms and acacias some tens of metres across, many together in places and elsewhere none.
+                boolean grove = patches.getValue(x / 95.0 - 63.1, z / 95.0 + 28.4) + 0.3 * patches.getValue(x / 21.0 + 8.7, z / 21.0 - 40.2)
+                        + 0.9 * patches.getValue(x / 430.0 + 17.6, z / 430.0 - 52.8) > 0.55;
+                return new Surface(plains, rocky != null ? rocky : GRASS, DIRT, rocky != null ? 0 : grove ? 12 : 1, 0, 0, 420, 440, false, Tree.ACACIA);
+            }
+            case PARKLAND, DRY_PARKLAND -> {
                 if (cliff) return rock(x, z, y, voxel);
                 if (rocky != null) return new Surface(stonyPeaks, rocky, STONE, 0, 0, 0, 0, 0, false);
                 Surface s = forest(local, patch, x, z, y, voxel, modded);
@@ -9690,6 +10094,13 @@ public class EarthGenerator extends SurfaceGenerator {
                     // has, mixed grain by grain where they meet so there are no hard edges.
                     double ochre = patches.getValue(x / 160.0 + 57.1, z / 160.0 - 23.9);
                     double share = redShare(x, z), red = Mth.clamp(share + ochre * Math.min(1.4, share * 2.8), 0, 1);
+                    // Relief v3: a few grains in a hundred, laid one by one, are no colour but single wrong blocks. Few enough are none.
+                    if (reliefV3) {
+                        red = Mth.clamp((red - 0.12) / 0.76, 0, 1);
+                        // Nor do they thin out to single grains: what is under half gathers in drifts that are half red, with none between.
+                        double wide = Math.max(DRIFT, 3.0 * voxel);
+                        if (red < 0.5) red = 0.5 + 0.5 * patches.getValue(x / wide - 41.3, z / wide + 18.8) < 2 * red ? 0.5 : 0;
+                    }
                     BlockState sand, under;
                     if (roll < red * 100) {
                         if (modded.hasOrangeSand() && roll >= red * 50) { sand = modded.orangeSand; under = modded.orangeSandstone; }
@@ -10032,8 +10443,9 @@ public class EarthGenerator extends SurfaceGenerator {
         // Bare lava country, and the rims from which its ice has melted: cinder under scrub and grass is another matter.
         boolean streams = lava && (code == WorldCoverSource.BARE || code == WorldCoverSource.SNOW_AND_ICE) && (rock || top == BLACKSTONE || top == COARSE_DIRT);
         boolean asked = false, onCone = false;
+        int kind = -1;
         if (steps >= 1 && (rock || lava || sheer && top == GRAVEL)) {
-            int kind = maps == null ? EarthMaps.NO_ROCK : rock(x, z);
+            kind = wallRock(x, z);
             // A cone is lava whatever the map calls its rock, on faces that break through its ice too.
             boolean basalt = lava || kind == EarthMaps.BASIC_VOLCANIC || kind == EarthMaps.BASIC_PLUTONIC;
             if (!basalt) { asked = true; onCone = cone(x, z); }
@@ -10045,12 +10457,28 @@ public class EarthGenerator extends SurfaceGenerator {
             }
         }
         if (streams) {
-            // Lava's rock lay in clumps of four kinds a few blocks across, which far terrain evens out into blots like camouflage.
+            boolean old = weathered(x, z, local.temperature());
             if (fall == null) fall = fall(x, z, voxel);
-            return new Surface(s.biome(), MountainGround.lava(patches::getValue, x, z, fall.dx(), fall.dz(), fall.slope(), weathered(x, z, local.temperature()), voxel), BASALT, 0, 0, 0, 0, 0, false);
+            // Lava's rock lay in clumps of four kinds a few blocks across, which far terrain evens out into blots like camouflage. A quick
+            // stand-in reads no heights kilometres off, so it follows no flow and draws streaks instead, or what far ground shows in their place.
+            boolean quick = quick();
+            LavaFlows.Over over = quick ? null : lavaFlows.over(broad::metres, (bx, bz) -> grid.groundMetresPerBlock(bx, bz), patches::getValue, x, z, voxel);
+            // Between flows lies older ground. Moss takes the oldest flows first, lower down where it is warm and not dry.
+            double green = Mth.clamp((local.temperature() - 5) / 11, 0, 0.75) * Mth.clamp((local.rain() - 250) / 600, 0, 1), gone = LavaFlows.gone(voxel);
+            BlockState laid = quick && gone == 0 ? MountainGround.lava(patches::getValue, x, z, fall.dx(), fall.dz(), fall.slope(), old, voxel)
+                    : MountainGround.slope(patches::getValue, x, z, over, fall.slope(), quick ? 1 : gone, old, green, voxel);
+            return new Surface(s.biome(), laid, BASALT, 0, 0, 0, 0, 0, false);
         }
         if (sheer && (top == SANDSTONE || top == TERRACOTTA)) return wall(s, top);
         if (lava || !rock && top != GRAVEL) return s;
+        int country = kind >= 0 ? kind : wallRock(x, z);
+        boolean granite = EarthMaps.granitic(country);
+        if ((granite || country == EarthMaps.METAMORPHIC) && (rock || sheer) && !(asked ? onCone : cone(x, z)) && highCountry(x, z)) {
+            if (fall == null) fall = fall(x, z, voxel);
+            // The map has one class for gneiss, schist and slate. Of these only massive gneiss stands in walls this steep.
+            if (granite ? sheer || MountainGround.slab(patches::getValue, x, z, fall.slope(), voxel) : MountainGround.slab(patches::getValue, x, z, fall.slope() - 0.35, voxel))
+                return wall(s, MountainGround.graniteWall(patches::getValue, x, z, fall.dx(), fall.dz(), Mth.clamp((local.rain() - 700) / 1800, 0, 1), !granite, voxel));
+        }
         if (coolLimestone(local, x, z, voxel) && !(asked ? onCone : cone(x, z))) {
             if (fall == null) fall = fall(x, z, voxel);
             if (MountainGround.mountainside(patches::getValue, x, z, fall.slope(), voxel)) {
@@ -10160,6 +10588,93 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean wildTurf(int x, int z, int y) {
             return reliefV3 && cover != null && y > SEA + 900 && thinTurf(local(x, z, y), y) > 0.25 && !inTown(x, z, 1) && !inTown(x, z, 64);
         }
+
+    /** Metres that the ground round a place must span for its steep rock to be granite or gneiss by the map, how far round, metres between the heights read, and blocks across a place. */
+    private static final double HIGH = 215, HIGH_ROUND = 1400, HIGH_STEP = 350;
+    private static final int HIGH_CELL = 256;
+    private final RotatingCache<Long, Shared<Boolean>> highCells = new RotatingCache<>(1 << 10);
+    private final ConcurrentHashMap<Long, CompletableFuture<Shared<Boolean>>> highInFlight = new ConcurrentHashMap<>();
+
+    /**
+     * Whether a face stands in country high enough for a wall of granite or gneiss. The map's class is a whole river basin's, and by the sea it runs on
+     * from the next coast: the shale of the Cliffs of Moher, under 200 m high in the survey, is Galway's granite there. Walls and domes known for
+     * their granite are higher. A whole place has one answer, with a wandering edge: one from column to column changed the rock in the middle of a face.
+     */
+    private boolean highCountry(int x, int z) {
+        int cx = Mth.floor((x + 90 * patches.getValue(x / 210.0 + 14.9, z / 210.0 - 52.7)) / HIGH_CELL), cz = Mth.floor((z + 90 * patches.getValue(x / 210.0 - 38.1, z / 210.0 + 7.3)) / HIGH_CELL);
+        // A quick stand-in has its own level's tiles only, and what they say is for it alone.
+        int level = previewing.get()[0], zoom = level == 0 ? FAR_ZOOM : Math.min(FAR_ZOOM, zoom(level));
+        long key = (long) (level == 0 ? 0 : zoom) << 58 | (cx & 0x1FFFFFFFL) << 29 | cz & 0x1FFFFFFFL;
+        return shared(highCells, highInFlight, key, () -> highCell(level == 0 ? broad : plain[zoom], cx, cz)).value;
+    }
+
+    private boolean highCell(GlobalElevation dem, int cx, int cz) {
+        double atX = (cx + 0.5) * HIGH_CELL, atZ = (cz + 0.5) * HIGH_CELL, mpb = grid.groundMetresPerBlock(atX, atZ), low = Double.MAX_VALUE, high = 0;
+        if (!(mpb > 0)) return false;
+        for (double east = -HIGH_ROUND; east <= HIGH_ROUND; east += HIGH_STEP) for (double south = -HIGH_ROUND; south <= HIGH_ROUND; south += HIGH_STEP) {
+            double m = Math.max(0, dem.metres(atX + east / mpb, atZ + south / mpb));
+            low = Math.min(low, m);
+            high = Math.max(high, m);
+            if (high - low >= HIGH) return true;
+        }
+        return false;
+    }
+
+    /** Metres down to the sea over which a cliff is followed, and up to its rim, a step at a time; the rise per run a cliff has somewhere, and what the rest of it has at least. */
+    private static final double CLIFF_DOWN = 192, CLIFF_UP = 72, CLIFF_STEP = 24, CLIFF_STEEP = 1.05, CLIFF_REST = 0.42;
+
+    /**
+     * Relief v3's cliffs over a cool sea, bare from the rim to the foot. A survey of 30 m a point draws an upright cliff as a slope a hundred and
+     * more metres deep, gentle at its foot and its rim, where grass broke up the Cliffs of Moher. Where it falls that steeply to the sea, all of
+     * the slope is the cliff. Warm coasts, as Kauai's, are green down to the water, and woods stay.
+     */
+    private Surface seaCliff(Surface s, int code, Local local, int x, int z, int y, int voxel) {
+        if (code != WorldCoverSource.GRASSLAND && code != WorldCoverSource.SHRUBLAND && code != WorldCoverSource.MOSS_AND_LICHEN && code != WorldCoverSource.BARE) return s;
+        BlockState top = s.top();
+        boolean bare = s.under() == STONE && (top == STONE || top == ANDESITE || top == DIORITE || top == TUFF || top == CALCITE || top == GRAVEL);
+        if (s.under() != DIRT && !bare || y <= SEA + 4 || y > SEA + 400 || local.warmest() >= 17) return s;
+        // Rock that is bare already is its own but for chalk and limestone, pale from rim to foot, and basalt, whose gentle foot lay under grey scree.
+        Fall fall = fall(x, z, voxel);
+        if (fall.slope() < CLIFF_REST) return s;
+        int kind = wallRock(x, z);
+        if (bare && kind != EarthMaps.CARBONATE && kind != EarthMaps.BASIC_VOLCANIC) return s;
+        double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5), run = Math.hypot(fall.dx(), fall.dz());
+        if (!(mpb > 0) || !(run > 0)) return s;
+        GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM);
+        double upX = fall.dx() / run / mpb, upZ = fall.dz() / run / mpb, last = dem.metres(x + 0.5 + upX * CLIFF_UP, z + 0.5 + upZ * CLIFF_UP), steepest = 0;
+        for (double at = CLIFF_UP - CLIFF_STEP; at >= -CLIFF_DOWN; at -= CLIFF_STEP) {
+            double ax = x + 0.5 + upX * at, az = z + 0.5 + upZ * at, m = dem.metres(ax, az);
+            steepest = Math.max(steepest, (last - m) / CLIFF_STEP);
+            last = m;
+            // Low ground is the sea only where the map has water, or nothing as out at sea: a polder below a bluff is none.
+            if (at > 0 || m >= 1.5) continue;
+            int there = cover(Mth.floor(ax), Mth.floor(az), voxel);
+            if (there != WorldCoverSource.WATER && there != WorldCoverSource.NO_DATA) continue;
+            if (steepest < CLIFF_STEEP) return s;
+            return wall(s, kind == EarthMaps.BASIC_VOLCANIC ? MountainGround.basaltWall(patches::getValue, x, z, wallStreaks(fall, x, z, voxel), voxel)
+                    : kind == EarthMaps.CARBONATE ? MountainGround.limestoneWall(patches::getValue, x, z, wallStreaks(fall, x, z, voxel), voxel) : STONE);
+        }
+        return s;
+    }
+
+    /**
+     * The kind of rock a steep face is made of. Where the map has loose sediment or water, as round Rio's Sugarloaf beside its bay, a face that
+     * stands this steep is the solid rock mapped nearest to it, within some 30 km.
+     */
+    private int wallRock(int x, int z) {
+        if (maps == null) return EarthMaps.NO_ROCK;
+        int kind = rock(x, z);
+        if (kind != EarthMaps.SEDIMENT && kind != EarthMaps.WATER && kind != EarthMaps.NO_ROCK) return kind;
+        // From where rock() reads the map, whose borders wander, or the nearest rock would change along straight lines. It has 20 cells to a degree.
+        ColumnMemo memo = frayedMemo(x, z);
+        if (!memo.frayValid) return kind;
+        double lat = memo.frayLat, lon = memo.frayLon, east = 0.05 / Math.max(0.1, Math.cos(Math.toRadians(lat)));
+        for (int k = 0; k < 48; k++) {
+            int out = k / 8 + 1, found = maps.rock(lat - RING_Z[k & 7] * 0.05 * out, lon + RING_X[k & 7] * east * out);
+            if (found != EarthMaps.SEDIMENT && found != EarthMaps.WATER && found != EarthMaps.NO_ROCK && found < EarthMaps.EVAPORITE) return found;
+        }
+        return kind;
+    }
 
     private static Surface wall(Surface s, BlockState rock) { return wall(s, rock, s.biome()); }
     private static Surface wall(Surface s, BlockState rock, Holder<Biome> biome) { return new Surface(biome, rock, rock, 0, 0, 0, 0, 0, false); }
@@ -10744,6 +11259,8 @@ public class EarthGenerator extends SurfaceGenerator {
     private boolean saltPan(int x, int z) {
         // Found on fine tiles: a quick stand-in leaves a pan the desert round it.
         if (quick()) return false;
+        // Nor where a town stood: its valley's floor is as flat, and nobody builds a city on a salt crust.
+        if (roads != null && columnMemo.get().townFill) return false;
         // Cells blended into their neighbours along a wandering line, so a pan's shore is never a grid of squares.
         double fx = x / (double) SALT_CELL - 0.5 + warpX.getValue(x / 47.0, z / 47.0) * 0.45;
         double fz = z / (double) SALT_CELL - 0.5 + warpZ.getValue(x / 47.0, z / 47.0) * 0.45;
@@ -10811,6 +11328,7 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Summits of volcanic cones, by 1024-block cell: x, z and the mean height of the ring round them, or none. */
     private final HydroCache<double[]> cones = new HydroCache<>(1 << 16);
     private static final double[] NO_CONE = {};
+    private final LavaFlows lavaFlows;
 
     /**
      * Whether a column is on the upper slopes of a volcanic cone, such as Fuji, Kilimanjaro, Rainier, Etna, Ararat or
@@ -11077,6 +11595,9 @@ public class EarthGenerator extends SurfaceGenerator {
         double t = Mth.clamp((redness(x, z) - 0.1) / 0.6, 0, 1);
         return Math.max(0.03, 0.85 * t * t * (3 - 2 * t));
     }
+
+    /** Blocks across relief v3's drifts of red sand on pale. */
+    private static final double DRIFT = 28;
 
     /** Patch value below which temperate woods turn dark old-growth: a rare pocket, not a third of every forest. */
     static final double OLD_GROVE_PATCH = -0.68;
@@ -11411,15 +11932,24 @@ public class EarthGenerator extends SurfaceGenerator {
      * thread that makes it, those who wait for it, and those who find it later.
      */
     <K, V> Shared<V> shared(RotatingCache<K, Shared<V>> kept, ConcurrentHashMap<K, CompletableFuture<Shared<V>>> inFlight, K key, Supplier<V> make) {
-        Shared<V> known = kept.get(key);
+        return shared(() -> kept.get(key), made -> kept.put(key, made), inFlight, key, make);
+    }
+
+    /** The same in a cache of an {@link Age}, for what was begun at one: not kept if the cache was cleared since. */
+    private <V> Shared<V> shared(HydroCache<Shared<V>> kept, ConcurrentHashMap<Long, CompletableFuture<Shared<V>>> inFlight, long key, int begun, Supplier<V> make) {
+        return shared(() -> kept.get(key), made -> kept.putOrReplace(key, made, begun), inFlight, flight(key, begun), make);
+    }
+
+    private <K, V> Shared<V> shared(Supplier<Shared<V>> kept, java.util.function.Consumer<Shared<V>> keep, ConcurrentHashMap<K, CompletableFuture<Shared<V>>> inFlight, K key, Supplier<V> make) {
+        Shared<V> known = kept.get();
         if (usable(known)) return known;
         known = RotatingCache.singleFlight(inFlight, key, () -> {
-            Shared<V> again = kept.get(key);
+            Shared<V> again = kept.get();
             if (usable(again)) return again;
             long mark = lackMark();
             V made = make.get();
             again = new Shared<>(made, testsSince(mark));
-            kept.put(key, again);
+            keep.accept(again);
             return again;
         });
         // The data came while it was made: it does for now, but for nothing that is kept.
@@ -11590,13 +12120,16 @@ public class EarthGenerator extends SurfaceGenerator {
         if (water != DRY) return 0;
         if (cover == null) return -1;
         int code = groundCover(x, z, 1);
+        boolean town = false;
         if (code == WorldCoverSource.BUILT_UP || (code == WorldCoverSource.BARE && inTown(x, z, 1))) {
-            if (cities()) return TOWN_TREES;
-            code = townWild(x, z, 1);
+            // A dry town's edge has the trees of the scrub round it.
+            if (cities()) return plainTowns() && !townDense(x, z, 1) ? DRY_TREES : TOWN_TREES;
+            town = roads != null;
+            if (!town) code = townWild(x, z, 1, null);
         }
         // Dwarf pine stands on ground the map calls open, with more attempts than any forest.
         if (forestV2 && ground > SEA + EarthForestV2.DWARF_HEIGHT && EarthRegionalWoods.dwarfPines(ecoregion(x, z))) return -1;
-        int bound = treeRolls(code, ground, x, z);
+        int bound = town ? wildTownRolls(x, z, ground) : treeRolls(code, ground, x, z);
         // Shore v2 lays a dune where the column's own pixel is bare, while the cover here is read a block or two off and
         // may bound its trees lower: an island's dune keeps its two jungle palms whatever that is.
         if (bound >= 0 && shoreV2 != null && ground <= SEA + BEACH_RISE && island(x, z) != EarthIslands.Flora.NONE)
@@ -11609,6 +12142,9 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** The most a town garden's trees may roll, the same upper bound as parkland. */
     private static final int TOWN_TREES = 738;
+
+    /** The most that the trees of scrub, grass and bare ground may roll in {@link #treeRolls}. */
+    private static final int DRY_TREES = 1383;
 
     /** The most a land cover's trees may roll, in 65536ths a column; -1 where it has no bound of its own. */
     private int treeRolls(int code, int ground, int x, int z) {
@@ -11623,6 +12159,7 @@ public class EarthGenerator extends SurfaceGenerator {
             case WorldCoverSource.SHRUBLAND -> ground > SEA + 4 ? 922 : 1383;
             case WorldCoverSource.MANGROVES -> 1383;
             // On a mangrove coast parkland is mangrove too. Older worlds keep the bound their trees were planted by.
+            case FLOOD_PLAIN, DRY_PARKLAND -> TOWN_TREES;
             case PARKLAND -> forestV2 && ground <= SEA + 4 ? 1383 : TOWN_TREES;
             default -> -1;
         };

@@ -565,7 +565,8 @@ final class CityPlan {
         for (CitySource.Building b : ground.features.buildings()) known.add(b.id());
         List<CitySource.Building> homes = new ArrayList<>();
         for (CitySource.Building b : around) {
-            if (b.base() != 0) continue;
+            // A tall one is no home, so it has no path that could come from afar.
+            if (b.base() != 0 || streets != null && b.height() >= CityMassing.MIN_HEIGHT && !near(b, ground.x0, ground.z0)) continue;
             List<CitySource.Building> parts = b.height() < CityMassing.MIN_HEIGHT ? List.of() : terrain.parts(b);
             for (CitySource.Building part : parts.isEmpty() ? List.of(b) : parts) if (part.base() == 0 && !known.contains(part.id()) && (streets == null
                     || near(part, ground.x0, ground.z0) || part.height() < CityMassing.MIN_HEIGHT && streets.plots.approached(part, ground.x0, ground.z0, 16))) homes.add(part);

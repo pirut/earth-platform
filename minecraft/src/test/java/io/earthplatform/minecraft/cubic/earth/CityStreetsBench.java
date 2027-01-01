@@ -66,11 +66,14 @@ class CityStreetsBench {
         final ClimateSource climate;
         final java.lang.reflect.Field folder = CubicSettings.class.getDeclaredField("cacheFolderOverride");
         final BareEarth bare;
+        final boolean real;
         World() throws Exception { this(9000, ClimateSource.CFB); }
-        /** @param rain tenths of a millimetre a year, everywhere */
+        /** @param rain tenths of a millimetre a year, everywhere; under 0 the real climate */
         World(int rain, int koppen) throws Exception {
-            chelsa = EarthForestPlacementTest.chelsa(2832, 2912, rain, koppen);
-            climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10));
+            real = rain < 0;
+            chelsa = EarthForestPlacementTest.chelsa(2832, 2912, Math.max(0, rain), koppen);
+            climate = real ? new ClimateSource(ClimateSource.CHELSA, ROOT.resolve("climate"), ONLINE, 64, 4, Duration.ofSeconds(30))
+                    : new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10));
             folder.setAccessible(true);
             folder.set(null, ROOT);
             if (!ONLINE) System.setProperty("earthplatform.earth.offline", "true");
@@ -80,6 +83,10 @@ class CityStreetsBench {
             CityEarthGenerator made = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(place.latitude, place.longitude),
                     CubicSettings.tiles(), CubicSettings.cover(), climate, null, null, bare, ROOT.resolve("city-" + place.name), ONLINE, style);
             made.enableShoreV1();
+            if (real) {
+                made.enableForestV2();
+                made.enableReliefV3();
+            }
             return made;
         }
         @Override public void close() throws Exception {

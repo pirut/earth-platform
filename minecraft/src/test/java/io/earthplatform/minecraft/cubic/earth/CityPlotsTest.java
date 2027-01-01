@@ -6,6 +6,7 @@ import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Features;
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CityWaterfront;
+import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.CityPlots.Ground;
@@ -459,6 +460,180 @@ class CityPlotsTest {
             CityPlan plan = CityPlan.build(x & ~15, z & ~15, 1, city, city.nearby(x & ~15, z & ~15, 16), null);
             assertNotNull(plan.cells[(z & 15) * 16 + (x & 15)], "a track where there is no street or house");
         }
+    }
+
+    /** Two tiles cut and round a track differently where they overlap. A small area and a large one see the same copies. */
+    @Test void aTrackOverTheEdgeOfATileIsTheSameNearAndFar(@TempDir Path save) throws Exception {
+        CityFixture.write(save, 8191, 8192, CityFixture.road("", "rail", 3896, 54, 4160, 144));
+        CityFixture.write(save, 8192, 8192, CityFixture.road("", "rail", -64, 101, 200, 191));
+        for (int[] other : new int[][] {{8192, 8191}, {8191, 8191}}) CityFixture.write(save, other[0], other[1], new byte[0]);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -.2, .2, (x, z) -> 16, (x, z) -> WorldCoverSource.BUILT_UP)) {
+            CityEarthGenerator city = city(world, world.cover, save);
+            int shown = 0;
+            for (int z = 0; z < 128; z++) for (int x = -64; x < 128; x++) {
+                boolean[] on = new boolean[3];
+                for (int level = 0; level < 3; level++) {
+                    int width = 16 << level;
+                    for (double[] track : city.tracks(Math.floorDiv(x, width) * width, Math.floorDiv(z, width) * width, width))
+                        on[level] |= CityStreets.away(track, x + .5, z + .5) < CityStreets.TRACK;
+                }
+                assertTrue(on[0] == on[1] && on[1] == on[2], x + ", " + z + ": " + java.util.Arrays.toString(on));
+                if (on[0]) shown++;
+            }
+            assertTrue(shown > 100, "" + shown);
+        }
+    }
+
+    @Test void noPathToADoorCrossesATrack() {
+        int ways = 0, cut = 0;
+        for (int shift = 0; shift < 24; shift += 3) {
+            List<Building> houses = new ArrayList<>();
+            for (int i = -6; i < 14; i++) houses.add(house(houses.size() + 1, i * 24 + shift, 30, 10, 10, 7));
+            var features = new Features(houses, List.of(road(-160, 8.5, 360, 8.5, "minor", false, true, "Germany")));
+            Town free = new Town(FLAT, "Germany", features), railway = new Town(FLAT, "Germany", features);
+            free.homes = railway.homes = true;
+            // One that runs between the houses and the street, as far as x = 60.
+            railway.tracks = List.of(new double[] {-200, 21.5, 60, 21.5});
+            for (Building house : houses) {
+                int[] open = free.streets.plots.path(house, free.streets.building(house)), path = railway.streets.plots.path(house, railway.streets.building(house));
+                boolean over = false;
+                for (int k = 0; k < open.length; k += 2) over |= CityStreets.away(railway.tracks.getFirst(), open[k] + .5, open[k + 1] + .5) < CityStreets.TRACK;
+                if (over) cut++;
+                else if (open.length > 0) ways++;
+                assertArrayEquals(over ? new int[0] : open, path, "house " + house.id());
+            }
+            for (int x = -64; x < 48; x++) assertEquals(SPRUCE_PLANKS, railway.cell(x, 21).state(64, 1, CitySampling.NEAR).getBlock(), x + "");
+        }
+        assertTrue(ways > 20 && cut > 20, ways + " " + cut);
+    }
+
+    @Test void noTreeStandsBesideTheLowestStepOnASlope() {
+        int near = 0;
+        for (int front = 13; front < 21; front++) for (int shift = 0; shift < 16; shift++) for (int slope = -6; slope <= 6; slope++) for (int apart : new int[] {10, 18, 24}) {
+            List<Building> houses = new ArrayList<>();
+            for (int i = -12; i < 13; i++) for (int row = 0; row < 2; row++) houses.add(house(i + 13 + 50 * row + 100 * front + 10000 * shift, i * apart + shift, row == 0 ? front : 8 - front, 8, 9, 7));
+            int across = slope, rise = shift & 3;
+            var town = new Town((x, z) -> 80 + Math.floorDiv(x * across, 6) + Math.clamp((z - 9) * rise / 4, 0, 12), "Germany", new Features(houses, List.of(road(-160, 8.5, 360, 8.5, "tertiary", false, true, "Germany"))));
+            town.homes = true;
+            town.leafy = 1;
+            List<Tree> trees = town.streets.plots.trees(-64, -64, 128);
+            for (Building house : houses) {
+                CityHome.Porch porch = town.streets.building(house).porch();
+                for (int k = 0; k < porch.length(); k++) for (Tree tree : trees) {
+                    int away = Math.max(Math.abs(porch.x(k) - tree.x()), Math.abs(porch.z(k) - tree.z()));
+                    assertTrue(away > 1, tree + " beside step " + k + " of house " + house.id() + ", front " + front + ", slope " + slope);
+                    if (away < 4 && porch.length() > 1) near++;
+                }
+            }
+        }
+        assertTrue(near > 5, "" + near);
+    }
+
+    /** A port without a house: its ground and its tracks come with the land cover, near and far. */
+    @Test void aRefusedLandCoverIsWaitedForWhereNoHouseStands(@TempDir Path save) throws Exception {
+        CityFixture.write(save, 8192, 8192, CityFixture.road("", "rail", 40, 60, 400, 60));
+        for (int[] other : new int[][] {{8191, 8192}, {8192, 8191}, {8191, 8191}}) CityFixture.write(save, other[0], other[1], new byte[0]);
+        boolean[] refused = {true};
+        HttpServer server = LocalServers.create();
+        server.setExecutor(Executors.newFixedThreadPool(8, Thread.ofPlatform().daemon().factory()));
+        server.start();
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -.2, .2, (x, z) -> 16, (x, z) -> WorldCoverSource.BUILT_UP)) {
+            server.createContext("/", exchange -> answer(exchange, world.coverBase, refused[0]));
+            CityEarthGenerator whole = city(world, world.cover, save);
+            double[] line = whole.tracks(0, 0, 400).getFirst();
+            int x = (int) (line[0] + line[2]) / 2, z = (int) Math.floor(line[1]), cx = x >> 4, cz = z >> 4;
+            try (WorldCoverSource cover = new WorldCoverSource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(5))) {
+                CityEarthGenerator late = city(world, cover, save);
+                long mark = late.lackMark();
+                assertFalse(late.inBuiltUp(x, z, 1));
+                assertNotNull(late.lackedSince(mark), "how much is built up lacks it");
+                // Far from the track, where no street's plan asks.
+                mark = late.lackMark();
+                tops(late, cx, cz + 40);
+                assertNotNull(late.lackedSince(mark), "open ground lacks it");
+                mark = late.lackMark();
+                var before = tops(late, cx, cz);
+                assertNotNull(late.lackedSince(mark), "the plan lacks the land cover");
+                assertFalse(before.contains(POLISHED_DEEPSLATE));
+                for (int level = 1; level <= 3; level++) for (int off = 0; off <= 12; off += 12) {
+                    var out = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+                    late.farColumnCompact(level, (cx >> level) + off, cz >> level, out);
+                    assertTrue(out.provisional, "level " + level + ", " + off);
+                    assertFalse(late.farDataReady(level, (cx >> level) + off, cz >> level));
+                }
+                refused[0] = false;
+                var forget = WorldCoverSource.class.getDeclaredMethod("forgetRefusals");
+                forget.setAccessible(true);
+                forget.invoke(cover);
+                for (int wait = 0; wait < 1000 && Double.isNaN(late.leafy(x, z)); wait++) Thread.sleep(10);
+                mark = late.lackMark();
+                assertTrue(late.inBuiltUp(x, z, 1));
+                assertEquals(tops(whole, cx, cz + 40), tops(late, cx, cz + 40));
+                var after = tops(late, cx, cz);
+                assertNull(late.lackedSince(mark));
+                assertEquals(tops(whole, cx, cz), after);
+                assertTrue(after.contains(POLISHED_DEEPSLATE) && after.contains(SPRUCE_PLANKS) && after.contains(LIGHT_GRAY_CONCRETE), "" + after);
+                for (int level = 1; level <= 3; level++) for (int off = 0; off <= 12; off += 12) {
+                    assertTrue(late.farDataReady(level, (cx >> level) + off, cz >> level));
+                    var out = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+                    late.farColumnCompact(level, (cx >> level) + off, cz >> level, out);
+                    assertFalse(out.provisional, "level " + level + ", " + off);
+                }
+            }
+        } finally { server.stop(0); }
+    }
+
+    /** San Gorgonio Pass: what the map calls built up along a freeway is the desert round it, and a desert town is still paved. */
+    @Test void theSidesOfAFreewayAreTheDesertItCrosses(@TempDir Path save) throws Exception {
+        for (int x = 8199; x <= 8204; x++) for (int z = 8199; z <= 8203; z++) CityFixture.write(save, x, z, new byte[0]);
+        for (boolean dry : new boolean[] {true, false}) {
+            HttpServer chelsa = EarthForestPlacementTest.chelsa(2941, 3027, dry ? 3050 : 9000, dry ? ClimateSource.BWH : ClimateSource.CFB);
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -.2, .2, (x, z) -> 16,
+                         (x, z) -> Math.abs(z) < 50 || x > 1000 ? WorldCoverSource.BUILT_UP : WorldCoverSource.SHRUBLAND);
+                 var climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10))) {
+                var city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(-.2, .2), world.tiles, world.cover, climate, null, null, null, save, false, CityEarthGenerator.Style.STREETS_V4);
+                city.enableShoreV1();
+                int x = world.homeX, z = world.homeZ;
+                var side = tops(city, x >> 4, z >> 4);
+                var town = tops(city, x + 2000 >> 4, z >> 4);
+                for (int voxel = 1; voxel <= 16; voxel *= 2) {
+                    assertEquals(!dry, city.townPaved(x, z, voxel), dry + " " + voxel);
+                    assertTrue(city.townPaved(x + 2000, z, voxel), dry + " " + voxel);
+                }
+                assertEquals(java.util.Set.of(dry ? GRAVEL : LIGHT_GRAY_CONCRETE), new java.util.HashSet<>(town));
+                if (dry) {
+                    assertTrue(side.stream().filter(b -> b == SAND || b == COARSE_DIRT || b == CACTUS || b == DEAD_BUSH).count() > 200, "" + side);
+                    assertTrue(!side.contains(GRAVEL) && !side.contains(LIGHT_GRAY_CONCRETE) && !side.contains(GRASS_BLOCK), "" + side);
+                } else assertEquals(java.util.Set.of(LIGHT_GRAY_CONCRETE), new java.util.HashSet<>(side));
+            } finally { chelsa.stop(0); }
+        }
+    }
+
+    /** The highest block of each column of a chunk that isn't air. */
+    private static List<net.minecraft.world.level.block.Block> tops(CityEarthGenerator city, int cx, int cz) {
+        var out = new net.minecraft.world.level.block.Block[256];
+        for (int cy = 3; cy < 7; cy++) {
+            var made = city.generateZoom(cx, cy, cz);
+            for (int i = 0; made != null && i < 4096; i++) {
+                BlockState state = made.getBlockState(i & 15, i >> 8, i >> 4 & 15);
+                if (!state.isAir()) out[i & 255] = state.getBlock();
+            }
+        }
+        return java.util.Arrays.asList(out);
+    }
+
+    private static void answer(com.sun.net.httpserver.HttpExchange exchange, URI base, boolean refused) throws java.io.IOException {
+        if (refused) exchange.sendResponseHeaders(403, -1);
+        else {
+            var from = (HttpURLConnection) base.resolve(exchange.getRequestURI().getPath().substring(1)).toURL().openConnection();
+            from.setRequestProperty("Range", exchange.getRequestHeaders().getFirst("Range"));
+            int code = from.getResponseCode();
+            byte[] body = code == 206 ? from.getInputStream().readAllBytes() : new byte[0];
+            if (code == 206) exchange.getResponseHeaders().set("Content-Range", from.getHeaderField("Content-Range"));
+            exchange.sendResponseHeaders(code, body.length == 0 ? -1 : body.length);
+            exchange.getResponseBody().write(body);
+        }
+        exchange.close();
     }
 
     @Test void aVillageStaysGreenWhereTheLandIsPaved() {
@@ -923,19 +1098,7 @@ class CityPlotsTest {
         server.setExecutor(Executors.newFixedThreadPool(8, Thread.ofPlatform().daemon().factory()));
         server.start();
         try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -.2, .2, (x, z) -> 16, (x, z) -> WorldCoverSource.BUILT_UP)) {
-            server.createContext("/", exchange -> {
-                if (refused[0]) exchange.sendResponseHeaders(403, -1);
-                else {
-                    var from = (HttpURLConnection) world.coverBase.resolve(exchange.getRequestURI().getPath().substring(1)).toURL().openConnection();
-                    from.setRequestProperty("Range", exchange.getRequestHeaders().getFirst("Range"));
-                    int code = from.getResponseCode();
-                    byte[] body = code == 206 ? from.getInputStream().readAllBytes() : new byte[0];
-                    if (code == 206) exchange.getResponseHeaders().set("Content-Range", from.getHeaderField("Content-Range"));
-                    exchange.sendResponseHeaders(code, body.length == 0 ? -1 : body.length);
-                    exchange.getResponseBody().write(body);
-                }
-                exchange.close();
-            });
+            server.createContext("/", exchange -> answer(exchange, world.coverBase, refused[0]));
             CityEarthGenerator whole = city(world, world.cover, save);
             try (WorldCoverSource cover = new WorldCoverSource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(5))) {
                 CityEarthGenerator late = city(world, cover, save);
