@@ -583,14 +583,14 @@ class EarthShoreV2Test {
         try (SyntheticWorld world = world((x, z) -> x > 0 ? -5 : -2, bare, true)) {
             EarthShoreV2 shore = new EarthShoreV2(world.generator);
             for (int dx = -2000; dx < 0; dx += 50) for (int voxel : new int[] {1, 16}) shore.lift(world.homeX + dx, world.homeZ, 2, voxel, 0, new double[1]);
-            assertEquals(0, shore.tide.made.get(), "tiles for ground two metres over the sea");
+            assertEquals(0, shore.tide().made.get(), "tiles for ground two metres over the sea");
             List<Future<Double>> asked = new ArrayList<>();
             java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(8);
             try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
                 for (int t = 0; t < 8; t++) asked.add(pool.submit(() -> { start.await(); return shore.lift(world.homeX - 700, world.homeZ, -2, 1, 0, new double[1]); }));
                 for (Future<Double> one : asked) assertEquals(1, one.get());
             }
-            assertEquals(1, shore.tide.made.get());
+            assertEquals(1, shore.tide().made.get());
         }
     }
 

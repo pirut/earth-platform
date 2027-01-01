@@ -91,6 +91,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         roomPlans.shed();
         plans.shed();
         grounds.shed();
+        bridged.shed();
         buildings.shed();
         massings.shed();
         districts.shed();
