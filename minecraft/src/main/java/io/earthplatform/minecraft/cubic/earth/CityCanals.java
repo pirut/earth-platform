@@ -60,7 +60,7 @@ final class CityCanals {
      * Blocks under its level up to which water that was there is a canal's. What is lower is a river or a lake beside it. Above it that is
      * {@value #MEET}: the elevation has roofs and bridges in it, and lifts small pieces of a canal between them.
      */
-    private static final int OWN = 1;
+    private static final int OWN = 3;
     /** Metres that the land cover draws water wider than it is: one of its cells. */
     private static final double RIM = 10;
     /** Blocks between the low and the high banks of a square mile from which a canal is left alone. */
@@ -161,9 +161,6 @@ final class CityCanals {
     /** Begins anew, as the generator does with its own water once a file of the land cover has come that was refused. */
     void forget() { caches = new Caches(); }
 
-    /** What is kept answers without asking the generator, which finds out only when it is asked whether such a file has come. */
-    private void fresh() { if (keeper != null) keeper.freshCover(); }
-
     /** The ground says nothing of land cover that it lacked. Asked here, whoever reads a canal hears of it, and keeps nothing made of it. */
     private void hear(int x, int z) { if (keeper != null) keeper.coverKnown(x, z); }
 
@@ -171,7 +168,6 @@ final class CityCanals {
 
     /** Whether nothing has to be read to tell what a column is, or a distant voxel of so many blocks round a place. */
     boolean ready(int step, int x, int z) {
-        fresh();
         int half = step >> 1;
         for (int cz = Math.floorDiv(z - half, SIDE); cz <= Math.floorDiv(z + half, SIDE); cz++) for (int cx = Math.floorDiv(x - half, SIDE); cx <= Math.floorDiv(x + half, SIDE); cx++) {
             var known = caches.squares.all.get(key(cx, cz));
@@ -207,7 +203,7 @@ final class CityCanals {
     }
 
     /** What the map has in each column of a square. */
-    byte[] mask(int cx, int cz) { fresh(); return field(caches, cx, cz).water; }
+    byte[] mask(int cx, int cz) { return field(caches, cx, cz).water; }
 
     private static short eighths(double height) { return (short) Math.round(Math.clamp(height, -4000, 4000) * 8); }
 
@@ -352,7 +348,7 @@ final class CityCanals {
     /** Whether a node has a height: it has, there is no canal, or its banks are too steep. */
     private static final int KNOWN = 1, EMPTY = 0, STEEPLY = -1;
 
-    double[] node(int cx, int cz) { fresh(); return node(caches, cx, cz); }
+    double[] node(int cx, int cz) { return node(caches, cx, cz); }
 
     /**
      * The height of the water in the middle of a cell, going by its own banks and those of the eight cells round it, how many looks that is,
@@ -450,7 +446,6 @@ final class CityCanals {
 
     private Square square(int x, int z) {
         int cx = Math.floorDiv(x, SIDE), cz = Math.floorDiv(z, SIDE);
-        fresh();
         while (true) {
             Caches by = caches;
             // Columns are asked about one after the other.

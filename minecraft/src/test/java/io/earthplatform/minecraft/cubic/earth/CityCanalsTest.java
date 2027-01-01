@@ -221,8 +221,8 @@ class CityCanalsTest {
         int[] holds() {
             int steps = 0, walls = 0;
             for (int i = 0; i < was.length; i++) {
-                if (kind[i] == CityCanals.WALL && canals.mask(Math.floorDiv(x0 + i % wide, 64), Math.floorDiv(z0 + i / wide, 64))
-                        [Math.floorMod(z0 + i / wide, 64) * 64 + Math.floorMod(x0 + i % wide, 64)] == CityCanals.CANAL) walls++;
+                byte[] mask = kind[i] == CityCanals.WALL ? canals.mask(Math.floorDiv(x0 + i % wide, 64), Math.floorDiv(z0 + i / wide, 64)) : new byte[0];
+                if (mask.length > 0 && mask[Math.floorMod(z0 + i / wide, 64) * 64 + Math.floorMod(x0 + i % wide, 64)] == CityCanals.CANAL) walls++;
                 if (!wet(i)) continue;
                 for (int d : new int[] {1, -1, wide, -wide}) {
                     int j = i + d;
@@ -253,7 +253,8 @@ class CityCanalsTest {
                     if (!made.wasWet(i)) continue;
                     lake++;
                     assertTrue(made.wet(i) && Math.abs(made.water[i] - 60) <= 1, "the lake at " + made.place(i) + " with its edge at " + edge);
-                    if (out == 0) assertEquals(60, made.water[i]);
+                    // Only where a canal comes in does it stand higher, and no further than a canal is wide.
+                    if (Math.hypot(made.x0 + i % made.wide - edge - out, made.z0 + i / made.wide - 32) > 62) assertEquals(60, made.water[i]);
                 }
                 assertEquals(230 * 300, lake);
             }
@@ -278,11 +279,14 @@ class CityCanalsTest {
     }
 
     @Test void canalsOnASlopeMeetWithoutAWallOfWater() {
-        // Two lines side by side down a slope, 90 blocks apart, in one piece of water.
-        List<double[]> lines = List.of(new double[] {-900, 0, 900, 0}, new double[] {-900, 90, 900, 90});
-        IntBinaryOperator mapped = (x, z) -> Math.abs(z) < 8 || Math.abs(z - 90) < 8 || Math.abs(x) < 40 && z > 0 && z < 90 ? BOTH : 0;
-        IntBinaryOperator across = (x, z) -> 120 + Math.floorDiv(z, 9), slanted = (x, z) -> 120 + Math.floorDiv(2 * z + x, 24);
-        for (IntBinaryOperator land : List.of(across, slanted)) new Made(canals(lines, mapped, land, NO_WATER), -200, -60, 400, 220, land, NO_WATER, null).holds();
+        // A canal every 110 blocks across a slope, all in one piece of water in the middle.
+        List<double[]> lines = new ArrayList<>();
+        for (int x = -1980; x <= 1980; x += 110) lines.add(new double[] {x, -900, x, 900});
+        IntBinaryOperator mapped = (x, z) -> Math.abs(z) < 40 || Math.floorMod(x + 8, 110) < 16 ? BOTH : 0;
+        for (IntBinaryOperator land : List.<IntBinaryOperator>of((x, z) -> 300 + Math.floorDiv(x, 28), (x, z) -> 300 + Math.floorDiv(2 * x + z, 60))) {
+            Made made = new Made(canals(lines, mapped, land, NO_WATER), -130, -60, 260, 120, land, NO_WATER, null);
+            assertTrue(made.holds()[0] > 100, "the water goes down the slope");
+        }
         // Two canals that run away from each other uphill have one pond between them.
         List<double[]> apart = List.of(new double[] {-20, 0, -900, 500}, new double[] {20, 0, 900, -500});
         IntBinaryOperator hill = (x, z) -> 100 + Math.abs(x) / 12;
@@ -327,7 +331,7 @@ class CityCanalsTest {
 
     @Test void noStreetJumpsAtTheEdgeOfASquare() {
         // A lake 3 squares to the east, and the canal comes down to it from seven blocks above.
-        for (int edge : new int[] {128, 131, 190, 250}) {
+        for (int edge : new int[] {110, 128, 131, 190, 250}) {
             IntBinaryOperator mapped = (x, z) -> x >= edge ? BOTH : BAND.applyAsInt(x, z), water = (x, z) -> x >= edge ? 66 : DRY, land = (x, z) -> x >= edge ? 60 : 74;
             CityCanals canals = canals(List.of(new double[] {-3000, 32, edge, 32}), mapped, land, water);
             new Made(canals, -20, 0, edge + 60, 64, land, water, null).holds();
