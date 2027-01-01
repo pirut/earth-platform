@@ -147,7 +147,7 @@ class CityRailsTest {
         }
     }
 
-    @Test void aDeckWithALowerOneRightBesideItHasARailing() {
+    @Test void decksOfTwoHeightsSideBySideHaveARailingEach() {
         // Another road, one layer up: five blocks higher in the middle.
         Road low = bridge(34, 60, 94, 60, "primary"), up = bridge(34, 68, 94, 68, "primary");
         Road high = new Road(up.x(), up.z(), up.endX(), up.endZ(), up.kind(), false, true, false, 2, 0, 0, up.info());
@@ -157,7 +157,8 @@ class CityRailsTest {
             assertTrue(now.deck(64, z));
             if (now.post(64, z)) inner++;
         }
-        assertEquals(1, inner, now.map(64, 64));
+        // The lower one ends under the upper one's edge, and there it goes down to the water.
+        assertEquals(2, inner, now.map(64, 64));
     }
 
     @Test void aBridgeThatLeadsNowhereIsClosedAtItsEnd() {

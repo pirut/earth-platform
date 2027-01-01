@@ -507,8 +507,11 @@ final class CityPlan {
         private final List<Road> roads;
         private final CityRoads[] designs;
         private final List<CityBridges.Span> spans;
-        /** What one stands on, far down if that is water, and the bridge if it is a deck. */
-        private record Surface(int top, @Nullable Road deck) {}
+        /** What one stands on, far down if that is water, and the bridge if it is a deck, with what lies under that. */
+        private record Surface(int top, int under, @Nullable Road deck) {
+            /** Whether one falls off a deck here. A column has one deck, so a lower one ends at the edge of the one above it. */
+            boolean below(int from) { return top < from - 2 || top > from + 3 && under < from - 1; }
+        }
         private final Map<Long, Surface> surfaces = new HashMap<>();
 
         Rails(Terrain terrain, CityStreets streets, CityStreets.Field field, CityWaterfront waterfront, List<Road> roads,
@@ -538,7 +541,7 @@ final class CityPlan {
         }
 
         boolean at(Street bridge, int x, int z) {
-            // Beside a deck that lies lower and overlaps with this one it is the carriageway that ends here.
+            // Beside another deck that overlaps with this one it is the carriageway that ends here.
             if (!bridge.verge() && !crowded(bridge.road, x, z)) return false;
             int deck = deck(terrain, bridge, terrain.land(x, z), terrain.water(x, z));
             boolean drop = false;
@@ -547,7 +550,7 @@ final class CityPlan {
                     Surface beside = surface(x + dx, z + dz);
                     // Two decks side by side often carry one road, and differ by the ground under them. So does one deck along its way.
                     drop |= beside.deck == null ? bridge.verge() && beside.top < deck - 1
-                            : Math.abs(dx*bridge.dx + dz*bridge.dz) < SIDEWAYS && (dx == 0 || dz == 0) && beside.top < deck - 2 && !together(bridge.road, beside.deck);
+                            : Math.abs(dx*bridge.dx + dz*bridge.dz) < SIDEWAYS && (dx == 0 || dz == 0) && beside.below(deck) && !together(bridge.road, beside.deck);
                 }
             return drop && !way(bridge, deck, x, z);
         }
@@ -625,8 +628,9 @@ final class CityPlan {
                     CityStreets.Pad[] pads = streets.ground(x & ~15, z & ~15, 1, roads, designs, field, waterfront, c -> false, null, i);
                     if (pads != null && pads[i] != null) top = Math.max(top, pads[i].surface());
                 }
+                int under = top;
                 if (cell.bridge != null) top = Math.max(top, deck(terrain, cell.bridge, ground, water));
-                return new Surface(top, cell.bridge == null ? null : cell.bridge.road);
+                return new Surface(top, under, cell.bridge == null ? null : cell.bridge.road);
             });
         }
     }
