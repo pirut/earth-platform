@@ -9,6 +9,8 @@ import io.earthplatform.minecraft.cubic.gen.FarSurfacePacket;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.gen.SurfacePacketFixtures;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -217,17 +219,17 @@ class FarWaterDepthTest {
     }
 
     /** Smooth ground takes its corners from four columns: all eight round one are made again when its water's floor moves. */
-    @Test void columnsAcrossACornerFollowTheFloorWhereTheGroundIsSmooth() throws Exception {
+    @Test void columnsAcrossACornerFollowTheFloorWhereTheGroundIsSmooth() throws Throwable {
         var game = FarRendererFixture.game(FarRendererFixture.emptyGame());
         var thread = FarRendererFixture.renderThread(Thread.currentThread());
         try {
             for (int level : new int[] {2, FarAtmosphere.FIRST_SMOOTH}) for (boolean water : new boolean[] {true, false}) {
                 FarRenderer renderer = FarRendererFixture.renderer();
                 FarRendererFixture.set(FarRenderer.class, renderer, "cruising", true);
-                var hand = FarRenderer.class.getDeclaredMethod("hand", FarRenderer.Column.class, LongOpenHashSet.class, boolean.class);
-                hand.setAccessible(true);
-                var link = FarRenderer.class.getDeclaredMethod("link", FarRenderer.Column.class);
-                link.setAccessible(true);
+                // Found by name alone: to list the renderer's methods would load its mixins too, which the game does not allow.
+                var lookup = MethodHandles.privateLookupIn(FarRenderer.class, MethodHandles.lookup());
+                var hand = lookup.findVirtual(FarRenderer.class, "hand", MethodType.methodType(void.class, FarRenderer.Column.class, LongOpenHashSet.class, boolean.class));
+                var link = lookup.findVirtual(FarRenderer.class, "link", MethodType.methodType(void.class, FarRenderer.Column.class));
                 @SuppressWarnings("unchecked") var columns = (it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<FarRenderer.Column>) FarRendererFixture.get(renderer, "columns");
                 @SuppressWarnings("unchecked") var places = (FarPlaces<FarRenderer.Column>) FarRendererFixture.get(renderer, "places");
                 Sea sea = new Sea((x, z) -> water ? 5 : -5);
