@@ -682,6 +682,7 @@ public class EarthGenerator extends SurfaceGenerator {
         slopeTiles.shed();
         slopes.shed();
         icyCells.shed();
+        townShares.shed();
         glacierFed.shed();
         levelCells.shed();
         saltPans.shed();
@@ -3524,7 +3525,7 @@ public class EarthGenerator extends SurfaceGenerator {
             int now = age.now;
             age.now = now + 1;
             for (HydroCache<?> cache : new HydroCache<?>[] {reaches, waterCells, strayCells, coverWater, riverNodes, townClimbs, crests, mayDrown,
-                    openSea, slopeTiles, slopes, icyCells, glacierFed, levelCells, saltPans, surveys}) cache.clear();
+                    openSea, slopeTiles, slopes, icyCells, townShares, glacierFed, levelCells, saltPans, surveys}) cache.clear();
             dryCells.clear();
             seaAround.clear();
             horizonSeaAround.clear();
@@ -4221,6 +4222,52 @@ public class EarthGenerator extends SurfaceGenerator {
         int reach = Math.max(40, voxel * 2), built = 0;
         for (int i = 0; i < 8; i += 2) if (cover(x + RING_X[i] * reach, z + RING_Z[i] * reach, voxel) == WorldCoverSource.BUILT_UP) built++;
         return built >= 2;
+    }
+
+    /** Blocks between the places where it is known how much of a town is built up, by level, and the share from which it is paved. */
+    private static final int DENSE_CELL = 32;
+    private static final double DENSE_SHARE = .5;
+    private final HydroCache<Float> townShares = new HydroCache<>(1 << 14, age);
+
+    /** Whether the land itself is drawn as the paved ground of a town, in streets-v4. */
+    public boolean townPaved(int x, int z, int voxel) {
+        if (cover == null || !plainTowns()) return false;
+        int code = groundCover(x, z, voxel);
+        return (code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE && inTown(x, z, voxel)) && townDense(x, z, voxel);
+    }
+
+    /**
+     * Whether developed ground lies in a wide or solid piece of it, as a port, a rail yard, a car park or a town does, and not in
+     * the patches of a village. By the land cover alone, for the map of buildings is not at hand everywhere the ground is.
+     */
+    private boolean townDense(int x, int z, int voxel) {
+        int cx = Math.floorDiv(x, DENSE_CELL), cz = Math.floorDiv(z, DENSE_CELL);
+        double u = (x + .5) / DENSE_CELL - cx, v = (z + .5) / DENSE_CELL - cz;
+        return (1 - v) * ((1 - u) * townShare(cx, cz, voxel) + u * townShare(cx + 1, cz, voxel))
+                + v * ((1 - u) * townShare(cx, cz + 1, voxel) + u * townShare(cx + 1, cz + 1, voxel)) >= DENSE_SHARE;
+    }
+
+    /** What is built up of the dry land round a place, within 160 blocks, or if that is more, half of what is within 32. */
+    private float townShare(int cx, int cz, int voxel) {
+        long key = (long) (cx & 0xFFFFFFF) << 32 | (long) (cz & 0xFFFFFFF) << 4 | Integer.numberOfTrailingZeros(voxel);
+        Float known = townShares.get(key);
+        if (known != null) return known;
+        long mark = lackMark();
+        double wide = built(cx, cz, 64, voxel), solid = built(cx, cz, 16, voxel);
+        float made = (float) Math.max(wide, solid >= .9 ? .8 : 0);
+        if (lackMark() == mark) townShares.put(key, made);
+        return made;
+    }
+
+    private double built(int cx, int cz, int apart, int voxel) {
+        int built = 0, land = 0;
+        for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
+            int code = cover(cx * DENSE_CELL + i * apart, cz * DENSE_CELL + j * apart, voxel);
+            if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA) continue;
+            land++;
+            if (code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE) built++;
+        }
+        return land == 0 ? 0 : built / (double) land;
     }
 
     /** Cells, in blocks, for finding whether water joins the open sea, and how many cells out a search may go. */
@@ -7572,7 +7619,7 @@ public class EarthGenerator extends SurfaceGenerator {
             // as the column may have read across a file's edge.
             if (canopy != null) canopy.askRefused();
             if (seaFloor != null) tiles.askUnmended();
-            if (coverSlopes != null || seaFloor != null || bridges != null) cover.askRefused();
+            if (coverSlopes != null || seaFloor != null || bridges != null || plainTowns() && cover != null) cover.askRefused();
             if (coverSlopes != null || seaFloor != null) {
                 if (waterRecord != null) waterRecord.askRefused();
                 // Only for parts of files, which the rivers wait for: a file that was refused whole reads dry for the session.
@@ -8124,12 +8171,18 @@ public class EarthGenerator extends SurfaceGenerator {
             boolean built = code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE && inTown(x, z, voxel);
             if (built && cities()) {
                 // Leave mapped green spaces alone. Break up developed ground with planted verges and paving.
-                if (voxel >= 8) {
+                if (voxel >= 8 && !(plainTowns() && voxel == 8)) {
                     BlockState ground = (local.rain() < 300 ? Blocks.SMOOTH_SANDSTONE : Blocks.ANDESITE).defaultBlockState();
                     return new Surface(plains, ground, STONE, 0, 0, 0, 0, 0, false);
                 }
-                if (plainTowns()) return local.rain() < 300 ? new Surface(plains, SAND, SANDSTONE, 0, 0, 0, 0, 0, false)
-                        : new Surface(plains, GRASS, DIRT, 0, 0, 0, 40, 46, false);
+                if (plainTowns()) {
+                    // The plots of the houses lie over this, so here are the lots, yards and aprons of no house, and the edge of a town.
+                    // Nothing that ores and pockets of dirt grow into, as they do into andesite.
+                    boolean dry = local.rain() < 300, paved = quick() || townDense(x, z, voxel);
+                    return paved ? new Surface(plains, (dry ? Blocks.GRAVEL : Blocks.LIGHT_GRAY_CONCRETE).defaultBlockState(), STONE, 0, 0, 0, 0, 0, false)
+                            : dry ? new Surface(plains, SAND, SANDSTONE, 0, 0, 0, 0, 0, false)
+                            : new Surface(plains, GRASS, DIRT, 0, 0, 0, voxel == 8 ? 0 : 40, voxel == 8 ? 0 : 46, false);
+                }
                 double green = patches.getValue(x / 38.0, z / 38.0)
                         + .32 * patches.getValue(x / 10.0, z / 10.0);
                 if (green > (local.rain() < 300 ? .25 : -.08)) {
@@ -10600,7 +10653,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private final Long2ObjectLinkedOpenHashMap<java.util.function.BooleanSupplier> farLacking = new Long2ObjectLinkedOpenHashMap<>();
 
     /** Keeps the test of a far column made since {@code mark}; whether it lacked anything. */
-    private boolean noteLacking(int level, int columnX, int columnZ, long mark) {
+    final boolean noteLacking(int level, int columnX, int columnZ, long mark) {
         long key = Far.key(level, columnX, columnZ);
         var passing = lackedSince(mark);
         synchronized (farLacking) {
@@ -10746,6 +10799,9 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Whether something shared may be used: then what the caller makes of it lacks the same. */
     boolean usable(@Nullable Shared<?> known) { return known != null && (known.lacked == null || holds(known.lacked)); }
 
+    /** Notes for a caller that got something from another thread what that lacked: for good if the data has come in the meantime. */
+    final void lacksOf(Shared<?> made) { if (!usable(made)) lacks(NEVER); }
+
     /**
      * What is kept under a key, made once for all who ask for it. Made while data was lacking it is kept only as long as its test
      * says so, for a tile of a coast costs far too much to make for each column on it, and all who use it lack the same: the
@@ -10764,7 +10820,7 @@ public class EarthGenerator extends SurfaceGenerator {
             return again;
         });
         // The data came while it was made: it does for now, but for nothing that is kept.
-        if (!usable(known)) lacks(NEVER);
+        lacksOf(known);
         return known;
     }
 

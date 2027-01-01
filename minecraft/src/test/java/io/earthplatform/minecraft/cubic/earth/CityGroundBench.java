@@ -31,7 +31,12 @@ class CityGroundBench {
             new Place("Sydney", -33.8690, 151.2060), new Place("Tokyo", 35.6717, 139.7650), new Place("Paris", 48.8700, 2.3480),
             new Place("Barcelona", 41.3930, 2.1620),
             new Place("Rothenburg", 49.3775, 10.1790), new Place("Edam", 52.5125, 5.0490), new Place("Levittown", 40.7288, -73.5162),
-            new Place("Phoenix", 33.4864, -112.1934), new Place("London", 51.4780, -0.2040), new Place("Concord", -33.8264, 151.0917));
+            new Place("Phoenix", 33.4864, -112.1934), new Place("London", 51.4780, -0.2040), new Place("Concord", -33.8264, 151.0917),
+            // Built up, but with few houses or none: a container port, a rail yard, a mall in its car park, and a town whose houses are hardly mapped.
+            new Place("Port Newark", 40.6840, -74.1510), new Place("Sunnyside Yard", 40.7505, -73.9290), new Place("Roosevelt Field", 40.7385, -73.6127),
+            new Place("Gonda", 27.1340, 81.9619));
+    /** What the yards of dry country are covered with. */
+    private static final Set<Block> DESERT = Set.of(Blocks.GRAVEL, Blocks.WHITE_TERRACOTTA, Blocks.PACKED_MUD, Blocks.SMOOTH_SANDSTONE, Blocks.SAND);
 
     @BeforeAll static void boot() throws Exception { CityStreetsBench.boot(); }
 
@@ -119,10 +124,10 @@ class CityGroundBench {
         boolean[] whole = new boolean[cells];
         for (int z = 0; z + 4 <= SIDE; z++) for (int x = 0; x + 4 <= SIDE; x++) {
             Block first = town.on[z * SIDE + x].getBlock();
-            boolean clean = lawn[z * SIDE + x] || first == Blocks.GRAVEL && !street[z * SIDE + x];
+            boolean clean = lawn[z * SIDE + x] || DESERT.contains(first) && !street[z * SIDE + x];
             for (int j = 0; j < 4 && clean; j++) for (int i = 0; i < 4 && clean; i++) {
                 int k = (z + j) * SIDE + x + i;
-                clean = !town.built[k] && (town.on[k].is(first) || pit[k]) && !walk[k];
+                clean = !town.built[k] && (town.on[k].is(first) || pit[k] || first != Blocks.SAND && town.on[k].is(Blocks.SAND) && DESERT.contains(first)) && !walk[k];
             }
             if (clean) for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) whole[(z + j) * SIDE + x + i] = true;
         }
@@ -134,6 +139,13 @@ class CityGroundBench {
             else if (lawn[k] && !pit[k]) stray++;
         }
         int[] yards = yards(town, street, walk);
+        // All of the square's dry ground, streets too: what share is green, and what it is made of most.
+        Map<Block, Integer> kinds = new HashMap<>();
+        for (int k = 0; k < cells; k++) if (!town.built[k] && town.on[k].getFluidState().isEmpty()) kinds.merge(town.on[k].getBlock(), 1, Integer::sum);
+        StringBuilder most = new StringBuilder();
+        kinds.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(7).forEach(e -> most.append(String.format(Locale.ROOT, " %s %.0f%%", net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(e.getKey()).getPath(), 100.0 * e.getValue() / kinds.values().stream().mapToInt(i -> i).sum())));
+        System.out.printf(Locale.ROOT, "ALL %s %s | green %.0f%% of %d open columns, %.0f%% built on, %d houses |%s%n", name, CityStreetsBench.TAG, 100.0 * green / Math.max(1, open), open, 100.0 * IntStream.range(0, cells).filter(k -> town.built[k]).count() / cells,
+                CityStyleFixtureTest.buildings(city).size(), most);
         System.out.printf(Locale.ROOT, "BESIDE %s %s | within 12 blocks of a kerb: paving %.0f%%, yards and parks %.0f%%, stray green %.1f%% of %d%n", name, CityStreetsBench.TAG,
                 100.0 * (beside - yard - stray) / Math.max(1, beside), 100.0 * yard / Math.max(1, beside), 100.0 * stray / Math.max(1, beside), beside);
         System.out.printf(Locale.ROOT, "GROUND %s %s | sidewalk not paving %.1f%%, other stone %.1f%%, plants %.1f%% of %d | grass in the carriageway %d | green of open ground %.0f%% | patches under 30 m2 per ha %.1f"
@@ -161,6 +173,8 @@ class CityGroundBench {
                 if (town.built[k]) break;
                 BlockState on = town.on[k], above = town.block(k % SIDE, town.walk[k] + 1 >> 1, k / SIDE);
                 Block block = on.getBlock();
+                // A plant in its own pit.
+                if (block == Blocks.SAND) continue;
                 found.merge(above.isAir() || trunk(above) ? block : Blocks.SHORT_GRASS, 1, Integer::sum);
                 sum++;
             }
@@ -181,7 +195,7 @@ class CityGroundBench {
                 way = street[k] || walk[k] || k % SIDE == 0 || k % SIDE == SIDE - 1 || k < SIDE || k >= SIDE * (SIDE - 1);
                 for (int d : new int[] {1, -1, SIDE, -SIDE}) {
                     int n = k + d;
-                    if (n >= 0 && n < SIDE * SIDE && !town.built[n] && (street[n] || !CityStreetsBench.green(town.on[n])) && !town.on[n].is(Blocks.GRAVEL) && Math.abs(town.walk[n] - town.walk[k] + (k == start && porch.way() == CityHome.Way.DOWN ? 1 : 0)) <= 2
+                    if (n >= 0 && n < SIDE * SIDE && !town.built[n] && (street[n] || !CityStreetsBench.green(town.on[n])) && !DESERT.contains(town.on[n].getBlock()) && Math.abs(town.walk[n] - town.walk[k] + (k == start && porch.way() == CityHome.Way.DOWN ? 1 : 0)) <= 2
                             && Math.abs(n % SIDE - start % SIDE) < 40 && Math.abs(n / SIDE - start / SIDE) < 40 && seen.add(n)) queue.add(n);
                 }
             }

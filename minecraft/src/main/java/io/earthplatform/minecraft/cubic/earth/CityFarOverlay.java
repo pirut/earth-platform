@@ -78,7 +78,7 @@ final class CityFarOverlay {
                 if (water != Integer.MIN_VALUE)
                     drops[cell] = (short) Math.round((step - Math.floorMod(water, step) - Far.WATER_SURFACE) * Far.DROP_UNIT);
                 else if (!city.overWater())
-                    drops[cell] = (short) ((step - 1 - Math.floorMod(city.top(), step)) * Far.DROP_UNIT);
+                    drops[cell] = (short) ((step - 1 - Math.floorMod(city.shown(step), step)) * Far.DROP_UNIT);
             }
             Runs runs = new Runs();
             int row = 0, cursor = source.firstRun(cell), limit = source.afterLastRun(cell);
@@ -94,7 +94,7 @@ final class CityFarOverlay {
                     next = Math.min(next, row + 16 - (row & 15));
                 }
                 if (row >= low && row < end) {
-                    int y = row == high ? city.top() : base + row * step + (step >> 1);
+                    int y = city.sampled(base + row * step, step);
                     BlockState replacement = city.state(y, step, CitySampling.FAR);
                     if (replacement != null) {
                         state = replacement;

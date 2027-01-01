@@ -91,10 +91,10 @@ class CityFarOverlayTest {
             if (water != Integer.MIN_VALUE)
                 out.drops[i] = (short) Math.round((step - Math.floorMod(water, step) - Far.WATER_SURFACE) * Far.DROP_UNIT);
             else if (!c.overWater())
-                out.drops[i] = (short) ((step - 1 - Math.floorMod(roof, step)) * Far.DROP_UNIT);
+                out.drops[i] = (short) ((step - 1 - Math.floorMod(c.shown(step), step)) * Far.DROP_UNIT);
             for (int row = Math.max(0, (layout.lowest - base) >> level);
                  row <= Math.min(last, high + (layout.clearance >> level)); row++) {
-                int y = row == high ? roof : base + row * step + (step >> 1);
+                int y = c.sampled(base + row * step, step);
                 BlockState state = c.state(y, step, CitySampling.FAR);
                 if (state == null) continue;
                 int sy = row >> 4;
@@ -112,6 +112,26 @@ class CityFarOverlayTest {
         }
         for (var s : out.sections) if (s != null) s.recalcBlockCounts();
         return out;
+    }
+
+    /** What a far column over level ground shows with a plan laid on it, from the bottom up, as a packet or as sections. */
+    static BlockState[][] shown(int level, CityPlan plan, int ground, boolean packed) throws Exception {
+        FarColumn out = column(level, 0, 96, ground, -1000, false, false);
+        if (packed) assertTrue(CityFarOverlay.apply(level, plan, out));
+        else {
+            out.sections.addAll(out.packet.materialize(SurfacePacketFixtures.biomes().asHolderIdMap()));
+            out.packet = null;
+            if (plan != CityPlan.EMPTY) CityEarthGenerator.overlaySections(level, plan, out, SurfacePacketFixtures.biomes());
+        }
+        BlockState[][] shown = new BlockState[256][96];
+        for (int i = 0; i < 256; i++) for (int y = 0; y < 96; y++) {
+            if (packed) shown[i][y] = y < out.packet.height() ? out.packet.block(i & 15, y, i >> 4) : Blocks.AIR.defaultBlockState();
+            else {
+                var section = y >> 4 < out.sections.size() ? out.sections.get(y >> 4) : null;
+                shown[i][y] = section == null ? Blocks.AIR.defaultBlockState() : section.getBlockState(i & 15, y & 15, i >> 4);
+            }
+        }
+        return shown;
     }
 
     private static void parity(int level, CityPlan plan, FarColumn compact) throws Exception {

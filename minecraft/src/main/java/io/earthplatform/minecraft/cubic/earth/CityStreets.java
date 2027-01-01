@@ -49,7 +49,7 @@ final class CityStreets {
     private static final int DIP = 16, UNDER = 32;
     /** Clear blocks a street keeps under a bridge, where the ground has them. */
     private static final int CLEAR = 3;
-    private static final int GREEN = CityWaterfront.GRASS | CityWaterfront.PITCH | CityWaterfront.SAND | CityWaterfront.OCEAN
+    static final int GREEN = CityWaterfront.GRASS | CityWaterfront.PITCH | CityWaterfront.SAND | CityWaterfront.OCEAN
             | CityWaterfront.LAKE | CityWaterfront.PIER | CityWaterfront.POOL;
     private static final Set<String> SETTS = Set.of("Germany", "Austria", "Switzerland", "Czechia", "Czech Republic", "Poland", "Slovakia",
             "Hungary", "Slovenia", "Croatia", "Romania", "Bulgaria", "Italy", "France", "Spain", "Portugal", "Luxembourg", "Belgium",
@@ -485,6 +485,20 @@ final class CityStreets {
         return grade == null || !grade.covered ? (int) Math.round(smooth(x, z)) : grade.halves(field, x, z, false) + 1 >> 1;
     }
 
+    CityBuilding building(CitySource.Building house) { return resolve.apply(house); }
+
+    /** The top full block of a pavement, or {@link CityPlan#NO_FOOTING} where there is none or the street goes down to pass under a bridge. */
+    int paving(int x, int z) {
+        Field field = field(x, z, 1);
+        Grade grade = new Grade();
+        List<Road> roads = at(x, z);
+        for (Road road : roads) {
+            double length = Math.hypot(road.endX() - road.x(), road.endZ() - road.z());
+            if (!road.bridge() && length >= .01) grade.reach(field, design(road, CityPlan.rank(road.kind())), road, CityPlan.rank(road.kind()), length, x + .5, z + .5);
+        }
+        return !grade.covered || grade.dips() ? CityPlan.NO_FOOTING : grade.halves(field, x + .5, z + .5) >> 1;
+    }
+
     /** What the streets that reach a column make of its height. Streets blend where they cross, so none ends in a step. */
     static final class Grade {
         private static final int WIDE = 8;
@@ -570,6 +584,11 @@ final class CityStreets {
         void door(int low, int high) {
             this.low = low;
             this.high = high;
+        }
+
+        boolean dips() {
+            for (int i = 7; i < n * WIDE; i += WIDE) if (data[i] < 0) return true;
+            return false;
         }
 
         /** The surface in half blocks: twice the height of the top full block, and one more for a slab on it. */
@@ -989,16 +1008,18 @@ final class CityStreets {
     // Ground --------------------------------------------------------------------------------------
 
     /** A column without a street that streets change: the bank beside one, or a paved court of a town centre. */
-    record Pad(int land, int halves, BlockState top, BlockState under) {
+    record Pad(int land, int halves, BlockState top, BlockState under, @Nullable CityPlots.Shrub shrub) {
+        Pad(int land, int halves, BlockState top, BlockState under) { this(land, halves, top, under, null); }
         int surface() { return halves >> 1; }
         int low() { return Math.min(land, surface()) - 2; }
-        boolean level() { return halves == 2 * land; }
+        boolean level() { return halves == 2 * land && shrub == null; }
         /** Null leaves what is there. */
         BlockState state(int y, CitySampling purpose) {
             int surface = surface();
             if (y < surface) return y > land - 1 || y >= surface - 2 ? under : null;
             if (y == surface) return top;
             if (y == surface + 1 && (halves & 1) != 0 && purpose != CitySampling.FAR) return slab(top.getBlock());
+            if (shrub != null && y > surface && y <= surface + shrub.tall() && purpose != CitySampling.FAR) return shrub.plant();
             return y <= Math.max(land, surface) + 3 ? AIR.defaultBlockState() : null;
         }
     }
@@ -1077,6 +1098,9 @@ final class CityStreets {
             if (!open && (ground != CityPlots.Ground.STRIP && ground != CityPlots.Ground.PAVED || step > 1 || !plots.strip(x, z) || map.has(x, z, GREEN & ~CityWaterfront.GRASS))) ground = CityPlots.Ground.WILD;
             boolean paved = ground == CityPlots.Ground.PAVED || ground == CityPlots.Ground.WILD && centre && open && share.dense(x + .5, z + .5);
             int[] door = entrances == null ? null : entrances[i];
+            // What the land cover map takes for a town is paved, but not round the houses of a village.
+            if (!paved && open && ground == CityPlots.Ground.WILD && plotted && plots.village(x, z) && terrain.townPaved(x, z, step))
+                ground = terrain.dry(x, z) ? CityPlots.Ground.DESERT : CityPlots.Ground.LAWN;
             if (!bank && !paved && door == null && ground == CityPlots.Ground.WILD) continue;
             int land = natural.land(x, z);
             if (natural.water(x, z) > land) continue;
@@ -1094,13 +1118,15 @@ final class CityStreets {
                 }
                 if (door != null) height = Math.clamp(height, door[0] - (door[1] + 1 >> 1), door[0] + (door[1] >> 1));
                 if (height < land) height = Math.min(land, Math.max(height, held(x, z)));
+                CityPlots.Shrub shrub = ground == CityPlots.Ground.DESERT && step == 1 && height == land ? plots.shrub(x, z, land) : null;
                 BlockState[] cover = switch (ground) {
                     case LAWN -> LAWN;
+                    case DESERT -> shrub != null && shrub.on() != null ? shrub.on() : plots.desert(x, z);
                     case GRAVEL -> GRAVELLED;
                     case STRIP, DRIVE -> new BlockState[] {court(x, z).defaultBlockState(), STONE.defaultBlockState()};
                     default -> height == land ? null : terrain.cover(x, z);
                 };
-                if (cover != null) pad = new Pad(land, 2 * height, cover[0], cover[1]);
+                if (cover != null) pad = new Pad(land, 2 * height, cover[0], cover[1], shrub);
             }
             if (pad == null) continue;
             if (pads == null) pads = new Pad[256];

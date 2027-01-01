@@ -51,8 +51,14 @@ class CityStreetsTest {
         final CityStreets streets;
         IntBinaryOperator water = (x, z) -> -100;
         java.util.function.IntFunction<String> border;
-        boolean shore, dry;
+        /** With {@code homes} houses have rooms, and so a front door with steps. */
+        boolean shore, dry, homes;
         double leafy = .3;
+        /** In place of {@link #leafy} and {@link #dry}, by column, where they aren't the same everywhere. */
+        java.util.function.IntFunction<Double> leaves;
+        java.util.function.IntPredicate arid;
+        CityPlots.Wood wood;
+        boolean paved;
         int ice = Integer.MAX_VALUE;
         CityStreets.Query map;
 
@@ -72,8 +78,12 @@ class CityStreetsTest {
         @Override public boolean horizonCities() { return true; }
         @Override public CityStreets streets() { return streets; }
         @Override public String country(int x, int z) { return border == null ? country : border.apply(x); }
-        @Override public boolean dry(int x, int z) { return dry; }
-        @Override public double leafy(int x, int z) { return leafy; }
+        @Override public boolean dry(int x, int z) { return arid == null ? dry : arid.test(x); }
+        @Override public double leafy(int x, int z) { return leaves == null ? leafy : leaves.apply(x); }
+        @Override public CityPlots.Wood wood(int x, int z) { return wood == null ? CityPlan.Terrain.super.wood(x, z) : wood; }
+        @Override public boolean streetCities() { return homes; }
+        @Override public CityWaterfront mapped(int x0, int z0, int width) { return features.waterfront(); }
+        @Override public boolean townPaved(int x, int z, int step) { return paved; }
         @Override public boolean detailedCities() { return shore; }
         @Override public boolean pathless(int x, int z, int step) { return x >= ice; }
 
