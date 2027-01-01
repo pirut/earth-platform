@@ -32,6 +32,8 @@ final class ReefWaters {
     private static final int APART = 4;
     /** Such points each way in a square whose ways are looked along together, for they cross the same water, and the cells that takes. */
     private static final int WAYS = 8, WAYS_CELLS = WAYS * APART / SeaFloor.SIDE + 2 * ((FARTHEST + SeaFloor.SIDE) / SeaFloor.SIDE);
+    /** The most of the floor's points the ways are followed from the points right round a place: {@link #close}. */
+    private static final int CLOSE = 40, CLOSE_CELLS = 1 + 2 * Math.ceilDiv(CLOSE + 1, SeaFloor.SIDE);
 
     private final SeaFloor.World world;
     private final GroundScale scale;
@@ -44,6 +46,7 @@ final class ReefWaters {
 
     /** Shares of the ways over the water from points {@value #APART} of the floor's apart that are free, or -1 on land, by squares of {@value #WAYS}. */
     private final EarthGenerator.HydroCache<SeaFloor.Kept<float[]>> ways = new EarthGenerator.HydroCache<>(1 << 9);
+    private final EarthGenerator.HydroCache<SeaFloor.Kept<Close>> closes = new EarthGenerator.HydroCache<>(1 << 9);
 
     /** Metres on the ground a block spans at a place. */
     @FunctionalInterface interface GroundScale { double metresPerBlock(double x, double z); }
@@ -59,6 +62,7 @@ final class ReefWaters {
         blocks.shed();
         rounds.shed();
         ways.shed();
+        closes.shed();
     }
 
     /** One thread's last answer: columns are asked for in order. */
@@ -67,6 +71,8 @@ final class ReefWaters {
         @Nullable private Round[] nine;
         private int wayX, wayZ;
         @Nullable private float[] ways;
+        private int closeX, closeZ;
+        @Nullable private float[] closes;
     }
 
     /** How clear the water is at a point, 0 to 1, by the sea round it. @param warmest mean of the warmest quarter, in degrees */
@@ -95,7 +101,7 @@ final class ReefWaters {
             sea += part * nine[k].sea;
         }
         double clear = clear(open, shelf, sea, warmest), ocean = SeaFloor.ramp(open, 0.6, 0.72);
-        return clear == 0 || ocean == 1 ? clear : clear * (ocean + (1 - ocean) * unenclosed(way(x, z, spot)));
+        return clear == 0 || ocean == 1 ? clear : clear * (ocean + (1 - ocean) * unenclosed(Math.min(way(x, z, spot), close(x, z, spot))));
     }
 
     /** How little a place is shut in, 0 to 1, by its {@link #way}: none of a harbour's water, and all of a bay's as wide open as the Gulf of Aqaba's head. */
@@ -103,7 +109,8 @@ final class ReefWaters {
 
     /** The share of the ways over the water from a point that are free, 0 to 1, each by how far it goes: smooth, by the floor's points round it. */
     private double way(double x, double z, Spot spot) {
-        double fx = x / (APART * SeaFloor.STEP), fz = z / (APART * SeaFloor.STEP);
+        // The points looked from lie half a step past the middles of their squares.
+        double fx = (x / SeaFloor.STEP - 0.5) / APART, fz = (z / SeaFloor.STEP - 0.5) / APART;
         int ix = Mth.floor(fx), iz = Mth.floor(fz);
         float[] nine = spot.ways;
         if (nine == null || spot.wayX != ix || spot.wayZ != iz) {
@@ -120,27 +127,79 @@ final class ReefWaters {
             spot.wayX = ix;
             spot.wayZ = iz;
         }
+        return mean(nine, fx - ix, fz - iz);
+    }
+
+    /**
+     * The same from the floor's points right round a place, and not as far: the most its {@link #way} can be. The points of that are wide
+     * apart. Those of a small basin all lay on land, and one out at sea past its wall spoke for it, so a marina had a reef.
+     */
+    private double close(double x, double z, Spot spot) {
+        double fx = x / SeaFloor.STEP, fz = z / SeaFloor.STEP;
+        int ix = Mth.floor(fx), iz = Mth.floor(fz);
+        float[] nine = spot.closes;
+        if (nine == null || spot.closeX != ix || spot.closeZ != iz) {
+            nine = new float[9];
+            boolean lasts = true;
+            for (int k = 0; k < 9; k++) {
+                int px = ix + k % 3 - 1, pz = iz + k / 3 - 1, cx = Math.floorDiv(px, SeaFloor.SIDE), cz = Math.floorDiv(pz, SeaFloor.SIDE);
+                SeaFloor.Kept<Close> made = SeaFloor.kept(world, closes, key(cx, cz), () -> new Close(cx, cz));
+                nine[k] = made.value().at(px, pz);
+                lasts &= made.good() == null;
+            }
+            spot.closes = lasts ? nine : null;
+            spot.closeX = ix;
+            spot.closeZ = iz;
+        }
+        return mean(nine, fx - ix, fz - iz);
+    }
+
+    /** What nine points say of a place among them: {@code tx} and {@code tz} from the edge of the middle one's square. */
+    private static double mean(float[] nine, double tx, double tz) {
         double sum = 0, wet = 0;
         for (int k = 0; k < 9; k++) {
             // Points on land see nothing, and say nothing of the water beside them.
             if (nine[k] < 0) continue;
-            double part = SeaFloor.part(fx - ix, k % 3 - 1) * SeaFloor.part(fz - iz, k / 3 - 1);
+            double part = SeaFloor.part(tx, k % 3 - 1) * SeaFloor.part(tz, k / 3 - 1);
             sum += part * nine[k];
             wet += part;
         }
         return wet == 0 ? 0 : sum / wet;
     }
 
+    /** The ways from a cell's points no farther than {@value #CLOSE}, each looked along when first asked for. */
+    private final class Close {
+        private final Masks masks;
+        private final boolean open;
+        /** NaN until it is known. Two threads may both make one: they make the same. */
+        private final float[] points = new float[SeaFloor.SIDE * SeaFloor.SIDE];
+
+        Close(int cx, int cz) {
+            Masks round = new Masks(cx - CLOSE_CELLS / 2, cz - CLOSE_CELLS / 2, CLOSE_CELLS);
+            // All read now, so that what is lacking is known from the start.
+            open = round.load();
+            masks = open ? null : round;
+            java.util.Arrays.fill(points, Float.NaN);
+        }
+
+        float at(int px, int pz) {
+            if (open) return 1;
+            int k = Math.floorMod(pz, SeaFloor.SIDE) * SeaFloor.SIDE + Math.floorMod(px, SeaFloor.SIDE);
+            float known = points[k];
+            return Float.isNaN(known) ? points[k] = way(masks, px, pz, CLOSE) : known;
+        }
+    }
+
     private float[] ways(int bx, int bz) {
-        Masks masks = new Masks(Math.floorDiv(bx * WAYS * APART - FARTHEST - 1, SeaFloor.SIDE), Math.floorDiv(bz * WAYS * APART - FARTHEST - 1, SeaFloor.SIDE));
+        Masks masks = new Masks(Math.floorDiv(bx * WAYS * APART - FARTHEST - 1, SeaFloor.SIDE), Math.floorDiv(bz * WAYS * APART - FARTHEST - 1, SeaFloor.SIDE), WAYS_CELLS);
         float[] ways = new float[WAYS * WAYS];
-        for (int k = 0; k < ways.length; k++) ways[k] = way(masks, (bx * WAYS + k % WAYS) * APART + APART / 2, (bz * WAYS + k / WAYS) * APART + APART / 2);
+        for (int k = 0; k < ways.length; k++) ways[k] = way(masks, (bx * WAYS + k % WAYS) * APART + APART / 2, (bz * WAYS + k / WAYS) * APART + APART / 2, FARTHEST);
         return ways;
     }
 
-    private float way(Masks masks, int ox, int oz) {
+    private float way(Masks masks, int ox, int oz, int farthest) {
         if (!masks.water(ox, oz)) return -1;
-        double most = Math.min(FARTHEST, FREE / scale.metresPerBlock((ox + 0.5) * SeaFloor.STEP, (oz + 0.5) * SeaFloor.STEP) / SeaFloor.STEP), sum = 0;
+        double most = Math.min(farthest, FREE / scale.metresPerBlock((ox + 0.5) * SeaFloor.STEP, (oz + 0.5) * SeaFloor.STEP) / SeaFloor.STEP), sum = 0;
         for (int ray = 0; ray < RAYS; ray++) {
             double dx = Math.cos(ray * 2 * Math.PI / RAYS), dz = Math.sin(ray * 2 * Math.PI / RAYS);
             int k = 1;
@@ -162,19 +221,22 @@ final class ReefWaters {
         return Math.abs(d) < 1e-9 ? FARTHEST : ((d > 0 ? cell + SeaFloor.SIDE : cell) - from) / d - 1e-6;
     }
 
-    /** The land cover's water at the floor's points in a square of {@value #WAYS_CELLS} by {@value #WAYS_CELLS} cells, each asked for once. */
+    /** The land cover's water at the floor's points in a square of cells, each asked for once. */
     private final class Masks {
-        private final int west, north;
-        private final long[][] cells = new long[WAYS_CELLS * WAYS_CELLS][];
-        private final boolean[] open = new boolean[cells.length];
+        private final int west, north, wide;
+        private final long[][] cells;
+        private final boolean[] open;
 
-        Masks(int west, int north) {
+        Masks(int west, int north, int wide) {
+            this.wide = wide;
+            cells = new long[wide * wide][];
+            open = new boolean[cells.length];
             this.west = west;
             this.north = north;
         }
 
         private int cell(int i, int j) {
-            int x = Math.floorDiv(i, SeaFloor.SIDE), z = Math.floorDiv(j, SeaFloor.SIDE), at = (z - north) * WAYS_CELLS + x - west;
+            int x = Math.floorDiv(i, SeaFloor.SIDE), z = Math.floorDiv(j, SeaFloor.SIDE), at = (z - north) * wide + x - west;
             if (cells[at] == null) {
                 cells[at] = world.water(x, z, false);
                 long all = -1;
@@ -182,6 +244,13 @@ final class ReefWaters {
                 open[at] = all == -1;
             }
             return at;
+        }
+
+        /** Asks for every cell. Whether all are water throughout. */
+        boolean load() {
+            boolean all = true;
+            for (int k = 0; k < cells.length; k++) all &= open((west + k % wide) * SeaFloor.SIDE, (north + k / wide) * SeaFloor.SIDE);
+            return all;
         }
 
         boolean water(int i, int j) {

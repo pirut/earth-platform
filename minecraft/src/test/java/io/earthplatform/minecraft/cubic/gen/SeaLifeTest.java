@@ -29,24 +29,26 @@ class SeaLifeTest {
     private interface Life { SeaLife.Growth at(int x, int z); }
 
     /** Plants a flat sand bed, and gives every column's blocks from the bed up. */
-    private static BlockState[][] planted(ResourceKey<Biome> key, Life life) {
+    private static BlockState[][] planted(ResourceKey<Biome> key, Life life) { return planted(key, DEPTH, life); }
+
+    private static BlockState[][] planted(ResourceKey<Biome> key, int deep, Life life) {
         var biomes = SurfacePacketFixtures.biomes();
         var sand = Blocks.SAND.defaultBlockState();
         var bed = new SurfaceGenerator.Surface(biomes.getHolderOrThrow(key), sand, sand, 0, 0, 0, 0, 0, false);
         var generator = new SurfaceGenerator(42, biomes, RandomSource.create(42)) {
-            @Override protected void ground(int x, int z, int[] out) { out[0] = 0; out[1] = DEPTH; }
+            @Override protected void ground(int x, int z, int[] out) { out[0] = 0; out[1] = deep; }
             @Override protected Surface surface(int x, int z, int ground, int water, int slope) { return bed; }
             @Override protected SeaLife.Growth seaLife(Surface surface, int x, int z, int depth, int water) {
-                assertEquals(DEPTH, water, "the level the water stands at");
+                assertEquals(deep, water, "the level the water stands at");
                 return life == null ? super.seaLife(surface, x, z, depth, water) : life.at(x, z);
             }
             @Override public String id() { return "test_sea_life"; }
-            @Override public int seaLevel() { return DEPTH; }
-            @Override protected int shoreLevel() { return DEPTH; }
+            @Override public int seaLevel() { return deep; }
+            @Override protected int shoreLevel() { return deep; }
             @Override protected boolean emeralds(int maxGround) { return false; }
         };
         int[] height = new int[18 * 18], water = new int[18 * 18];
-        Arrays.fill(water, DEPTH);
+        Arrays.fill(water, deep);
         var surfaces = new SurfaceGenerator.Surface[256];
         Arrays.fill(surfaces, bed);
         var all = new BlockState[SIDE * 16 * SIDE * 16][];
@@ -55,12 +57,12 @@ class SeaLifeTest {
             var section = new LevelChunkSection(biomes);
             for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
                 section.setBlockState(x, 0, z, sand, false);
-                for (int y = 1; y <= DEPTH; y++) section.setBlockState(x, y, z, Blocks.WATER.defaultBlockState(), false);
+                for (int y = 1; y <= deep; y++) section.setBlockState(x, y, z, Blocks.WATER.defaultBlockState(), false);
             }
             vegetation.decorate(section, cx * 16, 0, cz * 16, height, water, surfaces);
             for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-                var column = new BlockState[DEPTH];
-                for (int y = 0; y < DEPTH; y++) column[y] = section.getBlockState(x, y + 1, z);
+                var column = new BlockState[deep];
+                for (int y = 0; y < deep; y++) column[y] = section.getBlockState(x, y + 1, z);
                 all[(cz * 16 + z) * SIDE * 16 + cx * 16 + x] = column;
             }
         }
@@ -107,6 +109,17 @@ class SeaLifeTest {
             assertTrue(column[DEPTH - 3].is(SeaLife.coralBlock(1).getBlock()));
             assertFalse(column[DEPTH - 2].is(SeaLife.coralBlock(1).getBlock()));
             assertTrue(column[DEPTH - 1].is(Blocks.WATER), "the sea's surface stays clear");
+        }
+    }
+
+    @Test void waterTooShallowForCoralKeepsItsSurface() {
+        for (int deep = 1; deep <= 3; deep++) for (int asked : new int[] {0, 1, 5}) {
+            int corals = 0;
+            for (var column : planted(Biomes.WARM_OCEAN, deep, (x, z) -> new SeaLife.Growth(asked, 1, 0, 0))) {
+                assertTrue(column[column.length - 1].is(Blocks.WATER), deep + " deep: " + column[column.length - 1]);
+                if (coral(column)) corals++;
+            }
+            assertEquals(deep > 1, corals > 0, "coral " + deep + " deep");
         }
     }
 

@@ -552,15 +552,27 @@ class EarthSeaFloorTest {
     @Test
     void aNarrowInletThroughTheStripStaysThoughItWasSeldomSeenWet() throws Exception {
         // The same strip as bare sand that was never seen wet but for one trace across it, from the bay to the sea, which the river map has too.
-        for (int width : new int[] {1, 3}) for (boolean trace : new boolean[] {true, false}) {
+        // How often it was, in percent, from one end to the other: as often all along, and least of all at its sill.
+        int[][] inlets = {{3, 4, 5, 3, 4, 5, 3, 4, 5}, {2, 2, 5, 2, 2}, {20, 10, 5, 3, 2, 1, 2, 3, 5, 10, 20}, {20, 8, 5, 4, 2, 2, 4, 5, 8, 20}};
+        for (int width : new int[] {1, 3}) for (int inlet = 0; inlet <= inlets.length; inlet++) {
+            boolean trace = inlet < inlets.length;
             Strip strip = new Strip();
             java.util.Arrays.fill(strip.river, (byte) 0);
-            int row = strip.high / 2;
+            int row = strip.high / 2, west = strip.wide, east = -1;
+            // Over the strip's own ground, so that the sill is on it and not in the flats beside it.
+            try (SyntheticWorld world = new Strip().world()) {
+                for (int k = 0; k < 200 * 200; k++) {
+                    int at = pixel(world, strip, k);
+                    if (at < 0 || at / strip.wide != row || strip.seen[at] >= 40 || !strip.ground(x(k), z(k))) continue;
+                    west = Math.min(west, at % strip.wide);
+                    east = Math.max(east, at % strip.wide);
+                }
+            }
             for (int j = 0; j < strip.high; j++) for (int i = 0; i < strip.wide; i++) {
                 int k = j * strip.wide + i;
                 if (strip.seen[k] >= 40) continue;
                 boolean in = Math.abs(j - row) <= width / 2;
-                strip.seen[k] = (byte) (trace && in ? 3 + (i + j) % 3 : !trace ? 3 : 0);
+                strip.seen[k] = (byte) (trace && in ? inlets[inlet][Math.clamp(i - (west + east) / 2 + inlets[inlet].length / 2, 0, inlets[inlet].length - 1)] : !trace ? 3 : 0);
                 if (in) strip.river[k] = (byte) 220;
             }
             for (int k = 0; k < strip.cover.length; k++) if (strip.cover[k] != WorldCoverSource.WATER) strip.cover[k] = WorldCoverSource.BARE;
@@ -572,7 +584,7 @@ class EarthSeaFloorTest {
                     if (wetBy(pinned, k)) now++;
                 }
                 assertTrue(before > 5, "the river map's water across the strip: " + before);
-                if (trace) assertTrue(now > before * 9 / 10, width + " pixels wide, " + now + " of " + before + " are left");
+                if (trace) assertTrue(now > before * 9 / 10, width + " pixels wide, wet " + java.util.Arrays.toString(inlets[inlet]) + " percent, " + now + " of " + before + " are left");
                 else assertTrue(now < before / 5, "sand as wet all round is no inlet: " + now + " of " + before);
             }
         }

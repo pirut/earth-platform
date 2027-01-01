@@ -16,10 +16,15 @@ class ReefWatersTest {
 
     /** The same, whose land cover has water where {@code shore} is over 0: the bathymetry's pixels are too wide for a harbour. */
     private static ReefWaters waters(DoubleBinaryOperator depth, DoubleBinaryOperator shore, AtomicLong lacks, AtomicBoolean waits) {
+        return waters(depth, shore, lacks, waits, 10, new AtomicLong());
+    }
+
+    private static ReefWaters waters(DoubleBinaryOperator depth, DoubleBinaryOperator shore, AtomicLong lacks, AtomicBoolean waits, double metres, AtomicLong reads) {
         return new ReefWaters(new SeaFloor.World() {
             @Override public double coarse(double x, double z) { return -depth.applyAsDouble(x, z); }
             @Override public double fine(double x, double z) { throw new AssertionError("only the bathymetry is asked"); }
             @Override public long[] water(int cx, int cz, boolean roads) {
+                reads.incrementAndGet();
                 long[] water = new long[4];
                 for (int k = 0; k < 256; k++) if (shore.applyAsDouble((cx * 16 + k % 16 + 0.5) * 64, (cz * 16 + k / 16 + 0.5) * 64) > 0) water[k >> 6] |= 1L << (k & 63);
                 return water;
@@ -35,7 +40,7 @@ class ReefWatersTest {
                     return true;
                 };
             }
-        }, (x, z) -> 10, 10);
+        }, (x, z) -> metres, metres);
     }
 
     private static double clear(DoubleBinaryOperator depth, double x, double z) {
@@ -107,6 +112,38 @@ class ReefWatersTest {
         assertEquals(1, waters.clear(900, 0, 27, spot), 0.02, "the coast outside has its reefs");
     }
 
+    /** Basins of a few hundred blocks by the open sea, smaller than the points looked from are apart: wherever those lie, none is taken for the sea outside. */
+    @Test
+    void aSmallMarinaByTheOpenSeaHasNoReef() {
+        DoubleBinaryOperator round = (x, z) -> x > 320 || Math.hypot(x - 32, z - 32) < 170 || x > 32 && Math.abs(z - 32) < 32 ? 1 : -1;
+        // Behind a wall 60 blocks thick, and open to the sea by a gap of 30.
+        DoubleBinaryOperator walled = (x, z) -> x > 220 || x > 0 && x < 160 && Math.abs(z) < 50 || x > 0 && Math.abs(z) < 15 ? 1 : -1;
+        int inside = 0, outside = 0;
+        double sum = 0;
+        for (int phase = 0; phase < 64; phase++) {
+            double dx = phase % 8 * 32, dz = phase / 8 * 32;
+            for (boolean wall : new boolean[] {false, true}) {
+                DoubleBinaryOperator shore = wall ? walled : round;
+                ReefWaters waters = waters((x, z) -> x > 300 ? 400 : -5, (x, z) -> shore.applyAsDouble(x - dx, z - dz), new AtomicLong(), new AtomicBoolean(), 1, new AtomicLong());
+                ReefWaters.Spot spot = new ReefWaters.Spot();
+                for (double[] at : wall ? new double[][] {{20, 0}, {80, -40}, {80, 0}, {140, 30}} : new double[][] {{-1, 32}, {0, 32}, {32, 32}, {32, -100}, {-100, 60}, {120, 120}}) {
+                    double clear = waters.clear(at[0] + dx, at[1] + dz, 27, spot);
+                    sum += clear;
+                    // By the gap one does see some of the sea.
+                    assertTrue(clear < 0.45, (wall ? "in the walled basin at " : "in the round harbour at ") + at[0] + ", " + at[1] + ", moved by " + dx + ", " + dz + ": " + clear);
+                    inside++;
+                }
+                for (int x = 400; x <= 1500; x += 100) {
+                    assertEquals(1, waters.clear(x + dx, 700 + dz, 27, spot), 0.02, "the coast outside has its reefs, " + x);
+                    outside++;
+                }
+            }
+        }
+        assertEquals(64 * 10, inside);
+        assertTrue(sum / inside < 0.03, "hardly any on the whole: " + sum / inside);
+        assertEquals(64 * 24, outside);
+    }
+
     /** Land, then a bay four metres deep behind a shelf, whose edge is at x = 0 with deep sea to the east. */
     private static double shelf(double x, double z) { return x < -6000 ? -5 : x < 0 ? 4 : 400; }
 
@@ -132,6 +169,28 @@ class ReefWatersTest {
         for (int k = 0; k < 400; k++) there[k] = waters.clear(-3000 + k * 9, k * 7, 27, spot);
         for (int k = 399; k >= 0; k--) back[k] = waters(ReefWatersTest::shelf, new AtomicLong(), new AtomicBoolean()).clear(-3000 + k * 9, k * 7, 27, new ReefWaters.Spot());
         org.junit.jupiter.api.Assertions.assertArrayEquals(back, there);
+    }
+
+    @Test
+    void whatWasMadeAnewOnceItsDataCameIsKept() {
+        AtomicLong lacks = new AtomicLong(), reads = new AtomicLong();
+        AtomicBoolean refused = new AtomicBoolean(true);
+        ReefWaters waters = waters((x, z) -> {
+            if (refused.get()) lacks.incrementAndGet();
+            return shelf(x, z);
+        }, (x, z) -> {
+            if (refused.get()) lacks.incrementAndGet();
+            return shelf(x, z);
+        }, lacks, refused, 10, reads);
+        for (int k = 0; k < 20; k++) waters.clear(-700 - 40 * k, 300 * k, 27, new ReefWaters.Spot());
+        refused.set(false);
+        double[] first = new double[20];
+        long before = reads.get();
+        for (int k = 0; k < 20; k++) first[k] = waters.clear(-700 - 40 * k, 300 * k, 27, new ReefWaters.Spot());
+        assertTrue(reads.get() > before, "made anew with the data");
+        before = reads.get();
+        for (int k = 0; k < 20; k++) assertEquals(first[k], waters.clear(-700 - 40 * k, 300 * k, 27, new ReefWaters.Spot()));
+        assertEquals(before, reads.get(), "and not made once more at every asking");
     }
 
     @Test

@@ -3001,7 +3001,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (known != null && known.holds()) return known.value();
         long mark = lackMark();
         double cap = wideDepthCap(cx, cz, surveyProbe);
-        wideCaps.put(key, new SeaFloor.Kept<>(cap, lackedSince(mark)));
+        wideCaps.putOrReplace(key, new SeaFloor.Kept<>(cap, lackedSince(mark)));
         return cap;
     }
 
@@ -3967,9 +3967,12 @@ public class EarthGenerator extends SurfaceGenerator {
         return apart <= CHANNEL_WIDE + 1;
     }
 
-    /** Whether a trace runs on from a pixel, one way of the compass or a step to either side of it, to water. At its mouth it may widen. */
+    /**
+     * Whether a trace runs on from a pixel, one way of the compass or a step to either side of it, to water. At its mouth it may widen,
+     * and it may be drier than where it was begun: an inlet is driest at its sill.
+     */
     private boolean leadsToWater(int px, int pz, int way) {
-        int least = (waterRecord.certainOccurrence(px, pz) + 1) / 2, wide = 0;
+        int wide = 0;
         for (int step = 0; step < CHANNEL_LONG; step++) {
             int most = -1, next = 0;
             // Straight on before either side.
@@ -3978,7 +3981,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 if (wet > most) { most = wet; next = to; }
             }
             if (most >= SPIT_WATER) return true;
-            if (most < least) return false;
+            if (most < 1) return false;
             px += COMPASS_X[next];
             pz += COMPASS_X[next + 2 & 7];
             wide = narrow(px, pz, COMPASS_X[way + 2 & 7], COMPASS_X[way + 4 & 7]) ? 0 : wide + 1;

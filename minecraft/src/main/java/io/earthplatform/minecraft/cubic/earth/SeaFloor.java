@@ -78,7 +78,8 @@ final class SeaFloor {
         T value = make.get();
         // Two threads may both make it: they make the same.
         Kept<T> made = new Kept<>(value, world.lackedSince(mark));
-        cache.put(key, made);
+        // In place of one made while data was lacking: that one stayed, and all was worked out again at every asking.
+        cache.putOrReplace(key, made);
         return made;
     }
 

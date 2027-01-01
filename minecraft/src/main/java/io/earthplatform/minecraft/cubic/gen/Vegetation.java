@@ -296,8 +296,8 @@ final class Vegetation {
                 // Whatever the generator asks for, water stays over it.
                 int coral = Math.min(life.coral(), depth - 2);
                 for (int k = 0; k < coral; k++) replaceWater(section, lx, y + k, lz, CORAL_BLOCKS[life.kind()]);
-                if (roll < 700 && depth > coral + 1)
-                    replaceWater(section, lx, y + Math.max(0, coral), lz, (r >>> 16 & 1) == 0 ? CORALS[life.kind()] : CORAL_FANS[life.kind()]);
+                if (roll < 700 && coral >= 0 && depth > coral + 1)
+                    replaceWater(section, lx, y + coral, lz, (r >>> 16 & 1) == 0 ? CORALS[life.kind()] : CORAL_FANS[life.kind()]);
             } else if (roll < life.kelp() && depth >= 5) kelp(section, lx, y, lz, depth, r);
             else if (roll < life.kelp() + life.seagrass() && depth >= 2) seagrass(section, lx, y, lz, depth >= 3 && roll % 5 == 0);
         } else if (warm && depth >= 3 && depth <= 24 && Math.floorMod(gen.mix(x >> 2, 0x52454546L, z >> 2), 100) < 40 && openWater(x, z, water)) {
