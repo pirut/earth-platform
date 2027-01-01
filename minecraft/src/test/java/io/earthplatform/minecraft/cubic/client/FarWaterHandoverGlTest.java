@@ -167,8 +167,9 @@ class FarWaterHandoverGlTest {
     }
 
     /** At the edge the water matches near water; well beyond it, unless {@code beyond} is null, it has taken on the sky. */
-    private static void edge(float up, int alpha, String name) throws IOException {
-        float reach = 128;
+    private static void edge(float up, int alpha, String name) throws IOException { edge(up, 128, alpha, 4, name); }
+
+    private static void edge(float up, float reach, int alpha, int most, String name) throws IOException {
         Matrix4f view = view(22);
         float[] across = across(view, up);
         for (int b = 0; b < BEDS.length; b++) {
@@ -179,7 +180,7 @@ class FarWaterHandoverGlTest {
                 if (across[i] > reach + 0.5F && across[i] < reach + 16) {
                     edge++;
                     worst = Math.max(worst, off(pixels, i, BEDS[b], alpha));
-                } else if (across[i] > 5 * reach && across[i] < 12 * reach) {
+                } else if (across[i] > 640 && across[i] < 1536) {
                     outer++;
                     farthest = Math.max(farthest, off(pixels, i, BEDS[b], alpha));
                 }
@@ -187,7 +188,7 @@ class FarWaterHandoverGlTest {
             System.out.printf("FAR_WATER_HANDOVER %s bed, %.0f up, sprite opacity %d: far water differs from near water by at most "
                     + "%d/255 in %d pixels at the edge, %d/255 in %d pixels well beyond%n", NAMES[b], up, alpha, worst, edge, farthest, outer);
             assertTrue(edge > 500 && outer > 500, "both distances show");
-            assertTrue(worst <= 4, NAMES[b] + " water steps by " + worst + " at the edge");
+            assertTrue(worst <= most, NAMES[b] + " water steps by " + worst + " at the edge");
             assertTrue(farthest > 20, "far out the water still takes on the sky");
         }
     }
@@ -195,6 +196,12 @@ class FarWaterHandoverGlTest {
     @Test void noStepShowsWhereTheGamesWaterEnds() throws IOException {
         edge(40, ALPHA, "water");
         edge(4, ALPHA, null);
+    }
+
+    /** The blocks end at a distance across, so from higher up their edge is further off: the far look had begun there, and a ring showed. */
+    @Test void noStepShowsFromAbove() throws IOException {
+        float highest = io.earthplatform.minecraft.cubic.Cubic.VERTICAL_RADIUS * 16;
+        for (float reach : new float[] {64, 128, 192}) edge(highest, reach, ALPHA, 1, reach == 128 ? "water-above" : null);
     }
 
     /** A resource pack's clear water stays as clear up to the edge. */

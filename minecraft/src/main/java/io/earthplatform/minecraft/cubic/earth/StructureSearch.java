@@ -35,7 +35,8 @@ import org.slf4j.Logger;
 
 /**
  * /locate structure as someone types it, in an Earth that keeps villages clear of real places. Whether one may stand takes
- * the map of its surroundings, up to 1,600 blocks away and mostly not fetched yet, which the server thread never waits for.
+ * the map of its surroundings, up to 1,600 blocks away and mostly not fetched yet, which the server thread never waits for. Wrecks
+ * and ruins of the sea take the floor under all of each, in an Earth without cities too.
  * So the search runs beside the game and answers in the chat. Whatever needs the command's result at once keeps vanilla's
  * way, which is told what is known by then.
  */
@@ -63,16 +64,17 @@ public final class StructureSearch {
      */
     @Nullable public static Integer begin(CommandContext<CommandSourceStack> context, CommandSourceStack source, ResourceOrTagKeyArgument.Result<Structure> structure) {
         if (!typed(context, source, ((EarthCommandSenderMixin) source).earthplatform$sender()) || !(CubicLevel.of(source.getLevel()) instanceof ServerCubeWorld cubes)
-                || !(cubes.generator() instanceof CityEarthGenerator city) || !city.keepsStructuresClear()) return null;
+                || !(cubes.generator() instanceof EarthGenerator earth)) return null;
         var registry = source.getLevel().registryAccess().registryOrThrow(Registries.STRUCTURE);
         HolderSet<Structure> wanted = structure.unwrap().<HolderSet<Structure>>map(
                 key -> registry.getHolder(key).map(HolderSet::direct).orElse(null), tag -> registry.getTag(tag).orElse(null));
         if (wanted == null) return null; // vanilla says what is wrong
+        if (wanted.stream().noneMatch(s -> earth.searchesAside(s.value()))) return null;
         MinecraftServer server = source.getServer();
         ServerPlayer player = source.getPlayer();
         BlockPos from = BlockPos.containing(source.getPosition());
         return look(player == null ? server : List.of(server, player.getUUID()), structure.asPrintable(),
-                () -> city.search(s -> wanted.contains(registry.wrapAsHolder(s)), from.getX(), from.getZ(), RADIUS), Util.ioPool(), server, new Asker() {
+                () -> earth.search(s -> wanted.contains(registry.wrapAsHolder(s)), from.getX(), from.getZ(), RADIUS), Util.ioPool(), server, new Asker() {
             @Override public boolean there() { return StructureSearch.there(server, player, source.getLevel(), cubes); }
             @Override public void say(Component text) { source.sendSuccess(() -> text, false); }
             @Override public void fail(Component text) { source.sendFailure(text); }

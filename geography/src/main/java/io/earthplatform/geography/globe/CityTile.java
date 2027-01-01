@@ -34,6 +34,10 @@ final class CityTile {
     final List<Road> roads = new ArrayList<>();
     final List<Area> areas = new ArrayList<>();
     final List<Stroke> strokes = new ArrayList<>();
+    /** Railway tracks on the ground, also only then. */
+    final List<int[]> tracks = new ArrayList<>();
+    private int trackPoints;
+    private static final int MAX_TRACK_POINTS = 100000;
     /** Points of interest and land use, empty unless asked for. */
     CityUses uses = CityUses.EMPTY;
     private int points, paths;
@@ -170,11 +174,12 @@ final class CityTile {
         boolean whole = !ruin && CityUse.whole(kind, sub);
         int x = 0, y = 0;
         if (layerKind == Layer.POI) {
+            CityKind exact = CityKind.ofPoi(kind, sub);
             while (geometry.more()) {
                 int command = geometry.integer(), count = command >>> 3;
                 if ((command & 7) != 1 || count < 1 || pois.size() + (long) count > MAX_USE_FEATURES) throw new IOException("Invalid city point");
                 for (int i = 0; i < count; i++)
-                    pois.add(new CityUses.Poi(x = coord(x, geometry.signed()), y = coord(y, geometry.signed()), use, whole));
+                    pois.add(new CityUses.Poi(x = coord(x, geometry.signed()), y = coord(y, geometry.signed()), use, whole, exact));
             }
             return;
         }
@@ -306,6 +311,10 @@ final class CityTile {
                 } else if (kind.equals("pier")) {
                     strokeFlags = CityWaterfront.PIER;
                 } else {
+                    if (kind.equals("rail")) {
+                        if (wantsUses && bridge.isEmpty() && level == 0) track(geometry);
+                        return;
+                    }
                     if (sub.equals("steps") || sub.equals("construction")) return;
                     switch (kind) {
                         case "motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service",
@@ -385,6 +394,29 @@ final class CityTile {
                 if (strokeFlags != 0) strokes.add(new Stroke(line, strokeFlags));
             }
         }
+    }
+
+    /** A tile can do without its tracks: what is wrong with one, or too much, is left out. */
+    private void track(Reader geometry) {
+        int x = 0, y = 0;
+        try {
+            while (geometry.more()) {
+                if (geometry.integer() != 9) return;
+                x = coord(x, geometry.signed());
+                y = coord(y, geometry.signed());
+                int command = geometry.integer(), count = command >>> 3;
+                if ((command & 7) != 2 || count < 1 || count > 65535 || trackPoints + count + 1 > MAX_TRACK_POINTS) return;
+                trackPoints += count + 1;
+                int[] line = new int[2 + count * 2];
+                line[0] = x;
+                line[1] = y;
+                for (int i = 2; i < line.length; i += 2) {
+                    line[i] = x = coord(x, geometry.signed());
+                    line[i + 1] = y = coord(y, geometry.signed());
+                }
+                tracks.add(line);
+            }
+        } catch (IOException malformed) { /* The rest of the tile is good. */ }
     }
 
     private static boolean truthy(Object item) {

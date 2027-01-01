@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import java.util.function.DoubleSupplier;
 import net.minecraft.util.Mth;
 import javax.annotation.Nullable;
 
@@ -22,12 +23,30 @@ final class ReefWaters {
     /** Points each way in a square whose depths are read. */
     private static final int POINTS = 2;
 
-    /** The shares of the round, 0 to 1, that are open sea, as deep as a shelf's floor, and sea at all. */
-    private record Round(float open, float shelf, float sea) {}
+    /** How far round a place water as deep as a shelf's floor counts as right there, in metres, and the height in metres from which land counts as mountains. */
+    static final double NEAR = 9_000, MOUNTAINS = 300;
+
+    /**
+     * The shares of the round, 0 to 1, that are open sea, as deep as a shelf's floor, and sea at all.
+     *
+     * @param facing the most of any half of the round, cut through its middle, that is sea
+     * @param near   how much of what is {@value #NEAR} metres round the place is as deep as a shelf's floor
+     * @param high   the share that is mountains
+     * @param mud    {@link MuddyCoasts} there
+     */
+    record Round(float open, float shelf, float sea, float facing, float near, float high, float mud) {}
+    private static final Round NOTHING = new Round(0, 0, 0, 0, 0, 0, 0);
 
     /** Metres over open water after which a way counts as free, the rays looked along, and the most of the floor's points each is followed. */
     static final double FREE = 10_000;
     private static final int RAYS = 16, FARTHEST = 160;
+    private static final double[] RAY_X = new double[RAYS], RAY_Z = new double[RAYS];
+    static {
+        for (int ray = 0; ray < RAYS; ray++) {
+            RAY_X[ray] = Math.cos(ray * 2 * Math.PI / RAYS);
+            RAY_Z[ray] = Math.sin(ray * 2 * Math.PI / RAYS);
+        }
+    }
     /** The floor's points from one whose ways are looked along to the next. */
     private static final int APART = 4;
     /** Such points each way in a square whose ways are looked along together, for they cross the same water, and the cells that takes. */
@@ -39,9 +58,10 @@ final class ReefWaters {
 
     private final SeaFloor.World world;
     private final GroundScale scale;
+    private final Mud mud;
     /** Blocks along a square's side: a power of two, about a mile on the ground. */
     private final int side;
-    /** Of each square in a block of {@value #BLOCK} by {@value #BLOCK}, how many points are open sea, shelf and sea, four bits each. */
+    /** Of each square in a block of {@value #BLOCK} by {@value #BLOCK}, how many points are open sea, shelf, sea and mountains, four bits each. */
     private final EarthGenerator.HydroCache<SeaFloor.Kept<short[]>> blocks = new EarthGenerator.HydroCache<>(1 << 9);
     private static final int BLOCK = 8;
     private final EarthGenerator.HydroCache<SeaFloor.Kept<Round>> rounds = new EarthGenerator.HydroCache<>(1 << 11);
@@ -53,10 +73,14 @@ final class ReefWaters {
     /** Metres on the ground a block spans at a place. */
     @FunctionalInterface interface GroundScale { double metresPerBlock(double x, double z); }
 
+    /** How much of the floor at a place is a great river's mud, 0 to 1. */
+    @FunctionalInterface interface Mud { double at(double x, double z); }
+
     /** @param metresPerBlock metres a block spans at the equator, by which the squares are laid out */
-    ReefWaters(SeaFloor.World world, GroundScale scale, double metresPerBlock) {
+    ReefWaters(SeaFloor.World world, GroundScale scale, Mud mud, double metresPerBlock) {
         this.world = world;
         this.scale = scale;
+        this.mud = mud;
         side = Integer.highestOneBit((int) Mth.clamp(2000 / metresPerBlock, 16, 1 << 14));
     }
 
@@ -71,14 +95,114 @@ final class ReefWaters {
     static final class Spot {
         private int ix, iz;
         @Nullable private Round[] nine;
+        /** The round at the place asked for last, smooth between the squares. */
+        private Round round = NOTHING;
         private int wayX, wayZ;
         @Nullable private float[] ways;
         private int closeX, closeZ;
         @Nullable private float[] closes;
+        /** {@link #outside} at the place asked for last, which the floor asks for more than once; not if it lacked data. */
+        private double outX = Double.NaN, outZ, out;
+        private boolean lacks;
     }
 
     /** How clear the water is at a point, 0 to 1, by the sea round it. @param warmest mean of the warmest quarter, in degrees */
     double clear(double x, double z, double warmest, Spot spot) {
+        Round round = round(x, z, spot);
+        double clear = clear(round.open, round.shelf, round.sea, warmest);
+        return clear == 0 ? 0 : clear * outside(x, z, spot);
+    }
+
+    /**
+     * How little mud lies on the floor and hangs in the water, 0 to 1, in seas of any warmth. Harbours, estuaries and the bays that
+     * rivers fill are mud. What keeps a floor clean is deeper water near it, as for reefs, though less of it will do; or a
+     * warm climate without monsoon rains, where the shallowest banks, as Florida Bay's and Shark Bay's, are sand and seagrass. Fjords and deep
+     * sounds are clean however little one sees over the water from them ({@link #sound}), and where a great river ends nothing is.
+     *
+     * <p>This goes for what grows there. For the floor see {@link #sand}.
+     *
+     * @param banks {@link #banks} of the climate there, asked only where the sea round the place does not say it all
+     */
+    double clean(double x, double z, DoubleSupplier banks, Spot spot) {
+        Round round = round(x, z, spot);
+        if (round.mud == 1) return 0;
+        double clean = clean(round.shelf, round.sea);
+        if (clean < 1) clean = Math.max(clean, banks.getAsDouble());
+        if (clean > 0) clean *= outside(x, z, spot);
+        double sound = clean < 1 ? sound(round.near, round.high) : 0;
+        return (1 - round.mud) * (sound <= clean ? clean : Math.max(clean, sound * roomy(close(x, z, spot))));
+    }
+
+    /**
+     * How much of the floor is sand where its bed is soft, 0 to 1: all of it where the water is {@link #clean}, and on every coast that faces the
+     * sea, where the waves wash the mud away however gently the floor falls. Goes by the place asked for last.
+     *
+     * @param clean {@link #clean} there
+     */
+    double sand(double x, double z, double clean, Spot spot) {
+        double faces = clean < 1 ? faces(spot.round.facing) * (1 - spot.round.mud) : 0;
+        return faces <= clean ? clean : Math.max(clean, faces * outside(x, z, spot));
+    }
+
+    /** How much of the floor right at the shore is a beach's sand, 0 to 1: on any coast with some sea before it. Goes by the place asked for last. */
+    double beach(double x, double z, Spot spot) {
+        double beach = SeaFloor.ramp(spot.round.facing, 0.66, 0.8) * (1 - spot.round.mud);
+        return beach == 0 ? 0 : beach * outside(x, z, spot);
+    }
+
+    /** {@link MuddyCoasts} at a place. */
+    double mud(double x, double z) { return mud.at(x, z); }
+
+    /**
+     * How surely a coast faces the sea, 0 to 1: off a straight one the half of the round before it is all sea. In San Francisco Bay, off Mumbai and
+     * in the mouth of the Yangtze, as much of the round is sea as off Rimini, but there is land to every side.
+     */
+    static double faces(double facing) { return SeaFloor.ramp(facing, 0.82, 0.95); }
+
+    /**
+     * How much a place is a fjord or a deep sound, 0 to 1, between mountains or in deep water. What a river carries there sinks to the bottom of the
+     * deep, and the shores are rock and sand. The coarse chart has most of Norway's and Chile's as land, but it has the mountains. No harbour in
+     * mud has as much deep water near it as the straits of the Seto Inland Sea: three parts in a hundred at most.
+     */
+    static double sound(double near, double high) { return Math.max(SeaFloor.ramp(near, 0.04, 0.12), SeaFloor.ramp(high, 0.07, 0.15)); }
+
+    /** 0 in a harbour's basin to 1 in water as wide as the narrowest fjord, by {@link #close}. */
+    static double roomy(double close) { return SeaFloor.ramp(close, 0.15, 0.4); }
+
+    static double clean(double shelf, double sea) { return Math.max(SeaFloor.ramp(shelf, 0.06, 0.25), uncharted(sea)); }
+
+    static double banks(double temperature, double rain) { return SeaFloor.ramp(temperature, 18.5, 21) * (1 - SeaFloor.ramp(rain, 1500, 2000)); }
+
+    /**
+     * How good a coast is for kelp, 0 to 1, where the water is {@link #clean}: it wants rock to hold on to, which a coast that falls away
+     * into the open sea or a fjord has, and one that runs out flat under sand has not; and no hot summers.
+     */
+    double kelp(double x, double z, double warmest, Spot spot) { return kelp(round(x, z, spot), warmest); }
+
+    static double kelp(Round round, double warmest) {
+        double steep = Math.max(SeaFloor.ramp(round.near, 0.12, 0.28), SeaFloor.ramp(round.high, 0.07, 0.15));
+        return Math.max(Math.max(SeaFloor.ramp(round.open, 0.15, 0.35), uncharted(round.sea)), steep) * (1 - SeaFloor.ramp(warmest, 20.5, 22.5));
+    }
+
+    /** 1 where the coarse chart has no sea at all, as in the fjords of Norway: only the ways over the water tell anything there. */
+    private static double uncharted(double sea) { return 1 - SeaFloor.ramp(sea, 0.02, 0.08); }
+
+    /** How little a place is shut in, 0 to 1. In the middle of an ocean nowhere counts as shut in. */
+    private double outside(double x, double z, Spot spot) {
+        double ocean = SeaFloor.ramp(spot.round.open, 0.6, 0.72);
+        if (ocean == 1) return 1;
+        if (spot.outX == x && spot.outZ == z) return spot.out;
+        spot.lacks = false;
+        double unenclosed = unenclosed(way(x, z, spot));
+        // However open it looks from the points wide apart: all of them can lie in the water, and a wall run between them.
+        if (unenclosed > 0) unenclosed = Math.min(unenclosed, unenclosed(close(x, z, spot)));
+        spot.out = ocean + (1 - ocean) * unenclosed;
+        spot.outX = spot.lacks || spot.nine == null ? Double.NaN : x;
+        spot.outZ = z;
+        return spot.out;
+    }
+
+    private Round round(double x, double z, Spot spot) {
         double fx = x / side, fz = z / side;
         int ix = Mth.floor(fx), iz = Mth.floor(fz);
         Round[] nine = spot.nine;
@@ -92,22 +216,23 @@ final class ReefWaters {
                 lasts &= made.good() == null;
             }
             spot.nine = lasts ? nine : null;
+            // What was said by the old ones: they may have lacked data that these have.
+            spot.outX = Double.NaN;
             spot.ix = ix;
             spot.iz = iz;
         }
-        double open = 0, shelf = 0, sea = 0;
+        double open = 0, shelf = 0, sea = 0, facing = 0, near = 0, high = 0, mud = 0;
         for (int k = 0; k < 9; k++) {
             double part = SeaFloor.part(fx - ix, k % 3 - 1) * SeaFloor.part(fz - iz, k / 3 - 1);
             open += part * nine[k].open;
             shelf += part * nine[k].shelf;
             sea += part * nine[k].sea;
+            facing += part * nine[k].facing;
+            near += part * nine[k].near;
+            high += part * nine[k].high;
+            mud += part * nine[k].mud;
         }
-        double clear = clear(open, shelf, sea, warmest), ocean = SeaFloor.ramp(open, 0.6, 0.72);
-        if (clear == 0 || ocean == 1) return clear;
-        double unenclosed = unenclosed(way(x, z, spot));
-        // However open it looks from the points wide apart: all of them can lie in the water, and a wall run between them.
-        if (unenclosed > 0) unenclosed = Math.min(unenclosed, unenclosed(close(x, z, spot)));
-        return clear * (ocean + (1 - ocean) * unenclosed);
+        return spot.round = new Round((float) open, (float) shelf, (float) sea, (float) facing, (float) near, (float) high, (float) mud);
     }
 
     /** How little a place is shut in, 0 to 1, by its {@link #way}: none of a harbour's water, and all of a bay's as wide open as the Gulf of Aqaba's head. */
@@ -130,6 +255,7 @@ final class ReefWaters {
                 lasts &= made.good() == null;
             }
             spot.ways = lasts ? nine : null;
+            spot.lacks |= !lasts;
             spot.wayX = ix;
             spot.wayZ = iz;
         }
@@ -154,6 +280,7 @@ final class ReefWaters {
                 lasts &= made.good() == null;
             }
             spot.closes = lasts ? nine : null;
+            spot.lacks |= !lasts;
             spot.closeX = ix;
             spot.closeZ = iz;
         }
@@ -170,7 +297,8 @@ final class ReefWaters {
             sum += part * nine[k];
             wet += part;
         }
-        return wet == 0 ? 0 : sum / wet;
+        // Where hardly any of it is water there is hardly a way to see, and less and less to none: else it ended at a line.
+        return sum / Math.max(wet, 0.1);
     }
 
     /** The ways from a cell's points no farther than {@value #CLOSE}, each looked along when first asked for, and those with no land near by not at all. */
@@ -208,7 +336,7 @@ final class ReefWaters {
         if (!masks.water(ox, oz)) return -1;
         double most = Math.min(farthest, FREE / scale.metresPerBlock((ox + 0.5) * SeaFloor.STEP, (oz + 0.5) * SeaFloor.STEP) / SeaFloor.STEP), sum = 0;
         for (int ray = 0; ray < RAYS; ray++) {
-            double dx = Math.cos(ray * 2 * Math.PI / RAYS), dz = Math.sin(ray * 2 * Math.PI / RAYS);
+            double dx = RAY_X[ray], dz = RAY_Z[ray];
             int k = 1;
             while (k <= most) {
                 int x = Mth.floor(ox + 0.5 + k * dx), z = Mth.floor(oz + 0.5 + k * dz);
@@ -308,11 +436,22 @@ final class ReefWaters {
 
     private static long key(int cx, int cz) { return it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL); }
 
+    /** How many ways the round is cut in half, and which way each half looks. */
+    private static final int HALVES = 16;
+    private static final float[] EAST = new float[HALVES], SOUTH = new float[HALVES];
+    static {
+        for (int k = 0; k < HALVES; k++) {
+            EAST[k] = Mth.cos(k * Mth.TWO_PI / HALVES);
+            SOUTH[k] = Mth.sin(k * Mth.TWO_PI / HALVES);
+        }
+    }
+
     private Round round(int cx, int cz) {
         double x = (cx + 0.5) * side, z = (cz + 0.5) * side, reach = REACH / scale.metresPerBlock(x, z) / side;
         // At a scale where the round is within one square there is no telling, nor does anyone see a reef.
         int out = (int) Math.min(24, Math.ceil(reach));
-        double open = 0, shelf = 0, sea = 0, all = 0;
+        double open = 0, shelf = 0, sea = 0, all = 0, deep = 0, deepAll = 0, high = 0, by = NEAR / REACH * reach;
+        double[] half = new double[HALVES], halfAll = new double[HALVES];
         int west = Math.floorDiv(cx - out, BLOCK), north = Math.floorDiv(cz - out, BLOCK), wide = Math.floorDiv(cx + out, BLOCK) - west + 1;
         short[][] near = new short[wide * (Math.floorDiv(cz + out, BLOCK) - north + 1)][];
         for (int k = 0; k < near.length; k++) {
@@ -325,10 +464,24 @@ final class ReefWaters {
             int px = cx + dx - west * BLOCK, pz = cz + dz - north * BLOCK, square = near[pz / BLOCK * wide + px / BLOCK][pz % BLOCK * BLOCK + px % BLOCK];
             open += weight * (square & 15);
             shelf += weight * (square >> 4 & 15);
-            sea += weight * (square >> 8 & 15);
-            all += weight * POINTS * POINTS;
+            double wet = weight * (square >> 8 & 15);
+            sea += wet;
+            high += weight * (square >> 12 & 15);
+            double points = weight * POINTS * POINTS;
+            all += points;
+            for (int k = 0; k < HALVES; k++) {
+                if (dx * EAST[k] + dz * SOUTH[k] < 1e-3) continue;
+                half[k] += wet;
+                halfAll[k] += points;
+            }
+            weight = 1 - (dx * dx + dz * dz) / (by * by);
+            if (weight <= 0) continue;
+            deep += weight * (square >> 4 & 15);
+            deepAll += weight * POINTS * POINTS;
         }
-        return new Round((float) (open / all), (float) (shelf / all), (float) (sea / all));
+        double facing = 0;
+        for (int k = 0; k < HALVES; k++) if (halfAll[k] > 0) facing = Math.max(facing, half[k] / halfAll[k]);
+        return new Round((float) (open / all), (float) (shelf / all), (float) (sea / all), (float) facing, (float) (deep / deepAll), (float) (high / all), (float) mud.at(x, z));
     }
 
     private short[] block(int bx, int bz) {
@@ -338,13 +491,14 @@ final class ReefWaters {
     }
 
     private int square(int cx, int cz) {
-        int open = 0, shelf = 0, sea = 0;
+        int open = 0, shelf = 0, sea = 0, high = 0;
         for (int k = 0; k < POINTS * POINTS; k++) {
             double depth = -world.coarse((cx + (k % POINTS + 0.5) / POINTS) * side, (cz + (k / POINTS + 0.5) / POINTS) * side);
             if (depth > 0.5) sea++;
             if (depth >= SHELF) shelf++;
             if (depth >= OPEN) open++;
+            if (depth <= -MOUNTAINS) high++;
         }
-        return open | shelf << 4 | sea << 8;
+        return open | shelf << 4 | sea << 8 | high << 12;
     }
 }

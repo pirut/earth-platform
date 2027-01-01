@@ -49,11 +49,11 @@ class CityStreetsBench {
     static final List<Place> PLACES = List.of(new Place("Sydney", -33.8690, 151.2060), new Place("Rothenburg", 49.3775, 10.1790),
             new Place("Edam", 52.5125, 5.0490), new Place("Viaducts", -33.8737, 151.2027),
             new Place("New York", 40.6720, -73.9775));
-    private static final int SIDE = 320;
-    private static final Path ROOT = Path.of(System.getenv().getOrDefault("EARTH_STREETS_BENCH", "."));
-    private static final Path OUT = Path.of(System.getenv().getOrDefault("EARTH_STREETS_OUT", "."));
+    static final int SIDE = 320;
+    static final Path ROOT = Path.of(System.getenv().getOrDefault("EARTH_STREETS_BENCH", "."));
+    static final Path OUT = Path.of(System.getenv().getOrDefault("EARTH_STREETS_OUT", "."));
     private static final boolean ONLINE = "1".equals(System.getenv("EARTH_STREETS_ONLINE"));
-    private static final String TAG = System.getenv().getOrDefault("EARTH_STREETS_TAG", "after");
+    static final String TAG = System.getenv().getOrDefault("EARTH_STREETS_TAG", "after");
     private static final CityEarthGenerator.Style STYLE =
             CityEarthGenerator.Style.parse(System.getenv().getOrDefault("EARTH_STREETS_STYLE", "streets-v4"));
 
@@ -62,12 +62,18 @@ class CityStreetsBench {
     }
 
     static final class World implements AutoCloseable {
-        final HttpServer chelsa = EarthForestPlacementTest.chelsa(2832, 2912, 9000, ClimateSource.CFB);
-        final ClimateSource climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"),
-                null, true, 64, 2, Duration.ofSeconds(10));
+        final HttpServer chelsa;
+        final ClimateSource climate;
         final java.lang.reflect.Field folder = CubicSettings.class.getDeclaredField("cacheFolderOverride");
         final BareEarth bare;
-        World() throws Exception {
+        final boolean real;
+        World() throws Exception { this(9000, ClimateSource.CFB); }
+        /** @param rain tenths of a millimetre a year, everywhere; under 0 the real climate */
+        World(int rain, int koppen) throws Exception {
+            real = rain < 0;
+            chelsa = EarthForestPlacementTest.chelsa(2832, 2912, Math.max(0, rain), koppen);
+            climate = real ? new ClimateSource(ClimateSource.CHELSA, ROOT.resolve("climate"), ONLINE, 64, 4, Duration.ofSeconds(30))
+                    : new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10));
             folder.setAccessible(true);
             folder.set(null, ROOT);
             if (!ONLINE) System.setProperty("earthplatform.earth.offline", "true");
@@ -77,6 +83,10 @@ class CityStreetsBench {
             CityEarthGenerator made = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(place.latitude, place.longitude),
                     CubicSettings.tiles(), CubicSettings.cover(), climate, null, null, bare, ROOT.resolve("city-" + place.name), ONLINE, style);
             made.enableShoreV1();
+            if (real) {
+                made.enableForestV2();
+                made.enableReliefV3();
+            }
             return made;
         }
         @Override public void close() throws Exception {
@@ -156,7 +166,7 @@ class CityStreetsBench {
             LevelChunkSection[] column = chunks.get((long) k);
             return s >= column.length ? Blocks.AIR.defaultBlockState() : column[s].getBlockState(x & 15, y & 15, z & 15);
         }
-        private static boolean floor(BlockState s) {
+        static boolean floor(BlockState s) {
             Block b = s.getBlock();
             if (s.isAir() || b instanceof net.minecraft.world.level.block.LeavesBlock || b == Blocks.IRON_BARS || b == Blocks.POLISHED_DEEPSLATE
                     || b == Blocks.OCHRE_FROGLIGHT || b instanceof net.minecraft.world.level.block.RotatedPillarBlock && s.ignitedByLava()) return false;
@@ -170,7 +180,7 @@ class CityStreetsBench {
             Blocks.DEEPSLATE_TILE_SLAB, Blocks.DEEPSLATE_TILES, Blocks.TUFF_BRICKS, Blocks.TUFF_BRICK_SLAB, Blocks.BRICKS, Blocks.BRICK_SLAB,
             Blocks.SMOOTH_QUARTZ_SLAB, Blocks.CUT_SANDSTONE_SLAB);
     private static boolean setts(BlockState s) { return s.is(Blocks.TUFF_BRICKS) || s.is(Blocks.TUFF_BRICK_SLAB); }
-    private static boolean green(BlockState s) {
+    static boolean green(BlockState s) {
         Block b = s.getBlock();
         return b == Blocks.GRASS_BLOCK || b == Blocks.DIRT || b == Blocks.COARSE_DIRT || b == Blocks.PODZOL || b == Blocks.MOSS_BLOCK || b == Blocks.ROOTED_DIRT;
     }
@@ -403,7 +413,7 @@ class CityStreetsBench {
 
     private static boolean stands(Town town, int x, int y, int z) { return free(town, x, y, z) && free(town, x, y + 1, z) && !free(town, x, y - 1, z); }
 
-    private static boolean free(Town town, int x, int y, int z) {
+    static boolean free(Town town, int x, int y, int z) {
         return town.block(x, y, z).getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty();
     }
 

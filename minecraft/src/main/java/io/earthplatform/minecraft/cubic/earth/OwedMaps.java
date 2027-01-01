@@ -117,7 +117,7 @@ public final class OwedMaps {
      *
      * @param levels the trades of each level for the profession
      * @param ask makes a trade, or null
-     * @param unsure changes whenever one is null and may not be the next time ({@link CityEarthGenerator#unsureSearches})
+     * @param unsure changes whenever one is null and may not be the next time ({@link EarthGenerator#unsureSearches})
      */
     void settle(String profession, IntFunction<ItemListing[]> levels, Function<ItemListing, MerchantOffer> ask, IntSupplier unsure,
                 RandomSource random, MerchantOffers offers) {
@@ -184,15 +184,15 @@ public final class OwedMaps {
         }
     }
 
-    @Nullable private static CityEarthGenerator city(Level level) {
-        return !level.isClientSide && CubicLevel.of(level) instanceof ServerCubeWorld cubes && cubes.generator() instanceof CityEarthGenerator city
-                && city.keepsStructuresClear() ? city : null;
+    @Nullable private static EarthGenerator earth(Level level) {
+        return !level.isClientSide && CubicLevel.of(level) instanceof ServerCubeWorld cubes && cubes.generator() instanceof EarthGenerator earth
+                && (earth.keepsStructuresClear() || earth.drownsStructures()) ? earth : null;
     }
 
     /** How often a search in a level found nothing that it may find the next time, or 0 for ever where none does. */
     public static int unsure(Level level) {
-        CityEarthGenerator city = city(level);
-        return city == null ? 0 : city.unsureSearches();
+        EarthGenerator earth = earth(level);
+        return earth == null ? 0 : earth.unsureSearches();
     }
 
     /** The trades of a level of a villager's profession, as the villager looks them up. */
@@ -205,28 +205,30 @@ public final class OwedMaps {
 
     /** Makes what a villager owes, as far as it is known. */
     public void settle(Villager villager, RandomSource random) {
-        if (city(villager.level()) == null) return;
+        if (earth(villager.level()) == null) return;
         settle(villager.getVillagerData().getProfession().name(), level -> trades(villager, level), listing -> listing.getOffer(villager, random),
                 () -> unsure(villager.level()), random, villager.getOffers());
     }
 
     /** Looks beside the game for what the maps of a villager's later levels lead to, so that most are known when they are drawn. */
     public void lookAhead(Villager villager) {
-        CityEarthGenerator city = city(villager.level());
-        if (city == null) return;
+        EarthGenerator earth = earth(villager.level());
+        if (earth == null) return;
         List<EarthTreasureMapMixin> maps = new ArrayList<>();
         for (int level = villager.getVillagerData().getLevel() + 1; level <= 5; level++) {
             ItemListing[] trades = trades(villager, level);
             if (trades != null) for (ItemListing trade : trades) if (trade instanceof EarthTreasureMapMixin map) maps.add(map);
         }
-        if (maps.isEmpty() || !ahead.compareAndSet(false, true)) return;
         var structures = villager.level().registryAccess().registryOrThrow(Registries.STRUCTURE);
+        // Only for what the server thread is not told at once.
+        maps.removeIf(map -> structures.holders().noneMatch(s -> s.is(map.earthplatform$destination()) && earth.searchesAside(s.value())));
+        if (maps.isEmpty() || !ahead.compareAndSet(false, true)) return;
         BlockPos at = villager.blockPosition();
         try {
             Util.ioPool().execute(() -> {
                 try {
                     for (EarthTreasureMapMixin map : maps)
-                        city.search(s -> structures.wrapAsHolder(s).is(map.earthplatform$destination()), at.getX(), at.getZ(), 100);
+                        earth.search(s -> structures.wrapAsHolder(s).is(map.earthplatform$destination()), at.getX(), at.getZ(), 100);
                 } catch (RuntimeException | LinkageError failure) {
                     LOGGER.warn("Cubic world: could not look ahead for a cartographer's maps", failure);
                 } finally { ahead.set(false); }

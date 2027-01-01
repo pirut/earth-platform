@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.globe.CityKind;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CityUse;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomePlan;
@@ -116,11 +117,14 @@ final class CityIndoors {
         return heights = full;
     }
 
-    /** Whether it is one high room: a church, a warehouse or a supermarket. */
+    /** Whether it is one high room: a church, a warehouse, a supermarket, a theatre or the gym of a school. */
     private boolean hall() {
         if (b.base != b.ground || b.room() > HIGHEST_HALL && !b.nave) return false;
-        return b.nave || b.use == CityUse.WORSHIP || b.use == CityUse.INDUSTRIAL || b.facade != null && b.facade.kind() == CityFront.Kind.HALL;
+        return b.nave || b.use == CityUse.WORSHIP || b.use == CityUse.INDUSTRIAL || b.kind == CityKind.STAGE || gym() || b.facade != null && b.facade.kind() == CityFront.Kind.HALL;
     }
+
+    /** One in four of the lower buildings of a school that are as large as a gym. The map does not tell them apart. */
+    private boolean gym() { return b.use == CityUse.EDUCATION && b.area() > 220 && b.area() < 1600 && b.room() >= 5 && b.room() <= 12 && (b.id >>> 3 & 3) == 0; }
 
     // The space in it -----------------------------------------------------------------------------------------------------------------------
 
@@ -559,22 +563,90 @@ final class CityIndoors {
     /** What each storey is for, by what the map says of the building, or of those round it if it says nothing. */
     private Use[] uses(int floors) {
         Use[] uses = new Use[floors];
-        boolean grounded = b.base == b.ground, small = b.area() < 60;
+        boolean grounded = b.base == b.ground;
+        // By how high up it all goes and how much ground it covers, so that a low piece on top of a tower is no shop.
+        int high = floors + Math.max(0, b.base - b.ground) / CityHome.STOREY;
+        double area = b.whole().area();
+        boolean low = high <= 3;
+        // Tenants have the lowest storeys, and a building that is all theirs every one.
+        Use over = b.use == CityUse.UNKNOWN || b.use == CityUse.RETAIL || b.use == CityUse.FOOD || b.use == CityUse.HEALTH || b.use == CityUse.CULTURE ? null : Use.OFFICES;
+        if (over == null) over = businesslike() ? Use.OFFICES : Use.FLATS;
+        // A gallery or a library can lie below flats. One that covers a block has as many storeys as it is large, but one point makes no tower a museum.
+        int more = (int) Math.min(area / 1000, 20);
         Use upper = switch (b.use) {
-            case HOME, LODGING -> Use.FLATS;
-            case OFFICE, CIVIC, HEALTH, EDUCATION -> Use.OFFICES;
-            case CULTURE, WORSHIP -> Use.COMMON;
+            case HOME -> Use.FLATS;
+            case LODGING -> Use.ROOMS;
+            case EDUCATION -> Use.CLASSROOMS;
+            case HEALTH -> b.kind != CityKind.SURGERY ? Use.WARDS : low ? Use.SURGERY : over;
+            case CIVIC -> b.kind == CityKind.LIBRARY && high <= 5 + more ? Use.LIBRARY : Use.OFFICES;
+            case CULTURE -> b.kind == CityKind.MUSEUM ? high <= 4 + more ? Use.MUSEUM : over : Use.COMMON;
+            case WORSHIP -> Use.COMMON;
             case INDUSTRIAL -> Use.STORE;
-            default -> b.use == CityUse.RETAIL && floors <= 3 ? Use.SHOP : b.use == CityUse.FOOD && floors <= 2 ? Use.CAFE : businesslike() ? Use.OFFICES : Use.FLATS;
+            case RETAIL -> low && (area > 800 || spreads(shop())) ? shop() : over;
+            case FOOD -> high <= 2 && food() != Use.BAKERY ? food() : over;
+            default -> over;
         };
         Arrays.fill(uses, upper);
         if (!grounded) return uses;
         boolean window = b.facade != null && b.facade.shop();
-        uses[0] = b.use == CityUse.RETAIL ? Use.SHOP : b.use == CityUse.FOOD ? Use.CAFE : b.use == CityUse.WORSHIP ? Use.CHURCH
-                : window ? (b.id & 1) == 0 ? Use.SHOP : Use.CAFE : upper == Use.OFFICES && floors > 1 ? Use.LOBBY : upper;
-        if (floors == 1 && upper == Use.FLATS && (small || b.area() < 30)) uses[0] = Use.COMMON;
+        uses[0] = switch (b.use) {
+            case RETAIL -> shop();
+            case FOOD -> food();
+            case WORSHIP -> Use.CHURCH;
+            case HEALTH -> b.kind == CityKind.SURGERY ? Use.SURGERY : floors > 1 ? Use.LOBBY : (b.id & 1) == 0 ? Use.SURGERY : Use.WARDS;
+            case EDUCATION -> gym() && floors == 1 ? Use.GYM : floors > 1 && (b.id & 3) == 1 ? Use.COMMON : upper;
+            case LODGING -> floors > 1 ? Use.LOBBY : upper;
+            case CULTURE -> b.kind == CityKind.STAGE ? Use.STAGE : b.kind == CityKind.MUSEUM ? Use.MUSEUM : upper;
+            default -> b.kind == CityKind.LIBRARY ? Use.LIBRARY : window ? (b.id & 1) == 0 ? shop() : food() : upper == Use.OFFICES && floors > 1 ? Use.LOBBY : upper;
+        };
+        // Doctors see people below the wards.
+        if (upper == Use.WARDS && floors > 2) uses[1] = Use.SURGERY;
+        if (floors == 1 && uses[0] == Use.FLATS && b.area() < 60) uses[0] = Use.COMMON;
         return uses;
     }
+
+    /** Whether a shop has its goods on more than one storey. */
+    private static boolean spreads(Use shop) { return shop == Use.SHOP || shop == Use.CLOTHES || shop == Use.BOOKS || shop == Use.HARDWARE; }
+
+    /** What a shop sells. Where the map has no point for it that is a guess, by how common each kind is on the map. */
+    private Use shop() {
+        return switch (b.kind) {
+            case CLOTHES -> Use.CLOTHES;
+            case GROCER -> Use.GROCER;
+            case SALON -> Use.SALON;
+            case BANK -> Use.BANK;
+            case CHEMIST -> Use.CHEMIST;
+            case BOOKS -> Use.BOOKS;
+            case HARDWARE -> Use.HARDWARE;
+            // Sweets and cakes, and paintings.
+            case BAKERY -> Use.BAKERY;
+            case MUSEUM -> Use.MUSEUM;
+            case NONE -> {
+                int roll = roll();
+                if (b.area() > 900) yield roll < 45 ? Use.GROCER : roll < 65 ? Use.HARDWARE : roll < 85 ? Use.CLOTHES : Use.SHOP;
+                yield roll < 24 ? Use.CLOTHES : roll < 44 ? Use.GROCER : roll < 62 ? Use.SALON : roll < 69 ? Use.BANK : roll < 75 ? Use.CHEMIST : roll < 79 ? Use.BOOKS : roll < 81 ? Use.HARDWARE : Use.SHOP;
+            }
+            default -> Use.SHOP;
+        };
+    }
+
+    /** What people eat or drink there, guessed in the same way. */
+    private Use food() {
+        return switch (b.kind) {
+            case FAST_FOOD -> Use.FAST_FOOD;
+            case CAFE -> Use.CAFE;
+            case BAR -> Use.BAR;
+            case BAKERY -> Use.BAKERY;
+            case NONE -> {
+                int roll = roll();
+                yield roll < 45 ? Use.RESTAURANT : roll < 60 ? Use.FAST_FOOD : roll < 77 ? Use.CAFE : roll < 96 ? Use.BAR : Use.BAKERY;
+            }
+            default -> Use.RESTAURANT;
+        };
+    }
+
+    /** From 0 to 99, one number for each building. */
+    private int roll() { return (int) Math.floorMod(CityBuilding.mix(b.id ^ 0x6b696e64L), 100L); }
 
     /** Whether a building the map says nothing of stands among offices rather than homes. */
     private boolean businesslike() {
