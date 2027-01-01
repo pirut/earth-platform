@@ -11,6 +11,7 @@ import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ForkJoinPool;
 import java.util.function.DoubleBinaryOperator;
 import java.util.function.IntBinaryOperator;
 import java.util.stream.IntStream;
@@ -57,12 +58,15 @@ class EarthWaterBanksTest {
     private static int[] window(SyntheticWorld world, EarthGenerator generator, int level, boolean backwards, int south, int half) {
         int side = 2 * half >> level;
         int[] all = new int[2 * side * side];
-        IntStream.range(0, side * side).map(k -> backwards ? side * side - 1 - k : k).parallel().forEach(k -> {
-            int[] out = new int[2];
-            generator.farGround(level, (world.homeX - half >> level << level) + (k % side << level), (world.homeZ + south - half >> level << level) + (k / side << level), out);
-            all[2 * k] = out[0];
-            all[2 * k + 1] = out[1];
-        });
+        // Threads of its own, that end with it: each keeps what it read for its generator, and the shared ones would keep that of every window.
+        try (ForkJoinPool threads = new ForkJoinPool(4)) {
+            threads.submit(() -> IntStream.range(0, side * side).map(k -> backwards ? side * side - 1 - k : k).parallel().forEach(k -> {
+                int[] out = new int[2];
+                generator.farGround(level, (world.homeX - half >> level << level) + (k % side << level), (world.homeZ + south - half >> level << level) + (k / side << level), out);
+                all[2 * k] = out[0];
+                all[2 * k + 1] = out[1];
+            })).join();
+        }
         return all;
     }
 
