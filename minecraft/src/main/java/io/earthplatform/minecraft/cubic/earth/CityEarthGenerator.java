@@ -89,7 +89,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private final RotatingCache<Long, CityBuilding> buildings = new RotatingCache<>(32768);
     private final RotatingCache<Long, List<CitySource.Building>> massings = new RotatingCache<>(4096);
     /** Streets-v4 only: chunks before their buildings, as a front door has to know the finished ground in chunks not made yet. */
-    private final RotatingCache<Long, CityPlan.Ground> grounds = new RotatingCache<>(1024);
+    private final RotatingCache<Long, Shared<CityPlan.Ground>> grounds = new RotatingCache<>(1024);
     /** Whether a bridge can reach a chunk. Homes ask it of every block, and most need no streets laid for the answer. */
     private final RotatingCache<Long, Boolean> bridged = new RotatingCache<>(1024);
     private final RoomPlans roomPlans = new RoomPlans(RoomPlans.LIMIT);
@@ -350,7 +350,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Override public double leafy(int x, int z) {
         if (cityCover == null) return .3;
         double[] share = {.3};
-        return unlessRefused(() -> {
+        return unlessCoverRefused(() -> {
             share[0] = trees(x, z);
             return true;
         }) == null ? Double.NaN : share[0];
@@ -569,10 +569,12 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
 
     private CityPlan.Ground ground(int cx, int cz) {
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
-        CityPlan.Ground cached = grounds.get(key);
-        if (cached != null) return cached;
-        CityPlan.Ground made = CityPlan.ground(cx * 16, cz * 16, this, features(cx * 16, cz * 16, 16)), raced = grounds.putIfAbsent(key, made);
-        return raced == null ? made : raced;
+        Shared<CityPlan.Ground> cached = grounds.get(key);
+        if (usable(cached)) return cached.value();
+        long mark = lackMark();
+        CityPlan.Ground made = CityPlan.ground(cx * 16, cz * 16, this, features(cx * 16, cz * 16, 16));
+        grounds.put(key, new Shared<>(made, testsSince(mark)));
+        return made;
     }
     @Override public RoomPlans roomPlans() { return roomPlans; }
     /** Nobody walks through a landmark, so no way in leads there. */

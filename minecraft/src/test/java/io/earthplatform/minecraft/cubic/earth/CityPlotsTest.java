@@ -1,25 +1,33 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import com.sun.net.httpserver.HttpServer;
+import io.earthplatform.geography.globe.CityFixture;
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Features;
 import io.earthplatform.geography.globe.CitySource.Road;
+import io.earthplatform.geography.globe.LocalServers;
+import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.CityPlots.Ground;
 import io.earthplatform.minecraft.cubic.earth.CityPlots.Tree;
 import io.earthplatform.minecraft.cubic.earth.CityStreetsTest.Town;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.Executors;
 import java.util.stream.IntStream;
-import net.minecraft.SharedConstants;
-import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static io.earthplatform.minecraft.cubic.earth.CityStreetsTest.*;
 import static net.minecraft.world.level.block.Blocks.*;
@@ -27,10 +35,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** The ground between houses: whose it is, what lies on it, and the trees a town has planted. */
 class CityPlotsTest {
-    @BeforeAll static void boot() {
-        SharedConstants.tryDetectVersion();
-        Bootstrap.bootStrap();
-    }
+    @BeforeAll static void boot() throws Exception { EarthShorelineTest.bootRegistries(); }
 
     /** Four rows of houses of 10 by 10, 24 apart, the inner two along a street that runs east at z = 8.5. */
     private static Features suburb(String country) {
@@ -114,9 +119,9 @@ class CityPlotsTest {
                 assertNotNull(paving(town.cell(x, z)), "the drive at " + x + ", " + z);
         }
         assertEquals(12, drives);
-        // No room between walls that stand three apart.
+        // No room between walls that stand five apart.
         List<Building> row = new ArrayList<>();
-        for (int i = -10; i < 30; i++) for (int z : new int[] {26, 60}) row.add(house(row.size() + 1, i * 13, z, 10, 10, 7));
+        for (int i = -10; i < 30; i++) for (int z : new int[] {26, 60}) row.add(house(row.size() + 1, i * 15, z, 10, 10, 7));
         var tight = new Town(FLAT, "Germany", new Features(row, suburb("Germany").roads()));
         assertEquals(Ground.LAWN, tight.streets.plots.yard(row.get(30)).ahead());
         for (int x = 0; x < 128; x++) for (int z = 16; z < 40; z++) assertNotEquals(Ground.DRIVE, tight.streets.plots.at(x, z, 1), x + ", " + z);
@@ -262,6 +267,7 @@ class CityPlotsTest {
             // One block of earth, paving round it, a trunk, and leaves one can walk below.
             CityPlan.Cell pit = town.cell(tree.x(), tree.z());
             assertTrue(pit(pit), name);
+            assertFalse(pit.open(), name + " is no place to stand");
             // Behind it a garden may begin.
             int kerb = tree.z() > 8 ? -1 : 1;
             for (int[] d : new int[][] {{1, 0}, {-1, 0}, {0, kerb}}) assertNotNull(paving(town.cell(tree.x() + d[0], tree.z() + d[1])), name);
@@ -302,6 +308,72 @@ class CityPlotsTest {
             }
         }
         assertTrue(edges > 4, edges + " trees at the edge of a square");
+    }
+
+    @Test void noTreeStandsWhereAHouseComesForward() {
+        var avenue = avenue(.9);
+        List<Building> houses = new ArrayList<>(avenue.features.buildings());
+        for (int i = -10; i < 20; i++) houses.add(house(houses.size() + 1, i * 20, 18, 7, 10, 15));
+        var town = new Town(FLAT, "France", new Features(houses, avenue.features.roads()));
+        town.leafy = .9;
+        int trees = 0;
+        for (Tree tree : town.streets.plots.trees(-96, 10, 256)) {
+            trees++;
+            for (int dz = -2; dz <= 2; dz++) for (int dx = -2; dx <= 2; dx++) assertFalse(built(town, tree.x() + dx, tree.z() + dz), tree + " in a wall");
+        }
+        assertTrue(trees > 0);
+    }
+
+    @Test void treesKeepClearOfDoorsAndKerbs() {
+        int trees = 0;
+        for (int shift = 0; shift < 40; shift += 3) {
+            List<Building> houses = new ArrayList<>();
+            for (int i = -5; i < 10; i++) for (int z : new int[] {19, -38}) houses.add(house(houses.size() + 1, i * 40 + shift, z, 38, 36, 15));
+            var town = new Town(FLAT, "France", new Features(houses, List.of(road(-160, 8.5, 360, 8.5, "primary", false, true, "France"))));
+            town.leafy = .9;
+            for (Tree tree : town.streets.plots.trees(-64, -4, 192)) {
+                trees++;
+                assertFalse(town.streets.doorway(tree.x() + .5, tree.z() + .5, 4), tree + " in front of a door");
+            }
+            // Aslant a block can be half in the carriageway.
+            double dx = Math.cos(shift / 50.0), dz = Math.sin(shift / 50.0);
+            Road slant = road(-200 * dx, -200 * dz, 200 * dx, 200 * dz, "primary", false, true, "France");
+            var open = new Town(FLAT, "France", new Features(List.of(house(1, 20, -60, 20, 20, 15), house(2, -60, 60, 20, 20, 15)), List.of(slant)));
+            open.leafy = .9;
+            CityRoads design = open.streets.design(slant, CityPlan.rank("primary"));
+            for (Tree tree : open.streets.plots.trees(-128, -128, 256)) {
+                double from = Math.abs((tree.x() + .5) * dz - (tree.z() + .5) * dx);
+                if (from > design.radius + design.verge + 2) continue;
+                assertTrue(from > design.radius + .29 && from <= design.radius + design.verge + .01, tree + ": " + from + " of " + design.radius);
+            }
+        }
+        assertTrue(trees > 20, "" + trees);
+    }
+
+    @Test void gardenTreesStandOnTheLawn() {
+        List<Road> roads = new ArrayList<>(suburb("Germany").roads());
+        for (int z : new int[] {37, 42, 47}) roads.add(road(-160, z + .5, 360, z + .5, z == 42 ? "service" : "path", false, true, "Germany"));
+        var town = new Town(FLAT, "Germany", new Features(suburb("Germany").buildings(), roads));
+        town.leafy = 1;
+        int trees = 0;
+        for (Tree tree : town.streets.plots.trees(-64, -64, 256)) {
+            if (Math.abs(tree.z() - 8) < 11) continue;
+            trees++;
+            for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) assertTrue(!town.streets.plots.street(tree.x() + dx, tree.z() + dz)
+                    && town.streets.plots.at(tree.x() + dx, tree.z() + dz, 1) == Ground.LAWN, tree + " " + dx + ", " + dz);
+        }
+        assertTrue(trees > 5, "" + trees);
+    }
+
+    @Test void noTreeStandsInAnother() {
+        // Gardens back to back, and a street along them.
+        List<Building> houses = new ArrayList<>();
+        for (int i = -6; i < 24; i++) for (int z = -3; z < 5; z++) houses.add(house(houses.size() + 1, i * 16, z * 32 + (z % 2 == 0 ? 3 : 0), 9, 9, 7));
+        var town = new Town(FLAT, "Germany", new Features(houses, suburb("Germany").roads()));
+        town.leafy = 1;
+        List<Tree> trees = town.streets.plots.trees(-64, -64, 256);
+        assertTrue(trees.size() > 20, "" + trees.size());
+        for (Tree a : trees) for (Tree b : trees) if (a != b) assertTrue(Math.max(Math.abs(a.x() - b.x()), Math.abs(a.z() - b.z())) >= 6, a + " " + b);
     }
 
     @Test void narrowStreetsHaveNoTrees() {
@@ -359,5 +431,78 @@ class CityPlotsTest {
         var with = town.streets.plots.trees(-64, -4, 256);
         assertEquals(avenue(.9).streets.plots.trees(-64, -4, 256), with);
         assertNotEquals(without, with);
+    }
+
+    /** Where a server refuses the land cover the trees are those of an average place for now, and the right ones once it comes. */
+    @Test void plansMadeWithoutTheLandCoverAreMadeAnewWhenItComes(@TempDir Path save) throws Exception {
+        List<byte[]> layers = new ArrayList<>();
+        for (int i = 0; i < 12; i++) for (int z : new int[] {44, 90, 136, 182}) layers.add(CityFixture.building(7, new int[] {20 + i * 22, z, 30 + i * 22, z, 30 + i * 22, z + 10, 20 + i * 22, z + 10}));
+        for (int z : new int[] {26, 118, 210}) layers.add(CityFixture.road("", "residential", 0, z, 300, z));
+        layers.add(CityFixture.layer("landuse", 3, new String[] {"class", "residential"}, new int[] {0, 0, 300, 0, 300, 300, 0, 300}));
+        CityFixture.write(save, 8192, 8192, CityFixture.join(layers.toArray(byte[][]::new)));
+        for (int[] other : new int[][] {{8191, 8192}, {8192, 8191}, {8191, 8191}}) CityFixture.write(save, other[0], other[1], new byte[0]);
+        boolean[] refused = {true};
+        HttpServer server = LocalServers.create();
+        server.setExecutor(Executors.newFixedThreadPool(8, Thread.ofPlatform().daemon().factory()));
+        server.start();
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -.2, .2, (x, z) -> 16, (x, z) -> WorldCoverSource.BUILT_UP)) {
+            server.createContext("/", exchange -> {
+                if (refused[0]) exchange.sendResponseHeaders(403, -1);
+                else {
+                    var from = (HttpURLConnection) world.coverBase.resolve(exchange.getRequestURI().getPath().substring(1)).toURL().openConnection();
+                    from.setRequestProperty("Range", exchange.getRequestHeaders().getFirst("Range"));
+                    int code = from.getResponseCode();
+                    byte[] body = code == 206 ? from.getInputStream().readAllBytes() : new byte[0];
+                    if (code == 206) exchange.getResponseHeaders().set("Content-Range", from.getHeaderField("Content-Range"));
+                    exchange.sendResponseHeaders(code, body.length == 0 ? -1 : body.length);
+                    exchange.getResponseBody().write(body);
+                }
+                exchange.close();
+            });
+            CityEarthGenerator whole = city(world, world.cover, save);
+            try (WorldCoverSource cover = new WorldCoverSource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(5))) {
+                CityEarthGenerator late = city(world, cover, save);
+                assertTrue(Double.isNaN(late.leafy(100, 100)));
+                assertEquals(0, whole.leafy(100, 100));
+                long mark = late.lackMark();
+                var before = surface(late);
+                assertNotNull(late.lackedSince(mark), "what is made from it lacks it too");
+                mark = late.lackMark();
+                assertEquals(before, surface(late));
+                assertNotNull(late.lackedSince(mark), "also when the plans are there already");
+                assertNotEquals(surface(whole), before);
+                assertTrue(before.stream().anyMatch(tree -> tree.contains(":")), "cubes with trees");
+                refused[0] = false;
+                var forget = WorldCoverSource.class.getDeclaredMethod("forgetRefusals");
+                forget.setAccessible(true);
+                forget.invoke(cover);
+                for (int wait = 0; wait < 1000 && Double.isNaN(late.leafy(100, 100)); wait++) Thread.sleep(10);
+                assertEquals(0, late.leafy(100, 100));
+                mark = late.lackMark();
+                var after = surface(late);
+                assertNull(late.lackedSince(mark), "nothing is missing any more");
+                assertEquals(surface(whole), after);
+            }
+        } finally { server.stop(0); }
+    }
+
+    private static CityEarthGenerator city(EarthShorelineTest.SyntheticWorld world, WorldCoverSource cover, Path save) {
+        var city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(0, 0), world.tiles, cover, null, null, null, null, save, false, CityEarthGenerator.Style.STREETS_V4);
+        city.customTrees(true);
+        city.enableShoreV1();
+        return city;
+    }
+
+    /** Where the planted trees of a town stand, by what people find underfoot, and what a cube with some of them is made of. */
+    private static List<String> surface(CityEarthGenerator city) {
+        List<String> out = new ArrayList<>();
+        for (int z = 16; z < 48; z++) for (int x = 32; x < 272; x++) if (city.footing(x, z) == CityPlan.NO_FOOTING) out.add(x + "," + z);
+        for (int cx = 1; cx < 17; cx++) for (int cz = 1; cz < 3; cz++) for (int cy = 4; cy < 7; cy++) {
+            var blocks = city.generateZoom(cx, cy, cz);
+            int leaves = 0;
+            for (int i = 0; blocks != null && i < 4096; i++) if (blocks.getBlockState(i & 15, i >> 8, i >> 4 & 15).getBlock() instanceof LeavesBlock) leaves++;
+            if (leaves > 0) out.add(cx + "," + cy + "," + cz + ": " + leaves);
+        }
+        return out;
     }
 }

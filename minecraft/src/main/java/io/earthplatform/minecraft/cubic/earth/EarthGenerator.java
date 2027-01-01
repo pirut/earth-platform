@@ -4680,8 +4680,18 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** An answer the maps give, or null where a server refused the file it takes: noted with {@link #lacks}, so that what is made without it is made anew once it has come. */
-    @Nullable final Boolean unlessRefused(java.util.function.BooleanSupplier ask) {
+    @Nullable private Boolean unlessRefused(java.util.function.BooleanSupplier ask) {
         int asOf = mapArrivals.getAsInt();
+        return unlessRefused(ask, () -> lacksMap(asOf));
+    }
+
+    /** The same for an answer that takes the land cover alone, which every world that has it can wait for. */
+    @Nullable final Boolean unlessCoverRefused(java.util.function.BooleanSupplier ask) {
+        int asOf = cover.arrivalCounter().getAsInt();
+        return unlessRefused(ask, () -> lacksCover(asOf));
+    }
+
+    @Nullable private Boolean unlessRefused(java.util.function.BooleanSupplier ask, Runnable lacking) {
         try {
             return ask.getAsBoolean();
         } catch (LakeLevels.Interrupted interrupted) {
@@ -4689,7 +4699,7 @@ public class EarthGenerator extends SurfaceGenerator {
         } catch (RefusedDataException refused) {
             // An interrupted thread leaves its terrain for later, as with any wait.
             if (Thread.currentThread().isInterrupted()) throw refused;
-            lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
+            lacking.run();
             // Nothing was refused where the network was gone, so nothing arrives when it is back.
             if (refused.trouble() != null && refused.trouble().why() == HostBackoff.Why.SILENT) lacksForSilence(refused.trouble());
             return null;
