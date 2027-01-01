@@ -88,7 +88,8 @@ final class DryGround {
      * What a face of a rock shows from the side: a rock the generator draws all the way down a wall, or stone.
      */
     static BlockState side(BlockState top) {
-        if (top == COARSE_DIRT || top == BROWN) return BROWN;
+        // Never basalt: the walls of young lava are told by it.
+        if (top == COARSE_DIRT || top == BROWN || top == BASALT) return BROWN;
         if (top == PACKED_MUD || top == GRANITE || top == DRIPSTONE || top == DUSTY) return DUSTY;
         if (top == TUFF || top == ANDESITE || top == STONE || top == GRAVEL) return STONE;
         if (top == SAND) return Blocks.SANDSTONE.defaultBlockState();
@@ -137,16 +138,34 @@ final class DryGround {
         return 0.5 + 0.26 * stretch(noise, x, z, voxel) + Mth.clamp((slope - 0.07) / 0.05, 0.1, 1) * ragged < sandy;
     }
 
-    /** The ground of a stony plain: clay and grit, browner where the land is dark from orbit and redder where its rock is red, with a stone here and there. */
-    static BlockState stony(Noise noise, int kind, int x, int z, double light, double slope, int voxel) {
+    /**
+     * The ground of a stony plain: clay and grit, browner where the land is dark from orbit and redder where its rock is red, with a stone here and there.
+     *
+     * @param warm how red the ground is from orbit
+     */
+    static BlockState stony(Noise noise, int kind, int x, int z, double light, double warm, double slope, int voxel) {
         double lie = Mth.clamp((light - 102) / 75, -0.25, 0.4) + 0.3 * stretch(noise, x, z + 2900, voxel);
         boolean drift = drift(noise, x, z, slope, voxel), stone = !drift && stone(x, z, voxel);
         if (kind == DryMaps.RED) return lie < 0.2 ? drift ? GRANITE : stone ? COARSE_DIRT : TERRACOTTA : drift ? TERRACOTTA : stone ? GRAVEL : PACKED_MUD;
+        // Lime with a warm cast is tan, as the floor of the Atacama: white and dusty terracotta are pinkish, and purple together.
+        if (kind == DryMaps.PALE && light > 118 && warm + 0.03 * stretch(noise, x - 2600, z + 1700, voxel) > 0.045) return drift ? DRIPSTONE : stone ? GRAVEL : PACKED_MUD;
         // Chalk and lime dust, white where the land is brightest.
         if (kind == DryMaps.PALE && light > 118) return lie > 0.3 ? drift ? DIORITE : PINK : drift ? PACKED_MUD : stone ? GRAVEL : DUSTY;
         if (lie < -0.16) return drift ? PACKED_MUD : stone ? TUFF : COARSE_DIRT;
         return stone ? GRAVEL : drift == (lie < 0.3) ? DRIPSTONE : PACKED_MUD;
     }
+
+    /**
+     * The ground between the shrubs of desert scrub: a stony plain's in blocks that a dead bush can stand on, which falls off packed mud and dripstone.
+     * Dusty terracotta is hardly to be told from either.
+     */
+    static BlockState scrub(Noise noise, int kind, int x, int z, double light, double warm, double slope, int voxel) {
+        BlockState top = stony(noise, kind, x, z, light, warm, slope, voxel);
+        return top == DRIPSTONE || top == PACKED_MUD ? DUSTY : top;
+    }
+
+    /** Whether a small drift of sand lies under desert scrub, of a kind that cacti grow on: about a fifth of the ground near by, and none to be seen from afar. */
+    static boolean pocket(Noise noise, int x, int z, int voxel) { return drift(noise, x + 4170, z - 5230, 0.08, voxel); }
 
     /** Bare soil between the shrubs of a dry steppe: brown dirt with drifts of pale alkaline crust. */
     static BlockState soil(Noise noise, int x, int z, int voxel) { return drift(noise, x, z, 0.06, voxel) ? DUSTY : COARSE_DIRT; }

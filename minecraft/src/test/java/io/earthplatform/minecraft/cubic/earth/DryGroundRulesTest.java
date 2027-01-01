@@ -35,7 +35,7 @@ class DryGroundRulesTest {
 
     /** The ground of a plain as the generator lays it, without its terrain. */
     private BlockState floor(int kind, double light, double red, int x, int z, int voxel) {
-        return DryGround.sand(noise, x, z, DryGround.sandy(kind == DryMaps.PALE, light, red), 0, voxel) ? DryGround.sandOf(noise, kind == DryMaps.RED, x, z, red, 0, voxel) : DryGround.stony(noise, kind, x, z, light, 0, voxel);
+        return DryGround.sand(noise, x, z, DryGround.sandy(kind == DryMaps.PALE, light, red), 0, voxel) ? DryGround.sandOf(noise, kind == DryMaps.RED, x, z, red, 0, voxel) : DryGround.stony(noise, kind, x, z, light, red, 0, voxel);
     }
 
     /** How bright the ground blocks look, 0 to 255: the mean of each one's texture. Their map colours are others, tuff's near black. */
@@ -49,7 +49,7 @@ class DryGroundRulesTest {
 
     /** A desert floor is one quiet ground with drifts of another on it, and calmer with distance: two or three blocks mixed one by one flickered like an old television. */
     @Test void aPlainIsOneGroundWithDrifts() {
-        double[][] floors = {{DryMaps.VOLCANIC, 125, 0.1}, {DryMaps.VOLCANIC, 98, 0.1}, {DryMaps.VOLCANIC, 112, 0.1}, {DryMaps.RED, 128, 0.25}, {DryMaps.RED, 110, 0.1}, {DryMaps.PALE, 130, 0.05}, {DryMaps.TAN, 135, 0.1}, {DryMaps.UNKNOWN, 90, 0.9}};
+        double[][] floors = {{DryMaps.VOLCANIC, 125, 0.1}, {DryMaps.VOLCANIC, 98, 0.1}, {DryMaps.VOLCANIC, 112, 0.1}, {DryMaps.RED, 128, 0.25}, {DryMaps.RED, 110, 0.1}, {DryMaps.PALE, 130, 0}, {DryMaps.PALE, 130, 0.07}, {DryMaps.TAN, 135, 0.1}, {DryMaps.UNKNOWN, 90, 0.9}};
         for (double[] floor : floors) for (int voxel : new int[] {1, 2, 8, 32}) {
             int pairs = 0, differ = 0, windows = 0;
             double jump = 0, lead = 0;
@@ -85,6 +85,26 @@ class DryGroundRulesTest {
         assertTrue(near > 0.04 * 40_000 && near < 0.25 * 40_000, "drifts " + near);
         assertTrue(same > 0.95 * 40_000, "in place " + same);
         assertEquals(0, far);
+    }
+
+    /** Pale and dusty terracotta were purple together in the middle of the Atacama. A warm plain of lime is tan. */
+    @Test void warmLimestonePlainsAreTan() {
+        int tan = 0;
+        for (int k = 0; k < 10_000; k++) if (DryGround.stony(noise, DryMaps.PALE, k % 100 * 97, k / 100 * 97, 128, 0.09, 0, 1).is(Blocks.PACKED_MUD)) tan++;
+        assertTrue(tan > 7_000, "tan " + tan);
+    }
+
+    /** What a dead bush falls off is none of the scrub's ground, and the rest of it looks as the plain does. */
+    @Test void bushesCanStandOnTheScrubsGround() {
+        for (int kind : new int[] {DryMaps.PALE, DryMaps.TAN, DryMaps.VOLCANIC, DryMaps.PLUTONIC}) for (double light : new double[] {90, 110, 130}) {
+            int holds = 0;
+            for (int k = 0; k < 10_000; k++) {
+                BlockState s = DryGround.scrub(noise, kind, k % 100 * 97, k / 100 * 97, light, 0.03, 0.03, 1);
+                assertTrue(!s.is(Blocks.PACKED_MUD) && !s.is(Blocks.DRIPSTONE_BLOCK), s.toString());
+                if (s.is(Blocks.LIGHT_GRAY_TERRACOTTA) || s.is(Blocks.COARSE_DIRT)) holds++;
+            }
+            assertTrue(kind == DryMaps.PALE || holds > 9_500, "kind " + kind + " light " + light + ": " + holds);
+        }
     }
 
     private double share(Block block, boolean redRock, double red) {

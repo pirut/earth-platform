@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -17,14 +19,21 @@ class DryMapsTest {
             new Place("Grand Canyon", 36.10, -112.10, DryMaps.RED), new Place("Zion", 37.25, -112.95, DryMaps.RED), new Place("Monument Valley", 36.98, -110.10, DryMaps.RED),
             new Place("Canyon de Chelly", 36.13, -109.42, DryMaps.RED), new Place("Sedona", 34.87, -111.78, DryMaps.RED), new Place("Wadi Rum", 29.57, 35.42, DryMaps.RED),
             new Place("AlUla", 26.62, 37.93, DryMaps.RED), new Place("Purnululu", -17.45, 128.40, DryMaps.RED), new Place("Cockburn Range", -15.85, 128.0, DryMaps.RED),
-            new Place("Kings Canyon", -24.25, 131.57, DryMaps.RED), new Place("Uluru", -25.345, 131.03, DryMaps.RED), new Place("Zhangye", 38.90, 100.05, DryMaps.RED));
+            new Place("Kings Canyon", -24.25, 131.57, DryMaps.RED), new Place("Uluru", -25.345, 131.03, DryMaps.RED), new Place("Zhangye", 38.90, 100.05, DryMaps.RED),
+            new Place("Bryce", 37.60, -112.20, DryMaps.RED), new Place("Petra", 30.33, 35.44, DryMaps.RED), new Place("Ischigualasto", -30.16, -67.84, DryMaps.RED), new Place("Kata Tjuta", -25.30, 130.73, DryMaps.RED),
+            new Place("Ennedi", 17.05, 21.9, DryMaps.RED), new Place("Tassili", 25.6, 9.0, DryMaps.RED),
+            // Red quartzite that the map of the world has as old gneiss and lava, and red beds too pale from orbit.
+            new Place("Ormiston Gorge", -23.63, 132.73, DryMaps.RED), new Place("Standley Chasm", -23.72, 133.47, DryMaps.RED), new Place("Simpsons Gap", -23.68, 133.72, DryMaps.RED),
+            new Place("Flaming Cliffs", 44.14, 103.71, DryMaps.RED), new Place("South Tassili", 24.60, 9.50, DryMaps.RED, DryMaps.TAN));
 
     private static final List<Place> NOT_RED = List.of(
             new Place("Socotra, Diksam", 12.50, 53.98, DryMaps.PALE), new Place("Lanzarote", 29.05, -13.65, DryMaps.LAVA, DryMaps.VOLCANIC), new Place("Fuerteventura", 28.35, -14.05, DryMaps.LAVA, DryMaps.VOLCANIC),
             new Place("Tenerife", 28.25, -16.6, DryMaps.LAVA, DryMaps.VOLCANIC), new Place("Guadalupe", 29.03, -118.28, DryMaps.LAVA, DryMaps.VOLCANIC), new Place("Socorro", 18.79, -110.97, DryMaps.LAVA, DryMaps.VOLCANIC),
             new Place("Galapagos", -0.80, -91.10, DryMaps.LAVA, DryMaps.VOLCANIC), new Place("Jebel Shams", 23.24, 57.26, DryMaps.PALE), new Place("Oman's ophiolite", 23.05, 58.30, DryMaps.PLUTONIC),
             new Place("Troodos", 34.92, 32.87, DryMaps.PLUTONIC), new Place("St Catherine in Sinai", 28.54, 33.95, DryMaps.PLUTONIC), new Place("Masada", 31.315, 35.35, DryMaps.PALE),
-            new Place("Atacama coast", -24.5, -70.3, DryMaps.PLUTONIC), new Place("Hoover Dam", 35.995, -114.80, DryMaps.VOLCANIC, DryMaps.PLUTONIC, DryMaps.PALE, DryMaps.TAN), new Place("Death Valley", 36.45, -116.87, DryMaps.PALE, DryMaps.TAN));
+            new Place("Atacama coast", -24.5, -70.3, DryMaps.PLUTONIC), new Place("Brandberg", -21.13, 14.55, DryMaps.PLUTONIC), new Place("Windhoek", -22.56, 17.08, DryMaps.METAMORPHIC),
+            new Place("Khomas", -22.6, 16.6, DryMaps.METAMORPHIC), new Place("Middle Atlas", 33.2, -4.9, DryMaps.PALE, DryMaps.TAN), new Place("Middle Atlas, Khenifra", 32.9, -5.3, DryMaps.PALE, DryMaps.TAN),
+            new Place("Bandiagara", 14.45, -3.35, DryMaps.TAN), new Place("Catavina", 29.73, -114.72, DryMaps.PLUTONIC), new Place("Deccan", 20.0, 74.0, DryMaps.VOLCANIC), new Place("Hoover Dam", 35.995, -114.80, DryMaps.VOLCANIC, DryMaps.PLUTONIC, DryMaps.PALE, DryMaps.TAN), new Place("Death Valley", 36.45, -116.87, DryMaps.PALE, DryMaps.TAN));
 
     /** The share of a square 16 km across whose known rock is one of a place's kinds. */
     private static double share(Place place) {
@@ -50,6 +59,26 @@ class DryMapsTest {
             if (red > 0.2) wrong.add(place.name + " red " + red);
         }
         assertEquals(List.of(), wrong);
+    }
+
+    /** Whoever made the maps is named in the game's mod list on both loaders, and where a world names its data. */
+    @Test void theModListCreditsTheMapsOfDryCountry() throws Exception {
+        Path project = Path.of(System.getProperty("earthplatform.test.projectDirectory", "."));
+        for (String text : List.of(Files.readString(project.resolve("src/main/templates/META-INF/neoforge.mods.toml")), Files.readString(project.resolve("../fabric/src/main/resources/fabric.mod.json")), DryMaps.ATTRIBUTION))
+            for (String source : List.of("Macrostrat", "CC BY 4.0", "Open File 5529", "Open Government Licence - Canada", "Data Series 424", "Data Series 1052", "MODIS Water Mask"))
+                assertTrue(text.contains(source), source + " in " + text.substring(0, 40));
+    }
+
+    /** The rock is told by its colour from orbit, which ends at 60 degrees north. Two degrees of rock without a colour lay beyond. */
+    @Test void rockAndColourEndAtTheSameLatitude() {
+        DryMaps maps = DryMaps.get();
+        int below = 0;
+        for (double lon = -179.95; lon < 180; lon += 0.25) for (double lat = 58.05; lat < 63; lat += 0.25) {
+            int rock = maps.rock(lat, lon);
+            if (lat > 60) assertEquals(DryMaps.UNKNOWN, rock, lat + ", " + lon);
+            else if (rock != DryMaps.UNKNOWN) below++;
+        }
+        assertTrue(below > 0);
     }
 
     /** The coarser tint read the dark water of Lake Mead as red, and painted the hills round it. */

@@ -16,7 +16,8 @@ final class DryMaps {
     static final int UNKNOWN = 0, PALE = 1, TAN = 2, RED = 3, VOLCANIC = 4, PLUTONIC = 5, METAMORPHIC = 6, LAVA = 7;
 
     static final String ATTRIBUTION = "Dry country's rock: Generalized Geology of the World, Geological Survey of Canada Open File 5529 (contains information licensed under the "
-            + "Open Government Licence - Canada), Geologic Map of North America, USGS Data Series 424, both via Macrostrat (CC BY 4.0), and State Geologic Map Compilation, USGS Data Series 1052";
+            + "Open Government Licence - Canada), Geologic Map of North America, USGS Data Series 424, both via Macrostrat (CC BY 4.0), and State Geologic Map Compilation, USGS Data Series 1052; "
+            + "its tint and brightness: NASA Blue Marble and MODIS Water Mask, NASA GIBS";
 
     private static final Logger LOG = LoggerFactory.getLogger(DryMaps.class);
 

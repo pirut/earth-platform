@@ -5,12 +5,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -115,6 +119,141 @@ class DryGroundTest {
     @Test void aDuneHasNoRockHoweverSteep() throws Exception {
         for (double rise : new double[] {0.5, 0.73, 1.2}) CanyonBedsTest.worlds(new double[] {-24.73, 15.47}, (dx, dz) -> 900 + dx * rise, ClimateSource.BWH, 30, 33, 45, WorldCoverSource.BARE, (v2, v3, x, z) ->
             assertEquals(1, share(v3, x, z, -300, 300, 0, s -> s.is(Blocks.RED_SAND)), 1e-9, "rise " + rise));
+    }
+
+    /** What the blocks of an even slope are made of: the tops, or what lies under them and shows on its steps. */
+    private static Map<BlockState, Double> slope(EarthGenerator earth, int x, int z, double rise, int level, boolean side) {
+        var seen = new HashMap<BlockState, Double>();
+        int n = 1500, voxel = 1 << level, steps = (int) Math.ceil(2 * rise);
+        for (int k = 0; k < n; k++) {
+            int bx = Math.floorDiv(x - 700 + k * 389 % 1400, voxel) * voxel + voxel / 2, bz = Math.floorDiv(z - 300 + k * 97 % 600, voxel) * voxel + voxel / 2;
+            var ground = earth.surface(bx, bz, earth.surfaceY(bx, bz), Integer.MIN_VALUE, steps, voxel, null);
+            seen.merge(side ? ground.under() : ground.top(), 1.0 / n, Double::sum);
+        }
+        return seen;
+    }
+
+    private static double of(Map<BlockState, Double> seen, Block... blocks) { return seen.entrySet().stream().filter(e -> List.of(blocks).contains(e.getKey().getBlock())).mapToDouble(Map.Entry::getValue).sum(); }
+
+    private static void slopes(double[] at, double rise, int cover, CanyonBedsTest.Use use) throws Exception {
+        CanyonBedsTest.worlds(at, (dx, dz) -> 1400 + Math.max(-900, Math.min(900, dz * rise)), ClimateSource.BWH, 23, 32, 100, cover, use);
+    }
+
+    /** From a slope of 0.6 on the coarse map took over again, which calls both places sandstone: a third of Hoover Dam's old lava was sandstone and terracotta close by, two thirds of it far off. */
+    @Test void steepVolcanicHillsAreNoSandstone() throws Exception {
+        for (double[] at : new double[][] {{36.016, -114.737}, {28.35, -14.05}}) for (double rise : new double[] {0.6, 0.9, 1.1, 1.3}) slopes(at, rise, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+            for (int level = 0; level <= 3; level++) for (boolean side : new boolean[] {false, true}) {
+                var seen = slope(v3, x, z, rise, level, side);
+                assertEquals(0, of(seen, Blocks.SANDSTONE, Blocks.TERRACOTTA, Blocks.CALCITE, Blocks.DIORITE, Blocks.BLACKSTONE), at[0] + " rise " + rise + " level " + level + ": " + seen);
+            }
+        });
+    }
+
+    /** The finer map has the last word on walls of any steepness: granite the coarse map calls basalt, and old dark rock that passed for young lava and got its black specks. */
+    @Test void sheerWallsAreTheRockOfTheFinerMap() throws Exception {
+        for (double[] at : new double[][] {{35.975, -117.975}, {36.016, -114.737}, {29.73, -114.72}, {28.54, 33.95}}) for (double rise : new double[] {1.3, 2.6}) slopes(at, rise, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+            for (int level = 0; level <= 3; level++) {
+                var side = slope(v3, x, z, rise, level, true);
+                assertEquals(0, of(side, Blocks.SMOOTH_BASALT, Blocks.BLACKSTONE, Blocks.CALCITE, Blocks.DIORITE, Blocks.SANDSTONE), at[0] + " rise " + rise + " level " + level + ": " + side);
+                assertEquals(0, of(slope(v3, x, z, rise, level, false), Blocks.BLACKSTONE, Blocks.CALCITE, Blocks.DIORITE, Blocks.SANDSTONE, Blocks.TERRACOTTA));
+            }
+        });
+    }
+
+    /** Young lava keeps its own look: black and grey. */
+    @Test void youngLavaStaysBlack() throws Exception {
+        slopes(new double[] {29.05, -13.65}, 0.3, WorldCoverSource.BARE, (v2, v3, x, z) -> assertTrue(of(slope(v3, x, z, 0.3, 0, true), Blocks.SMOOTH_BASALT) > 0.6, slope(v3, x, z, 0.3, 0, true).toString()));
+    }
+
+    /** Old lava rusts as red as the Namib's sand, and was laid in orange sand for it, bare and under scrub. */
+    @Test void rustyVolcanicGroundIsNoRedSand() throws Exception {
+        for (double[] at : new double[][] {{-25.975, -70.425}, {-21.375, -68.575}, {29.03, -118.28}}) for (int cover : new int[] {WorldCoverSource.BARE, WorldCoverSource.SHRUBLAND}) slopes(at, 0.01, cover, (v2, v3, x, z) -> {
+            for (int level = 0; level <= 3; level++) {
+                var seen = slope(v3, x, z, 0.01, level, false);
+                assertTrue(of(seen, Blocks.RED_SAND, Blocks.ORANGE_TERRACOTTA, Blocks.WHITE_TERRACOTTA) < 0.02, at[0] + " cover " + cover + " level " + level + ": " + seen);
+            }
+        });
+        // Real dunes stay.
+        slopes(new double[] {-24.73, 15.47}, 0.3, WorldCoverSource.BARE, (v2, v3, x, z) -> assertTrue(of(slope(v3, x, z, 0.3, 0, false), Blocks.RED_SAND) > 0.9));
+    }
+
+    /** A plain's single stones are its own, and not the rock of the hills round it. */
+    @Test void aLimestonePlainHasNoAndesiteOnIt() throws Exception {
+        slopes(new double[] {23.24, 57.26}, 0.01, WorldCoverSource.BARE, (v2, v3, x, z) -> assertEquals(0, of(slope(v3, x, z, 0.01, 0, false), Blocks.ANDESITE), slope(v3, x, z, 0.01, 0, false).toString()));
+    }
+
+    /** A terrace 180 m high with a sheer front, where the engine finds no layered country. */
+    private static double terrace(double dx, double dz) { return dz < 0 ? 600 : Math.min(780, 600 + dz * 12); }
+
+    /** Each height of a cliff has its bed, near and far. Outside layered country a cliff was one block from rim to foot, the one its top lay in. */
+    @Test void aCliffOutsideLayeredCountryHasItsBeds() throws Exception {
+        for (double[] at : new double[][] {{23.24, 57.26}, {31.32, 35.35}, {-23.63, 132.73}}) CanyonBedsTest.worlds(at, DryGroundTest::terrace, ClimateSource.BWH, 23, 32, 100, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+            assertEquals(null, v2.layers(x, z));
+            var near = new HashMap<Integer, BlockState>();
+            var cubes = new HashMap<Long, LevelChunkSection>();
+            int[] ground = new int[2];
+            for (int dz = -4; dz <= 20; dz++) {
+                int bx = x + 3, bz = z + dz;
+                v3.ground(bx, bz, ground);
+                int top = ground[0];
+                v3.ground(bx, bz - 1, ground);
+                // What the step down to the next column shows.
+                for (int y = ground[0] + 1; y < top; y++) {
+                    int cy = y >> 4;
+                    BlockState s = cubes.computeIfAbsent((long) cy << 32 | bz >> 4 & 0xFFFFFFFFL, c -> v3.generate(bx >> 4, cy, bz >> 4)).getBlockState(bx & 15, y & 15, bz & 15);
+                    if (!s.getBlock().getDescriptionId().endsWith("_ore")) near.put(y, s);
+                }
+            }
+            assertTrue(near.size() > 110, "the cliff shows " + near.size());
+            assertTrue(new HashSet<>(near.values()).size() >= 3, at[0] + ": " + new HashSet<>(near.values()));
+            int same = 0;
+            for (var e : near.entrySet()) if (v3.layers(x + 3, z + 8).at(e.getKey()) == e.getValue()) same++;
+            assertTrue(same > 0.9 * near.size(), at[0] + ": level beds " + same + " of " + near.size());
+            for (int level = 2; level <= 3; level++) {
+                int v = 1 << level, width = 16 * v, cx = Math.floorDiv(x, width), cz = Math.floorDiv(z + 8, width), i = (Math.floorDiv(z + 8, v) & 15) << 4 | Math.floorDiv(x, v) & 15;
+                var column = new FarColumn();
+                v3.farColumn(level, cx, cz, column);
+                var far = new HashSet<BlockState>();
+                for (int s = 0; s < column.sections.size(); s++) if (column.sections.get(s) != null) for (int y = 0; y < 16; y++) {
+                    int height = (column.bottom * 16 + s * 16 + y) * v;
+                    if (height > SEA + 620 && height < SEA + 700) far.add(column.sections.get(s).getBlockState(i & 15, y, i >> 4));
+                }
+                assertTrue(far.size() >= 2, at[0] + " level " + level + ": " + far);
+            }
+        });
+    }
+
+    /** The floor of American desert scrub, near by: cacti in drifts of sand, and dead bushes where they can stay. */
+    @Test void desertScrubKeepsItsCactiAndBushes() throws Exception {
+        for (double[] at : new double[][] {{32.25, -111.2}, {32.0, -112.8}, {29.73, -114.72}}) CanyonBedsTest.worlds(at, (dx, dz) -> 700 + dx * 0.01, ClimateSource.BWH, 22, 31, 250, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
+            int[] old = plants(v2, x, z), now = plants(v3, x, z);
+            String seen = at[0] + ": " + java.util.Arrays.toString(old) + " before, " + java.util.Arrays.toString(now) + " after, of " + now[3];
+            assertTrue(now[0] > 0.6 * old[0] && now[0] < 2 * old[0], "cacti, bushes, loose bushes " + seen);
+            assertTrue(now[1] > 0.7 * old[1] && now[1] < 1.4 * old[1], "cacti, bushes, loose bushes " + seen);
+            assertEquals(0, now[2], "cacti, bushes, loose bushes " + seen);
+        });
+    }
+
+    /** Cacti, dead bushes, those of them on ground that drops them at the next update, and the columns looked at. */
+    private static int[] plants(EarthGenerator earth, int x, int z) {
+        int[] found = new int[4], ground = new int[2];
+        for (int c = 0; c < 400; c++) {
+            int cx = (x >> 4) + c % 20 * 3, cz = (z >> 4) + c / 20 * 3;
+            var cubes = new HashMap<Integer, LevelChunkSection>();
+            for (int k = 0; k < 256; k++) {
+                earth.ground((cx << 4) + (k & 15), (cz << 4) + (k >> 4), ground);
+                int y = ground[0];
+                BlockState on = cubes.computeIfAbsent(y + 1 >> 4, cy -> earth.generate(cx, cy, cz)).getBlockState(k & 15, y + 1 & 15, k >> 4);
+                found[3]++;
+                if (on.is(Blocks.CACTUS)) found[0]++;
+                if (!on.is(Blocks.DEAD_BUSH)) continue;
+                found[1]++;
+                BlockState under = cubes.computeIfAbsent(y >> 4, cy -> earth.generate(cx, cy, cz)).getBlockState(k & 15, y & 15, k >> 4);
+                String name = under.getBlock().getDescriptionId();
+                if (!name.endsWith("terracotta") && !name.endsWith("sand") && !name.endsWith("dirt")) found[2]++;
+            }
+        }
+        return found;
     }
 
     /** A world without the rock maps goes by the regions it always went by. */

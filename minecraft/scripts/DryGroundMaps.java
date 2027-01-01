@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.stream.IntStream;
@@ -29,7 +30,7 @@ import javax.imageio.ImageIO;
  *
  * Outputs:
  *   bedrock.png   7200 x 3600, what the hills are made of: 1 pale beds, 2 tan beds, 3 red beds, 4 old volcanic rock, 5 granite and its kin,
- *                 6 gneiss and schist, 7 young lava; 0 at sea, in green country and north of 62 and south of 56 degrees
+ *                 6 gneiss and schist, 7 young lava; 0 at sea, in green country and north of 60 and south of 56 degrees, where the colours end
  *   drytint.png   3600 x 1800, how red bare ground is from orbit, as redground.png but with water and its shores left out
  *   drylight.png  3600 x 1800, how bright the ground is from orbit, in steps of 16
  *
@@ -45,18 +46,23 @@ import javax.imageio.ImageIO;
  * and rock.png, GLiM's classes, which earthmaps.py bakes, from the output folder.
  *
  * How a kind is told. The geology says whether rock is volcanic, plutonic, metamorphic or sedimentary; GLiM's volcanic cells stay volcanic, and GLiM
- * fills what the geology leaves out. Volcanic rock that is young and dark from orbit is lava. No map says what colour sediments have, so orbit does: the
+ * fills what the geology leaves out. It also has the finer outlines: its granite stands in a lava field as the Brandberg does, its schist is none of the
+ * geology's Precambrian sediments, as round Windhoek, and its sediments win over old lava, gneiss and undivided basement where the land is red, as the
+ * West MacDonnell Ranges and the south of the Tassili are. Volcanic rock of the Cenozoic that is dark from orbit is lava. No map says what colour sediments have, so orbit does: the
  * red over green that the reddest tenth of the land within about 8 km reaches. Old sandstones of the continents are red beds at a lower
  * tint than the limestones of young seas, whose soil is ruddy too, so the line goes by age. In the United States, where the map has each
  * formation, sediments count as red beds at the lower tint where a seventh of the rock within 40 km is clastic and from the Permian to the Jurassic, when
  * the Southwest's red beds were laid down; elsewhere, as in Death Valley, only where they are redder than any varnished desert hill.
  */
 final class DryGroundMaps {
-    private static final int W = 7200, H = 3600, NORTH = 560, SOUTH = 2920;
-    /** Classes of the geology: bedded, carbonate, volcanic, plutonic, metamorphic, loose, young lava, and one that mixes sediments and volcanic rock. */
-    private static final int BEDS = 1, CARBONATE = 2, VOLCANIC = 3, PLUTONIC = 4, METAMORPHIC = 5, LOOSE = 6, LAVA = 7, MIXED = 9;
-    /** Ages: older than the Permian, Permian to Jurassic, Cretaceous to Pliocene, Quaternary. */
-    private static final int OLD = 1, MIDDLE = 2, YOUNG = 3, NEW = 4;
+    private static final int W = 7200, H = 3600, NORTH = 600, SOUTH = 2920;
+    /** Classes of the geology: bedded, carbonate, volcanic, plutonic, metamorphic, loose, young lava, undivided lava and granite, and one that mixes sediments and volcanic rock. */
+    private static final int BEDS = 1, CARBONATE = 2, VOLCANIC = 3, PLUTONIC = 4, METAMORPHIC = 5, LOOSE = 6, LAVA = 7, BASEMENT = 8, MIXED = 9;
+    /** Ages: Precambrian, from then to the Permian, Permian to Jurassic, Cretaceous, Paleocene to Pliocene, Quaternary. */
+    private static final int OLDEST = 1, OLD = 2, MIDDLE = 3, CRETACEOUS = 4, YOUNG = 5, NEW = 6;
+
+    /** Red cliffs of the Gobi that no map tells from the grey and tan beds of their age, and that are too small to be seen from orbit: latitude, longitude, degrees round them. */
+    private static final double[][] RED_CLIFFS = {{44.14, 103.71, 0.12}, {43.47, 99.80, 0.12}};
 
     public static void main(String[] args) throws Exception {
         Path in = Path.of(args[0]), out = Path.of(args[1]);
@@ -139,6 +145,8 @@ final class DryGroundMaps {
                     }
                 }
                 boolean lavaCell = g == 2 || g == 10 || g == 12, limeCell = g == 6 || g == 14;
+                // Beds with lava between them, as in Morocco's Middle Atlas, weather to red soil on grey rock.
+                boolean between = !mapped && rock == MIXED && age >= MIDDLE;
                 if (!mapped) {
                     if (rock == MIXED || rock == 0) {
                         if (rock == 0) age = 0;
@@ -146,16 +154,22 @@ final class DryGroundMaps {
                                 : g == 1 || g == 3 || g == 5 || limeCell ? BEDS : 0;
                     } else if ((rock == BEDS || rock == CARBONATE) && lavaCell) rock = g == 2 && age >= YOUNG ? LAVA : VOLCANIC;
                     else if (rock == BEDS && limeCell) rock = CARBONATE;
+                    else if ((rock == LAVA || rock == VOLCANIC) && (g == 9 || g == 13)) rock = PLUTONIC;
                 }
                 int r = reddest[i] = reddest(ratio, x, y), kind;
+                boolean layered = !mapped && age <= OLD && (g == 1 || g == 3 || g == 5 || limeCell);
+                if (layered && ((rock == VOLCANIC || rock == METAMORPHIC) && r >= (g == 1 ? 1450 : 1300) || rock == BASEMENT && g != 1 && r >= 1250)) rock = BEDS;
+                // Red earth on old schist is no red bed.
+                else if (!mapped && rock == BEDS && age == OLDEST && g == 8 && r >= 1220 && r < 1400) rock = METAMORPHIC;
                 if (rock == 0) kind = 0;
                 else if (r == 0 && rock < 3) kind = 0;
                 else if (rock == VOLCANIC || rock == LAVA) kind = rock == LAVA && round(light, x, y) <= 100 ? 7 : 4;
-                else if (rock == PLUTONIC) kind = 5;
-                else if (rock == METAMORPHIC) kind = r >= 1450 ? 3 : 6;
+                else if (rock == PLUTONIC || rock == BASEMENT) kind = 5;
+                else if (rock == METAMORPHIC) kind = 6;
                 else {
-                    int line = mapped ? redCountry ? 1200 : 1330 : age == OLD ? 1220 : age == 0 ? rock == CARBONATE ? 1280 : 1250 : rock == CARBONATE || age > MIDDLE ? 1310 : 1270;
-                    kind = r >= line ? 3 : rock == CARBONATE || age == YOUNG && rock == BEDS ? 1 : 2;
+                    int line = mapped ? redCountry ? 1200 : 1330 : age == OLDEST || age == OLD ? 1220 : age == 0 ? rock == CARBONATE ? 1280 : 1250 : rock == CARBONATE || age > MIDDLE ? 1310 : 1270;
+                    kind = r >= (between ? 1400 : line) ? 3 : rock == CARBONATE || (age == CRETACEOUS || age == YOUNG) && rock == BEDS ? 1 : 2;
+                    for (double[] cliff : RED_CLIFFS) if (Math.hypot(90 - (y + 0.5) / 20 - cliff[0], ((x + 0.5) / 20 - 180 - cliff[1]) * 0.72) < cliff[2]) kind = 3;
                 }
                 kinds[i] = (byte) kind;
             }
@@ -259,7 +273,7 @@ final class DryGroundMaps {
             if (zoom != 2 && zoom != 5) continue;
             for (Feature f : units(Files.readAllBytes(file))) {
                 if (!f.tags().getOrDefault("source_id", "").equals(zoom == 2 ? "154" : "7")) continue;
-                String title = f.tags().getOrDefault("name", ""), lith = f.tags().getOrDefault("lith", ""), all = (title + lith).toLowerCase();
+                String title = f.tags().getOrDefault("name", ""), lith = f.tags().getOrDefault("lith", ""), all = (title + lith).toLowerCase(Locale.ROOT);
                 int kind = kind(f.tags()), age = all.contains("tectonic") ? 0 : age(title + " " + f.tags().getOrDefault("age", ""));
                 if (kind == VOLCANIC && age >= YOUNG && !all.contains("felsic") && !all.contains("ignimbrite")) kind = LAVA;
                 var path = new Path2D.Double(Path2D.WIND_EVEN_ODD);
@@ -279,26 +293,30 @@ final class DryGroundMaps {
     }
 
     private static int kind(Map<String, String> tags) {
-        String text = (tags.getOrDefault("name", "") + " " + tags.getOrDefault("lith", "") + " " + tags.getOrDefault("descrip", "")).toLowerCase(), group = tags.getOrDefault("lith_class1", "");
+        String text = (tags.getOrDefault("name", "") + " " + tags.getOrDefault("lith", "") + " " + tags.getOrDefault("descrip", "")).toLowerCase(Locale.ROOT), group = tags.getOrDefault("lith_class1", "");
         boolean volcanic = has(text, "volcanic|basalt|andesit|rhyolit|ignimbrit|trachyt|dacit|pyroclast|tephra") && !text.contains("volcaniclastic");
         boolean plutonic = has(text, "intrusive|plutonic|granit|ophiolit|gabbro|serpentin|diorit|ultramafic");
+        // Metavolcanic gneiss is no lava.
+        if (group.equals("metamorphic")) return plutonic ? PLUTONIC : METAMORPHIC;
         boolean beds = has(text, "sediment|sandstone|limestone|shale|carbonate|conglomerate|siltstone|clastic|regolith|alluvi|colluvi|dune|sand |gravel");
         if (group.equals("sedimentary") && !volcanic) return text.contains("carbonate") && !text.contains("sandstone") ? CARBONATE : BEDS;
         if (volcanic && beds) return MIXED;
-        if (volcanic && !plutonic) return VOLCANIC;
+        if (volcanic) return text.contains("volcanic and intrusive") ? BASEMENT : plutonic ? PLUTONIC : VOLCANIC;
         if (plutonic) return PLUTONIC;
-        if (group.equals("metamorphic") || has(text, "gneiss|schist|crystalline metamorphic")) return METAMORPHIC;
+        if (has(text, "gneiss|schist|crystalline metamorphic")) return METAMORPHIC;
         return beds ? BEDS : MIXED;
     }
 
     private static boolean has(String text, String words) { return java.util.regex.Pattern.compile(words).matcher(text).find(); }
 
     private static int age(String text) {
-        text = text.toLowerCase();
+        text = text.toLowerCase(Locale.ROOT);
         if (has(text, "quaternary|holocene|pleistocene")) return NEW;
         if (has(text, "permian|triassic|jurassic")) return MIDDLE;
-        if (has(text, "cretaceous|cenozoic|tertiary|paleogene|neogene|miocene|eocene|oligocene|pliocene|paleocene")) return YOUNG;
-        return has(text, "paleozoic|cambrian|ordovician|silurian|devonian|carboniferous|proterozoic|archean") ? OLD : 0;
+        if (text.contains("cretaceous")) return CRETACEOUS;
+        if (has(text, "cenozoic|tertiary|paleogene|neogene|miocene|eocene|oligocene|pliocene|paleocene")) return YOUNG;
+        if (has(text, "paleozoic|(?<!pre)cambrian|ordovician|silurian|devonian|carboniferous")) return OLD;
+        return has(text, "precambrian|proterozoic|archean") ? OLDEST : 0;
     }
 
     // The United States ---------------------------------------------------------------------------------------------------------------
@@ -343,8 +361,8 @@ final class DryGroundMaps {
                     path.closePath();
                 }
                 int at = head + i * row;
-                String kind = field(dbf, at, fields, "GENERALIZE").toLowerCase(), youngest = field(dbf, at, fields, "AGE_MIN");
-                String rocks = (field(dbf, at, fields, "MAJOR1") + field(dbf, at, fields, "MAJOR2") + field(dbf, at, fields, "MAJOR3")).toLowerCase();
+                String kind = field(dbf, at, fields, "GENERALIZE").toLowerCase(Locale.ROOT), youngest = field(dbf, at, fields, "AGE_MIN");
+                String rocks = (field(dbf, at, fields, "MAJOR1") + field(dbf, at, fields, "MAJOR2") + field(dbf, at, fields, "MAJOR3")).toLowerCase(Locale.ROOT);
                 int age = age(field(dbf, at, fields, "AGE_MAX")), last = age(youngest);
                 if (age == NEW || last == 0) age = Math.max(age, last);
                 fill(path, out, SW, SH, state(kind, rocks, last == NEW || youngest.contains("Pliocene")) | age << 4);

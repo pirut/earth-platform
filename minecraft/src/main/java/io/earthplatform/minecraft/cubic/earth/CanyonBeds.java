@@ -163,10 +163,29 @@ final class CanyonBeds {
     }
 
     /** The rock on a hillside at a height in metres, where no layered country has a datum to count depths from: the same beds over and over. */
-    BlockState hillside(String sequence, int x, int z, int metres) {
+    BlockState hillside(String sequence, int x, int z, int metres) { return hillside(sequence, x, z).at(metres); }
+
+    /** All the rock of a hillside, by height. */
+    Hillside hillside(String sequence, int x, int z) {
         Column column = sequences.get(sequence);
-        return new Layered(column, x, z).at(Math.floorMod(-metres, column.total));
+        return new Hillside(new Layered(column, x, z), column.total);
     }
+
+    /** The beds of one column of a hillside, by height in metres above the sea. */
+    static final class Hillside {
+        private final Strata.Rock beds;
+        private final int total;
+
+        private Hillside(Strata.Rock beds, int total) { this.beds = beds; this.total = total; }
+
+        BlockState at(int metres) { return beds.at(Math.floorMod(-metres, total)); }
+
+        /** A height, {@code metres} itself or more, up to which all is one rock. */
+        int top(int metres) { int depth = Math.floorMod(-metres, total); return metres + depth - beds.top(depth); }
+    }
+
+    /** The rock most of a sequence is made of. */
+    BlockState mostly(String sequence) { return sequences.get(sequence).most; }
 
     /**
      * One rock all the way down with upright ribs a shade darker, as Uluru: its sandstone stands on end, and shows no level bed at all.
@@ -206,7 +225,7 @@ final class CanyonBeds {
         final int[] bed, top;
         final BlockState[] rock;
         final double[] start, thick, wave;
-        final BlockState basement;
+        final BlockState basement, most;
         final int total, schist;
         /** Whether the units come over and over, as where no formation is known and the country may be cut deeper than they are thick. */
         boolean repeats;
@@ -218,6 +237,9 @@ final class CanyonBeds {
             top = new int[total];
             Arrays.fill(bed, -1);
             this.basement = basement.defaultBlockState();
+            var metres = new java.util.LinkedHashMap<Block, Integer>();
+            for (Unit unit : units) metres.merge(unit.main(), unit.thickness(), Integer::sum);
+            most = java.util.Collections.max(metres.entrySet(), Map.Entry.comparingByValue()).getKey().defaultBlockState();
             var rocks = new ArrayList<BlockState>();
             var starts = new ArrayList<Double>();
             var thicks = new ArrayList<Double>();
