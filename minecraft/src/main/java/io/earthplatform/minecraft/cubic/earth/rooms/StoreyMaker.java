@@ -29,6 +29,9 @@ final class StoreyMaker {
     final short[] cells, label;
     /** Where people can walk, and where nothing may be put all the same. */
     final boolean[] free, keep;
+    /** Where each block belongs to one of several rooms, the room, and the one that is being furnished. */
+    @Nullable short[] rooms;
+    int room;
     final Dice dice;
     private final int[] queue;
     /** The stairwells of this storey, and the blocks inside its doors. */
@@ -117,7 +120,7 @@ final class StoreyMaker {
             case SHOP -> shop();
             case STORE -> store();
             case CHURCH -> church(3, StoreyMaker::altar, Furniture.CHAIR);
-            case STAGE -> church(5, Fittings::stage, Furniture.ARMCHAIR);
+            case STAGE -> { if (!church(5, Fittings::stage, Furniture.ARMCHAIR)) common(); }
             case COMMON -> common();
             case ROOMS, CLASSROOMS, WARDS, SURGERY -> new Chambers(this).make(p.uses()[floor]);
             default -> new Fittings(this).make(p.uses()[floor]);
@@ -371,7 +374,13 @@ final class StoreyMaker {
         // Two blocks wide. What is in it already has no cost any more.
         for (int at = end; at >= 0; at = back[at]) if (label[at] != OPEN && cost[at] >= 0) {
             open(at);
-            for (int s : new int[]{1, width, width + 1}) if (label[at + s] >= FLATS) open(at + s);
+            // The one across the corner only if one gets to it past one of the two beside it.
+            boolean way = false;
+            for (int s : new int[]{1, width}) {
+                if (label[at + s] >= FLATS) open(at + s);
+                way |= label[at + s] == OPEN || label[at + s] >= FLATS;
+            }
+            if (way && label[at + width + 1] >= FLATS) open(at + width + 1);
         }
         return true;
     }
@@ -639,7 +648,7 @@ final class StoreyMaker {
         if (x < 1 || z < 1 || x + w >= width || z + d >= p.depth()) return false;
         for (int dz = 0; dz < d; dz++) for (int dx = 0; dx < w; dx++) {
             int i = (z + dz) * width + x + dx;
-            if (!free[i] || keep[i]) return false;
+            if (!free[i] || keep[i] || rooms != null && rooms[i] != room) return false;
         }
         int runs = 0, first = -1;
         boolean last = false;
@@ -664,6 +673,8 @@ final class StoreyMaker {
             int i = (z + kind.partZ(facing, part)) * width + x + kind.partX(facing, part), h = 1 + lift + kind.partY(part);
             if (h < layers) cells[h * size + i] = HomeCell.piece(kind, facing, part);
             if (!kind.walkable() && !kind.thin()) free[i] = false;
+            // People can stand where bars hang down to the floor, but nothing else can.
+            if (kind.thin() && lift == 0) keep[i] = true;
         }
     }
 
@@ -755,8 +766,9 @@ final class StoreyMaker {
     /** The same, facing one way only if one is given. */
     boolean near(int to, int least, int most, int wide, int deep, boolean back, @Nullable Side only, Group group) {
         int tx = to % width, tz = to / width;
-        for (int far = least; far <= most; far++) for (int dz = -far; dz <= far; dz++) for (int dx = -far; dx <= far; dx++) {
-            if (Math.max(Math.abs(dx), Math.abs(dz)) != far) continue;
+        // No further than the floor goes, and only along the ring of blocks that far away.
+        int end = Math.min(most, Math.max(Math.max(tx, width - tx), Math.max(tz, p.depth() - tz)) + Math.max(wide, deep));
+        for (int far = least; far <= end; far++) for (int dz = -far; dz <= far; dz++) for (int dx = -far; dx <= far; dx += Math.abs(dz) == far ? 1 : 2 * far) {
             for (Side facing : Side.values()) {
                 if (only != null && facing != only) continue;
                 boolean turned = facing == Side.EAST || facing == Side.WEST;
@@ -1028,8 +1040,8 @@ final class StoreyMaker {
         }
     }
 
-    /** Benches or seats on both sides of a way down the middle, and what they look at, an altar or a stage, at the far end from the door. */
-    private void church(int across, Group altar, Furniture seat) {
+    /** Benches or seats on both sides of a way down the middle, and what they look at, an altar or a stage, at the far end from the door. False if they are for a stage and there is no place for that, or none for a seat before it. */
+    private boolean church(int across, Group altar, Furniture seat) {
         int x0 = width, x1 = 0, z0 = p.depth(), z1 = 0;
         for (int i = 0; i < size; i++) if (free[i]) {
             x0 = Math.min(x0, i % width);
@@ -1044,16 +1056,22 @@ final class StoreyMaker {
         int end = front == Side.WEST ? x0 : front == Side.EAST ? x1 : front == Side.NORTH ? z0 : z1;
         int seen = Math.clamp(along ? x1 - x0 : z1 - z0, 1, 200);
         int inward = front == Side.WEST || front == Side.NORTH ? 1 : -1;
-        for (int k = 2; k < 14; k++) {
+        boolean placed = false;
+        for (int k = 2; k < 14 && !placed; k++) {
             int at = end + inward * k, middle = middle(along, at);
-            if (along ? place(at, middle - across / 2, front.opposite(), across, 1, altar) : place(middle - across / 2, at, front.opposite(), across, 1, altar)) { end = at; break; }
+            placed = along ? place(at, middle - across / 2, front.opposite(), across, 1, altar) : place(middle - across / 2, at, front.opposite(), across, 1, altar);
+            if (placed) end = at;
         }
+        if (!placed && across > 3) return false;
+        int benches = 0;
         for (int k = 4; k < seen - 2; k += 2) for (int side = -1; side <= 1; side += 2) for (int wide = 6; wide >= 2; wide -= 2) {
             int at = end + inward * k, middle = middle(along, at), from = side < 0 ? middle - 1 - wide : middle + 2, each = wide;
             Group bench = s -> { for (int c = 0; c < each; c++) s.put(seat, c, 0, 0, OUT); };
-            if (along ? place(at, from, front, wide, 1, bench) : place(from, at, front, wide, 1, bench)) break;
+            if (along ? place(at, from, front, wide, 1, bench) : place(from, at, front, wide, 1, bench)) { benches++; break; }
         }
+        if (benches == 0 && across > 3) return false;
         plants(150);
+        return true;
     }
 
     /** The middle of the nave where a line crosses it, as few churches stand along the grid. */

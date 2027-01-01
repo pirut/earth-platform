@@ -119,7 +119,12 @@ public enum Furniture {
     /** True for a flat thing on a wall that leaves its block free to walk through. */
     public boolean thin() { return this == TAP || this == CURTAIN || this == PICTURE || this == BOARD || this == LADDER; }
     /** True for what stands on the floor and lets no light through. */
-    boolean dark() { return this == GOODS || this == RACK || this == BOOKSHELF || this == CHILLER || this == STAGE; }
+    boolean dark() {
+        return switch (this) {
+            case GOODS, RACK, BOOKSHELF, CHILLER, STAGE, CABINET, WARDROBE, WIDE_WARDROBE, FRIDGE -> true;
+            default -> false;
+        };
+    }
     /** True if a lamp can stand on it. These must be placed as blocks with a flat top at full height. */
     public boolean flat() {
         return switch (this) {

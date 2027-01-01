@@ -44,7 +44,9 @@ final class Chambers {
         // The one people come to first has a desk or seats.
         Chamber first = null;
         for (Chamber c : all) if (first == null || away(c) < away(first)) first = c;
-        for (Chamber c : all) switch (use) {
+        // Each keeps to its own room.
+        m.rooms = of;
+        for (Chamber c : all) { m.room = c.number; switch (use) {
             case ROOMS -> bedroom(c);
             case CLASSROOMS -> { if (c == first && all.size() > 5) office(c); else if (c.number % 7 == 3) study(c); else classroom(c); }
             case WARDS -> { if (c == first && all.size() > 1) waiting(c); else if (c.number % 5 == 4 || c.area < 24) treatment(c); else ward(c); }
@@ -53,7 +55,8 @@ final class Chambers {
                 // A floor in one piece has several beds and desks.
                 if (c != first || all.size() == 1) for (int left = c.area; left > 0; left -= 70) treatment(c);
             }
-        }
+        } }
+        m.rooms = null;
         m.corridorPieces();
     }
 
@@ -200,7 +203,7 @@ final class Chambers {
         int most = -1000;
         for (Side side : Side.values()) {
             int room = 0;
-            for (int i : edge(c, side)) if (hangs(i, side)) room++;
+            for (int i : edge(c, side)) if (hangs(c, i, side)) room++;
             if (side == c.in.opposite()) room -= 3;
             // Nor is it a long one with no place for more than a row before it.
             if ((side.dx == 0 ? c.z1 - c.z0 : c.x1 - c.x0) < 7) room -= 100;
@@ -211,17 +214,21 @@ final class Chambers {
         }
         int[] edge = edge(c, front);
         int middle = edge.length / 2;
-        for (int k = Math.max(0, middle - 2); k < Math.min(edge.length, middle + 2); k++) if (hangs(edge[k], front)) m.hang(Furniture.BOARD, edge[k], front.opposite());
+        for (int k = Math.max(0, middle - 2); k < Math.min(edge.length, middle + 2); k++) if (hangs(c, edge[k], front)) m.hang(Furniture.BOARD, edge[k], front.opposite());
         // Two blocks before it stay free but for the teacher.
-        boolean[] before = new boolean[size];
-        for (int i : edge) for (int k = 0; k < 3; k++) before[i - k * m.step[front.ordinal()]] = true;
         int at = edge[middle] - m.step[front.ordinal()];
         m.near(at, 0, 2, 2, 2, false, front.opposite(), s -> {
             s.put(Furniture.CHAIR, 0, 0, 0, OUT);
             s.put(Furniture.DESK, 0, 1, 0, BACK);
         });
-        boolean[] kept = m.keep.clone();
-        for (int i = 0; i < size; i++) m.keep[i] |= before[i] && of[i] == c.number;
+        int[] before = new int[3 * edge.length];
+        int kept = 0;
+        for (int i : edge) for (int k = 0; k < 3; k++) {
+            int cell = i - k * m.step[front.ordinal()];
+            if (of[cell] != c.number || m.keep[cell]) continue;
+            m.keep[cell] = true;
+            before[kept++] = cell;
+        }
         // Pupils look at the board: their chairs stand behind the desks.
         if (fill(c, front.opposite(), 2, 2, 1, 1, false, Math.max(20, c.area / 12), s -> {
             s.put(Furniture.DESK, 0, 0, 0, BACK);
@@ -231,7 +238,7 @@ final class Chambers {
             s.put(Furniture.SMALL_TABLE, 0, 0, 0, BACK);
             s.put(Furniture.CHAIR, 0, 1, 0, BACK);
         });
-        System.arraycopy(kept, 0, m.keep, 0, size);
+        for (int k = 0; k < kept; k++) m.keep[before[k]] = false;
         one(c, 1, 1, s -> s.put(Furniture.CABINET, 0, 0, 0, OUT));
     }
 
@@ -244,8 +251,8 @@ final class Chambers {
         return found;
     }
 
-    /** Whether something flat can hang in a free block, at a wall on one side. */
-    private boolean hangs(int i, Side side) { return m.free[i] && of[i] > 0 && m.walls(i % width, i / width, 1, 1, side.opposite(), false); }
+    /** Whether something flat can hang in a free block of a room, out of the way of its door, at a wall on one side. */
+    private boolean hangs(Chamber c, int i, Side side) { return m.free[i] && of[i] == c.number && !m.keep[i] && m.walls(i % width, i / width, 1, 1, side.opposite(), false); }
 
     /** A table to work at together, and books. */
     private void study(Chamber c) {
@@ -277,7 +284,9 @@ final class Chambers {
         int most = Math.max(10, c.area / 16), beds = fill(c, wide ? Side.SOUTH : Side.EAST, 2, 2, 1, 1, true, most, bed);
         beds += fill(c, wide ? Side.NORTH : Side.WEST, 2, 2, 1, 1, true, most, bed);
         // Along a slanted wall hardly any fits, so there they stand in rows.
-        if (beds < c.area / 24) fill(c, wide ? Side.EAST : Side.SOUTH, 2, 2, 2, 1, false, c.area / 12 - beds, bed);
+        if (beds < c.area / 24) beds += fill(c, wide ? Side.EAST : Side.SOUTH, 2, 2, 2, 1, false, c.area / 12 - beds, bed);
+        // Nor does it in a room two blocks deep.
+        if (beds == 0) one(c, 1, 2, s -> s.put(Furniture.COT, 0, 0, 0, OUT));
         one(c, 1, 1, s -> s.put(Furniture.CABINET, 0, 0, 0, OUT));
     }
 
@@ -304,7 +313,8 @@ final class Chambers {
             s.put(Furniture.NIGHTSTAND, 0, 0, 0, OUT);
             s.put(Furniture.PLANT, 0, 0, 1, OUT);
         };
-        one(c, 2, 2, bed);
+        // In a room two blocks deep there is only space for the bed.
+        if (!one(c, 2, 2, bed)) one(c, 1, 2, s -> s.put(Furniture.BED, 0, 0, 0, OUT));
         if (twin) one(c, 2, 2, bed);
         one(c, 2, 2, s -> {
             s.put(Furniture.DESK, 1, 0, 0, OUT);

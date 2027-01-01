@@ -7,6 +7,10 @@ import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CityUse;
 import io.earthplatform.minecraft.cubic.earth.CityIndoorsTest.Town;
 import io.earthplatform.minecraft.cubic.earth.CityIndoorsTest.Walk;
+import io.earthplatform.minecraft.cubic.earth.rooms.Element;
+import io.earthplatform.minecraft.cubic.earth.rooms.Furniture;
+import io.earthplatform.minecraft.cubic.earth.rooms.HomeCell;
+import io.earthplatform.minecraft.cubic.earth.rooms.Storeys;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -126,12 +130,80 @@ class CityKindsTest {
         }
     }
 
-    /** A gallery can lie below flats, but nobody lives over a museum as large as a block. */
+    private static List<String> uses(CityBuilding b) {
+        var storeys = b.rooms().storeys;
+        return java.util.stream.IntStream.range(0, storeys.floors()).mapToObj(f -> storeys.use(f).toString()).toList();
+    }
+
+    /** A gallery can lie below flats, and one in a tower says nothing of its other storeys. But nobody lives over a museum as large as a block. */
     @Test void aLargeMuseumIsOneToItsRoof() {
-        Walk large = walk(7, CityUse.CULTURE, CityKind.MUSEUM, 40, CityIndoorsTest.box(0, 0, 60, 40)), small = walk(7, CityUse.CULTURE, CityKind.MUSEUM, 40, CityIndoorsTest.box(0, 0, 20, 16));
-        // The ground floor alone has some 130.
-        assertTrue(large.count(b -> b == Blocks.POLISHED_DIORITE) > 600);
+        Walk large = walk(7, CityUse.CULTURE, CityKind.MUSEUM, 33, CityIndoorsTest.box(0, 0, 100, 50)), small = walk(7, CityUse.CULTURE, CityKind.MUSEUM, 40, CityIndoorsTest.box(0, 0, 20, 16));
+        // The ground floor alone has some 300.
+        assertTrue(large.count(b -> b == Blocks.POLISHED_DIORITE) > 1400, "stands " + large.count(b -> b == Blocks.POLISHED_DIORITE));
         assertTrue(small.count(b -> b == Blocks.POLISHED_DIORITE) < 30);
+        List<String> tower = uses(building(new Town(), 7, CityUse.CULTURE, CityKind.MUSEUM, 80, CityIndoorsTest.box(0, 0, 40, 31)));
+        assertEquals("MUSEUM", tower.getFirst());
+        assertEquals(1, tower.stream().filter("MUSEUM"::equals).count(), tower.toString());
+    }
+
+    /** Two storeys on top of a tower are no shop, library or museum because they are only two. */
+    @Test void aLowPieceOnATowerIsNoShop() {
+        for (Look look : List.of(new Look(CityUse.RETAIL, CityKind.CLOTHES, 0, b -> true), new Look(CityUse.FOOD, CityKind.BAR, 0, b -> true), new Look(CityUse.CULTURE, CityKind.MUSEUM, 0, b -> true),
+                new Look(CityUse.HEALTH, CityKind.SURGERY, 0, b -> true), new Look(CityUse.CIVIC, CityKind.LIBRARY, 0, b -> true))) {
+            Town town = new Town();
+            List<Building> parts = List.of(new Building(900, List.of(CityIndoorsTest.box(0, 0, 32, 28)), 40, 0, "", null, look.use, look.kind),
+                    new Building(901, List.of(CityIndoorsTest.box(4, 4, 22, 20)), 49, 40, "", null, look.use, look.kind));
+            town.buildings.addAll(parts);
+            List<String> top = uses(town.building(parts.get(1), 1234));
+            assertTrue(top.stream().allMatch(u -> u.equals("FLATS") || u.equals("OFFICES")), look.kind + " " + top);
+        }
+    }
+
+    /** The subclass can say sweets or paintings where the class only says shop. */
+    @Test void aShopWithSweetsOrPaintingsLooksLikeOne() {
+        assertEquals("BAKERY", uses(building(new Town(), 5, CityUse.RETAIL, CityKind.BAKERY, 5, CityIndoorsTest.box(0, 0, 16, 12))).getFirst());
+        assertEquals("MUSEUM", uses(building(new Town(), 5, CityUse.RETAIL, CityKind.MUSEUM, 5, CityIndoorsTest.box(0, 0, 16, 12))).getFirst());
+    }
+
+    /** Among homes a small building would have flats over its shop. That it has no storey for them changes nothing below. */
+    @Test void aSmallShopAmongHomesIsStillAShop() {
+        for (Look look : LOOKS) if (look.use == CityUse.RETAIL || look.use == CityUse.FOOD) {
+            Town town = new Town();
+            for (int k = 0; k < 4; k++) town.add(700 + k, CityUse.HOME, 8, CityIndoorsTest.box(20 + 12 * k, 0, 9, 9));
+            assertEquals(List.of(look.kind.toString()), uses(building(town, 5, look.use, look.kind, 4, CityIndoorsTest.box(0, 0, 8, 7))));
+        }
+    }
+
+    /** Bars on the wall of a gym go down to the floor, whatever else stands at the walls. */
+    @Test void nothingStandsInTheBarsOfAGym() {
+        int gyms = 0;
+        for (int w = 18; w < 44; w += 2) for (int id = 0; id < 128; id += 32) {
+            CityBuilding b = building(new Town(), id, CityUse.EDUCATION, CityKind.NONE, 9, CityIndoorsTest.turned(CityIndoorsTest.box(0, 0, w, 16 + id / 16), w % 4 == 0 ? 0 : 20));
+            if (!uses(b).equals(List.of("GYM"))) continue;
+            gyms++;
+            var storeys = b.rooms().storeys;
+            for (int z = (int) b.minZ; z < b.maxZ; z++) for (int x = (int) b.minX; x < b.maxX; x++) if (ladder(storeys.at(x, 3, z)))
+                assertTrue(ladder(storeys.at(x, 2, z)) && ladder(storeys.at(x, 1, z)), "bars end over the floor in gym " + id + ", " + w + " wide");
+        }
+        assertTrue(gyms > 20, gyms + " gyms");
+    }
+
+    private static boolean ladder(int cell) {
+        return cell != Storeys.NOT_INSIDE && HomeCell.element(cell) == Element.FURNITURE
+                && HomeCell.furniture(cell) == Furniture.LADDER;
+    }
+
+    /** A cinema in a slim building has no place for a stage, and seats that look at nothing would be odd. */
+    @Test void aTheatreWithoutAStageHasTables() {
+        int tables = 0;
+        for (int depth = 5; depth < 12; depth++) {
+            Walk theatre = walk(6, CityUse.CULTURE, CityKind.STAGE, 7, CityIndoorsTest.box(0, 0, 5 + depth, depth));
+            boolean seats = theatre.count(b -> b == Blocks.CRIMSON_STAIRS) > 0;
+            if (seats) assertTrue(theatre.count(b -> b == Blocks.RED_WOOL) > 0, "nothing to look at, depth " + depth);
+            else if (theatre.count(b -> b instanceof StairBlock || b instanceof net.minecraft.world.level.block.SlabBlock) > 0) tables++;
+            else fail("nothing in it, depth " + depth);
+        }
+        assertTrue(tables > 0);
     }
 
     @Test void aHospitalHasWardsAndNobodySleepsThere() {

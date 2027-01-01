@@ -4,6 +4,7 @@ import static io.earthplatform.minecraft.cubic.earth.CityIndoorsTest.box;
 import static io.earthplatform.minecraft.cubic.earth.CityIndoorsTest.turned;
 import static org.junit.jupiter.api.Assertions.*;
 
+import io.earthplatform.geography.globe.CityKind;
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CityUse;
@@ -171,6 +172,40 @@ class CityIndoorsShapesTest {
             };
         }
 
+        /** In the corridors of a storey with rooms, which is where the stairs or the front door lead without another door, there are plants and no more. */
+        void chambers() {
+            int a = w * d;
+            for (int f = 0; f < storeys.floors(); f++) {
+                switch (storeys.use(f)) { case ROOMS, CLASSROOMS, WARDS, SURGERY -> { } default -> { continue; } }
+                int y = storeys.base(f) + 1, doors = 0, from = -1;
+                for (int i = y * a; i < (y + 1) * a; i++) {
+                    if (cells[i] == Storeys.NOT_INSIDE) continue;
+                    if (HomeCell.element(cells[i]) == Element.DOOR) doors++;
+                    // The steps of a stairwell are on every storey but the top one, where they end.
+                    for (int step : new int[]{-w, 1, w, -1}) if (HomeCell.element(cells[i]) == Element.STAIR && onFloor(i + step)) from = i + step;
+                }
+                // One long room, or no stairs to start from.
+                if (doors < 4 || from < 0) continue;
+                boolean[] been = new boolean[cells.length];
+                int[] queue = new int[a];
+                int count = 0;
+                queue[count++] = from;
+                been[from] = true;
+                for (int head = 0; head < count; head++) for (int up = 0; up < 2; up++) {
+                    int here = queue[head];
+                    if (HomeCell.element(cells[here + up * a]) == Element.FURNITURE) faults.add("storey " + f + " " + storeys.use(f) + ": " + HomeCell.furniture(cells[here + up * a]) + " hangs in a corridor");
+                    if (up == 0) for (int step : new int[]{-w, 1, w, -1}) {
+                        int next = here + step;
+                        if (been[next] || cells[next] == Storeys.NOT_INSIDE) continue;
+                        been[next] = true;
+                        if (HomeCell.element(cells[next]) == Element.FURNITURE && HomeCell.furniture(cells[next]) != Furniture.BIG_PLANT && HomeCell.furniture(cells[next]) != Furniture.LIFT)
+                            faults.add("storey " + f + " " + storeys.use(f) + ": " + HomeCell.furniture(cells[next]) + " in a corridor");
+                        if (HomeCell.element(cells[next]) != Element.DOOR && onFloor(next)) queue[count++] = next;
+                    }
+                }
+            }
+        }
+
         /** Before the door of each flat there is nothing, and no torch hangs on one. */
         private void doors() {
             for (int i = w * d; i < cells.length - w * d; i++) {
@@ -211,6 +246,47 @@ class CityIndoorsShapesTest {
     @Test void hotelsOfAnyShape() { tour(CityUse.LODGING); }
     @Test void schoolsOfAnyShape() { tour(CityUse.EDUCATION); }
     @Test void hospitalsOfAnyShape() { tour(CityUse.HEALTH); }
+
+    /** What has rooms off a corridor. */
+    private record Divided(CityUse use, CityKind kind) { }
+    private static final List<Divided> DIVIDED = List.of(new Divided(CityUse.LODGING, CityKind.NONE), new Divided(CityUse.EDUCATION, CityKind.NONE), new Divided(CityUse.HEALTH, CityKind.NONE),
+            new Divided(CityUse.HEALTH, CityKind.SURGERY));
+
+    private static CityBuilding large(Divided what, int id, int w, int d, int height, int angle) {
+        Town town = new Town();
+        town.roads = List.of(road(-300, -140, 300, -140));
+        Building b = new Building(id, List.of(turned(box(0, 0, w, d), angle)), height, 0, "", null, what.use, what.kind);
+        town.buildings.add(b);
+        return town.building(b, 1234);
+    }
+
+    /** A hotel or a school can be as large as a block and stand at any angle. Each of its rooms has a way in, and what belongs in a room is in none of its corridors. */
+    @Test void largeHotelsSchoolsAndHospitalsAreAllReached() {
+        List<int[]> sizes = new ArrayList<>(List.of(new int[]{0, 112, 48, 9, 152}, new int[]{3, 51, 28, 9, 135}));
+        Random dice = new Random(530);
+        for (int k = 0; k < 600; k++) sizes.add(new int[]{k % 4, 40 + dice.nextInt(80), 20 + dice.nextInt(45), 4 + dice.nextInt(9), dice.nextInt(180)});
+        List<String> faults = IntStream.range(0, sizes.size()).parallel().mapToObj(k -> {
+            int[] size = sizes.get(k);
+            CityBuilding b = large(DIVIDED.get(size[0]), 4000 + k, size[1], size[2], size[3], size[4]);
+            if (!b.entered || b.rooms().storeys == null) return "";
+            Tour tour = new Tour(b);
+            tour.chambers();
+            return tour.faults.isEmpty() ? "" : DIVIDED.get(size[0]) + " " + size[1] + " by " + size[2] + " at " + size[4] + ", " + size[3] + " high: " + tour.faults;
+        }).filter(f -> !f.isEmpty()).toList();
+        assertEquals(0, faults.size(), () -> faults.size() + ", such as\n" + String.join("\n", faults.stream().limit(8).toList()));
+    }
+
+    /** A school as large as a few blocks has hundreds of classrooms, and no one of them needs a look at all of the floor. */
+    @Test void aHugeSchoolIsPlannedWithLittleMemory() {
+        Premises p = CityIndoors.of(large(DIVIDED.get(1), 78, 400, 400, 9, 0)).premises();
+        Storeys storeys = new Storeys(p);
+        var bean = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long before = bean.getThreadAllocatedBytes(Thread.currentThread().threadId());
+        storeys.plan(4, 4, 4, 4, 5, 6, true);
+        long mb = bean.getThreadAllocatedBytes(Thread.currentThread().threadId()) - before >> 20;
+        System.out.println(mb + " MB for a school of 400 by 400");
+        assertTrue(mb < 60, mb + " MB");
+    }
 
     /** A lower building with towers on it, all mapped as buildings of their own, the lower one first. */
     private static List<CityBuilding> towers(CityUse use, int height, double[] podium, double[]... rings) { return towers(use, height, 0, podium, rings); }

@@ -563,23 +563,27 @@ final class CityIndoors {
     /** What each storey is for, by what the map says of the building, or of those round it if it says nothing. */
     private Use[] uses(int floors) {
         Use[] uses = new Use[floors];
-        boolean grounded = b.base == b.ground, low = floors <= 3;
+        boolean grounded = b.base == b.ground;
+        // By how high up it all goes and how much ground it covers, so that a low piece on top of a tower is no shop.
+        int high = floors + Math.max(0, b.base - b.ground) / CityHome.STOREY;
+        double area = b.whole().area();
+        boolean low = high <= 3;
         // Tenants have the lowest storeys, and a building that is all theirs every one.
         Use over = b.use == CityUse.UNKNOWN || b.use == CityUse.RETAIL || b.use == CityUse.FOOD || b.use == CityUse.HEALTH || b.use == CityUse.CULTURE ? null : Use.OFFICES;
         if (over == null) over = businesslike() ? Use.OFFICES : Use.FLATS;
-        // A gallery below flats is small. A building as large as a block is a museum or a library up to its roof.
-        boolean whole = b.area() > 1200;
+        // A gallery or a library can lie below flats. One that covers a block has as many storeys as it is large, but one point makes no tower a museum.
+        int more = (int) Math.min(area / 1000, 20);
         Use upper = switch (b.use) {
             case HOME -> Use.FLATS;
             case LODGING -> Use.ROOMS;
             case EDUCATION -> Use.CLASSROOMS;
             case HEALTH -> b.kind != CityKind.SURGERY ? Use.WARDS : low ? Use.SURGERY : over;
-            case CIVIC -> b.kind == CityKind.LIBRARY && (floors <= 5 || whole) ? Use.LIBRARY : Use.OFFICES;
-            case CULTURE -> b.kind == CityKind.MUSEUM ? floors <= 4 || whole ? Use.MUSEUM : over : Use.COMMON;
+            case CIVIC -> b.kind == CityKind.LIBRARY && high <= 5 + more ? Use.LIBRARY : Use.OFFICES;
+            case CULTURE -> b.kind == CityKind.MUSEUM ? high <= 4 + more ? Use.MUSEUM : over : Use.COMMON;
             case WORSHIP -> Use.COMMON;
             case INDUSTRIAL -> Use.STORE;
-            case RETAIL -> low && (b.area() > 800 || spreads(shop())) ? shop() : over;
-            case FOOD -> floors <= 2 && food() != Use.BAKERY ? food() : over;
+            case RETAIL -> low && (area > 800 || spreads(shop())) ? shop() : over;
+            case FOOD -> high <= 2 && food() != Use.BAKERY ? food() : over;
             default -> over;
         };
         Arrays.fill(uses, upper);
@@ -597,7 +601,7 @@ final class CityIndoors {
         };
         // Doctors see people below the wards.
         if (upper == Use.WARDS && floors > 2) uses[1] = Use.SURGERY;
-        if (floors == 1 && upper == Use.FLATS && b.area() < 60) uses[0] = Use.COMMON;
+        if (floors == 1 && uses[0] == Use.FLATS && b.area() < 60) uses[0] = Use.COMMON;
         return uses;
     }
 
@@ -614,6 +618,9 @@ final class CityIndoors {
             case CHEMIST -> Use.CHEMIST;
             case BOOKS -> Use.BOOKS;
             case HARDWARE -> Use.HARDWARE;
+            // Sweets and cakes, and paintings.
+            case BAKERY -> Use.BAKERY;
+            case MUSEUM -> Use.MUSEUM;
             case NONE -> {
                 int roll = roll();
                 if (b.area() > 900) yield roll < 45 ? Use.GROCER : roll < 65 ? Use.HARDWARE : roll < 85 ? Use.CLOTHES : Use.SHOP;
