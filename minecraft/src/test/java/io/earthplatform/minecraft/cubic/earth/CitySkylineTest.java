@@ -390,7 +390,7 @@ class CitySkylineTest {
             assertEquals(plain.farFingerprint(), v3.farFingerprint());
             assertEquals(plain.credits(), v3.credits());
             CityEarthGenerator v4 = streets(land, map);
-            assertTrue(v4.farFingerprint().endsWith(",skyline=" + CitySkyline.STAMP + ",streets=v1,infill=v1"), v4.farFingerprint());
+            assertTrue(v4.farFingerprint().endsWith(",skyline=" + CitySkyline.STAMP + ",streets=v2,infill=v1"), v4.farFingerprint());
             assertTrue(v4.credits().contains(BuildingHeightSource.ATTRIBUTION + " (heights modified)"));
         }
     }

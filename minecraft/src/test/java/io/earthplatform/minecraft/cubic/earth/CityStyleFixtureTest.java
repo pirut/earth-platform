@@ -307,7 +307,7 @@ class CityStyleFixtureTest {
                 // CityRoofTest has those.
                 streets.regionalRoofs = false;
                 var v4 = digests(streets);
-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v2,roofs=v1,fronts=v1,interiors=v1,turbines=v1,skyline=") + ",streets=v1,infill=v1", v4.remove("stamp"));
+                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v2,roofs=v1,fronts=v1,interiors=v1,turbines=v1,skyline=") + ",streets=v2,infill=v1", v4.remove("stamp"));
                 assertEquals(2 + 3 * 9, v3.size());
                 // Homes and the other buildings change the views that show their doors, with the old streets.
                 CityEarthGenerator homes = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));
@@ -326,10 +326,11 @@ class CityStyleFixtureTest {
                 rows.remove("stamp");
                 rows.keySet().removeAll(WITH_DOORS);
                 assertEquals(v3, rows, "windows, furnished " + furnished);
-                // The streets change every mapped level, and nothing else.
+                // The streets change every mapped level, their plots the plain ground of a town in a quick look at it, and nothing else.
                 v3 = doors;
                 for (String part : WITH_STREETS) assertNotEquals(v3.remove(part), v4.remove(part), part);
-                assertEquals(9 + 2 * 5, v3.size());
+                for (int level = 0; level < 4; level++) assertNotEquals(v3.remove("preview" + level), v4.remove("preview" + level), "preview" + level);
+                assertEquals(3 * 5, v3.size());
                 assertEquals(v3, v4, "furnished " + furnished);
                 Set<CityUse> uses = new TreeSet<>();
                 for (CityBuilding b : buildings(streets)) uses.add(b.use);
