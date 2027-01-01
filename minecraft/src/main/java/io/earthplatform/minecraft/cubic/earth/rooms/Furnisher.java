@@ -118,6 +118,7 @@ final class Furnisher {
             lights();
             dress(layout.type[here]);
         }
+        brighten();
     }
 
     private boolean connect(int a, int b, boolean needed) {
@@ -712,7 +713,15 @@ final class Furnisher {
 
     /** One fixed light for a small room, more for a big one, as far apart as they go. */
     private void lights() {
-        int wanted = 1 + count / 26, placed = 0;
+        int x0 = Integer.MAX_VALUE, x1 = Integer.MIN_VALUE, z0 = x0, z1 = x1;
+        for (int k = 0; k < count; k++) {
+            x0 = Math.min(x0, site.x(list[k]));
+            x1 = Math.max(x1, site.x(list[k]));
+            z0 = Math.min(z0, site.z(list[k]));
+            z1 = Math.max(z1, site.z(list[k]));
+        }
+        // One in the middle does not reach the ends of a long passage. It takes one more for each.
+        int wanted = 1 + Math.max(count / 26, (x1 - x0 + z1 - z0) / 22 * 2), placed = 0;
         int[] lit = new int[wanted];
         // Lamps hang where three blocks are clear. In a room with no such place, or none left there, they go on a wall.
         boolean hanging = false;
@@ -747,15 +756,135 @@ final class Furnisher {
                 if (placed == 0) standIn();
                 return;
             }
-            if (hanging) plan.put(floor, site.clear(floor, best), best, HomeCell.light(Mount.CEILING, Side.NORTH));
+            if (hanging) lantern(best);
             else plan.put(floor, 2, best, HomeCell.light(Mount.WALL, Side.of(way).opposite()));
             lit[placed++] = best;
         }
     }
 
+    /** How high over the floor a lamp hangs at most. In a higher room it hangs from a chain. */
+    private static final int HANGS = 4;
+
+    private void lantern(int cell) {
+        int top = site.clear(floor, cell), at = Math.min(top, HANGS);
+        plan.put(floor, at, cell, HomeCell.light(Mount.CEILING, Side.NORTH));
+        for (int h = at + 1; h <= top; h++) plan.put(floor, h, cell, HomeCell.piece(Furniture.CHAIN, Side.NORTH, 0));
+    }
+
+    /** More lamps for what is still dark with all the furniture in place, as round the corner of a hall: no monster may find a floor to stand on. */
+    private void brighten() {
+        int plane = site.size;
+        byte[] light = new byte[plane * height];
+        int[] line = new int[light.length];
+        boolean[] given = new boolean[plane];
+        int known = 0;
+        for (int h = 1; h < height; h++) for (int i : site.blocks) {
+            int there = plan.get(floor, h, i);
+            if (HomeCell.element(there) != Element.LIGHT && !(HomeCell.element(there) == Element.FURNITURE && HomeCell.furniture(there) == Furniture.FLOOR_LAMP && HomeCell.part(there) == 1)) continue;
+            light[h * plane + i] = SHINES;
+            line[known++] = h * plane + i;
+        }
+        spread(light, line, known);
+        for (int dark : site.blocks) {
+            if (light[plane + dark] > 0 || room[dark] < 0 || given[dark] || !clears(1, dark)) continue;
+            given[dark] = true;
+            // Of all places whose light gets there, the one with the most dark blocks round it.
+            byte[] far = new byte[light.length];
+            far[plane + dark] = NEAR;
+            line[0] = plane + dark;
+            int seen = spread(far, line, 1), best = -1, way = 0, most = -1;
+            for (int k = 0; k < seen; k++) {
+                int cell = line[k] % plane, h = line[k] / plane, side = -1;
+                if (room[cell] < 0) continue;
+                if (site.clear(floor, cell) >= 3) {
+                    if (h != Math.min(site.clear(floor, cell), HANGS) || !hangs(cell)) continue;
+                } else {
+                    if (h != 2 || high[cell] || plan.get(floor, 2, cell) != HomeCell.AIR) continue;
+                    for (int s = 0; s < 4; s++) if (holds(2, cell + site.step[s])) side = s;
+                    if (side < 0) continue;
+                }
+                int open = 0;
+                for (int j : site.blocks) if (light[plane + j] == 0 && room[j] >= 0 && gap(cell, j) < NEAR) open++;
+                if (open <= most) continue;
+                most = open;
+                best = line[k];
+                way = side;
+            }
+            // No place under the ceiling: the nearest one on a wall.
+            for (int k = 0; k < seen && best < 0; k++) {
+                int cell = line[k] % plane;
+                if (line[k] / plane != 2 || room[cell] < 0 || high[cell] || plan.get(floor, 2, cell) != HomeCell.AIR) continue;
+                for (int s = 0; s < 4; s++) if (holds(2, cell + site.step[s])) {
+                    best = line[k];
+                    way = s;
+                }
+            }
+            if (best >= 0) {
+                int cell = best % plane;
+                if (way < 0) lantern(cell);
+                else plan.put(floor, 2, cell, HomeCell.light(Mount.WALL, Side.of(way).opposite()));
+            } else {
+                // None there either. A corner can have a standing one, if that is not where one gets to a piece of furniture.
+                int ways = 0;
+                for (int s : site.step) if (clears(1, dark + s)) ways++;
+                if (ways != 1 || keep[dark] || site.clear(floor, dark) < 2 || plan.get(floor, 1, dark) != HomeCell.AIR || plan.get(floor, 2, dark) != HomeCell.AIR || serves(dark)) continue;
+                write(Furniture.FLOOR_LAMP, dark, Side.NORTH);
+                best = 2 * plane + dark;
+            }
+            light[best] = SHINES;
+            line[0] = best;
+            spread(light, line, 1);
+        }
+    }
+
+    /** Whether a piece of furniture beside a block could not be got at without it. */
+    private boolean serves(int cell) {
+        for (int s : site.step) {
+            int there = plan.get(floor, 1, cell + s);
+            if (HomeCell.element(there) != Element.FURNITURE || HomeCell.furniture(there).walkable()) continue;
+            boolean other = false;
+            for (int t : site.step) other |= cell + s + t != cell && room[cell + s + t] >= 0 && clears(1, cell + s + t);
+            if (!other) return true;
+        }
+        return false;
+    }
+
+    /** How bright a lamp is, and how near the next one comes to a dark place. */
+    private static final byte SHINES = 14, NEAR = 10;
+
+    /** Lets light go on from some blocks of this storey, and lists all those it reaches. Each is a height times the size of the site, and a block. */
+    private int spread(byte[] light, int[] line, int count) {
+        java.util.ArrayDeque<Integer> todo = new java.util.ArrayDeque<>();
+        for (int k = 0; k < count; k++) todo.add(line[k]);
+        while (!todo.isEmpty()) {
+            int at = todo.remove(), cell = at % site.size, h = at / site.size;
+            for (int k = 0; k < 6; k++) {
+                int next = k < 4 ? cell + site.step[k] : cell, up = k < 4 ? h : k == 4 ? h + 1 : h - 1;
+                if (up < 1 || up >= height || light[up * site.size + next] >= light[at] - 1 || !clears(up, next)) continue;
+                boolean first = light[up * site.size + next] == 0;
+                light[up * site.size + next] = (byte) (light[at] - 1);
+                if (first && count < line.length) line[count++] = up * site.size + next;
+                todo.add(up * site.size + next);
+            }
+        }
+        return count;
+    }
+
+    /** Whether light goes through a block for certain: air, and what is thin. */
+    private boolean clears(int h, int cell) {
+        if (!site.inside[cell]) return false;
+        int there = plan.get(floor, h, cell);
+        return switch (HomeCell.element(there)) {
+            case AIR, OPENING, PASSAGE, LIGHT -> true;
+            case FURNITURE -> HomeCell.furniture(there).walkable() || HomeCell.furniture(there).thin() || HomeCell.furniture(there) == Furniture.CHAIN;
+            default -> false;
+        };
+    }
+
     /** Whether a lamp can hang over a block: nobody bumps into it there, nor on the way to the stairs. */
     private boolean hangs(int cell) {
         int top = site.clear(floor, cell);
+        for (int h = Math.min(top, HANGS); h < top; h++) if (plan.get(floor, h, cell) != HomeCell.AIR) return false;
         return top >= 3 && plan.get(floor, top, cell) == HomeCell.AIR && (stairs.steps[floor] == null || cell != stairs.foot[floor]);
     }
 
