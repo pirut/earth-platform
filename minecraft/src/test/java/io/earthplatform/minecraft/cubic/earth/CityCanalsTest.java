@@ -163,10 +163,13 @@ class CityCanalsTest {
         IntBinaryOperator mountain = (x, z) -> 100 + Math.abs(Math.floorMod(x, 400) - 200);
         CityCanals high = canals(LINE, BAND, mountain, NO_WATER);
         for (int x = -300; x < 300; x += 13) assertFalse(high.wet(x, 30), "on a mountain");
-        // Nor a dock, which is broad water without it. A narrow one that the land cover has as well is a canal like others.
-        for (int half : new int[] {40, 12}) {
-            IntBinaryOperator basin = (x, z) -> Math.abs(z - 32) < half ? CityWaterfront.LAKE : 0, water = (x, z) -> Math.abs(z - 32) < half ? 62 : DRY;
-            assertEquals(half == 12, canals(LINE, basin, (x, z) -> Math.abs(z - 32) < half ? 50 : 64, water).wet(0, 30), "half a width of " + half);
+        // Nor a dock, which was water without it nearly everywhere. Where only every other piece was there, it is a canal like others.
+        for (int every : new int[] {1, 2}) {
+            IntBinaryOperator water = (x, z) -> BAND.applyAsInt(x, z) != 0 && Math.floorMod(Math.floorDiv(x, 64), every) == 0 ? 62 : DRY;
+            CityCanals docks = canals(LINE, BAND, (x, z) -> water.applyAsInt(x, z) == 62 ? 50 : 64, water);
+            assertEquals(every == 2, docks.wet(0, 30), "one in " + every);
+            if (every == 2) assertEquals(62, docks.level(80, 30), "as high as what was there");
+            assertArrayEquals(new int[] {50, 62}, laid(docks, 10, 30, (x, z) -> 50, water), "keeps its bed");
         }
         // Nor is mapped water that lies further from the line than a canal is wide.
         CityCanals wide = canals(LINE, (x, z) -> z >= 25 && z < 300 ? CityWaterfront.LAKE : 0, ROOFS, NO_WATER);

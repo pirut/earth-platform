@@ -32,8 +32,8 @@ final class CityCanals {
     static final int CELL = 512;
     /** Metres from its middle line that a canal reaches at most. */
     private static final double REACH = 60;
-    /** Metres to every side of its middle line from which water that was there already is a harbour or a river, with rules of its own. */
-    private static final double WIDTH = 25;
+    /** Share of the canals of a square mile that were water already from which they are the docks of a harbour, with rules of their own. */
+    private static final double HARBOUR = .85;
     /** Blocks of canal to one look at its banks, and from the water's edge to where the ground is read. */
     private static final int EVERY = 16, BESIDE = 6;
     /** Blocks along which the water changes by one at most. */
@@ -138,14 +138,11 @@ final class CityCanals {
             byte[] out = new byte[SIDE * SIDE];
             float[] height = new float[out.length];
             boolean any = false;
-            Map<Long, Boolean> harbours = new HashMap<>();
             for (int i = 0; i < out.length; i++) {
                 int x = x0 + i % SIDE, z = z0 + i / SIDE;
                 int flags = water.flags(x, z);
                 if ((flags & (CityWaterfront.LAKE | CityWaterfront.OCEAN)) == 0) continue;
                 double[] middle = (flags & CityWaterfront.OCEAN) != 0 ? null : middle(near, x + .5, z + .5, reach);
-                if (middle != null && harbours.computeIfAbsent(key((int) Math.floor(middle[0] / 4), (int) Math.floor(middle[1] / 4)),
-                        at -> harbour((int) (at >> 32) * 4 + 2, (int) (long) at * 4 + 2))) middle = null;
                 // One height from bank to bank, so that a step in the water always goes across it. Where nothing tells the height it stays dry.
                 if (middle != null) height[i] = (float) height(middle[0], middle[1]);
                 boolean canal = middle != null && !Float.isNaN(height[i]);
@@ -162,20 +159,6 @@ final class CityCanals {
         }
         Mask raced = masks.putIfAbsent(key(cx, cz), made);
         return raced == null ? made : raced;
-    }
-
-    /** Whether there is broad water round a place on a middle line without any canal: a dock, a basin or a river. */
-    private boolean harbour(int x, int z) {
-        int[] at = new int[2];
-        ground.at(0, x, z, at);
-        if (at[1] <= at[0]) return false;
-        double far = WIDTH / scale.at(x, z);
-        int dry = 0;
-        for (int k = 0; k < 8 && dry < 2; k++) {
-            ground.at(0, x + (int) Math.round(far * Math.cos(k * Math.PI / 4)), z + (int) Math.round(far * Math.sin(k * Math.PI / 4)), at);
-            if (at[1] <= at[0]) dry++;
-        }
-        return dry < 2;
     }
 
     // Level ---------------------------------------------------------------------------------------
@@ -229,7 +212,7 @@ final class CityCanals {
         return raced == null ? made : raced;
     }
 
-    /** The height of the water in the middle of a cell, going by its own banks and those of the eight cells round it, and how many looks that is. */
+    /** The height of the water in the middle of a cell, going by its own banks and those of the eight cells round it, how many looks that is, and the share of them that was water already. */
     double[] node(int cx, int cz) {
         double[] known = nodes.get(key(cx, cz));
         if (known != null) return known;
@@ -254,7 +237,7 @@ final class CityCanals {
             // Nor can one height be right for a canal in the mountains.
             if (share > 0 && wet.length == 0 || land.length > 0 && land[land.length * 9 / 10] - land[land.length / 10] > STEEP) looks = 0;
         }
-        double[] made = {height, looks}, raced = nodes.putIfAbsent(key(cx, cz), made);
+        double[] made = {height, looks, looks == 0 ? 0 : wet.length / (double) looks}, raced = nodes.putIfAbsent(key(cx, cz), made);
         return raced == null ? made : raced;
     }
 
@@ -264,20 +247,21 @@ final class CityCanals {
         return out;
     }
 
-    /** The smooth height of the water at a place, before it meets any other; NaN where nothing tells it. */
+    /** The smooth height of the water at a place, before it meets any other; NaN where nothing tells it, and in the docks of a harbour. */
     double height(double x, double z) {
         double u = x / CELL - .5, v = z / CELL - .5;
         int i = (int) Math.floor(u), j = (int) Math.floor(v);
         u -= i;
         v -= j;
-        double sum = 0, whole = 0;
+        double sum = 0, whole = 0, before = 0;
         for (int b = 0; b < 2; b++) for (int a = 0; a < 2; a++) {
             double[] node = node(i + a, j + b);
             double w = (a == 0 ? 1 - u : u) * (b == 0 ? 1 - v : v) * node[1];
             sum += w * node[0];
             whole += w;
+            before += w * node[2];
         }
-        return whole > 0 ? sum / whole : Double.NaN;
+        return whole > 0 && before <= HARBOUR * whole ? sum / whole : Double.NaN;
     }
 
     // Columns -------------------------------------------------------------------------------------
