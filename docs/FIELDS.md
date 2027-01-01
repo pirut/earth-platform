@@ -10,7 +10,7 @@ Cubes saved during a long outage, or over a square that kept failing, stay green
 
 ## Lines, patches and steps
 
-Near ground draws each field's lines along x or z, as its number says:
+Near ground draws each field's lines along its long side, as drivers do: east to west or north to south, whichever the box round the whole field is longer in, never on a diagonal. A field cut by field tiles is followed through all of them, once, so every chunk and thread draws the same lines.
 
 | Field | Lines |
 | --- | --- |
@@ -22,7 +22,12 @@ Near ground draws each field's lines along x or z, as its number says:
 
 Ploughed fields also have broad patches of another tone (coarse dirt), the same at every level. The lines are only one block wide, so only near ground and the first far level draw them: a wider voxel would sample them into dashes. Ripe wheat has no patches: a younger crop would go on growing.
 
-Where a field's column stands above a neighbour, its ground is a block whose sides match its top, because the dirt sides of farmland, paths and grass drew a dark line along every step: stripped oak wood for wheat (wheat stands on farmland only, so the step is a row without it), oak planks for stubble and tracks, moss for everything else, with short grass on the root crops. Stripped oak wood is the nearest to ripe wheat of the blocks that look alike on all six faces (ΔE 9 against dirt's 28), so the step shows as a faint line, not none. The sides are still shaded as any block's are.
+Where a field's column stands above a neighbour, the dirt side of farmland, paths and grass shows under its top. Near ground handles it by what stands on that lower neighbour:
+
+- **Something tall** (ripe wheat, maize, rape, a hedge): it stands before the side, so the column keeps its own ground and plant, and no line of another colour follows the step.
+- **Nothing tall** (a track or ring of track, the field's edge, stubble, root crops, flax, grass): the column's ground is a block whose sides match its top: stripped oak wood for wheat (wheat stands on farmland only, so the step is a row without it), oak planks for stubble and tracks, moss for everything else, with short grass on the root crops.
+
+From far off, the first far level keeps the field's own far block on every column, steps included. That level draws a block's real side, so on stubble, grass and fallow, whose far blocks are dirt path and grass, a step still shows that block's own dirt side. Wheat (oak planks), maize, rape, flax, beet and potatoes have blocks that look alike on all sides. The sides are shaded as any block's are.
 
 ## Which crops
 

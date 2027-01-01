@@ -131,6 +131,32 @@ class FieldShapesTest {
         }
     }
 
+    @Test void aFieldsLongSideIsTheSameFromEveryTileItIsIn(@TempDir Path cache) throws Exception {
+        // In its western tile it is a narrow strip from north to south; all of it is wider than it is high.
+        byte[] wide = FieldFixture.archive(tiles(
+                new int[] {X, Y}, FieldFixture.tile(one("30ABC_0_0-7", box(3900, 1000, 4224, 2000))),
+                new int[] {X + 1, Y}, FieldFixture.tile(one("30ABC_0_0-7", box(-128, 1000, 1500, 2000)))), true);
+        try (FieldFixture.Server server = new FieldFixture.Server(wide)) {
+            for (int side = 0; side < 2; side++) {
+                int tile = X + side;
+                double x = side == 0 ? 3950 : 1000;
+                try (FieldShapes shapes = open(server, cache.resolve("" + side))) {
+                    FieldShapes.Area one = area(shapes, tile, x, 1500, tile, x, 1500);
+                    assertEquals("30ABC_0_0-7", at(one, tile, x, 1500).name());
+                    assertTrue(one.eastWest("30ABC_0_0-7"), "from tile " + side);
+                }
+            }
+        }
+    }
+
+    @Test void aFieldHigherThanItIsWideRunsNorthAndSouth(@TempDir Path cache) throws Exception {
+        byte[] high = FieldFixture.archive(tiles(
+                new int[] {X, Y}, FieldFixture.tile(one("30ABC_0_0-8", box(1000, 500, 1400, 3000)))), true);
+        try (FieldFixture.Server server = new FieldFixture.Server(high); FieldShapes shapes = open(server, cache)) {
+            assertFalse(area(shapes, X, 1200, 1500, X, 1200, 1500).eastWest("30ABC_0_0-8"));
+        }
+    }
+
     @Test void aFieldAcrossATileSideIsOneFieldWithNoEdgeThere(@TempDir Path cache) throws Exception {
         try (FieldFixture.Server server = new FieldFixture.Server(twoTiles()); FieldShapes shapes = open(server, cache)) {
             FieldShapes.Area both = area(shapes, X, 2900, 900, X + 1, 1000, 3100);

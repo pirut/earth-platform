@@ -7440,6 +7440,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 return new FieldRules.Lookup() {
                     @Override public FieldShapes.Hit at(double latitude, double longitude) { return area.at(latitude, longitude); }
                     @Override public FieldShapes.Hit at(double latitude, double longitude, double reach) { return area.at(latitude, longitude, reach); }
+                    @Override public boolean eastWest(String name) { return area.eastWest(name); }
                 };
             }
 
@@ -7506,7 +7507,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     @Override protected Surface farCover(Surface near, int x, int z) {
         FieldRules rules = fields;
-        if (rules == null || cover == null || !(near.top().is(Blocks.FARMLAND) || near.top().is(Blocks.GRASS_BLOCK) || near.top().is(Blocks.ROOTED_DIRT))) return near;
+        if (rules == null || cover == null || !FieldRules.mayHaveFarTop(near.top())) return near;
         FieldRules.Plot plot = rules.known(x, z);
         if (plot != null) return rules.far(near, plot, 0);
         FieldRules.Decided again = fieldPlot(rules, x, z);
@@ -7742,12 +7743,6 @@ public class EarthGenerator extends SurfaceGenerator {
         double dx = dem.metres(x + 0.5 + reach, z + 0.5) - dem.metres(x + 0.5 - reach, z + 0.5);
         double dz = dem.metres(x + 0.5, z + 0.5 + reach) - dem.metres(x + 0.5, z + 0.5 - reach);
         return (Math.abs(dx) + Math.abs(dz)) / reach / 2.4;
-    }
-
-    /** Whether a column beside this one has lower ground, so that a side of this one's ground is seen. */
-    private boolean stepsDown(int x, int z) {
-        int y = groundBeside(x, z);
-        return groundBeside(x - 1, z) < y || groundBeside(x + 1, z) < y || groundBeside(x, z - 1) < y || groundBeside(x, z + 1) < y;
     }
 
     /**
@@ -8995,7 +8990,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 FieldRules rules = fields;
                 if (rules != null) {
                     Surface plot = rules.cropland(x, z, t, local.rain(), slope, rocky != null, voxel, quick(), plains, () -> hillside(x, z));
-                    if (plot != null) return voxel == 1 ? rules.edged(plot, x, z, () -> stepsDown(x, z)) : plot;
+                    if (plot != null) return voxel == 1 ? rules.edged(plot, x, z, this::groundBeside, this::fieldsOpen) : plot;
                 }
                 if (cliff) return rock(x, z, y, voxel);
                 // Farmland in a dry climate is watered, as along the Nile, the Indus and in the Imperial Valley: lush and green.
@@ -9029,7 +9024,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 FieldRules rules = fields;
                 if (rules == null) return made;
                 Surface meadow = rules.pasture(made, x, z, t, local.rain(), voxel, quick(), () -> hillside(x, z));
-                return voxel == 1 ? rules.edged(meadow, x, z, () -> stepsDown(x, z)) : meadow;
+                return voxel == 1 ? rules.edged(meadow, x, z, this::groundBeside, this::fieldsOpen) : meadow;
             }
             case WorldCoverSource.BARE -> {
                 // Bare ground low by the sea is beach and dune, as Whitehaven's silica sand, not rock: the beach rule

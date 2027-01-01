@@ -126,11 +126,11 @@ class FieldRulesTest {
             Block ground = java.util.Collections.max(tops.entrySet(), java.util.Map.Entry.comparingByValue()).getKey();
             assertEquals(looks.get(crop).get(0), ground, crop.name());
             // A column between the lines.
-            int at = 100;
-            while (crops(rules, at, 200, 11, 700, 0, 1).top().getBlock() != ground) at++;
-            assertEquals(0, crops(rules, at, 200, 11, 700, 0, 1).trees(), "no crop under trees");
+            int at = 200;
+            while (crops(rules, 100, at, 11, 700, 0, 1).top().getBlock() != ground) at++;
+            assertEquals(0, crops(rules, 100, at, 11, 700, 0, 1).trees(), "no crop under trees");
             for (int level = 0; level <= FieldRules.LAST_FIELD_LEVEL; level++) {
-                Surface far = rules.far(crops(rules, at, 200, 11, 700, 0, 1 << level), decided(rules, at, 200), level);
+                Surface far = rules.far(crops(rules, 100, at, 11, 700, 0, 1 << level), decided(rules, 100, at), level);
                 assertEquals(looks.get(crop).get(1), far.top().getBlock(), crop + " at level " + level);
             }
         }
@@ -543,15 +543,20 @@ class FieldRulesTest {
         assertEquals(meadow, pasture(elsewhere, meadow, (int) GRID.blockX(iowa), (int) GRID.blockZ(iowa)));
     }
 
-    /** A field's column as near ground draws it, above a lower neighbour or not. */
+    /** A column higher than its neighbours, or level ground. */
+    private static java.util.function.IntBinaryOperator ground(int x, int z, boolean lower) {
+        return (a, b) -> lower && a == x && b == z ? 1 : 0;
+    }
+
+    /** A field's column as near ground draws it, above a lower neighbour with nothing on it or on level ground. */
     private static FieldRules.Decided stepped(FieldRules rules, int x, int z, boolean lower) {
-        return rules.decided(x, z, () -> rules.edged(rules.cropland(x, z, 11, 700, 0, false, 1, false, plains, () -> 0), x, z, () -> lower));
+        return rules.decided(x, z, () -> rules.edged(rules.cropland(x, z, 11, 700, 0, false, 1, false, plains, () -> 0), x, z, ground(x, z, lower), (a, b) -> false));
     }
 
     private static Surface top(FieldRules rules, int x, int z, boolean lower, int voxel) {
         return rules.reading(() -> {
             Surface made = rules.cropland(x, z, 11, 700, 0, false, voxel, false, plains, () -> 0);
-            return voxel == 1 ? rules.edged(made, x, z, () -> lower) : made;
+            return voxel == 1 ? rules.edged(made, x, z, ground(x, z, lower), (a, b) -> false) : made;
         });
     }
 
@@ -573,7 +578,67 @@ class FieldRulesTest {
         // Level ground keeps what it had, and so does ground in no field.
         assertEquals(plot(wheat, 1).top(), top(wheat, 100, 200, false, 1).top());
         Surface meadow = new Surface(plains, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 2, 0, 0, 340, 360, false);
-        assertEquals(meadow, wheat.reading(() -> wheat.edged(meadow, 100, 200, () -> { throw new AssertionError("asked"); })));
+        assertEquals(meadow, wheat.reading(() -> wheat.edged(meadow, 100, 200, (a, b) -> { throw new AssertionError("asked"); }, null)));
+    }
+
+    @Test void aStepKeepsItsGroundWhereATallCropStandsBelow() {
+        FieldRules rules = everywhere(NORMANDY, id(FieldRules.Crop.RIPE), 40);
+        int kept = 0, dressed = 0;
+        for (int x = 100; x < 140; x++) for (int z = 200; z < 240; z++) {
+            int atX = x, atZ = z;
+            Block level = top(rules, x, z, false, 1).top().getBlock();
+            if (level != Blocks.FARMLAND) continue;
+            boolean trackBeside = false;
+            for (int[] side : new int[][] {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}) {
+                trackBeside |= top(rules, x + side[0], z + side[1], false, 1).top().is(Blocks.DIRT_PATH);
+            }
+            FieldRules.Decided made = rules.decided(x, z, () -> rules.edged(
+                    rules.cropland(atX, atZ, 11, 700, 0, false, 1, false, plains, () -> 0), atX, atZ, ground(atX, atZ, true), (a, b) -> true));
+            if (trackBeside) {
+                dressed++;
+                assertEquals(Blocks.STRIPPED_OAK_WOOD, made.plot().soil(), "beside a track at " + x + " " + z);
+            } else {
+                kept++;
+                assertEquals(Blocks.FARMLAND, made.plot().soil(), "wheat below at " + x + " " + z);
+                assertTrue(made.plot().plant().is(Blocks.WHEAT));
+            }
+        }
+        assertTrue(kept > 1000 && dressed > 0, kept + " kept, " + dressed + " dressed");
+    }
+
+    @Test void aDressedStepShowsItsFieldsOwnBlockFromFarOff() {
+        for (FieldRules.Crop crop : FieldRules.Crop.values()) {
+            FieldRules rules = everywhere(NORMANDY, id(crop), 40);
+            for (int x = 100; x < 120; x++) for (int z = 200; z < 220; z++) {
+                FieldRules.Plot level = stepped(rules, x, z, false).plot(), step = stepped(rules, x, z, true).plot();
+                if (level.farTop() != null) assertEquals(level.farTop(), step.farTop(), crop + " at " + x + " " + z);
+            }
+        }
+    }
+
+    @Test void linesRunAlongTheFieldsLongSide() {
+        for (boolean eastWest : new boolean[] {true, false}) {
+            for (long id : new long[] {id(FieldRules.Crop.RIPE), id(FieldRules.Crop.PLOUGHED), id(FieldRules.Crop.GRASS)}) {
+                FieldRules rules = new FieldRules((south, west, north, east) -> new FieldRules.Lookup() {
+                    @Override public FieldShapes.Hit at(double latitude, double longitude) { return new FieldShapes.Hit(id, NORMANDY, 40); }
+                    @Override public boolean eastWest(String name) { return eastWest; }
+                }, true, GRID);
+                boolean varies = false;
+                // Ploughed ground also has broad patches in the furrows' colour, so the furrows are told by their period.
+                boolean ploughed = FieldRules.Region.BOCAGE.crop(id) == FieldRules.Crop.PLOUGHED;
+                for (int across = 0; across < 40; across++) {
+                    Block first = null;
+                    for (int along = 0; along < 40; along++) {
+                        int x = 100 + (eastWest ? along : across), z = 200 + (eastWest ? across : along);
+                        Block made = top(rules, x, z, false, 1).top().getBlock();
+                        if (first == null) first = made;
+                        else if (!ploughed) assertEquals(first, made, "along " + (eastWest ? "x" : "z") + " at " + x + " " + z);
+                    }
+                    varies |= first != top(rules, 100, 200, false, 1).top().getBlock();
+                }
+                assertTrue(ploughed || varies, "lines across the field");
+            }
+        }
     }
 
     @Test void aFieldHasTracksAndToneNearAndKeepsItsColourFarOff() {
@@ -1170,9 +1235,9 @@ class FieldRulesTest {
     @Test void noPathIsLeftUnderALowCrownAndFallowFieldsFlower() {
         FieldRules rules = everywhere(NORMANDY, id(FieldRules.Crop.STUBBLE), 40);
         // A column between two swaths of straw.
-        int between = 100;
-        while (decided(rules, between, 200).soil() != Blocks.DIRT_PATH) between++;
-        FieldRules.Plot stubble = decided(rules, between, 200);
+        int between = 200;
+        while (decided(rules, 100, between).soil() != Blocks.DIRT_PATH) between++;
+        FieldRules.Plot stubble = decided(rules, 100, between);
         LevelChunkSection section = section();
         for (int i = 0; i < 256; i++) section.setBlockState(i & 15, 4, i >> 4, Blocks.DIRT_PATH.defaultBlockState(), false);
         section.setBlockState(3, 5, 3, Blocks.OAK_LEAVES.defaultBlockState(), false);

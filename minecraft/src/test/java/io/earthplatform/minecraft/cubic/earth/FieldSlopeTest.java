@@ -130,6 +130,31 @@ class FieldSlopeTest {
         }
     }
 
+    /**
+     * Up close a wheat field's steps beside its tracks are straw. From far off every column is the field's far block or a
+     * track, so that no line of another colour follows a step.
+     */
+    @Test void noStepOfAWheatFieldShowsFromFarOff() throws Exception {
+        try (var world = wheat((dx, dz) -> 40 + 2 * Math.floorDiv((int) Math.floor(dx) + 96, 3) + Math.floorDiv((int) Math.floor(dz) + 96, 4))) {
+            assertEquals(INSIDE, count(farmland(world), false));
+            int cx0 = world.homeX >> 4, cz0 = world.homeZ >> 4, straw = 0;
+            var column = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+            for (int cz = cz0; cz < cz0 + SIDE / 16; cz++) for (int cx = cx0; cx < cx0 + SIDE / 16; cx++) {
+                column.sections.clear();
+                column.packet = null;
+                world.generator.farColumn(0, cx, cz, column);
+                for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
+                    int x = (cx << 4) + dx, z = (cz << 4) + dz, y = world.generator.surfaceY(x, z);
+                    var near = world.generator.generate(cx, y >> 4, cz).getBlockState(dx, y & 15, dz);
+                    if (near.is(Blocks.STRIPPED_OAK_WOOD)) straw++;
+                    var far = column.sections.get((y >> 4) - column.bottom).getBlockState(dx, y & 15, dz);
+                    assertTrue(far.is(Blocks.OAK_PLANKS) || far.is(Blocks.DIRT_PATH), far + " at " + x + " " + z + ", near " + near);
+                }
+            }
+            assertTrue(straw > 0, "the slope has steps beside a track");
+        }
+    }
+
     @Test void everyLevelJudgesTheSlopeTheSame() throws Exception {
         try (var face = wheat(FACE); var hill = wheat((dx, dz) -> 40 + 2 * Math.floorDiv((int) Math.floor(dx) + 96, 3))) {
             for (var world : new EarthShorelineTest.SyntheticWorld[] {face, hill}) {
