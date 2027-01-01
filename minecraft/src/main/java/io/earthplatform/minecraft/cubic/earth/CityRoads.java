@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CitySource.RoadInfo;
+import javax.annotation.Nullable;
 import net.minecraft.world.level.block.Block;
 
 import static net.minecraft.world.level.block.Blocks.*;
@@ -18,9 +19,14 @@ final class CityRoads {
     private final boolean asymmetricShoulders;
     private final int innerSign;
     private final Block surface;
+    /** Blocks of pavement or railing past the carriageway. */
+    final double verge;
     private final double dash, period, laneDash, lanePeriod;
+    /** What streets-v4 made of the surroundings, null before it. */
+    @Nullable final CityStreets.Section section;
 
-    private CityRoads(Road road, int rank, double metresPerBlock) {
+    private CityRoads(Road road, int rank, double metresPerBlock, @Nullable CityStreets.Section section) {
+        this.section = section;
         RoadInfo info = road.info();
         String country = info == null || info.country() == null ? "" : info.country();
         standard = standard(country);
@@ -42,8 +48,9 @@ final class CityRoads {
         double nominal = nominalLane(standard, rank, urban, speed);
         int count = info != null && info.lanes() > 0 ? Math.clamp(info.lanes(), 1, 12)
                 : rank < 3 || access || shared || ramp ? 1 : oneWay ? fast || rank >= 6 ? 2 : 1 : 2;
-        boolean suppliedWidth = info != null && Double.isFinite(info.width()) && info.width() > 0;
-        double width = suppliedWidth ? info.width()
+        boolean fitted = section != null && section.width() > 0;
+        boolean suppliedWidth = fitted || info != null && Double.isFinite(info.width()) && info.width() > 0;
+        double width = fitted ? section.width() : suppliedWidth ? info.width()
                 : rank == 1 ? 2.3 : rank == 2 ? access ? 3 : 4 : count * nominal;
         if (suppliedWidth && (info.lanes() <= 0) && rank >= 3 && !access && !shared) {
             // A wide mapped carriageway can carry several lanes; never invent a third, reversible
@@ -53,7 +60,7 @@ final class CityRoads {
         }
         lanes = count;
         sidewalk = urban && rank >= 3 && rank <= 6 && !road.dirt() && !ramp && !expressway && !access && !road.bridge();
-        double verge = road.bridge() ? 1 : sidewalk ? Math.min(2, 1.8 / scale) : 0;
+        verge = road.bridge() ? 1 : sidewalk ? Math.min(2, 1.8 / scale) : 0;
         // Supplied width describes the mapped paved carriageway. Do not widen it again with an
         // inferred shoulder. Separate mapped one-way carriageways never receive a second median.
         double shoulder = !suppliedWidth && rank >= 3 && !road.dirt() && !sidewalk && !shared && !access
@@ -64,12 +71,12 @@ final class CityRoads {
         radius = Math.min(18 - verge, Math.max(.5, width / (2 * scale) + shoulder));
         travelRadius = Math.max(.5, radius - shoulder);
         laneWidth = travelRadius * 2 / lanes;
-        extent = radius + verge;
+        extent = section != null && section.paved() ? Math.max(radius + verge, Math.max(section.left(), section.right())) : radius + verge;
         // At least a usable lane width is needed before painting a real-world road pattern.
         // Unknown odd two-way allocations get edge lines only, rather than a fabricated median.
         marked = (rank >= 4 || rank == 3 && (speed >= 50 || info != null && info.lanes() >= 2))
-                && !road.dirt() && !access && !shared && laneWidth * scale >= 2.4;
-        surface = road.dirt() ? rank < 2 ? DIRT_PATH : COARSE_DIRT
+                && !road.dirt() && !access && !shared && laneWidth * scale >= 2.4 && (section == null || section.surface() == null);
+        surface = section != null && section.surface() != null ? section.surface() : road.dirt() ? rank < 2 ? DIRT_PATH : COARSE_DIRT
                 : rank == 1 ? STONE_BRICKS : rank == 2 ? ANDESITE : GRAY_CONCRETE;
         dash = standard == Standard.US ? 3.048 : standard == Standard.UK ? speed > 64 ? 3 : 2
                 : standard == Standard.JAPAN ? fast ? 8 : 5 : fast ? 3 : 2;
@@ -81,7 +88,16 @@ final class CityRoads {
     }
 
     static CityRoads design(Road road, int rank, double metresPerBlock) {
-        return new CityRoads(road, rank, metresPerBlock);
+        return new CityRoads(road, rank, metresPerBlock, null);
+    }
+
+    static CityRoads design(Road road, int rank, double metresPerBlock, CityStreets.Section section) {
+        return new CityRoads(road, rank, metresPerBlock, section);
+    }
+
+    /** Blocks from the centre line to the end of the paving on one side. */
+    double reach(double side) {
+        return section == null || !section.paved() ? extent : Math.max(radius + verge, side > 0 ? section.right() : section.left());
     }
 
     private static Standard standard(String country) {
@@ -117,6 +133,7 @@ final class CityRoads {
     }
 
     boolean contains(double distance, double side) {
+        if (section != null && section.paved()) return distance <= reach(side);
         if (!asymmetricShoulders) return distance <= extent;
         // On a separately mapped expressway carriageway the median shoulder is narrower.
         // Keep the lane centre on the mapped line; driving side and actual one-way direction
@@ -138,6 +155,9 @@ final class CityRoads {
     }
 
     Block paving(double distance, double side, double along, double dx, double dz, boolean junction, int voxel) {
+        // The gutter is a single row, which would only speckle distant voxels.
+        if (section != null && distance > radius) return section.gutter() != null && voxel == 1
+                && distance <= radius + (section.gutter() == POLISHED_ANDESITE ? Math.min(.85, .6 / scale) : 1) ? section.gutter() : section.beside(distance, side, radius);
         if (distance > radius) return sidewalk && distance < radius + Math.min(.85, .6 / scale)
                 ? POLISHED_ANDESITE : SMOOTH_STONE;
         if (!marked || voxel != 1 || junction) return surface;
