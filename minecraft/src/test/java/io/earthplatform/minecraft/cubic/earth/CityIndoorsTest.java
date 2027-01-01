@@ -74,7 +74,7 @@ class CityIndoorsTest {
     }
 
     private static boolean open(BlockState s) {
-        return s.getBlock() instanceof DoorBlock && !s.is(Blocks.IRON_DOOR) || s.getBlock() instanceof CarpetBlock
+        return s.getBlock() instanceof DoorBlock || s.getBlock() instanceof CarpetBlock
                 // Thin things on a wall, and a lamp over one's head.
                 || s.getBlock() instanceof TrapDoorBlock && s.getValue(TrapDoorBlock.OPEN) || s.getBlock() instanceof LanternBlock && s.getValue(LanternBlock.HANGING)
                 || s.is(Blocks.END_ROD) && s.getValue(net.minecraft.world.level.block.EndRodBlock.FACING) != net.minecraft.core.Direction.UP
@@ -171,8 +171,18 @@ class CityIndoorsTest {
             return lit;
         }
 
+        /** Every door can be walked through. */
+        void doors(String name) {
+            for (int i = w * d; i < blocks.length - w * d; i++) if (mine[i] && blocks[i].getBlock() instanceof DoorBlock && blocks[i - w * d].getBlock() != blocks[i].getBlock()) {
+                net.minecraft.core.Direction way = blocks[i].getValue(DoorBlock.FACING);
+                int step = way.getStepZ() * w + way.getStepX();
+                for (int side : new int[]{i - step, i + step}) assertTrue(open(blocks[side]) && open(blocks[side + w * d]), name + ": a door before " + blocks[side]);
+            }
+        }
+
         /** The floors of a building with how many blocks one can stand on, all of which have to be reached and lit. */
         List<Integer> floors(String name) {
+            doors(name);
             List<Integer> floors = new ArrayList<>();
             for (int y = 1; y < h - 1; y++) {
                 int all = 0, got = 0, dark = 0;
@@ -249,7 +259,11 @@ class CityIndoorsTest {
             List<Integer> floors = walk.floors("tower at " + angle);
             assertTrue(floors.size() >= 26, "storeys: " + floors);
             walk.high(floors);
-            assertTrue(walk.count(b -> b == Blocks.IRON_DOOR) >= 2 * floors.size(), "lift doors");
+            assertEquals(0, walk.count(b -> b == Blocks.IRON_DOOR), "doors that nobody can open");
+            // A smooth front with a light over it and a button beside it.
+            assertEquals(0, walk.count(b -> b == Blocks.PEARLESCENT_FROGLIGHT) % 2);
+            assertTrue(walk.count(b -> b == Blocks.PEARLESCENT_FROGLIGHT) >= 2 * (floors.size() - 1), "lights over lifts");
+            assertTrue(walk.count(b -> b == Blocks.STONE_BUTTON) >= floors.size() - 1, "buttons");
             assertTrue(walk.count(b -> b == Blocks.BLACK_STAINED_GLASS_PANE) > 4 * floors.size(), "desks with screens");
         }
     }

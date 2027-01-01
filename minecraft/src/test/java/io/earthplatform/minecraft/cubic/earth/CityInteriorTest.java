@@ -25,6 +25,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CarpetBlock;
+import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.WallBannerBlock;
@@ -206,6 +208,34 @@ class CityInteriorTest {
         assertTrue(found > 500, found + " block entities");
     }
 
+    /** Of a wardrobe, a cupboard or a wall, people must not think that they can go in. */
+    @Test void everyDoorLeadsSomewhere() {
+        int doors = 0;
+        for (Inside in : all()) for (var e : in.blocks.entrySet()) {
+            BlockState door = e.getValue();
+            if (!(door.getBlock() instanceof DoorBlock)) continue;
+            doors++;
+            for (BlockPos side : List.of(e.getKey().relative(door.getValue(DoorBlock.FACING)), e.getKey().relative(door.getValue(DoorBlock.FACING).getOpposite()))) {
+                BlockState there = in.blocks.get(side);
+                // The front door leads out of the home.
+                assertTrue(there == null || there.getBlock() instanceof DoorBlock || there.getBlock() instanceof CarpetBlock || there.getBlock() instanceof TrapDoorBlock && there.getValue(TrapDoorBlock.OPEN)
+                        || there.getCollisionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty() && there.getFluidState().isEmpty(), door + " before " + there);
+            }
+        }
+        assertTrue(doors > 1000, doors + " halves of doors");
+    }
+
+    /** A bookcase under the ceiling with nothing under it looks like a mistake, and dark panes like dirty ones. */
+    @Test void bookcasesStandAndWindowsAreLight() {
+        for (Inside in : all()) {
+            assertEquals(Blocks.LIGHT_GRAY_STAINED_GLASS, in.home.glazing(), in.kit + "");
+            for (var e : in.blocks.entrySet()) if (e.getValue().is(Blocks.BOOKSHELF)) {
+                BlockState under = in.blocks.get(e.getKey().below());
+                assertTrue(under != null && !under.isAir(), "a bookcase in the air in " + in.kit);
+            }
+        }
+    }
+
     /** Copper that turns green and the like cost time for ever, in every home there is. */
     @Test void nothingInAHomeTicksAtRandom() {
         Set<Block> ticking = new HashSet<>();
@@ -358,7 +388,7 @@ class CityInteriorTest {
         int sofas = 0, rugs = 0, sunk = 0, beds = 0, doubles = 0;
         for (Inside in : all()) {
             // There are no other houses in these streets.
-            assertTrue(in.kinds().contains(Blocks.LANTERN), "an old house by itself");
+            assertEquals(in.kit != CityFront.JAPANESE, in.kinds().contains(Blocks.LANTERN) || in.kinds().contains(Blocks.WALL_TORCH), "an old house by itself, in " + in.kit);
             Map<List<Object>, Integer> curtains = new HashMap<>();
             for (var e : in.blocks.entrySet()) {
                 BlockPos at = e.getKey();
@@ -400,6 +430,26 @@ class CityInteriorTest {
         Street street = new Street(CityFront.DUTCH);
         for (int i = 1; i < 6; i++) street.add(100 + i, i * 14, 10, 11, 9);
         assertFalse(Inside.of(street.kit, street.add(100, 0, 10, 11, 9)).blocks.values().stream().anyMatch(s -> s.is(Blocks.LANTERN) && s.getValue(net.minecraft.world.level.block.LanternBlock.HANGING)));
+    }
+
+    /** White ceilings, light walls and a fitted carpet upstairs, no cabin. */
+    @Test void suburbanHomesInAmericaAreLight() {
+        Street street = new Street(CityFront.AMERICAN);
+        for (int i = 1; i < 6; i++) street.add(200 + i, i * 14, 10, 11, 9);
+        Set<Block> walls = Set.of(Blocks.WHITE_CONCRETE, Blocks.SMOOTH_SANDSTONE, Blocks.LIGHT_GRAY_CONCRETE);
+        for (int i = 0; i < 6; i++) {
+            Inside in = Inside.of(street.kit, street.add(300 + i, -14 * i, 10, 11, 9));
+            assertTrue(in.plan.floors() > 1);
+            int white = 0, wood = 0;
+            for (var e : in.blocks.entrySet()) {
+                BlockPos at = e.getKey();
+                if (at.getY() != in.level(1) || in.plan.room(at.getX(), 0, at.getZ()) == null || HomeCell.element(in.plan.at(at.getX(), 1, 0, at.getZ())) != Element.EMPTY) continue;
+                if (e.getValue().is(Blocks.WHITE_WOOL) || e.getValue().is(Blocks.PEARLESCENT_FROGLIGHT)) white++;
+                else wood++;
+            }
+            assertTrue(white > 40 && wood == 0, white + " white blocks over the ground floor, " + wood + " others");
+            assertTrue(in.kinds().stream().anyMatch(walls::contains) && !in.kinds().contains(Blocks.WHITE_TERRACOTTA));
+        }
     }
 
     @Test void everyStoreyHasAWindow() {

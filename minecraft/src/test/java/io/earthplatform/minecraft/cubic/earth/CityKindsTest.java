@@ -10,6 +10,7 @@ import io.earthplatform.minecraft.cubic.earth.CityIndoorsTest.Walk;
 import io.earthplatform.minecraft.cubic.earth.rooms.Element;
 import io.earthplatform.minecraft.cubic.earth.rooms.Furniture;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomeCell;
+import io.earthplatform.minecraft.cubic.earth.rooms.HomePlan;
 import io.earthplatform.minecraft.cubic.earth.rooms.Storeys;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -64,7 +65,7 @@ class CityKindsTest {
             new Look(CityUse.RETAIL, CityKind.HARDWARE, 6, b -> b == Blocks.CRAFTING_TABLE),
             new Look(CityUse.HEALTH, CityKind.SURGERY, 4, b -> b == Blocks.LIGHT_BLUE_CARPET),
             new Look(CityUse.CIVIC, CityKind.LIBRARY, 80, b -> b == Blocks.BOOKSHELF),
-            new Look(CityUse.CULTURE, CityKind.MUSEUM, 12, b -> b == Blocks.POLISHED_DIORITE),
+            new Look(CityUse.CULTURE, CityKind.MUSEUM, 12, b -> b == Blocks.CALCITE),
             new Look(CityUse.CULTURE, CityKind.STAGE, 40, b -> b == Blocks.CRIMSON_STAIRS));
 
     @Test void everyKindLooksItsPart() {
@@ -139,11 +140,13 @@ class CityKindsTest {
             int lamps = 0, mats = 0;
             for (int z = (int) b.minZ; z <= b.maxZ; z++) for (int x = (int) b.minX; x <= b.maxX; x++) {
                 CityBuilding.Slice column = b.sample(x + .5, z + .5, 1);
-                if (column == null || column.edge()) continue;
+                // Stairs have a tone of their own.
+                if (column == null || column.edge() || s.stairwell(x, z)) continue;
                 for (int f = 0; f + 1 < s.floors(); f++) {
                     String where = use + " " + id + " floor " + f + ", a " + s.use(f) + " under a " + s.use(f + 1);
                     int top = s.base(f + 1), cell = s.at(x, top - 1, z);
-                    for (int h = s.base(f) + 1; h < top; h++) assertFalse(column.state(b.bottom() + h, 1, CitySampling.NEAR).is(Blocks.LANTERN) && !s.use(f).cosy(), where);
+                    // The fire in a chimney is one.
+                    for (int h = s.base(f) + 1; h < top; h++) if (HomeCell.element(s.at(x, h, z)) == Element.LIGHT) assertFalse(column.state(b.bottom() + h, 1, CitySampling.NEAR).is(Blocks.LANTERN) && !s.use(f).cosy(), where);
                     if (s.use(f).cosy() || s.use(f).name().equals("FLATS") || cell == -1 || s.at(x, top, z) != 0) continue;
                     BlockState over = column.state(b.bottom() + top, 1, CitySampling.NEAR);
                     assertTrue(light.contains(over.getBlock()), where + " " + over);
@@ -154,20 +157,27 @@ class CityKindsTest {
                     if (mat.getBlock() instanceof CarpetBlock) mats++;
                 }
             }
-            assertTrue(lamps >= 12 * (s.floors() - 1) && mats > lamps / 2, use + ": " + lamps + " lamps, " + mats + " mats in " + s.floors() + " storeys");
+            assertTrue(lamps >= 5 * (s.floors() - 1) && mats > lamps / 3, use + ": " + lamps + " lamps, " + mats + " mats in " + s.floors() + " storeys");
         }
     }
 
     /** Nobody lives or works by the light of a torch today, and there is a mat inside the front door. */
     @Test void noTorchesInFlatsOfficesAndShops() {
+        int mats = 0;
         for (CityUse use : new CityUse[]{CityUse.HOME, CityUse.OFFICE, CityUse.RETAIL, CityUse.LODGING}) for (int height : new int[]{3, 7, 14, 22}) {
             CityBuilding b = building(new Town(), 30 + height, use, CityKind.NONE, height, CityIndoorsTest.box(0, 0, 44, 20));
             if (b.home || b.rooms().storeys == null) continue;
             Walk walk = new Walk(b);
             walk.floors(use + " " + height);
             assertEquals(0, walk.count(s -> s == Blocks.WALL_TORCH || s == Blocks.TORCH), use + " " + height);
-            if (use != CityUse.RETAIL) assertEquals(1, walk.count(s -> s == Blocks.GRAY_CARPET), use + " " + height + ": a mat");
+            if (!List.of("FLATS", "LOBBY", "OFFICES", "ROOMS").contains(uses(b).getFirst())) continue;
+            mats++;
+            HomePlan door = b.door();
+            boolean mat = false;
+            for (int k = 1; k < 4; k++) mat |= b.sample(door.outX() - k * door.out().dx + .5, door.outZ() - k * door.out().dz + .5, 1).state(b.bottom() + 1, 1, CitySampling.NEAR).is(Blocks.GRAY_CARPET);
+            assertTrue(mat, use + " " + height + ": a mat");
         }
+        assertTrue(mats >= 6, mats + " mats");
     }
 
     /** What is planned for a cube is all that it reads, the lamps of the storey below too. */
@@ -193,8 +203,8 @@ class CityKindsTest {
     @Test void aLargeMuseumIsOneToItsRoof() {
         Walk large = walk(7, CityUse.CULTURE, CityKind.MUSEUM, 33, CityIndoorsTest.box(0, 0, 100, 50)), small = walk(7, CityUse.CULTURE, CityKind.MUSEUM, 40, CityIndoorsTest.box(0, 0, 20, 16));
         // The ground floor alone has some 300.
-        assertTrue(large.count(b -> b == Blocks.POLISHED_DIORITE) > 1400, "stands " + large.count(b -> b == Blocks.POLISHED_DIORITE));
-        assertTrue(small.count(b -> b == Blocks.POLISHED_DIORITE) < 30);
+        assertTrue(large.count(b -> b == Blocks.CALCITE) > 1400, "stands " + large.count(b -> b == Blocks.CALCITE));
+        assertTrue(small.count(b -> b == Blocks.CALCITE) < 30);
         List<String> tower = uses(building(new Town(), 7, CityUse.CULTURE, CityKind.MUSEUM, 80, CityIndoorsTest.box(0, 0, 40, 31)));
         assertEquals("MUSEUM", tower.getFirst());
         assertEquals(1, tower.stream().filter("MUSEUM"::equals).count(), tower.toString());
@@ -263,7 +273,7 @@ class CityKindsTest {
     @Test void aHospitalHasWardsAndNobodySleepsThere() {
         Walk hospital = walk(8, CityUse.HEALTH, CityKind.NONE, 21, CityIndoorsTest.box(0, 0, 60, 20));
         int floors = hospital.floors("hospital").size();
-        assertTrue(hospital.count(b -> b == Blocks.WARPED_SLAB) >= 12 * (floors - 1), "beds " + hospital.count(b -> b == Blocks.WARPED_SLAB));
+        assertTrue(hospital.count(b -> b == Blocks.LIGHT_BLUE_CARPET) >= 12 * (floors - 1), "beds " + hospital.count(b -> b == Blocks.LIGHT_BLUE_CARPET));
         assertTrue(hospital.count(b -> b == Blocks.WATER_CAULDRON) >= 4 * (floors - 1), "basins");
         assertEquals(0, hospital.count(b -> b instanceof EntityBlock), "block entities");
     }

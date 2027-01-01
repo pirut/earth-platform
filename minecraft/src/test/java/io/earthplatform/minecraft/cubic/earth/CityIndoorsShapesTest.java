@@ -579,15 +579,15 @@ class CityIndoorsShapesTest {
         assertFalse(storeys.plan(0, 0, 15, 15, 0, 3, false), "nothing is planned yet");
         var locks = Storeys.class.getDeclaredField("locks");
         locks.setAccessible(true);
-        Thread other = new Thread(() -> storeys.plan(0, 0, 15, 15, 4, 7, true));
+        Thread other = new Thread(() -> storeys.plan(0, 0, 15, 15, 8, 11, true));
         other.setDaemon(true);
-        // As if somebody were at the ground floor.
+        // As if somebody were at the ground floor. A cube needs the storey under its lowest floor too, for the lamps in there.
         synchronized (((Object[]) locks.get(storeys))[0]) {
             other.start();
             other.join(60_000);
             assertFalse(other.isAlive(), "waits for another storey");
         }
-        assertTrue(storeys.plan(0, 0, 15, 15, 4, 7, false));
+        assertTrue(storeys.plan(0, 0, 15, 15, 8, 11, false));
     }
 
     @Test void towersOnLowerBuildingsOfAnyShape() {

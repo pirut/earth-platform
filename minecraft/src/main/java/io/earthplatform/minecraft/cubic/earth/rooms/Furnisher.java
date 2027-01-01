@@ -326,6 +326,9 @@ final class Furnisher {
         return false;
     }
 
+    /** Whether the table of a room has its place, if that is where people eat. */
+    private boolean eaten;
+
     private boolean shutsOff() {
         for (int k = 0; k < placed; k++) if (!within(pieces[k] >> 8, pieces[k] >> 6 & 3, pieces[k] >> 3 & 7, pieces[k] & 7)) return true;
         return false;
@@ -334,8 +337,8 @@ final class Furnisher {
     /** Takes the blocks for a piece if the room can still be walked. Half of a small room stays free, so past that a piece is left out. {@code front} rows before it stay free. */
     private boolean occupy(int cell, int f, int width, int depth, boolean tall, int front) {
         int ahead = site.step[f], right = site.step[f + 1 & 3], more = width * depth;
-        // A small living room is also the way through the house.
-        int most = !layout.type[here].lounge() || count >= 40 ? 50 : count < 20 ? 36 : 42;
+        // A small living room is also the way through the house, but people have to eat somewhere.
+        int most = !layout.type[here].lounge() || count >= 40 || here == layout.dining && !eaten ? 50 : count < 20 ? 36 : 42;
         if (used > 0 && !needed && (used + more) * 100 > count * most) return false;
         for (int w = 0; w < width; w++) for (int d = 0; d < depth; d++) solid[cell + right * w + ahead * d] = true;
         if (!whole() || !rail && !within(cell, f, width, depth) || shutsOff()) {
@@ -392,6 +395,7 @@ final class Furnisher {
 
     private void fill(Room type) {
         int area = layout.area[here];
+        eaten = false;
         switch (type) {
             case BEDROOM -> bedroom(area);
             case BATHROOM -> bathroom(area);
@@ -580,6 +584,7 @@ final class Furnisher {
     private void living(int area) {
         // The table needs the most open floor, so it goes first.
         if (here == layout.dining) table();
+        eaten = true;
         boolean wide = area >= 15 && place(Furniture.WIDE_SOFA, FRONT | FLUSH), sofa = wide || place(Furniture.SOFA, FRONT | FLUSH) || place(Furniture.SOFA, FRONT);
         int low = -1;
         Side along = facing;
@@ -644,7 +649,7 @@ final class Furnisher {
             boolean fits = true;
             for (int part = 0; part < kind.parts() && fits; part++) {
                 int c = corner + kind.partX(side, part) + kind.partZ(side, part) * site.stride;
-                fits = room[c] == here;
+                fits = c >= 0 && c < room.length && room[c] == here;
                 if (fits && !solid[c]) seen++;
             }
             if (!fits || seen * 3 < kind.parts() * 2) continue;

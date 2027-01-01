@@ -13,17 +13,17 @@ import static net.minecraft.world.level.block.Blocks.*;
  * the picture share one colour, and the curtains are of wood without a pattern, so that the room is what one sees and not the blocks.
  */
 record CityDecor(Wood wood, Block wall, Block bed, Block rug, Block border, Block seat, Block counter, Block hood, Block curtain, Block picture,
-                 Block plant, Block flowers, Block bush, Block tub, Block lamp, @Nullable Block hearth, Block tile, boolean modern) {
+                 Block plant, Block flowers, Block bush, Block tub, Block lamp, @Nullable Block hearth, Block tile, @Nullable Block upstairs, boolean modern) {
     /** One kind of wood for all the furniture of a home. */
-    record Wood(Block planks, Block slab, Block stairs, Block door, Block fence, Block trapdoor) {}
-    private static final Wood OAK = new Wood(OAK_PLANKS, OAK_SLAB, OAK_STAIRS, OAK_DOOR, OAK_FENCE, OAK_TRAPDOOR);
-    private static final Wood SPRUCE = new Wood(SPRUCE_PLANKS, SPRUCE_SLAB, SPRUCE_STAIRS, SPRUCE_DOOR, SPRUCE_FENCE, SPRUCE_TRAPDOOR);
-    private static final Wood BIRCH = new Wood(BIRCH_PLANKS, BIRCH_SLAB, BIRCH_STAIRS, BIRCH_DOOR, BIRCH_FENCE, BIRCH_TRAPDOOR);
-    private static final Wood DARK_OAK = new Wood(DARK_OAK_PLANKS, DARK_OAK_SLAB, DARK_OAK_STAIRS, DARK_OAK_DOOR, DARK_OAK_FENCE, DARK_OAK_TRAPDOOR);
-    private static final Wood JUNGLE = new Wood(JUNGLE_PLANKS, JUNGLE_SLAB, JUNGLE_STAIRS, JUNGLE_DOOR, JUNGLE_FENCE, JUNGLE_TRAPDOOR);
-    private static final Wood ACACIA = new Wood(ACACIA_PLANKS, ACACIA_SLAB, ACACIA_STAIRS, ACACIA_DOOR, ACACIA_FENCE, ACACIA_TRAPDOOR);
-    private static final Wood MANGROVE = new Wood(MANGROVE_PLANKS, MANGROVE_SLAB, MANGROVE_STAIRS, MANGROVE_DOOR, MANGROVE_FENCE, MANGROVE_TRAPDOOR);
-    private static final Wood BAMBOO = new Wood(BAMBOO_PLANKS, BAMBOO_SLAB, BAMBOO_STAIRS, BAMBOO_DOOR, BAMBOO_FENCE, BAMBOO_TRAPDOOR);
+    record Wood(Block planks, Block slab, Block stairs, Block door, Block fence, Block trapdoor, Block front) {}
+    private static final Wood OAK = new Wood(OAK_PLANKS, OAK_SLAB, OAK_STAIRS, OAK_DOOR, OAK_FENCE, OAK_TRAPDOOR, STRIPPED_OAK_LOG);
+    private static final Wood SPRUCE = new Wood(SPRUCE_PLANKS, SPRUCE_SLAB, SPRUCE_STAIRS, SPRUCE_DOOR, SPRUCE_FENCE, SPRUCE_TRAPDOOR, STRIPPED_SPRUCE_LOG);
+    private static final Wood BIRCH = new Wood(BIRCH_PLANKS, BIRCH_SLAB, BIRCH_STAIRS, BIRCH_DOOR, BIRCH_FENCE, BIRCH_TRAPDOOR, STRIPPED_BIRCH_LOG);
+    private static final Wood DARK_OAK = new Wood(DARK_OAK_PLANKS, DARK_OAK_SLAB, DARK_OAK_STAIRS, DARK_OAK_DOOR, DARK_OAK_FENCE, DARK_OAK_TRAPDOOR, STRIPPED_DARK_OAK_LOG);
+    private static final Wood JUNGLE = new Wood(JUNGLE_PLANKS, JUNGLE_SLAB, JUNGLE_STAIRS, JUNGLE_DOOR, JUNGLE_FENCE, JUNGLE_TRAPDOOR, STRIPPED_JUNGLE_LOG);
+    private static final Wood ACACIA = new Wood(ACACIA_PLANKS, ACACIA_SLAB, ACACIA_STAIRS, ACACIA_DOOR, ACACIA_FENCE, ACACIA_TRAPDOOR, STRIPPED_ACACIA_LOG);
+    private static final Wood MANGROVE = new Wood(MANGROVE_PLANKS, MANGROVE_SLAB, MANGROVE_STAIRS, MANGROVE_DOOR, MANGROVE_FENCE, MANGROVE_TRAPDOOR, STRIPPED_MANGROVE_LOG);
+    private static final Wood BAMBOO = new Wood(BAMBOO_PLANKS, BAMBOO_SLAB, BAMBOO_STAIRS, BAMBOO_DOOR, BAMBOO_FENCE, BAMBOO_TRAPDOOR, STRIPPED_BAMBOO_BLOCK);
 
     /** A colour for the bed, the rug, its border and the picture. */
     private record Colour(Block bed, Block rug, Block border, Block picture) {}
@@ -72,7 +72,7 @@ record CityDecor(Wood wood, Block wall, Block bed, Block rug, Block border, Bloc
     private static final Manner TROPICS = new Manner(of(BAMBOO, JUNGLE, OAK), of(JUNGLE, MANGROVE, DARK_OAK), of(WHITE_CONCRETE, WHITE_TERRACOTTA, BIRCH_PLANKS, SMOOTH_SANDSTONE),
             of(CYAN, GREEN, YELLOW, WHITE, SKY, ORANGE), of(BAMBOO_STAIRS, SMOOTH_SANDSTONE_STAIRS, POLISHED_ANDESITE_STAIRS, JUNGLE_STAIRS),
             of(QUARTZ_STAIRS, SMOOTH_SANDSTONE_STAIRS, POLISHED_ANDESITE_STAIRS), null, of(SMOOTH_STONE, CALCITE, TERRACOTTA), END_ROD);
-    private static final Manner AMERICA = new Manner(of(OAK, BIRCH, SPRUCE), of(DARK_OAK, OAK, BIRCH), of(WHITE_CONCRETE, SMOOTH_SANDSTONE, LIGHT_GRAY_CONCRETE, WHITE_TERRACOTTA),
+    private static final Manner AMERICA = new Manner(of(OAK, BIRCH, SPRUCE), of(DARK_OAK, OAK, BIRCH), of(WHITE_CONCRETE, SMOOTH_SANDSTONE, LIGHT_GRAY_CONCRETE),
             of(BLUE, GRAY, RED, WHITE, GREEN, SKY), of(POLISHED_ANDESITE_STAIRS, SMOOTH_SANDSTONE_STAIRS, POLISHED_DEEPSLATE_STAIRS, DARK_OAK_STAIRS, POLISHED_TUFF_STAIRS),
             of(QUARTZ_STAIRS, POLISHED_ANDESITE_STAIRS, POLISHED_DIORITE_STAIRS, SMOOTH_QUARTZ_STAIRS), of(BRICKS, STONE_BRICKS, CALCITE, POLISHED_DEEPSLATE), of(POLISHED_DIORITE, SMOOTH_STONE, CALCITE), END_ROD);
     private static final Manner EAST_ASIA = new Manner(of(BAMBOO, SPRUCE, BIRCH), of(BIRCH, DARK_OAK, SPRUCE), of(BIRCH_PLANKS, WHITE_CONCRETE, SMOOTH_SANDSTONE, WHITE_TERRACOTTA),
@@ -101,12 +101,16 @@ record CityDecor(Wood wood, Block wall, Block bed, Block rug, Block border, Bloc
      */
     static CityDecor of(@Nullable CityFront.Kit fronts, double floors, long look, boolean farm) {
         Manner manner = fronts == null ? AMERICA : MANNERS.getOrDefault(fronts, AMERICA);
+        // Houses there are much the same, out in the fields or not.
+        if (manner == EAST_ASIA) farm = false;
         boolean large = floors >= LARGE;
         Colour colour = pick(manner.colours, look, 1);
         Wood wood = pick(large ? manner.fine : manner.plain, look, 0);
         return new CityDecor(wood, pick(manner.walls, look, 2), colour.bed, colour.rug, colour.border, pick(manner.seats, look, 3), pick(manner.counters, look, 4),
                 POLISHED_DEEPSLATE_STAIRS, curtain(wood), colour.picture, pick(PLANTS, look, 6), pick(FLOWERS, look, 7), pick(BUSHES, look, 8), pick(TUBS, look, 9),
-                farm ? LANTERN : manner.lamp, manner.hearths == null ? null : pick(manner.hearths, look, 10), pick(manner.tiles, look, 11), !farm);
+                farm ? LANTERN : manner.lamp, manner.hearths == null ? null : pick(manner.hearths, look, 10), pick(manner.tiles, look, 11),
+                // Bedrooms have a fitted carpet, and so the rooms under them a white ceiling.
+                manner == AMERICA && !farm ? WHITE_WOOL : null, !farm);
     }
 
     /** Plain wood near the colour of the furniture. */
