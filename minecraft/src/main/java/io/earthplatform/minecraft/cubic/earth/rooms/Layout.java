@@ -431,7 +431,7 @@ final class Layout {
 
     private void rate() {
         int stores = 0, beds = 0, baths = 0, kitchens = 0, lounges = 0, floorSpace = 0;
-        boolean vast = false;
+        boolean vast = false, large = site.area > SMALL;
         for (int r = 0; r < rooms; r++) {
             Room t = type[r];
             floorSpace += area[r];
@@ -454,9 +454,9 @@ final class Layout {
                 case STORE -> 3;
             };
             float cost = Math.min(off(area[r], ideal), 20);
-            // Two bedrooms are worth more than a hall with a bed in it.
-            if (t == Room.BEDROOM && area[r] > 34) cost += (area[r] - 34) * .6f;
-            vast |= t == Room.BEDROOM && area[r] > 40;
+            // Two bedrooms are worth more than a hall with a bed in it, but not more than the bathroom of a small home.
+            if (t == Room.BEDROOM && large && area[r] > 34) cost += (area[r] - 34) * .6f;
+            vast |= large && t == Room.BEDROOM && area[r] > 40;
             if (r == 0 && t == Room.BEDROOM) cost += 6 + Math.max(0, area[r] - 26);
             if (t == Room.HALL || t == Room.LANDING) cost = area[r] > ideal ? (area[r] - ideal) * (t == Room.LANDING ? 1.3f : .8f) : 0;
             // Long thin or ragged rooms are hard to furnish.

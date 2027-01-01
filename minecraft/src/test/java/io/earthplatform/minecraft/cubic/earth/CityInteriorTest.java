@@ -9,6 +9,7 @@ import io.earthplatform.geography.globe.CityUse;
 import io.earthplatform.minecraft.cubic.earth.rooms.Element;
 import io.earthplatform.minecraft.cubic.earth.rooms.Furniture;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomeCell;
+import io.earthplatform.minecraft.cubic.earth.rooms.HomeFixture;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomePlan;
 import io.earthplatform.minecraft.cubic.earth.rooms.Room;
 import io.earthplatform.minecraft.cubic.earth.rooms.Side;
@@ -398,6 +399,48 @@ class CityInteriorTest {
         int n = all().size();
         String found = "of " + n + " homes " + curtains + " have curtains, " + pictures + " pictures, " + plants + " plants, " + beds + " beds";
         assertTrue(curtains > .8 * n && pictures > .8 * n && plants > .8 * n && beds > .97 * n, found);
+    }
+
+    /** What sits on the floor as the game's own steps: when a block beside it changes, it must not change too. */
+    static boolean seat(int cell) {
+        return cell >= 0 && HomeCell.element(cell) == Element.FURNITURE && Set.of("SOFA", "WIDE_SOFA", "CHAIR", "ARMCHAIR").contains(HomeCell.furniture(cell).name());
+    }
+
+    /** Whether the game would leave steps as they are. */
+    static boolean stays(net.minecraft.world.level.BlockGetter view, BlockPos at) {
+        BlockState state = view.getBlockState(at);
+        try { return state.getValue(net.minecraft.world.level.block.StairBlock.SHAPE) == SHAPE.invoke(null, state, view, at); }
+        catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+    }
+
+    /** In all homes of the planner's tests, by the game's own rule. */
+    @Test void seatsAtHomeKeepTheirShape() {
+        Street street = new Street(CityFront.DUTCH);
+        CityBuilding shell = street.add(100, 0, 10, 11, 9);
+        int sofas = 0;
+        List<String> changed = new ArrayList<>();
+        for (HomeFixture.Marks marks : HomeFixture.Marks.values()) for (HomeFixture home : HomeFixture.homes(720, marks)) {
+            HomePlan plan = io.earthplatform.minecraft.cubic.earth.rooms.HomePlanner.plan(home.shape());
+            if (!plan.furnished()) continue;
+            CityRooms rooms = new CityRooms(shell, plan);
+            Map<BlockPos, BlockState> blocks = new HashMap<>();
+            Map<BlockPos, Furniture> seats = new HashMap<>();
+            for (int f = 0; f < plan.floors(); f++) for (int z = -90; z < -30; z++) for (int x = 70; x < 130; x++) {
+                int cell = plan.at(x, f, 1, z);
+                if (HomeCell.element(cell) != Element.FURNITURE && HomeCell.element(cell) != Element.STAIR) continue;
+                int y = shell.bottom() + plan.level(f) + 1;
+                BlockPos at = new BlockPos(x, y, z);
+                // Well inside a building that is higher than any of these homes.
+                blocks.put(at, rooms.state(new CityBuilding.Slice(shell, x, z, 999, 999, 0, 0, 0, net.minecraft.core.Direction.NORTH, false, false, false, false, false, 9, 9, 0, 0, 0, false, 0, shell.bottom()), y));
+                if (!seat(cell)) continue;
+                seats.put(at, HomeCell.furniture(cell));
+                if (HomeCell.furniture(cell).name().endsWith("SOFA")) sofas++;
+            }
+            seats.forEach((at, kind) -> { if (!stays(view(blocks), at)) changed.add(marks + " " + home.name() + " " + kind + " at " + at.toShortString()); });
+        }
+        System.out.println(sofas + " blocks of sofas in homes");
+        assertTrue(sofas > 3000, sofas + " blocks of sofas");
+        assertEquals(List.of(), changed, changed.size() + " seats");
     }
 
     /** One colour and arms to a sofa that stay when a block beside it changes, a coloured bed, curtains of plain wood at one window of a room, and lanterns out in the country only. */

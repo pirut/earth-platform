@@ -21,7 +21,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.stream.IntStream;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -781,7 +790,10 @@ class CityIndoorsShapesTest {
         assertEquals(whole.bytes(), read.bytes(), "bytes of what was only read");
     }
 
-    /** A step leads up to the door of a part whose floor is a block higher. Who climbs it needs 1.8 blocks over the step, and over what is behind them. */
+    /**
+     * A step leads up to the door of a part whose floor is a block higher. Somebody 0.6 wide and 1.8 high walks up it and back, and climbs as the
+     * game has it: when something is in the way they go up 0.6 at most, if there is room over them where they stand, and then on.
+     */
     @Test void nobodyHitsTheirHeadOnAStepUpToADoor() {
         int steps = 0;
         for (int seed = 0; seed < 60; seed++) {
@@ -791,21 +803,89 @@ class CityIndoorsShapesTest {
             CityUse use = new CityUse[]{CityUse.OFFICE, CityUse.RETAIL, CityUse.HEALTH}[seed % 3];
             // The one in the middle has no wall on the street.
             for (int k = 0; k < 9; k++) town.add(60 + k, use, 5 + seed % 2, box(k % 3 * 12, k / 3 * 12, 12, 12));
-            for (Building each : List.copyOf(town.buildings)) {
-            CityBuilding front = town.building(each, 1234);
-            if (front.rooms().storeys == null) continue;
-            for (var way : CityIndoors.of(front).premises().ways()) {
-                if (!way.up()) continue;
-                steps++;
-                for (int k = 0; k < 2; k++) {
-                    CityBuilding.Slice s = front.sample(way.x() - k * way.out().dx + .5, way.z() - k * way.out().dz + .5, 1);
-                    for (int h = 2; h <= 3; h++) assertTrue(s.state(front.bottom() + h, 1, CitySampling.NEAR).getCollisionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO).isEmpty(),
-                            use + ", " + k + " before the door at height " + h + ": " + s.state(front.bottom() + h, 1, CitySampling.NEAR));
+            CityBuilding[] all = town.buildings.stream().map(b -> town.building(b, 1234)).toArray(CityBuilding[]::new);
+            Walk walk = null;
+            for (CityBuilding front : all) {
+                if (front.rooms().storeys == null) continue;
+                for (var way : CityIndoors.of(front).premises().ways()) {
+                    if (!way.up()) continue;
+                    steps++;
+                    if (walk == null) walk = new Walk(all);
+                    String name = use + " " + seed + ", door at " + way.x() + ", " + way.z() + " from " + way.out();
+                    // The door looks into this part, so one climbs from that side of the step.
+                    for (int k = -1; k <= 1; k++) {
+                        CityBuilding.Slice s = front.sample(way.x() + k * way.out().dx + .5, way.z() + k * way.out().dz + .5, 1);
+                        if (s == null || s.edge()) continue;
+                        for (int h = 2; h <= 3; h++) assertTrue(hull(s.state(front.bottom() + h, 1, CitySampling.NEAR)).isEmpty(), name + ": " + k + " before the door at height " + h + ": " + s.state(front.bottom() + h, 1, CitySampling.NEAR));
+                    }
+                    int far = way.through() + 1;
+                    double low = front.bottom() + 1, x = way.x() + .5, z = way.z() + .5;
+                    assertEquals(low + 1, walked(walk, x + way.out().dx, low, z + way.out().dz, -way.out().dx, -way.out().dz, 1 + far), 1e-6, name + ", up");
+                    assertEquals(low, walked(walk, x - far * way.out().dx, low + 1, z - far * way.out().dz, way.out().dx, way.out().dz, 1 + far), 1e-6, name + ", down");
                 }
             }
         }
-        }
         assertTrue(steps > 5, steps + " steps");
+    }
+
+    /** What is in the way of somebody. Doors are open. */
+    private static VoxelShape hull(BlockState state) { return state.getBlock() instanceof DoorBlock ? Shapes.empty() : state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO); }
+
+    private static boolean free(Walk walk, double x, double y, double z) {
+        AABB body = new AABB(x - .3, y, z - .3, x + .3, y + 1.8, z + .3).deflate(1e-7);
+        for (BlockPos at : BlockPos.betweenClosed(BlockPos.containing(body.minX, Math.max(walk.y0, body.minY - 1), body.minZ), BlockPos.containing(body.maxX, body.maxY, body.maxZ))) {
+            VoxelShape shape = hull(walk.blocks[walk.at(at.getX() - walk.x0, at.getY() - walk.y0, at.getZ() - walk.z0)]);
+            for (AABB part : shape.toAabbs()) if (part.move(at).intersects(body)) return false;
+        }
+        return true;
+    }
+
+    /** How high somebody is after so many blocks, or NaN where they get stuck. */
+    private static double walked(Walk walk, double x, double y, double z, int dx, int dz, int blocks) {
+        if (!free(walk, x, y, z)) return Double.NaN;
+        for (int k = 0; k < blocks * 20; k++) {
+            x += dx * .05;
+            z += dz * .05;
+            if (!free(walk, x, y, z)) {
+                double up = 0;
+                for (int n = 1; up == 0 && n <= 9; n++) if (!free(walk, x - dx * .05, y + n / 16., z - dz * .05)) return Double.NaN; else if (free(walk, x, y + n / 16., z)) up = n / 16.;
+                if (up == 0) return Double.NaN;
+                y += up;
+            }
+            for (int n = 0; n < 32 && free(walk, x, y - 1 / 16., z); n++) y -= 1 / 16.;
+        }
+        return y;
+    }
+
+    /** By the game's own rule, in buildings of every use. */
+    @Test void seatsKeepTheirShape() {
+        int sofas = 0, seats = 0;
+        List<String> changed = new ArrayList<>();
+        for (CityUse use : CityUse.values()) for (int seed = 0; seed < 150; seed++) {
+            CityBuilding b = shape(use, seed);
+            Storeys storeys = b.entered ? b.rooms().storeys : null;
+            if (storeys == null) continue;
+            BlockGetter view = new BlockGetter() {
+                @Override public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos at) { return null; }
+                @Override public BlockState getBlockState(BlockPos at) {
+                    CityBuilding.Slice s = b.sample(at.getX() + .5, at.getZ() + .5, 1);
+                    return s == null ? Blocks.AIR.defaultBlockState() : s.state(at.getY(), 1, CitySampling.NEAR);
+                }
+                @Override public net.minecraft.world.level.material.FluidState getFluidState(BlockPos at) { return getBlockState(at).getFluidState(); }
+                @Override public int getHeight() { return 384; }
+                @Override public int getMinBuildHeight() { return -64; }
+            };
+            for (int f = 0; f < storeys.floors(); f++) for (int z = (int) b.minZ - 1; z < b.maxZ + 1; z++) for (int x = (int) b.minX - 1; x < b.maxX + 1; x++) {
+                int cell = storeys.at(x, storeys.base(f) + 1, z);
+                if (cell == Storeys.NOT_INSIDE || !CityInteriorTest.seat(cell)) continue;
+                seats++;
+                if (HomeCell.furniture(cell).name().endsWith("SOFA")) sofas++;
+                if (!CityInteriorTest.stays(view, new BlockPos(x, b.bottom() + storeys.base(f) + 1, z))) changed.add(use + " " + seed + " " + storeys.use(f) + " " + HomeCell.furniture(cell) + " at " + x + ", " + f + ", " + z);
+            }
+        }
+        System.out.println(sofas + " blocks of sofas of " + seats + " seats in other buildings");
+        assertTrue(sofas > 1000, sofas + " blocks of sofas");
+        assertEquals(List.of(), changed, changed.size() + " seats");
     }
 
     /** A neighbor that starts higher on a slope stands on a foundation, and that goes down through what this one would have for rooms. */

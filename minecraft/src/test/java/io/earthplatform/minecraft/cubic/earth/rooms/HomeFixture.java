@@ -8,11 +8,11 @@ import java.util.Random;
 import java.util.Set;
 
 /** Homes for the tests, turned into blocks with the same outline, wall and window rules as the city builder. */
-record HomeFixture(int index, String name, String kind, int angle, HomeShape shape, Set<List<Integer>> walls) {
+public record HomeFixture(int index, String name, String kind, int angle, HomeShape shape, Set<List<Integer>> walls) {
     static final int[] ANGLES = {0, 0, 10, 20, 30, 45, 63, 77, 90, 118, 135, 160};
 
     /** What the shell says about its way in: every wall block on the street, or only the entry it leaves open, as the city builder has it. */
-    enum Marks { STREET, ENTRY }
+    public enum Marks { STREET, ENTRY }
 
     /** An outline in metres round its own middle, turned, then read at the middle of each block. */
     static HomeFixture of(String kind, double[] outline, int angle, int street, boolean terraced, int bay, long seed, int... floors) {
@@ -96,7 +96,7 @@ record HomeFixture(int index, String name, String kind, int angle, HomeShape sha
     /** The set the pass marks are measured on: the sizes real homes come in, not just the easy ones. */
     static List<HomeFixture> homes(int count) { return homes(count, Marks.STREET); }
 
-    static List<HomeFixture> homes(int count, Marks marks) {
+    public static List<HomeFixture> homes(int count, Marks marks) {
         Random random = new Random(20260);
         List<HomeFixture> homes = new ArrayList<>();
         for (int i = 0; i < count; i++) {
