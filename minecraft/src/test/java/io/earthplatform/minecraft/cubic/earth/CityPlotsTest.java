@@ -70,6 +70,13 @@ class CityPlotsTest {
         List<String> single = new ArrayList<>();
         for (int[] square : squares) single.addAll(all(new Town(FLAT, "Germany", new Features(turned, suburb("Germany").roads())), List.of(square)));
         assertEquals(whole, single.stream().sorted().toList());
+        // Columns as near to one house as to the next, which look different.
+        List<Building> pair = new ArrayList<>();
+        for (int i = -6; i < 14; i++) for (int z : new int[] {22, -16, 54, -48}) pair.add(house(pair.size() + 1, i * 24, z, 11, i % 2 == 0 ? 10 : 14, 7));
+        var even = new Town(FLAT, "Germany", new Features(pair, suburb("Germany").roads()));
+        List<Building> odd = new ArrayList<>(pair);
+        Collections.reverse(odd);
+        assertEquals(all(even, squares), all(new Town(FLAT, "Germany", new Features(odd, suburb("Germany").roads())), squares));
     }
 
     @Test void stoneRunsRoundEveryHouse() {
@@ -111,7 +118,36 @@ class CityPlotsTest {
         List<Building> row = new ArrayList<>();
         for (int i = -10; i < 30; i++) for (int z : new int[] {26, 60}) row.add(house(row.size() + 1, i * 13, z, 10, 10, 7));
         var tight = new Town(FLAT, "Germany", new Features(row, suburb("Germany").roads()));
+        assertEquals(Ground.LAWN, tight.streets.plots.yard(row.get(30)).ahead());
         for (int x = 0; x < 128; x++) for (int z = 16; z < 40; z++) assertNotEquals(Ground.DRIVE, tight.streets.plots.at(x, z, 1), x + ", " + z);
+    }
+
+    @Test void aPathGoesRoundOneCornerButThroughNoWall() {
+        var features = new Features(suburb("Germany").buildings(), List.of(road(-160, 12.5, 360, 12.5, "minor", false, true, "Germany")));
+        var plots = new Town(FLAT, "Germany", features).streets.plots;
+        // The second house faces south, the way its street lies.
+        Building house = features.buildings().stream().filter(b -> b.rings().getFirst()[0] == 48 && b.rings().getFirst()[1] == -16).findFirst().orElseThrow();
+        var yard = plots.yard(house);
+        assertEquals(1, yard.nz());
+        for (int[] door : new int[][] {{52, -6, 0, 1}, {58, -10, 1, 0}, {47, -10, -1, 0}}) {
+            int[] path = plots.path(yard, door[0], door[1], door[2], door[3]);
+            assertTrue(path.length >= 8, "door " + door[0]);
+            int x = door[0], z = door[1];
+            for (int k = 0; k < path.length; k += 2) {
+                assertEquals(1, Math.abs(path[k] - x) + Math.abs(path[k + 1] - z));
+                x = path[k];
+                z = path[k + 1];
+                assertFalse(plots.street(x, z) || x >= 48 && x < 58 && z < -6);
+                assertTrue(plots.approached(house, x & ~15, z & ~15), "the chunk of " + x + ", " + z + " must know of it");
+            }
+            assertTrue(plots.street(x, z + 1), "up to the street");
+        }
+        assertEquals(0, plots.path(yard, 52, -17, 0, -1).length, "none from a back door");
+        // A shed right across the front.
+        var shut = new ArrayList<>(features.buildings());
+        shut.add(house(999, 40, -2, 30, 2, 3));
+        var closed = new Town(FLAT, "Germany", new Features(shut, features.roads())).streets.plots;
+        assertEquals(0, closed.path(closed.yard(house), 52, -6, 0, 1).length);
     }
 
     @Test void gardensAreWhatTheCountryHas() {
@@ -141,6 +177,17 @@ class CityPlotsTest {
             if (ground == Ground.WILD) wild++;
         }
         assertTrue(wild > 1500, "" + wild);
+    }
+
+    @Test void aTerraceCloseToTheStreetHasNoLawnInFront() {
+        for (int front : new int[] {23, 31}) {
+            List<Building> row = new ArrayList<>();
+            for (int i = -14; i < 30; i++) for (int z : new int[] {front, front + 50}) row.add(house(row.size() + 1, i * 7, z, 7, 9, 7));
+            var plots = new Town(FLAT, "United Kingdom", new Features(row, suburb("United Kingdom").roads())).streets.plots;
+            var yard = plots.yard(row.get(40));
+            assertEquals(front == 23 ? Ground.PAVED : Ground.LAWN, yard.ahead(), yard.toString());
+            assertEquals(Ground.LAWN, yard.behind());
+        }
     }
 
     @Test void gapsOfFourBlocksArePavedWhicheverWayTheyRun() {
@@ -239,6 +286,24 @@ class CityPlotsTest {
         assertTrue(few < many, few + " " + many);
     }
 
+    @Test void leavesAreThereForWhoeverAsks() {
+        int edges = 0;
+        for (int at = 48; at < 64; at++) {
+            List<Building> houses = new ArrayList<>();
+            for (int j = -5; j < 8; j++) for (int x : new int[] {at - 48, at + 20}) houses.add(house(houses.size() + 1, x, j * 40, 28, 38, 15));
+            var town = new Town(FLAT, "France", new Features(houses, List.of(road(at + .5, -200, at + .5, 300, "primary", false, true, "France"))));
+            town.leafy = .6;
+            for (Tree tree : town.streets.plots.trees(0, -64, 192)) {
+                if ((tree.x() & 63) >= 62 || (tree.x() & 63) < 2) edges++;
+                for (int d = -2; d <= 2; d++) {
+                    assertTrue(town.streets.plots.trees(tree.x() + d, tree.z(), 1).contains(tree), tree + " from " + d);
+                    assertTrue(town.streets.plots.trees(tree.x(), tree.z() + d, 1).contains(tree), tree + " from " + d);
+                }
+            }
+        }
+        assertTrue(edges > 4, edges + " trees at the edge of a square");
+    }
+
     @Test void narrowStreetsHaveNoTrees() {
         List<Building> houses = new ArrayList<>();
         for (int i = -5; i < 10; i++) for (int z : new int[] {12, -25, 46}) houses.add(house(houses.size() + 1, i * 20, z, 20, 30, 12));
@@ -276,6 +341,12 @@ class CityPlotsTest {
                     seen++;
                     assertEquals(near == Ground.LAWN, lawn(plan.cells[i]), country + " " + x + ", " + z + " in steps of " + step);
                 }
+            }
+            // What is narrower than a far column isn't drawn in one.
+            for (int z = -5; z < 60; z++) for (int x = 0; x < 96; x++) {
+                Ground far = town.streets.plots.at(x, z, 4);
+                assertTrue(far != Ground.STRIP && far != Ground.DRIVE, x + ", " + z);
+                if (country.equals("Germany") && town.streets.plots.strip(x, z) && z > 32 && z < 54) assertEquals(Ground.LAWN, far, x + ", " + z);
             }
             assertTrue(seen > 300, "" + seen);
         }

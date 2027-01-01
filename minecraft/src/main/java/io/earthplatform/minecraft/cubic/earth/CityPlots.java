@@ -417,7 +417,8 @@ final class CityPlots {
         return raced == null ? made : raced;
     }
 
-    private int[] path(Yard yard, int x, int z, int dx, int dz) {
+    /** The same from the last of a door's steps and the way out of it. */
+    int[] path(Yard yard, int x, int z, int dx, int dz) {
         CityStreets.Built built = streets.new Built();
         boolean lengthways = Math.abs(yard.nx) >= Math.abs(yard.nz);
         int tx = lengthways ? (int) Math.signum(yard.nx) : 0, tz = lengthways ? 0 : (int) Math.signum(yard.nz), far = (int) yard.depth + 3;
