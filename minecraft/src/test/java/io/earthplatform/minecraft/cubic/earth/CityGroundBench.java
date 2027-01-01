@@ -59,7 +59,7 @@ class CityGroundBench {
                     double bx = town.x0 + x + .5, bz = town.z0 + z + .5, t = Math.clamp(((bx - r.x()) * dx + (bz - r.z()) * dz) / (length * length), 0, 1);
                     double distance = Math.hypot(bx - r.x() - t * dx, bz - r.z() - t * dz);
                     int k = z * SIDE + x;
-                    if (distance <= design.radius) street[k] = true;
+                    if (distance <= design.radius && design.contains(distance, (bx - r.x()) * dz - (bz - r.z()) * dx)) street[k] = true;
                     else if (design.sidewalk && distance <= design.radius + design.verge) walk[k] = true;
                     if (design.sidewalk && distance <= design.radius + 5) near[k] = true;
                     if (rank >= 3 && distance <= design.radius + 12) kerb[k] = true;

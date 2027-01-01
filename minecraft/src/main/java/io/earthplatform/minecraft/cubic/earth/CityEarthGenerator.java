@@ -81,6 +81,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private final RotatingCache<Long, CityShore.WaterEvidence> shoreEvidence = new RotatingCache<>(2048);
     private final RotatingCache<Long, Boolean> urbanMarkers = new RotatingCache<>(2048);
     private final RotatingCache<Long, CityPlan> plans = new RotatingCache<>(4096);
+    /** Of the plans of streets-v4 made while data was lacking, the tests of whether they may still be used. */
+    private final RotatingCache<Long, Shared<CityPlan>> lackingPlans = new RotatingCache<>(1024);
     private final RotatingCache<Long, Integer> districts = new RotatingCache<>(2048);
     private final RotatingCache<Long, CityBuilding> buildings = new RotatingCache<>(32768);
     private final RotatingCache<Long, List<CitySource.Building>> massings = new RotatingCache<>(4096);
@@ -93,6 +95,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
         roomPlans.shed();
         plans.shed();
+        lackingPlans.shed();
         grounds.shed();
         bridged.shed();
         buildings.shed();
@@ -342,10 +345,18 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     /** What trees cover of a square of 64 blocks round a place, from the land cover map. */
     @Override public double leafy(int x, int z) {
         if (cityCover == null) return .3;
+        double[] share = {.3};
+        return unlessRefused(() -> {
+            share[0] = trees(x, z);
+            return true;
+        }) == null ? Double.NaN : share[0];
+    }
+
+    private double trees(int x, int z) {
         int trees = 0, known = 0;
         for (int j = -28; j < 32; j += 8) for (int i = -28; i < 32; i += 8) {
             var point = grid().tryBlockCentre(x + i, z + j);
-            int code = point == null ? WorldCoverSource.NO_DATA : cityCover.code(point.latitude(), point.longitude(), 0);
+            int code = point == null ? WorldCoverSource.NO_DATA : cityCover.certainCode(point.latitude(), point.longitude(), 0);
             if (code == WorldCoverSource.NO_DATA) continue;
             known++;
             if (code == WorldCoverSource.TREE_COVER) trees++;
@@ -538,20 +549,34 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         return known;
     }
 
+    /** A plan made before, or null. Who uses one that lacks data lacks the same. */
+    @Nullable private CityPlan planned(long key) {
+        CityPlan known = plans.get(key);
+        if (known != null || streets == null) return known;
+        Shared<CityPlan> lacking = lackingPlans.get(key);
+        return usable(lacking) ? lacking.value() : null;
+    }
+
     private CityPlan plan(int cx, int cz) {
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
-        CityPlan cached = plans.get(key);
+        CityPlan cached = planned(key);
         if (cached != null) return cached;
         MinecraftServer current = server;
         if (current != null && current.isSameThread())
             throw new MissingTerrainException("Awaiting city plan at " + cx + ", " + cz);
-        return RotatingCache.singleFlight(loading, key, () -> {
-            CityPlan again = plans.get(key);
+        CityPlan plan = RotatingCache.singleFlight(loading, key, () -> {
+            CityPlan again = planned(key);
             if (again != null) return again;
+            long mark = lackMark();
             CityPlan made = make(cx, cz, 0);
-            plans.put(key, made);
+            List<java.util.function.BooleanSupplier> lacked = streets == null ? null : testsSince(mark);
+            if (lacked != null) lackingPlans.put(key, new Shared<>(made, lacked));
+            else plans.put(key, made);
             return made;
         });
+        // For those who waited for another thread to make it.
+        if (streets != null) usable(lackingPlans.get(key));
+        return plan;
     }
 
     // With no canopy data the base generator can also draw individual giant trees at
@@ -597,7 +622,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private CityPlan.Cell placementCell(int x, int z) {
         int cx = x >> 4, cz = z >> 4;
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
-        CityPlan cached = plans.get(key);
+        CityPlan cached = planned(key);
         if (cached != null) return cached.cells[(z & 15)*16 + (x & 15)];
         FarJob job = horizonCities() ? farJob.get() : null;
         if (job == null || !job.treeCandidates()) return plan(cx, cz).cells[(z & 15)*16 + (x & 15)];
@@ -630,7 +655,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     boolean landingIfReady(int x, int z, Executor workers) {
         int cx = x >> 4, cz = z >> 4;
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
-        CityPlan ready = plans.get(key);
+        CityPlan ready = planned(key);
         if (ready != null) return open(ready, x, z);
         if (landingRequests.size() < 16 && landingRequests.add(key)) {
             workers.execute(() -> {
@@ -658,7 +683,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     // A ray can cross hundreds of kilometres. Use only buildings we have already planned
     // along it. The zoom target itself still gets exact heights and generated blocks.
     @Override public int zoomRayTopY(int x, int z) {
-        CityPlan layout = plans.get(((long) (x >> 4) << 32) ^ ((z >> 4) & 0xffffffffL));
+        CityPlan layout = planned(((long) (x >> 4) << 32) ^ ((z >> 4) & 0xffffffffL));
         if (layout == null) return UNKNOWN_Y;
         CityPlan.Cell cell = layout.cells[(z & 15)*16 + (x & 15)];
         return cell == null ? UNKNOWN_Y : cell.sky();

@@ -4445,7 +4445,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** An answer the maps give, or null where a server refused the file it takes: noted with {@link #lacks}, so that what is made without it is made anew once it has come. */
-    @Nullable private Boolean unlessRefused(java.util.function.BooleanSupplier ask) {
+    @Nullable final Boolean unlessRefused(java.util.function.BooleanSupplier ask) {
         int asOf = mapArrivals.getAsInt();
         try {
             return ask.getAsBoolean();
@@ -10497,7 +10497,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** The tests of what this thread has lacked since {@code mark}; null where it lacked nothing. */
-    @Nullable private List<java.util.function.BooleanSupplier> testsSince(long mark) {
+    @Nullable List<java.util.function.BooleanSupplier> testsSince(long mark) {
         Lacks then = lacks.get();
         if (then.count == mark) return null;
         if (then.gone > mark) return List.of(NEVER);

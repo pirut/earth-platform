@@ -76,7 +76,7 @@ final class CityPlan {
         default boolean warmCoast(int x, int z) { return false; }
         /** Whether so little rain falls at a place that it is a desert. */
         default boolean dry(int x, int z) { return false; }
-        /** How much of the ground round a place trees cover, from 0 to 1. Only asked for by {@link #streets()}. */
+        /** How much of the ground round a place trees cover, from 0 to 1, or NaN if that isn't known for now. Only asked for by {@link #streets()}. */
         default double leafy(int x, int z) { return .3; }
         /** Whether a footpath or track leaves no mark on the ground drawn at a column, or far voxel, as on a glacier. */
         default boolean pathless(int x, int z, int step) { return false; }

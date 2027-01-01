@@ -206,14 +206,21 @@ class CityStreetsTest {
         for (int i = -5; i < 12; i++) {
             houses.add(house(houses.size() + 1, i * 24, 22, 10, 10, 7));
             houses.add(house(houses.size() + 1, i * 24, -16, 10, 10, 7));
+            houses.add(house(houses.size() + 1, i * 24, 54, 10, 10, 7));
+            houses.add(house(houses.size() + 1, i * 24, -48, 10, 10, 7));
         }
-        var cells = new Town(FLAT, "Italy", new Features(houses, List.of(road(-120, 8.5, 260, 8.5, "minor", false, true, "Italy")))).area(0, -4, 96, 26);
+        int lawns = 0;
+        var cells = new Town(FLAT, "Germany", new Features(houses, List.of(road(-120, 8.5, 260, 8.5, "minor", false, true, "Germany")))).area(0, -4, 96, 30);
         for (int x = 0; x < 96; x++) {
             assertEquals(GRAY_CONCRETE, base(paving(cells[x][12])), "carriageway at " + x);
-            assertNotNull(paving(cells[x][8]), "pavement at " + x);
-            assertNotNull(paving(cells[x][17]), "pavement at " + x);
-            for (int z : new int[]{0, 1, 2, 22, 23, 24}) assertNull(cells[x][z], "garden at " + x + ", " + z);
+            assertTrue(paving(cells[x][8]) != null || pit(cells[x][8]), "pavement at " + x);
+            assertTrue(paving(cells[x][17]) != null || pit(cells[x][17]), "pavement at " + x);
+            // A lawn behind the pavement but for the band round a house, and a drive or a path across it.
+            for (int z : new int[]{1, 2, 3, 23, 24}) assertNotNull(cells[x][z], "garden at " + x + ", " + z);
+            if (lawn(cells[x][3])) lawns++;
+            if (lawn(cells[x][23])) lawns++;
         }
+        assertTrue(lawns > 120, "" + lawns);
     }
 
     @Test void mappedParkInACentreStaysGreen() {
@@ -232,7 +239,9 @@ class CityStreetsTest {
         var garden = new Town(FLAT, "Italy", new Features(set, roads, CityWaterfront.raster(0, 0, 160, flags))).area(48, 62, 32, 32);
         var court = new Town(FLAT, "Italy", new Features(set, roads)).area(48, 62, 32, 32);
         for (int z = 0; z < 32; z++) for (int x = 60; x < 68; x++) {
-            assertNull(garden[x - 48][z], "garden at " + x + ", " + (z + 62));
+            // But for the band of stone round the house.
+            if (x == 67) assertNotNull(paving(garden[x - 48][z]));
+            else assertNull(garden[x - 48][z], "garden at " + x + ", " + (z + 62));
             assertNotNull(paving(court[x - 48][z]));
         }
         var unmapped = new Town(FLAT, "Italy", new Features(houses, roads)).area(48, 48, 32, 32);
@@ -840,7 +849,8 @@ class CityStreetsTest {
         for (int z = 0; z < 128; z++) {
             if (Math.floorMod(z, 32) >= 4 && Math.floorMod(z, 32) < 27) continue;
             var cells = town.area(-64, z, 128, 1);
-            for (int x = -64; x < 64; x++) if (x < -12 || x > -4) assertEquals(x < -8, paving(cells[x + 64][0]) != null, "at " + x + ", " + z);
+            // Each house has one kind of ground round it, up to halfway to the next.
+            for (int x = -64; x < 64; x++) if (x < -1 || x > 0) assertEquals(x < 0, !lawn(cells[x + 64][0]), "at " + x + ", " + z);
         }
     }
 
@@ -875,11 +885,19 @@ class CityStreetsTest {
         return block != null && Set.of(GRAY_CONCRETE, WHITE_CONCRETE, DEEPSLATE_TILE_SLAB, SMOOTH_QUARTZ_SLAB, COBBLESTONE, COBBLESTONE_SLAB).contains(block);
     }
 
-    /** The highest block that isn't air, looking down from well above. */
+    /** Whether a planted tree stands in a pavement. */
+    static boolean pit(CityPlan.Cell cell) { return cell != null && cell.state(cell.sky(), 1, CitySampling.NEAR) == COARSE_DIRT.defaultBlockState(); }
+
+    /** Whether a column is a lawn that a house's plot has. */
+    static boolean lawn(CityPlan.Cell cell) {
+        return cell != null && cell.state(cell.sky(), 1, CitySampling.NEAR) == GRASS_BLOCK.defaultBlockState();
+    }
+
+    /** The highest block that isn't air or part of a tree, looking down from well above. */
     private static int highest(CityPlan.Cell cell, int ground) {
         for (int y = 130; y > 40; y--) {
             BlockState state = cell.state(y, 1, CitySampling.NEAR);
-            if (state == null ? y <= ground : !state.isAir()) return y;
+            if (state == null ? y <= ground : !state.isAir() && !state.ignitedByLava()) return y;
         }
         return NONE;
     }
@@ -992,8 +1010,8 @@ class CityStreetsTest {
             var cells = town.area(0, 48, 96, 48);
             int garden = 0;
             for (int x = 0; x < 96; x++) {
-                assertNull(cells[x][7], country + " front garden at " + x);
-                if (cells[x][24] == null) garden++;
+                assertNotNull(paving(cells[x][7]), country + " front at " + x);
+                if (lawn(cells[x][24])) garden++;
             }
             assertTrue(garden > 90, country + " back gardens: " + garden);
         }
@@ -1004,7 +1022,8 @@ class CityStreetsTest {
                 road(-100, 30, 200, 30, "minor", false, true, "Germany"))));
         for (int z = 0; z < 100; z++) for (int x = 0; x < 100; x++) {
             Block block = base(paving(farm.cell(x, z)));
-            if (x % 34 < 26 && z % 34 < 26 || block == null) continue;
+            // The band round a shed is no yard.
+            if ((x + 1) % 34 < 28 && (z + 1) % 34 < 28 || block == null) continue;
             assertNotEquals(TUFF_BRICKS, block, "at " + x + ", " + z);
             if (x > 62 && z > 62) fail("paved yard at " + x + ", " + z);
         }

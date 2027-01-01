@@ -36,7 +36,9 @@ final class CityPlots {
     /** Blocks to a street within which a front yard is no garden. */
     private static final int STOOP = 4;
     /** Blocks between walls or streets up to which there is no room for a garden between them. */
-    private static final int NARROW = 4;
+    private static final int NARROW = 4, WITHIN = NARROW / 2;
+    /** The columns of a round place NARROW + 1 across, x and z in turn. */
+    private static final int[] ROUND = {0, 0, 1, 0, -1, 0, 0, 1, 0, -1, 1, 1, 1, -1, -1, 1, -1, -1, 2, 0, -2, 0, 0, 2, 0, -2, 2, 1, 2, -1, -2, 1, -2, -1, 1, 2, -1, 2, 1, -2, -1, -2};
     /** Blocks from a street's edge to a house up to which it has a path or a drive. */
     static final int WAY = 24;
     /** Blocks from a trunk to the outermost leaves, and between one trunk and the next. */
@@ -181,18 +183,19 @@ final class CityPlots {
         roads(west, north, wide, MARGIN - NARROW - 1, hard);
         for (int z = 0, i = 0; z < LOT; z++) for (int x = 0; x < LOT; x++, i++) if (hard[(z + MARGIN) * wide + x + MARGIN]) flags[i] |= STREET;
         for (int i = 0; i < hard.length; i++) hard[i] |= built[i];
-        for (int z = 0, i = 0; z < LOT; z++) for (int x = 0; x < LOT; x++, i++) {
+        // A column has room round it if it is in some round place, NARROW + 1 across, without a wall or street.
+        boolean[] roomy = new boolean[LOT * LOT];
+        for (int z = -WITHIN; z < LOT + WITHIN; z++) for (int x = -WITHIN; x < LOT + WITHIN; x++) {
             int k = (z + MARGIN) * wide + x + MARGIN;
-            if (!hard[k] && (narrow(hard, k, 1) || narrow(hard, k, wide))) flags[i] |= NARROWS;
+            boolean free = !hard[k];
+            for (int n = 0; n < ROUND.length && free; n += 2) free = !hard[k + ROUND[n + 1] * wide + ROUND[n]];
+            for (int n = 0; n < ROUND.length && free; n += 2) {
+                int px = x + ROUND[n], pz = z + ROUND[n + 1];
+                if (px >= 0 && pz >= 0 && px < LOT && pz < LOT) roomy[pz * LOT + px] = true;
+            }
         }
+        for (int i = 0; i < flags.length; i++) if (!roomy[i]) flags[i] |= NARROWS;
         return new Square(owner, flags, houses.toArray(CitySource.Building[]::new));
-    }
-
-    private static boolean narrow(boolean[] hard, int k, int step) {
-        int a = 1, b = 1;
-        while (a <= NARROW && !hard[k - a * step]) a++;
-        while (a + b <= NARROW + 1 && !hard[k + b * step]) b++;
-        return a + b <= NARROW + 1;
     }
 
     /** Marks the columns a street or a path runs over, pavement included. */
@@ -458,25 +461,28 @@ final class CityPlots {
     }
 
     private static final Tree[] BARREN = {};
-    private static final int INSIDE = 3;
+    private static final int INSIDE = CROWN;
 
     private Tree[] trees(int cx, int cz) {
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
         Tree[] known = trees.get(key);
         if (known != null) return known;
-        Tree[] made = square(cx * LOT, cz * LOT) == EMPTY ? BARREN : plant(cx * LOT, cz * LOT), raced = trees.putIfAbsent(key, made);
+        if (square(cx * LOT, cz * LOT) == EMPTY) return BARREN;
+        double leafy = terrain.leafy(cx * LOT + LOT / 2, cz * LOT + LOT / 2);
+        // Not kept where the map of trees is lacking just now.
+        if (Double.isNaN(leafy)) return plant(cx * LOT, cz * LOT, .3);
+        Tree[] made = plant(cx * LOT, cz * LOT, leafy), raced = trees.putIfAbsent(key, made);
         return raced == null ? made : raced;
     }
 
-    private Tree[] plant(int x0, int z0) {
-        double leafy = Math.clamp(terrain.leafy(x0 + LOT / 2, z0 + LOT / 2), 0, 1);
+    private Tree[] plant(int x0, int z0, double leafy) {
         boolean dry = terrain.dry(x0 + LOT / 2, z0 + LOT / 2);
         // Whether a tree has room depends on those round it, which can stand in the next square.
         int west = x0 - APART, north = z0 - APART, wide = LOT + 2 * APART;
         List<int[]> spots = new ArrayList<>();
         List<Road> roads = query.at(west - CityStreets.REACH, north - CityStreets.REACH, wide + 2 * CityStreets.REACH).roads();
         CityStreets.Built built = streets.new Built();
-        for (Road road : roads) along(road, roads, built, west, north, wide, spots, Math.min(.6, (dry ? 0 : .12) + 1.5 * leafy));
+        for (Road road : roads) along(road, roads, built, west, north, wide, spots, Math.min(.85, (dry ? .05 : .3) + 1.2 * leafy));
         java.util.Set<Long> seen = new java.util.HashSet<>();
         for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) for (var house : square(x0 + (i == 0 ? -APART : LOT + APART), z0 + (j == 0 ? -APART : LOT + APART)).houses)
             if (seen.add(house.id())) garden(house, built, west, north, wide, spots, (dry ? 0 : .22) + leafy);
@@ -503,7 +509,7 @@ final class CityPlots {
         return out.toArray(Tree[]::new);
     }
 
-    /** Whether no wall is within a few blocks of a trunk, so that people get past it and the leaves have room. */
+    /** Whether no wall is where the leaves round a trunk go, which leaves room to get past it too. */
     private static boolean clear(CityStreets.Built built, int x, int z) {
         for (int dz = -INSIDE; dz <= INSIDE; dz++) for (int dx = -INSIDE; dx <= INSIDE; dx++) if (built.at(x + dx + .5, z + dz + .5)) return false;
         return true;
@@ -547,8 +553,9 @@ final class CityPlots {
             if (away > CityStreets.REACH + 6) continue;
             int rank = CityPlan.rank(road.kind());
             double cos = Math.abs(dx * (own.endX() - own.x()) + dz * (own.endZ() - own.z())) / Math.sqrt(square) / Math.hypot(own.endX() - own.x(), own.endZ() - own.z());
-            double room = rank < 2 ? 1 : cos > .9 ? .3 : 4;
-            if (away < (road.bridge() ? 8 : streets.design(road, rank).radius) + room) return false;
+            // The map's own line along a pavement is no street: a tree stands beside it. A path that crosses stays free.
+            double room = road.bridge() ? 10 : rank < 2 && cos > .9 ? 1 : streets.design(road, rank).radius + (rank < 2 ? 1 : cos > .9 ? .3 : 4);
+            if (away < room) return false;
         }
         return true;
     }
