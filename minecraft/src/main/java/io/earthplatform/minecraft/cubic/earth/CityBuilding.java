@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.CityKind;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CityUse;
@@ -180,6 +181,8 @@ final class CityBuilding {
     private final boolean bearing;
     /** Unknown in styles before streets-v4. */
     final CityUse use;
+    /** What exactly it is, as far as its rooms go. */
+    final CityKind kind;
     final long seed;
     private final boolean streets;
     // Only streets-v4 keeps these, for its rooms.
@@ -456,6 +459,7 @@ final class CityBuilding {
         rings = feature.rings();
         id = feature.id();
         use = feature.use();
+        kind = feature.kind();
         this.seed = seed;
         streets = terrain.streetCities();
         this.terrain = streets ? terrain : null;
