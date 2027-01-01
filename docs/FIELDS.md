@@ -10,7 +10,15 @@ Cubes saved during a long outage, or over a square that kept failing, stay green
 
 ## Lines, patches and steps
 
-Near ground draws each field's lines along its long side, as drivers do: east to west or north to south, whichever the box round the whole field is longer in, never on a diagonal. A field cut by field tiles is followed through all of them (32 at most) while its square of field data loads, in the background, so every chunk and thread draws the same lines and nothing goes to the network on the thread that asks. Where a further tile cannot be had (offline, or it stays unreadable), or a field runs through more than 32, the direction comes from the field's number alone; where it may still come, the ground is made again later.
+Near ground draws each field's lines along its long side, as drivers do: east to west or north to south, whichever the box round the whole field is longer in, never on a diagonal. A field that a field tile cuts is the exception: its direction comes from its number alone, whatever its shape. Every tile it is in, every session and every level then draws the same lines, and no tile beyond a column's own is ever read for them. The price is that some long cut fields have their rows across the short side, as some real farmers' fields do. Measured on 8 by 8 tiles (December 2026 data):
+
+| Where | Fields cut by a tile | All fields: longer than 2 to 1 and rows across |
+| --- | --- | --- |
+| Beauce | 21.6 % | 1.9 % |
+| Caen | 13.8 % | 0.7 % |
+| Flevoland | 18.1 % | 1.6 % |
+| Iowa | 16.1 % | 2.1 % |
+| Punjab | 2.8 % | 0.4 % |
 
 | Field | Lines |
 | --- | --- |
