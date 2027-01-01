@@ -194,7 +194,7 @@ class CityStyleFixtureTest {
         return out;
     }
 
-    private static List<int[]> cubes() {
+    static List<int[]> cubes() {
         List<int[]> out = new ArrayList<>();
         for (int cx = -5; cx <= 6; cx++) for (int cz = -1; cz <= 6; cz++) for (int cy = 3; cy <= 11; cy++)
             if ((cx + cz & 1) == 0) out.add(new int[]{cx, cy, cz});
@@ -303,17 +303,21 @@ class CityStyleFixtureTest {
                 else writeTown(town);
                 var v3 = digests(city(map, town, CityEarthGenerator.Style.HORIZON_V3));
                 CityEarthGenerator streets = city(map, town, CityEarthGenerator.Style.STREETS_V4);
+                // CityRoofTest has those.
+                streets.regionalRoofs = false;
                 var v4 = digests(streets);
-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,skyline=") + ",streets=v2", v4.remove("stamp"));
+                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,roofs=v1,fronts=v1,skyline=") + ",streets=v2", v4.remove("stamp"));
                 assertEquals(2 + 3 * 9, v3.size());
                 // Homes change the views that show their doors, with the old streets.
                 CityEarthGenerator homes = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));
+                homes.regionalRoofs = false;
                 var doors = digests(homes);
                 doors.remove("stamp");
                 assertEquals(1, buildings(homes).stream().filter(b -> b.home).count(), "the low lot");
                 for (String part : WITH_DOORS) assertNotEquals(v3.get(part), doors.get(part), part);
                 // With its home made an ordinary building nothing at all is different.
                 CityEarthGenerator plain = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));
+                plain.regionalRoofs = false;
                 digests(plain);
                 for (CityBuilding b : buildings(plain)) HOME.set(b, false);
                 for (CityBuilding b : buildings(plain)) for (Field rooms : List.of(ROOMS, OWN)) rooms.set(b, null);
@@ -387,7 +391,7 @@ class CityStyleFixtureTest {
         private static boolean here(int x, int y, int z) { return Math.floorMod(x + 3 * y + 5 * z, 7) == 0; }
         @Override BlockState state(CityBuilding.Slice s, int y) {
             asked.incrementAndGet();
-            assertTrue(y >= s.building().bottom && s.inset() >= 0);
+            assertTrue(y >= s.building().bottom() && s.inset() >= 0);
             BlockState shell = s.shell(y);
             return shell.isAir() && here(s.x(), y, s.z())
                     ? Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING, s.wall().getOpposite()) : shell;
