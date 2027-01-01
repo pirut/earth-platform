@@ -13,6 +13,9 @@ final class Dice {
         return v ^ v >>> 31;
     }
 
+    /** Spreads a small number over all bits. */
+    static long mix(long v) { return new Dice(v).next(); }
+
     /** From 0 up to but not including the bound. */
     int below(int bound) { return bound <= 1 ? 0 : (int) ((next() >>> 33) * bound >>> 31); }
     float unit() { return (next() >>> 40) * 0x1p-24f; }

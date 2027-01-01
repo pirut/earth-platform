@@ -578,6 +578,8 @@ public final class FarRenderer {
         @Nullable final LevelChunkSection[] sections;
         @Nullable final FarSurfacePacket packet;
         final char[] drops;
+        /** How deep its water really is (see {@link io.earthplatform.minecraft.cubic.gen.FarColumn#depths}), or null where the server did not say. */
+        @Nullable final byte[] depths;
         AABB box;
         /** A quick stand-in, shown until the real column asked for in its place comes. */
         final boolean preview;
@@ -676,7 +678,7 @@ public final class FarRenderer {
         /** Where its square and top are in {@link FarRenderer#tops}, or -1 when it holds only air. */
         int topIndex = -1;
 
-        Column(long key, int bottom, @Nullable LevelChunkSection[] sections, char[] drops, @Nullable FarSurfacePacket packet, boolean preview) {
+        Column(long key, int bottom, @Nullable LevelChunkSection[] sections, char[] drops, @Nullable byte[] depths, @Nullable FarSurfacePacket packet, boolean preview) {
             this.key = key;
             this.preview = preview;
             this.level = Far.level(key);
@@ -684,6 +686,7 @@ public final class FarRenderer {
             this.sections = sections;
             this.packet = packet;
             this.drops = drops;
+            this.depths = depths;
             int width = Far.width(level);
             x0 = Far.x(key) * width; z0 = Far.z(key) * width;
             // Drops lower a column by up to a voxel.
@@ -692,8 +695,8 @@ public final class FarRenderer {
             int highest = -1;
             for (int cell = 0; cell < 256; cell++) highest = Math.max(highest, topRow(cell & 15, cell >> 4));
             top = highest < 0 ? Integer.MIN_VALUE : bottom * width + (highest + 1) * Far.voxel(level);
-            ownBytes = FarContent.bytes(sections, packet);
-            print = preview ? 0 : FarContent.print(bottom, sections, drops, packet);
+            ownBytes = FarContent.bytes(sections, packet) + (depths == null ? 0 : depths.length);
+            print = preview ? 0 : FarContent.print(bottom, sections, drops, depths, packet);
         }
 
         /** How many voxel rows it holds. */
@@ -711,7 +714,7 @@ public final class FarRenderer {
             return section == null ? net.minecraft.world.level.block.Blocks.AIR.defaultBlockState() : section.getBlockState(x, row & 15, z);
         }
 
-        FarMesher.Side side() { return new FarMesher.Side(sections, bottom, drops, packet, drawnCubes); }
+        FarMesher.Side side() { return new FarMesher.Side(sections, bottom, drops, packet, drawnCubes, depths); }
 
         int baseY() { return bottom * Far.width(level); }
 
@@ -1312,15 +1315,16 @@ public final class FarRenderer {
     @Nullable private static Column unpack(LocalPipe.FarColumn local) {
         FarSurfacePacket packet = local.packet();
         if (packet != null && packet.level() != Far.level(local.key())) return null;
-        return new Column(local.key(), packet != null ? packet.bottom() : local.bottom(), local.sections(), unsigned(local.drops()), packet, local.preview());
+        return new Column(local.key(), packet != null ? packet.bottom() : local.bottom(), local.sections(), unsigned(local.drops()), local.depths(), packet, local.preview());
     }
 
     @Nullable private Column unpack(CubePayloads.FarColumnData payload) {
         Column column = null;
+        byte[] depths = payload.deep() ? payload.depths() : null;
         if (payload.compact()) {
             try {
                 FarSurfacePacket packet = FarSurfacePacket.decode(payload.packet(), biomes.asHolderIdMap());
-                if (packet.level() == Far.level(payload.key())) column = new Column(payload.key(), packet.bottom(), null, unsigned(payload.drops()), packet, payload.preview());
+                if (packet.level() == Far.level(payload.key())) column = new Column(payload.key(), packet.bottom(), null, unsigned(payload.drops()), depths, packet, payload.preview());
             } catch (java.io.IOException unreadable) {
                 PerfFailures.record(PerfFailures.Stage.PACKET_DECODE, unreadable);
             }
@@ -1330,7 +1334,7 @@ public final class FarRenderer {
                 byte[] bytes = payload.sections().get(i);
                 if (bytes.length > 0) sections[i] = CubeCodec.readSection(bytes, biomes);
             }
-            column = new Column(payload.key(), payload.bottom(), sections, unsigned(payload.drops()), null, payload.preview());
+            column = new Column(payload.key(), payload.bottom(), sections, unsigned(payload.drops()), depths, null, payload.preview());
         }
         return column;
     }
@@ -1840,17 +1844,21 @@ public final class FarRenderer {
             int[] near = new int[2];
             int[] counts = out.counts;
             Far.Window window = new Far.Window(bx, bz, finest, hole, outer);
+            // What a distance past the default adds: it waits behind what is near, and has no say in when that is in.
+            var added = Far.added(bx, bz, finest, hole, outer);
             window.forEach(key -> {
                 counts[4]++;
                 int level = Far.level(key), x = Far.x(key), z = Far.z(key);
                 boolean held = want(key);
                 if (previews && level >= Far.PREVIEW_LEVEL) {
-                    if (!held && level >= BACKDROP_LEVEL) bare.add(key);
+                    // The edge a farther distance adds waits with the nearer rings, behind them (see standInOrder): each list
+                    // is asked for after the one before it, whatever the ranks in them.
+                    if (!held && level >= BACKDROP_LEVEL) (added.test(key) ? bareLater : bare).add(key);
                     else if (!held && level > finest + 1 && !Far.refined(level, x, z, bx, bz, finest, hole, outer)) bareLater.add(key);
                     else { Column column = columns.get(key); if (column != null && column.preview) missing.add(key); }
                 }
                 if (!Far.refined(level, x, z, bx, bz, finest, hole, outer)) {
-                    if (level <= finest + 1 && inView(key, bx, bz, lookX, lookZ)) { near[0]++; if (!held) near[1]++; }
+                    if (level <= finest + 1 && !added.test(key) && inView(key, bx, bz, lookX, lookZ)) { near[0]++; if (!held) near[1]++; }
                     Column has = held ? columns.get(key) : null;
                     boolean isMeshed = has != null && !has.preview && this.meshed.contains(key);
                     counts[0]++;
@@ -1911,9 +1919,11 @@ public final class FarRenderer {
             out.plan.addAll(missing);
             sortByRank(out.again, key -> priority(key, bx, bz, lookX, lookZ, finest, hole, outer, this::childrenReady));
             if (previews) {
-                orderPreviews(zoomBare);
-                orderPreviews(bare);
-                if (near[1] * 8 <= near[0]) orderPreviews(bareLater);
+                orderPreviews(zoomBare, added);
+                orderPreviews(bare, added);
+                // The nearer rings and the edge wait until the ground round the player is in. Where its data cannot be had
+                // that is never: the stand-ins end at the default distance, and the view stops at about 94 km.
+                if (near[1] * 8 <= near[0]) orderPreviews(bareLater, added);
             }
             out.focus.promote(out.plan);
             out.focus.promote(out.previews);
@@ -1948,9 +1958,9 @@ public final class FarRenderer {
             return true;
         }
 
-        private void orderPreviews(LongArrayList keys) {
+        private void orderPreviews(LongArrayList keys, java.util.function.LongPredicate added) {
             keys.removeIf((long key) -> asked.containsKey(key) && tick - asked.get(key) <= RETRY_TICKS);
-            sortByRank(keys, key -> standInOrder(key, bx, bz, lookX, lookZ, finest, hole, outer));
+            sortByRank(keys, key -> standInOrder(key, bx, bz, lookX, lookZ, finest, hole, outer, added));
             out.previews.addAll(keys);
         }
 
@@ -2156,17 +2166,23 @@ public final class FarRenderer {
      * backdrop, then the levels' own rings from the coarsest in, nearest first in each. The real
      * columns come from the player outward, so the two meet in the middle, and the ground round
      * the player, which the real columns reach in a second or two anyway, does not wait behind
-     * stand-ins for it. The finer levels' middles last.
+     * stand-ins for it. Then the edge a distance past the default adds (see {@link Far#DEFAULT_OUTER}),
+     * which is several times the columns of the backdrop inside it: asked for with that, it held up the
+     * stand-ins near by. The finer levels' middles last. The rings near by that are out of view stay behind the
+     * edge in view: ahead of it, the edge a player looks at came about half as late again. The server makes the
+     * edge's stand-ins on threads of their own, so what is near never waits on them there.
      */
-    private long standInOrder(long key, int bx, int bz) {
-        return standInOrder(key, bx, bz, lookX, lookZ, finest, Far.hole(), outer);
+    static long standInOrder(long key, int bx, int bz, double lookX, double lookZ, int finest, int hole, int outer) {
+        return standInOrder(key, bx, bz, lookX, lookZ, finest, hole, outer, Far.added(bx, bz, finest, hole, outer));
     }
 
-    static long standInOrder(long key, int bx, int bz, double lookX, double lookZ, int finest, int hole, int outer) {
+    /** The same, with what the distance adds ({@link Far#added}) already worked out, for a whole list of keys. */
+    private static long standInOrder(long key, int bx, int bz, double lookX, double lookZ, int finest, int hole, int outer,
+            java.util.function.LongPredicate added) {
         int level = Far.level(key), width = Far.width(level);
         long x0 = (long) Far.x(key) * width, z0 = (long) Far.z(key) * width;
         long dx = Math.max(0, Math.max(x0 - bx, bx - (x0 + width))), dz = Math.max(0, Math.max(z0 - bz, bz - (z0 + width)));
-        int tier = level >= BACKDROP_LEVEL ? 0 : Far.refined(level, Far.x(key), Far.z(key), bx, bz, finest, hole, outer) ? 2 : 1;
+        int tier = level >= BACKDROP_LEVEL ? added.test(key) ? 2 : 0 : Far.refined(level, Far.x(key), Far.z(key), bx, bz, finest, hole, outer) ? 3 : 1;
         return (inView(key, bx, bz, lookX, lookZ) ? 0 : 4L << 40) + ((long) tier << 40) + ((long) (Far.MAX_LEVEL - level) << 32) + Math.min(Math.max(dx, dz), (1L << 32) - 1);
     }
 
@@ -2847,6 +2863,7 @@ public final class FarRenderer {
 
     /** Gives a column its new cubes, remeshing it as soon as it needs; {@code lost} when some it had are gone. */
     private void hand(Column column, @Nullable LongOpenHashSet set, boolean lost) {
+        boolean floorMoves = column.depths != null && column.packet != null && (column.drawnCubes == null) != (set == null);
         column.drawnCubes = set;
         if (set != null) masked.add(column);
         else masked.remove(column);
@@ -2856,6 +2873,13 @@ public final class FarRenderer {
         for (int i = 0; i < 4; i++) {
             Column side = beside(column, i);
             if (side != null && side.drawnCubes != null) scheduleMasked(side, lost);
+            // So do all where its water's floor moves between its true height and its voxels' (see FarMesher#floor).
+            else if (side != null && floorMoves) scheduleMasked(side, false);
+        }
+        // Smooth ground takes the height of its corners from the columns across them too.
+        if (floorMoves && column.level >= FarAtmosphere.smoothFrom(cruising)) for (int corner = 0; corner < 4; corner++) {
+            Column diagonal = held(column.diagonal(corner));
+            if (diagonal != null) scheduleMasked(diagonal, false);
         }
     }
 
@@ -2921,6 +2945,7 @@ public final class FarRenderer {
         int free = admission - meshing;
         if (dueColumns.isEmpty()) return;
         admissionBatch.begin(Math.min(free, dueColumns.size()));
+        var added = Far.added(bx, bz, finest, Far.hole(), outer);
         for (Column column : dueColumns) {
             if (!now && column.due > ticks) continue;
             if (column.building) {
@@ -2947,7 +2972,7 @@ public final class FarRenderer {
             // middles still come early, so no sky shows between the horizon and the near ground.
             boolean overGround = column.preview && Far.refined(column.level, Far.x(column.key), Far.z(column.key), bx, bz, finest)
                     && nearSquare(column, bx, bz);
-            if (FIRST_MESH_ORDER && !column.meshed && !overGround) order = column.preview ? standInOrder(column.key, bx, bz) - (4L << 40) : firstMeshOrder(column.key, bx, bz) - (5L << 40);
+            if (FIRST_MESH_ORDER && !column.meshed && !overGround) order = column.preview ? standInOrder(column.key, bx, bz, lookX, lookZ, finest, Far.hole(), outer, added) - (4L << 40) : firstMeshOrder(column.key, bx, bz) - (5L << 40);
             else if (FIRST_MESH_ORDER && column.drawnPick == pickSerial && column.level <= finest + 1) order = priority(column.key, bx, bz) - (5L << 40);
             else order = (column.drawnPick == pickSerial ? 0 : 1L << 40) + priority(column.key, bx, bz);
             admissionBatch.offer(order, column);
@@ -3028,7 +3053,7 @@ public final class FarRenderer {
         for (Direction direction : Direction.values()) shade[direction.get3DDataValue()] = level.getShade(direction, true);
         FarMesher.Job job = new FarMesher.Job(column.key, column.version = nextVersion(), column.level, column.slot, column.x0, column.z0, column.bottom,
                 column.sections, column.drops, sides, diagonals, column.drawnCubes, textured(column.level), looks, faces,
-                ShaderBlocks.ids(), shade, white(), column.packet, FarAtmosphere.smoothFrom(cruising), EarthView.cutsWater(ShaderBlocks.packInUse()));
+                ShaderBlocks.ids(), shade, white(), column.packet, FarAtmosphere.smoothFrom(cruising), EarthView.cutsWater(ShaderBlocks.packInUse()), column.depths);
         meshing++;
         MESHER.execute(() -> {
             if (built.isClosed()) return;
@@ -4568,7 +4593,7 @@ public final class FarRenderer {
             // Not the places left a while ago: the replay would hold them for good, as they were then. They are asked for
             // again on going back, or the replay would never have them.
             if (column.kept && !wantedKeys.contains(column.key)) changedColumns.left(column.key, ticks);
-            else if (column.sent != null) out.accept(column.sent);
+            else if (column.sent != null) out.accept(column.sent.deep() ? new CubePayloads.FarDeepColumn(column.sent) : column.sent);
         }
     }
 
