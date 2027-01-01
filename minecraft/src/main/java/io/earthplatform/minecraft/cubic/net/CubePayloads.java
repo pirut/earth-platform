@@ -497,6 +497,32 @@ public final class CubePayloads {
         @Override public Type<ZoomTile> type() { return TYPE; }
     }
 
+    /**
+     * The places a world draws finer from afar than the ground round them (see {@link Far.Sight}), sent when a player's far terrain
+     * starts, only where there are any. A client without this channel draws them as the ground.
+     */
+    public record FarSights(java.util.List<Far.Sight> sights) implements CustomPacketPayload {
+        public static final int MAX_SIGHTS = 1024;
+        public static final Type<FarSights> TYPE = new Type<>(id("far_sights"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, FarSights> CODEC = StreamCodec.of((buf, p) -> {
+            int count = Math.min(p.sights.size(), MAX_SIGHTS);
+            buf.writeVarInt(count);
+            for (Far.Sight sight : p.sights.subList(0, count)) {
+                buf.writeInt(sight.x());
+                buf.writeInt(sight.z());
+                buf.writeVarInt(sight.radius());
+                buf.writeVarInt(sight.finer());
+            }
+        }, buf -> {
+            int count = buf.readVarInt();
+            if (count < 0 || count > MAX_SIGHTS) throw new IllegalArgumentException("Too many far sights: " + count);
+            java.util.List<Far.Sight> sights = new java.util.ArrayList<>(count);
+            for (int i = 0; i < count; i++) sights.add(new Far.Sight(buf.readInt(), buf.readInt(), buf.readVarInt(), buf.readVarInt()));
+            return new FarSights(java.util.List.copyOf(sights));
+        });
+        @Override public Type<FarSights> type() { return TYPE; }
+    }
+
     /** Version of this group of payloads; NeoForge refuses a connection whose two sides differ. */
     public static final String VERSION = "cubic-4";
 
@@ -523,6 +549,8 @@ public final class CubePayloads {
         registrar.optionalToServer(ZoomRetry.TYPE, ZoomRetry.CODEC, (p, player) -> {
             if (CubicLevel.of(player.serverLevel()) instanceof ServerCubeWorld world) world.zoom().handleRetry(player, p);
         });
+        // Without it a world's sights are drawn as the ground round them.
+        registrar.optionalToClient(FarSights.TYPE, FarSights.CODEC, p -> { if (Loader.INSTANCE.isClient()) CubicClientReceiver.farSights(p); });
         // Optional far-request channels: without them the client waits ten seconds for what does not come, as before.
         registrar.optionalToClient(FarRefused.TYPE, FarRefused.CODEC, p -> { if (Loader.INSTANCE.isClient()) CubicClientReceiver.farRefused(p); });
         registrar.optionalToServer(FarForget.TYPE, FarForget.CODEC, (p, player) -> {

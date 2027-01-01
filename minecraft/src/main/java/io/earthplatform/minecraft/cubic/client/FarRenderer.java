@@ -328,6 +328,10 @@ public final class FarRenderer {
     @Nullable private FarZoom zoom;
     /** The columns the zoomed view's plan splits (see {@link FarZoom#plan}), and those the kept walk split; a new set comes with a new version. */
     private LongOpenHashSet zoomSplit = new LongOpenHashSet(), walkSplit = zoomSplit;
+    /** What of {@link #zoomSplit} is for the world's own {@link #sights}, and stays when a zoom ends. */
+    private LongOpenHashSet sightSplit = zoomSplit;
+    /** The places the server says to draw finer than the ground round them. */
+    private List<Far.Sight> sights = List.of();
     private int zoomVersion, walkZoomVersion;
     @Nullable private ZoomWalkChanges changedZoomRoots;
     private float focal;
@@ -1644,7 +1648,7 @@ public final class FarRenderer {
                         patch == null || zoomView == null ? null : patch.ring(),
                         plannerColumns, plannerMeshed, walkSplit, zoomSplit, wantedKeys,
                         previewsOffered && PREVIEWS, previewsAsked.clone(), ticks, new PlanResult(),
-                        plannerHeld, !replay);
+                        plannerHeld, !replay, sights);
                 var batch = plannedBatch = changedColumns;
                 changedColumns = new FarPlanColumns<>();
                 pendingPlan = CompletableFuture.supplyAsync(() -> {
@@ -1734,9 +1738,9 @@ public final class FarRenderer {
             hasZoomPlanPose = false;
             zoomPlans.cancel();
             zoom = null;
-            if (!zoomSplit.isEmpty()) {
+            if (zoomSplit != sightSplit) {
                 changedZoomRoots = null;
-                zoomSplit = new LongOpenHashSet();
+                zoomSplit = sightSplit;
                 zoomVersion++;
             }
         }
@@ -1832,7 +1836,7 @@ public final class FarRenderer {
             @Nullable FarZoom.Ring ring, Long2ObjectOpenHashMap<Column> columns, LongOpenHashSet meshed,
             LongOpenHashSet walkSplit, LongOpenHashSet oldSplit, LongOpenHashSet oldWanted,
             boolean previews, Long2IntOpenHashMap asked, int tick, PlanResult out,
-            @Nullable FarPlanHeld held, boolean asks) {
+            @Nullable FarPlanHeld held, boolean asks, List<Far.Sight> sights) {
         PlanSnapshot compute() {
             LongArrayList missing = new LongArrayList();
             LongArrayList bare = new LongArrayList();
@@ -1893,6 +1897,17 @@ public final class FarRenderer {
                         Column column = columns.get(key);
                         if (column != null && column.preview) zoomMissing.add(key);
                     }
+                }
+            }
+            FarSights.plan(sights, bx, bz, finest, hole, outer, window::contains, view == null ? split : out.sightSplit, zoomed::add);
+            if (view != null) split.addAll(out.sightSplit);
+            // The ones a zoomed view did not ask for already. A column drawn coarser stands in for them, so they take their turn.
+            for (long key : zoomed) if (!out.wanted.contains(key)) {
+                counts[4]++;
+                if (!want(key)) missing.add(key);
+                else {
+                    Column column = columns.get(key);
+                    if (column != null && column.preview) missing.add(key);
                 }
             }
             sortByRank(missing, key -> priority(key, bx, bz, lookX, lookZ, finest, hole, outer, this::childrenReady));
@@ -1972,6 +1987,8 @@ public final class FarRenderer {
         final LongArrayList returned = new LongArrayList(), again = new LongArrayList();
         int held;
         long heldBytes;
+        /** The part of {@link #split} for the world's sights, where a zoomed view splits more: the same set where none does. */
+        LongOpenHashSet sightSplit = new LongOpenHashSet();
         final LongOpenHashSet zoomRoots = new LongOpenHashSet();
         ZoomWalkChanges walkChanges;
     }
@@ -2052,6 +2069,7 @@ public final class FarRenderer {
             zoomSplit = out.split;
             zoomVersion++;
         }
+        sightSplit = input.view == null ? zoomSplit : out.sightSplit;
         this.zoom = input.view;
         zoomSeen = zoomed.size();
         zoomWanted = zoomed.size();
@@ -4552,6 +4570,7 @@ public final class FarRenderer {
     void snapshot(java.util.function.Consumer<net.minecraft.network.protocol.common.custom.CustomPacketPayload> out) {
         // No stand-ins are offered in a replay: its server answers no requests.
         out.accept(new CubePayloads.EarthScale(metresPerBlock, false, projectionId));
+        if (!sights.isEmpty()) out.accept(new CubePayloads.FarSights(sights));
         for (Column column : columns.values()) {
             // Not the places left a while ago: the replay would hold them for good, as they were then. They are asked for
             // again on going back, or the replay would never have them.
@@ -4568,6 +4587,13 @@ public final class FarRenderer {
         // The first plan went out before the server said so: plan again now, to ask for the stand-ins at once.
         if (previews && !previewsOffered) planNow = true;
         previewsOffered = previews;
+    }
+
+    /** Sets the places to draw finer than the ground round them, from the server. */
+    public void sights(List<Far.Sight> sights) {
+        if (sights.equals(this.sights)) return;
+        this.sights = List.copyOf(sights);
+        planNow = true;
     }
 
     /** An Earth world's metres per block at the equator, or 0 before the server says or outside Earth worlds. */

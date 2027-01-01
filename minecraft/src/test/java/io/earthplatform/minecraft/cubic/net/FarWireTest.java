@@ -148,4 +148,15 @@ class FarWireTest {
         bluff.writeVarInt(Integer.MAX_VALUE);
         assertThrows(io.netty.handler.codec.DecoderException.class, () -> CubePayloads.FarForget.CODEC.decode(bluff));
     }
+
+    @Test void theSightsOfAWorldCrossWholeAndNoLongerThanAllowed() {
+        var sights = List.of(new Far.Sight(-2_573_114, 877_310, 6, 2), new Far.Sight(0, Integer.MIN_VALUE, 512, 1));
+        var buffer = buffer();
+        CubePayloads.FarSights.CODEC.encode(buffer, new CubePayloads.FarSights(sights));
+        assertEquals(sights, CubePayloads.FarSights.CODEC.decode(buffer).sights());
+        assertEquals(0, buffer.readableBytes());
+        var bluff = buffer();
+        bluff.writeVarInt(Integer.MAX_VALUE);
+        assertThrows(IllegalArgumentException.class, () -> CubePayloads.FarSights.CODEC.decode(bluff));
+    }
 }

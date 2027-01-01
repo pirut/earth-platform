@@ -10,6 +10,7 @@ final class CubicClientReceiver {
     static void changes(CubePayloads.BlockChanges payload) { ClientCubeWorld world = ClientCubeWorld.current(); if (world != null) world.apply(payload); }
     static void far(CubePayloads.FarColumnData payload) { ClientCubeWorld world = ClientCubeWorld.current(); if (world != null) world.far().receive(payload); }
     static void scale(CubePayloads.EarthScale payload) { ClientCubeWorld world = ClientCubeWorld.current(); if (world != null) world.far().scale(payload.metresPerBlock(), payload.previews(), payload.projectionId()); }
+    static void farSights(CubePayloads.FarSights payload) { ClientCubeWorld world = ClientCubeWorld.current(); if (world != null) world.far().sights(payload.sights()); }
     static void farRefused(CubePayloads.FarRefused payload) { ClientCubeWorld world = ClientCubeWorld.current(); if (world != null) world.farRefused(payload); }
     static void farAsOf(CubePayloads.FarAsOf payload) { ClientCubeWorld world = ClientCubeWorld.current(); if (world != null) world.far().asOf(payload); }
     static void farSame(CubePayloads.FarSame payload) { ClientCubeWorld world = ClientCubeWorld.current(); if (world != null) world.far().same(payload); }

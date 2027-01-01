@@ -315,6 +315,9 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     /** Whether cacti may grow naturally at a column. */
     protected boolean cacti(int x, int z) { return true; }
 
+    /** Whether pumpkins may grow wild in the grass at a column. */
+    protected boolean pumpkins(int x, int z) { return true; }
+
     /** Whether the water over a column is iced over: by default wherever its biome freezes. */
     protected boolean iced(Surface surface, int x, int z) { return surface.biome().value().getBaseTemperature() < 0.15f; }
     /** Whether submerged plants grow in open water; frozen oceans stay bare even between ice floes. */

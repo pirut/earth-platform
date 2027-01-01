@@ -107,12 +107,12 @@ class FarLeadTest {
         oldWanted.add(key);
         return new FarRenderer.PlanSnapshot(bx, bz, lead, FINEST, HOLE, OUTER, 1, 0, null, Vec3.ZERO, 0, 0, FarZoom.Motion.STILL, 0, 0, null,
                 columns, meshed, new LongOpenHashSet(), new LongOpenHashSet(), oldWanted,
-                previews, new Long2IntOpenHashMap(), 20, new FarRenderer.PlanResult(), null, false).compute().out();
+                previews, new Long2IntOpenHashMap(), 20, new FarRenderer.PlanResult(), null, false, java.util.List.of()).compute().out();
     }
 
     private static FarRenderer.PlanResult plan(int bx, int bz, int[] lead) {
         return new FarRenderer.PlanSnapshot(bx, bz, lead, FINEST, HOLE, OUTER, 1, 0, null, Vec3.ZERO, 0, 0, FarZoom.Motion.STILL, 0, 0, null,
                 new Long2ObjectOpenHashMap<>(), new LongOpenHashSet(), new LongOpenHashSet(), new LongOpenHashSet(),
-                new LongOpenHashSet(), false, new Long2IntOpenHashMap(), 20, new FarRenderer.PlanResult(), null, false).compute().out();
+                new LongOpenHashSet(), false, new Long2IntOpenHashMap(), 20, new FarRenderer.PlanResult(), null, false, java.util.List.of()).compute().out();
     }
 }
