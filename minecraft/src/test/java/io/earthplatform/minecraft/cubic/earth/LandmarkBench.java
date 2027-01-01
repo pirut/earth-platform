@@ -569,7 +569,7 @@ class LandmarkBench {
         return image;
     }
 
-    private static int trace(Volume v, double ox, double oy, double oz, double dx, double dy, double dz) {
+    static int trace(Volume v, double ox, double oy, double oz, double dx, double dy, double dz) {
         ox -= v.x0; oz -= v.z0;
         double size = v.wide*v.step, in = 0, out = 1e9;
         double[][] slabs = {{ox, dx}, {oz, dz}};
