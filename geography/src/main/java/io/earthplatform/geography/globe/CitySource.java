@@ -36,16 +36,19 @@ public final class CitySource {
 
     /**
      * One outer ring and zero or more courtyards. Heights are metres above local ground. {@code use} is
-     * {@link CityUse#UNKNOWN} unless the source was asked for uses. A part split from a building keeps its parent's use.
+     * {@link CityUse#UNKNOWN} and {@code kind} {@link CityKind#NONE} unless the source was asked for uses. A part split from a building keeps both of its parent.
      */
-    public record Building(long id, List<double[]> rings, int height, int base, String colour, Building parent, CityUse use) {
+    public record Building(long id, List<double[]> rings, int height, int base, String colour, Building parent, CityUse use, CityKind kind) {
         public Building(long id, List<double[]> rings, int height, int base, String colour) {
             this(id, rings, height, base, colour, null);
         }
         public Building(long id, List<double[]> rings, int height, int base, String colour, Building parent) {
-            this(id, rings, height, base, colour, parent, parent == null ? CityUse.UNKNOWN : parent.use);
+            this(id, rings, height, base, colour, parent, parent == null ? CityUse.UNKNOWN : parent.use, parent == null ? CityKind.NONE : parent.kind);
         }
-        private Building withUse(CityUse value) { return new Building(id, rings, height, base, colour, parent, value); }
+        public Building(long id, List<double[]> rings, int height, int base, String colour, Building parent, CityUse use) {
+            this(id, rings, height, base, colour, parent, use, CityKind.NONE);
+        }
+        private Building with(CityUses.Found found) { return new Building(id, rings, height, base, colour, parent, found.use(), found.kind()); }
     }
     /**
      * Mapped road attributes. {@code direction} is -1, 0 or +1 along the segment from (x, z) to (endX, endZ).
@@ -685,10 +688,10 @@ public final class CitySource {
             double scale = projection.groundMetresPerBlock((west + east) / 2, (north + south) / 2);
             long squareMetres = Math.round(areaSize(outline) / 2 * scale * scale);
             var pieces = copies.stream().map(c -> new CityUses.Piece(c.tx, c.ty, c.lot.raw.rings(), c.uses)).toList();
-            CityUse use = CityUses.of(pieces, squareMetres, whole.height, whole.base, whole.base == 0 && whole.height <= CityUse.TALLEST_RUIN);
+            CityUses.Found found = CityUses.of(pieces, squareMetres, whole.height, whole.base, whole.base == 0 && whole.height <= CityUse.TALLEST_RUIN);
             // The roof of a temple, mapped as a part of its own, needs what is under it.
-            if (use == CityUse.RUINS && copies.stream().anyMatch(this::carries)) use = CityUses.of(pieces, squareMetres, whole.height, whole.base, false);
-            return whole.withUse(use);
+            if (found.use() == CityUse.RUINS && copies.stream().anyMatch(this::carries)) found = CityUses.of(pieces, squareMetres, whole.height, whole.base, false);
+            return whole.with(found);
         }
 
         /** Whether a raised part of a building is mapped over a copy. */
