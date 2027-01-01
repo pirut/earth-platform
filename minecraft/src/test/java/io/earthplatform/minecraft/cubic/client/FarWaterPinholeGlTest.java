@@ -81,6 +81,8 @@ class FarWaterPinholeGlTest {
     private static final class Scene {
         int width = WIDTH, height = HEIGHT, voxel = VOXEL, across = ACROSS, from = -ALONG, to = ALONG;
         float up, yaw, pitch, fov = 70.0F, near = 0.05F, far = 20000.0F, curve;
+        /** Where the camera stands within the sea's blocks. */
+        float cameraZ = 11.77F;
         /** The sea between these distances ahead is checked, by the row of pixels; all of the screen with no far one. */
         float nearest, farthest;
 
@@ -141,7 +143,7 @@ class FarWaterPinholeGlTest {
         GL15C.glBindBuffer(GL15C.GL_ELEMENT_ARRAY_BUFFER, elements);
         Random random = new Random(7);
         // A camera a little off the blocks' corners, as a player stands.
-        float cameraX = 37.31F, cameraZ = 11.77F;
+        float cameraX = 37.31F, cameraZ = scene.cameraZ;
         for (int cz = scene.from; cz < scene.to; cz++) for (int cx = -scene.across; cx < scene.across; cx++) {
             List<float[]> quads = column(random, scene.voxel);
             float[] data = new float[quads.size() * 12];
@@ -190,51 +192,60 @@ class FarWaterPinholeGlTest {
         return new Seen(holes, rows, twice);
     }
 
-@Test void noPinholeWhereMergedWaterMeetsMidEdge() throws IOException {
-    List<Scene> scenes = new ArrayList<>();
-    for (float yaw : new float[] {0, 0.3F, 0.785F, 1.4F}) {
-        for (float up : new float[] {12, 40, 300, 1400}) scenes.add(new Scene(up, yaw).between(up * 2, Math.max(2500, up * 2 + 400)));
-        // A player on the shore, out to the first row of sea under the horizon.
-        scenes.add(new Scene(1.62F, yaw).between(20, 6000));
+    @Test void noPinholeWhereMergedWaterMeetsMidEdge() throws IOException {
+        List<Scene> scenes = new ArrayList<>();
+        for (float yaw : new float[] {0, 0.3F, 0.785F, 1.4F}) {
+            for (float up : new float[] {12, 40, 300, 1400}) scenes.add(new Scene(up, yaw).between(up * 2, Math.max(2500, up * 2 + 400)));
+            // A player on the shore, out to the first row of sea under the horizon.
+            scenes.add(new Scene(1.62F, yaw).between(20, 6000));
+        }
+        int total = 0;
+        StringBuilder found = new StringBuilder();
+        for (Scene scene : scenes) {
+            Seen seen = draw(scene);
+            assertTrue(seen.rows > 0, "nothing checked " + scene.up + " up");
+            total += seen.holes;
+            found.append(scene.up).append(" up, yaw ").append(scene.yaw).append(": ").append(seen.holes).append("; ");
+        }
+        System.out.println("far water pinholes " + total + ": " + found);
+        assertEquals(0, total, found.toString());
     }
-    int total = 0;
-    StringBuilder found = new StringBuilder();
-    for (Scene scene : scenes) {
+
+    /** A hair off due north, edges slope too little to see on screen and still have to be reached over. */
+    @Test void noPinholeAHairOffDueNorth() throws IOException {
+        Scene scene = new Scene(1.62F, 0.000075F).between(20, 6000);
+        scene.cameraZ = 11.231005F;
         Seen seen = draw(scene);
-        assertTrue(seen.rows > 0, "nothing checked " + scene.up + " up");
-        total += seen.holes;
-        found.append(scene.up).append(" up, yaw ").append(scene.yaw).append(": ").append(seen.holes).append("; ");
+        assertTrue(seen.rows > 0);
+        assertEquals(0, seen.holes);
     }
-    System.out.println("far water pinholes " + total + ": " + found);
-    assertEquals(0, total, found.toString());
-}
 
-/** From 6,500 blocks up through a narrow view, level 6 water bent by the Earth's curve. */
-@Test void noPinholeInCurvedWaterThroughANarrowView() throws IOException {
-    Scene scene = new Scene(6500, 0);
-    scene.width = 2 * WIDTH;
-    scene.height = 2 * HEIGHT;
-    scene.fov = 7.0F;
-    scene.pitch = 0.16F;
-    scene.near = 2000;
-    scene.far = 300000;
-    scene.voxel = 64;
-    scene.across = 10;
-    scene.from = -72;
-    scene.to = -20;
-    scene.curve = EarthView.full(1.0);
-    Seen seen = draw(scene);
-    assertEquals(scene.height, seen.rows);
-    assertEquals(0, seen.holes, "curved water holes");
-}
-
-/** Looking exactly north, east, south or west, level edges are not reached over: no long line of water drawn twice. */
-@Test void noLongLineDrawnTwiceLookingDueNorthOrEast() throws IOException {
-    int longest = 0;
-    for (float up : new float[] {1.62F, 12, 300}) {
-        for (int quarter = 0; quarter < 4; quarter++) longest = Math.max(longest, draw(new Scene(up, (float) (quarter * Math.PI / 2))).twice);
+    /** From 6,500 blocks up through a narrow view, level 6 water bent by the Earth's curve. */
+    @Test void noPinholeInCurvedWaterThroughANarrowView() throws IOException {
+        Scene scene = new Scene(6500, 0);
+        scene.width = 2 * WIDTH;
+        scene.height = 2 * HEIGHT;
+        scene.fov = 7.0F;
+        scene.pitch = 0.16F;
+        scene.near = 2000;
+        scene.far = 300000;
+        scene.voxel = 64;
+        scene.across = 10;
+        scene.from = -72;
+        scene.to = -20;
+        scene.curve = EarthView.full(1.0);
+        Seen seen = draw(scene);
+        assertEquals(scene.height, seen.rows);
+        assertEquals(0, seen.holes, "curved water holes");
     }
-    System.out.println("far water longest row drawn twice " + longest);
-    assertTrue(longest < WIDTH / 2, "a line of " + longest + " pixels drawn twice");
-}
+
+    /** Looking exactly north, east, south or west, level edges are not reached over: no long line of water drawn twice. */
+    @Test void noLongLineDrawnTwiceLookingDueNorthOrEast() throws IOException {
+        int longest = 0;
+        for (float up : new float[] {1.62F, 12, 300}) {
+            for (int quarter = 0; quarter < 4; quarter++) longest = Math.max(longest, draw(new Scene(up, (float) (quarter * Math.PI / 2))).twice);
+        }
+        System.out.println("far water longest row drawn twice " + longest);
+        assertTrue(longest < WIDTH / 2, "a line of " + longest + " pixels drawn twice");
+    }
 }

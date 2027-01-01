@@ -50,7 +50,7 @@ void main() {
             vec2 alongX = clip[0].xy * at.w - at.xy * clip[0].w, alongZ = clip[2].xy * at.w - at.xy * clip[2].w;
             vec2 tilt = vec2(min(abs(alongZ.x), abs(alongZ.y)) / max(length(alongZ), 1e-12),
                     min(abs(alongX.x), abs(alongX.y)) / max(length(alongX), 1e-12));
-            reach *= step(vec2(1e-6), tilt);
+            reach *= step(vec2(1e-7), tilt);
         }
         pos.xz += outward * reach;
     }
