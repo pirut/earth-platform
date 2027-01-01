@@ -65,7 +65,10 @@ final class FarMesher {
 
     /** A same-level column next to this one: north, south, west, east. */
     record Side(@Nullable LevelChunkSection[] sections, int bottom, char[] drops, @Nullable FarSurfacePacket packet,
-                @Nullable LongOpenHashSet drawn) {
+                @Nullable LongOpenHashSet drawn, @Nullable byte[] depths) {
+        Side(@Nullable LevelChunkSection[] sections, int bottom, char[] drops, @Nullable FarSurfacePacket packet, @Nullable LongOpenHashSet drawn) {
+            this(sections, bottom, drops, packet, drawn, null);
+        }
         Side(@Nullable LevelChunkSection[] sections, int bottom, char[] drops) { this(sections, bottom, drops, null, null); }
         Side(@Nullable LevelChunkSection[] sections, int bottom, char[] drops, @Nullable FarSurfacePacket packet) {
             this(sections, bottom, drops, packet, null);
@@ -77,7 +80,14 @@ final class FarMesher {
     record Job(long key, int version, int level, int slot, int x0, int z0, int bottom, LevelChunkSection[] sections, char[] drops,
                @Nullable Side[] sides, @Nullable Side[] diagonals, @Nullable LongOpenHashSet drawn, boolean textured, FarLooks looks,
                FarFaces faces, @Nullable Object2IntMap<BlockState> shaderIds, float[] shade, float[] white, @Nullable FarSurfacePacket packet,
-               int smoothFrom, boolean cutsWater) {
+               int smoothFrom, boolean cutsWater, @Nullable byte[] depths) {
+        Job(long key, int version, int level, int slot, int x0, int z0, int bottom, LevelChunkSection[] sections, char[] drops,
+            @Nullable Side[] sides, @Nullable Side[] diagonals, @Nullable LongOpenHashSet drawn, boolean textured, FarLooks looks,
+            FarFaces faces, @Nullable Object2IntMap<BlockState> shaderIds, float[] shade, float[] white, @Nullable FarSurfacePacket packet,
+            int smoothFrom, boolean cutsWater) {
+            this(key,version,level,slot,x0,z0,bottom,sections,drops,sides,diagonals,drawn,textured,looks,faces,shaderIds,shade,white,packet,smoothFrom,
+                    cutsWater,null);
+        }
         Job(long key, int version, int level, int slot, int x0, int z0, int bottom, LevelChunkSection[] sections, char[] drops,
             @Nullable Side[] sides, @Nullable Side[] diagonals, @Nullable LongOpenHashSet drawn, boolean textured, FarLooks looks,
             FarFaces faces, @Nullable Object2IntMap<BlockState> shaderIds, float[] shade, float[] white, @Nullable FarSurfacePacket packet,
@@ -100,21 +110,54 @@ final class FarMesher {
             if (packet == null || packet.editCount() == 0) return this;
             return new Job(key, version, level, slot, x0, z0, bottom,
                     packet.materializeForMeshing().toArray(LevelChunkSection[]::new), drops, sides, diagonals,
-                    drawn, textured, looks, faces, shaderIds, shade, white, null, smoothFrom, cutsWater);
+                    drawn, textured, looks, faces, shaderIds, shade, white, null, smoothFrom, cutsWater, depths);
         }
         Job dense() {
             Side[] plainSides=denseSides(sides),plainDiagonals=denseSides(diagonals);
             if(packet==null&&plainSides==sides&&plainDiagonals==diagonals)return this;
             return new Job(key,version,level,slot,x0,z0,bottom,packet==null?sections:packet.materializeForMeshing().toArray(LevelChunkSection[]::new),drops,
-                    plainSides,plainDiagonals,drawn,textured,looks,faces,shaderIds,shade,white,null,smoothFrom,cutsWater);
+                    plainSides,plainDiagonals,drawn,textured,looks,faces,shaderIds,shade,white,null,smoothFrom,cutsWater,depths);
         }
     }
+    /** For {@link #floor}: the ground goes by its voxels. */
+    static final int NO_FLOOR = Integer.MIN_VALUE;
+    /** How far a still water block's surface stands below its top, in 1/{@link #UNIT} blocks. */
+    private static final int WATER_GAP = Math.round((1 - Far.WATER_SURFACE) * UNIT);
+
+    /**
+     * Whether the ground under a column's water is drawn where it really stands, rather than where its voxels end. Its
+     * neighbours ask this of it too, and must get the same answer: only a column as it came, in runs, and with none of
+     * its cubes drawn up close, as what those hide goes by voxels.
+     */
+    static boolean trueFloors(@Nullable FarSurfacePacket packet, @Nullable LevelChunkSection[] sections, @Nullable LongOpenHashSet drawn, @Nullable byte[] depths) {
+        return depths != null && packet != null && sections == null && packet.editCount() == 0 && (drawn == null || drawn.isEmpty());
+    }
+
+    /**
+     * Where the ground under a voxel column's water really ends, in 1/{@link #UNIT} blocks over the column's base, or
+     * {@link #NO_FLOOR}. Voxels put it up to a voxel too low, and at least a whole voxel under the water: two blocks of
+     * water over sand were a dark pit 16 blocks deep four levels out, and every level had pits of its own depth, with a
+     * straight edge where two levels meet. A depth more than a voxel from what the voxels say is not this ground's.
+     */
+    static int floor(FarSurfacePacket packet, char[] drops, byte[] depths, int cell, int groundRow, int voxel) {
+        int depth = depths[cell] & 0xFF;
+        if (depth == 0 || depth == 255 || groundRow < 0) return NO_FLOOR;
+        int first = packet.firstRun(cell), run = packet.afterLastRun(cell) - 1;
+        while (run >= first && packet.runState(run).isAir()) run--;
+        if (run < first || !seeThrough(packet.runState(run))) return NO_FLOOR;
+        int surface = (packet.runEnd(run) - 1) * voxel + Math.round(voxel * Far.fill(packet.runState(run))) - drops[cell];
+        while (run >= first && seeThrough(packet.runState(run))) run--;
+        if (run < first || packet.runEnd(run) != groundRow + 1 || packet.runState(run).isAir()) return NO_FLOOR;
+        int floor = surface - depth * UNIT + WATER_GAP;
+        return Math.abs(floor - ((groundRow + 1) * voxel - drops[cell])) <= voxel && floor < surface ? floor : NO_FLOOR;
+    }
+
     @Nullable private static Side[] denseSides(@Nullable Side[] sides) {
         if(sides==null)return null;
         Side[] dense=sides;
         for(int i=0;i<dense.length;i++) if(dense[i]!=null && dense[i].packet!=null) {
             if(dense==sides)dense=sides.clone();
-            Side side=dense[i];dense[i]=new Side(side.packet.materializeForMeshing().toArray(LevelChunkSection[]::new),side.bottom,side.drops,null,side.drawn);
+            Side side=dense[i];dense[i]=new Side(side.packet.materializeForMeshing().toArray(LevelChunkSection[]::new),side.bottom,side.drops,null,side.drawn,side.depths);
         }
         return dense;
     }
@@ -165,7 +208,7 @@ final class FarMesher {
             try {
                 var packet=FarSurfacePacket.fromDense(job.level,job.bottom,job.sections,job.drops);
                 if(packet!=null)job=new Job(job.key,job.version,job.level,job.slot,job.x0,job.z0,job.bottom,job.sections,job.drops,
-                        job.sides,job.diagonals,job.drawn,job.textured,job.looks,job.faces,job.shaderIds,job.shade,job.white,packet,job.smoothFrom,job.cutsWater);
+                        job.sides,job.diagonals,job.drawn,job.textured,job.looks,job.faces,job.shaderIds,job.shade,job.white,packet,job.smoothFrom,job.cutsWater,job.depths);
             }catch(RuntimeException failure){PerfFailures.record(PerfFailures.Stage.RUN_CONVERSION,failure);}
             if(job.packet==null)RUN_FALLBACK.increment();else RUN_USED.increment();
         }
