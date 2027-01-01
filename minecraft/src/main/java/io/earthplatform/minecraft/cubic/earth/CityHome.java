@@ -76,6 +76,8 @@ final class CityHome {
         private Columns columns;
         private final int x0, z0, wide, deep;
         private final int[] known;
+        /** Blocks with a slab on top, which count as high as the slab. */
+        private final java.util.BitSet slabs = new java.util.BitSet();
         /** Blocks that can't be part of a way in: the home itself and its neighbours. */
         private final boolean[] shut;
         /** The lowest part of a building that hangs over a block, far up if there is none. */
@@ -113,7 +115,9 @@ final class CityHome {
             if (x < x0 || z < z0 || x - x0 >= wide || z - z0 >= deep || shut[i]) return CityPlan.NO_FOOTING;
             if (known[i] != Integer.MAX_VALUE) return known[i];
             int y = home.terrain().footing(x, z);
-            return known[i] = y == CityPlan.NO_FOOTING ? y : y - home.bottom();
+            if (y == CityPlan.NO_FOOTING) return known[i] = y;
+            if ((y & 1) != 0) slabs.set(i);
+            return known[i] = (y + 1 >> 1) - home.bottom();
         }
 
         /** Whether people can walk on from a block, and are not in a yard with walls or drops all round. */
@@ -155,6 +159,8 @@ final class CityHome {
             for (int k = 0; k <= MOST_STEPS; k++) {
                 int cx = x + side.dx * k, cz = z + side.dz * k, here = at(cx, cz);
                 if (here == CityPlan.NO_FOOTING) return null;
+                // A slab over the height of the floor is left out right outside the door.
+                if (k == 0 && here == 1 && slabs.get((cz - z0) * wide + cx - x0)) here = 0;
                 boolean joins = switch (way) {
                     case LEVEL -> here == 0 || here == -1;
                     // A step's low edge is half a block up.

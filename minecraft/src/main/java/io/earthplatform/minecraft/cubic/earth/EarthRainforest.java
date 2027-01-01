@@ -65,10 +65,9 @@ final class EarthRainforest {
         return roll < 7 ? Crown.GAP : roll < 34 ? Crown.SMALL : roll < 92 ? Crown.CANOPY : Crown.EMERGENT;
     }
 
-    /** Which green a crown is. Jungle, dark oak and mangrove leaves take the biome's bright tint; the rest are duller. */
+    /** Which green a crown is: nine in ten a mid green with the biome's tint (jungle, dark oak, mangrove), a few olive or light. */
     static Tree leaves(int roll) {
-        return roll < 34 ? Tree.JUNGLE : roll < 56 ? Tree.SPRUCE : roll < 72 ? Tree.AZALEA : roll < 83 ? Tree.DARK_OAK
-                : roll < 93 ? Tree.MANGROVE : Tree.BIRCH;
+        return roll < 46 ? Tree.JUNGLE : roll < 70 ? Tree.DARK_OAK : roll < 90 ? Tree.MANGROVE : roll < 95 ? Tree.AZALEA : Tree.BIRCH;
     }
 
     /**

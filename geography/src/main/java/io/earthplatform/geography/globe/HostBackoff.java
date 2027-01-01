@@ -77,6 +77,8 @@ public final class HostBackoff {
         long pausedAt = NEVER;
         /** When the pauses in a row began, and when the first try did that no answer has followed; guarded by synchronized (this). */
         long slowSince = NEVER, silentSince = NEVER;
+        /** The last HTTP status of 5xx where such replies took the host down, 0 where no answer did; guarded by synchronized (this). */
+        int error;
         volatile String what;
     }
 
@@ -143,9 +145,11 @@ public final class HostBackoff {
         rememberProbeCandidate(health, path, uri);
         URI probeUri = null;
         long outageSince = 0L, silentSince;
+        int error;
         synchronized (health) {
             if (health.downFor == 0) return;
             silentSince = health.silentSince;
+            error = health.error;
             if (System.currentTimeMillis() >= health.downUntil && !health.checking) {
                 health.checking = true;
                 outageSince = health.downSince;
@@ -155,7 +159,8 @@ public final class HostBackoff {
         if (probeUri != null) {
             check(probeUri, health, outageSince);
         }
-        throw missing(uri, what, NO_ANSWER, silentSince, what + " server " + uri.getHost() + " can't be reached; trying it again shortly");
+        // A host that answers with errors is there, and so is the network.
+        throw missing(uri, what, error == 0 ? NO_ANSWER : error, silentSince, what + " server " + uri.getHost() + " can't be reached; trying it again shortly");
     }
 
     /**
@@ -374,6 +379,7 @@ public final class HostBackoff {
             health.triedProbePaths.clear();
             health.downSince = now;
             if (health.silentSince == NEVER) health.silentSince = clock();
+            health.error = isHttp5xx(why) ? Integer.parseInt(((String) why).substring(5, 8)) : 0;
             health.downFor = FIRST_DOWN_MS;
             health.downUntil = now + FIRST_DOWN_MS;
         }

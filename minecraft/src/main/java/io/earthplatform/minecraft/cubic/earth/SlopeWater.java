@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.RefusedDataException;
+import io.earthplatform.geography.globe.HostBackoff;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator.HydroCache;
 import it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -137,8 +138,8 @@ final class SlopeWater {
     private final ConcurrentHashMap<Long, Walk> walks = new ConcurrentHashMap<>();
     /** How long, in nanoseconds, a refused answer is given without a look at the data. */
     static final long RETRY = TimeUnit.SECONDS.toNanos(10);
-    /** Until when a refusal is believed, and {@link Site#arrivals} at that time. */
-    private record Pause(long until, int arrivals) {}
+    /** Until when a refusal is believed, {@link Site#arrivals} at that time, and what it told of the host. */
+    private record Pause(long until, int arrivals, @Nullable HostBackoff.Trouble trouble) {}
     /** The tiles that could not be read, and the cells of bodies that could not be judged. No answers: only a wait. */
     private final ConcurrentHashMap<Long, Pause> lackingTiles = new ConcurrentHashMap<>(), lackingCells = new ConcurrentHashMap<>();
     private static final int MOST_LACKING = 1 << 17;
@@ -254,7 +255,7 @@ final class SlopeWater {
                 if (site.sea(bx, bz)) tile[WORDS + (k >> 6)] |= 1L << (k & 63);
             }
         } catch (RefusedDataException refused) {
-            lack(lackingTiles, at, pauseFrom(asOf));
+            lack(lackingTiles, at, pauseFrom(asOf, refused));
             throw refused;
         }
         tiles.put(at, any ? tile : DRY);
@@ -270,12 +271,13 @@ final class SlopeWater {
     }
 
     private void checkLacking(ConcurrentHashMap<Long, Pause> lacking, long at) {
-        if (pause(lacking, at) != null) throw waiting();
+        Pause pause = pause(lacking, at);
+        if (pause != null) throw waiting(pause);
     }
 
-    private static RefusedDataException waiting() { return new RefusedDataException("Data to judge water by was refused a moment ago"); }
+    private static RefusedDataException waiting(Pause pause) { return new RefusedDataException("Data to judge water by was refused a moment ago", pause.trouble); }
 
-    private Pause pauseFrom(int asOf) { return new Pause(clock.getAsLong() + RETRY, asOf); }
+    private Pause pauseFrom(int asOf, RefusedDataException refused) { return new Pause(clock.getAsLong() + RETRY, asOf, refused.trouble()); }
 
     /** Notes a refusal, unless this thread was only interrupted. */
     private static void lack(ConcurrentHashMap<Long, Pause> lacking, long at, Pause pause) {
@@ -310,7 +312,7 @@ final class SlopeWater {
                 if (end instanceof Pause pause) {
                     // The same wait for the whole body, not one begun anew.
                     mine.pause = pause;
-                    throw waiting();
+                    throw waiting(pause);
                 }
                 other = (Walk) end;
                 if (other == null) {
@@ -330,8 +332,8 @@ final class SlopeWater {
                 if (Thread.currentThread().isInterrupted()) throw interrupted;
             } catch (Throwable failure) {
                 // The body's own cells: another body in the same tile may well be judged.
-                if (failure instanceof RefusedDataException) {
-                    Pause pause = mine.pause != null ? mine.pause : pauseFrom(asOf);
+                if (failure instanceof RefusedDataException refused) {
+                    Pause pause = mine.pause != null ? mine.pause : pauseFrom(asOf, refused);
                     for (int c = 0; c < mine.cells.size(); c++) lack(lackingCells, mine.cells.getLong(c), pause);
                 }
                 // Nor is what this one could not have for being interrupted missing for those who wait for it.

@@ -410,7 +410,8 @@ class CityHomeTest {
         writeVillage(save);
         try (var map = CityStyleFixtureTest.land()) {
             CityEarthGenerator before = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.HORIZON_V3);
-            CityEarthGenerator after = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
+            // The style's streets change the ground, seen from afar too. Here only the homes count.
+            CityEarthGenerator after = CityStyleFixtureTest.withoutStreets(CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4));
             after.regionalRoofs = false;
             Map<BlockPos, BlockState> changed = new HashMap<>();
             for (var c : villageCubes()) after.generateZoom(c.get(0), c.get(1), c.get(2));
@@ -846,7 +847,7 @@ class CityHomeTest {
                 for (CityBuilding home : CityStyleFixtureTest.buildings(city)) {
                     CityHome.Porch porch = home.home ? home.porch() : CityHome.Porch.NONE;
                     for (int k = 0; porch.built() && k < porch.length(); k++) {
-                        int x = porch.x(k), y = porch.y(k), z = porch.z(k), foot = city.footing(x, z);
+                        int x = porch.x(k), y = porch.y(k), z = porch.z(k), foot = city.footing(x, z) >> 1;
                         steps++;
                         assertSame(porch.block(k), world.at(x, y, z));
                         if (foot < y - 1 && city.land(x, z) > foot) dug++;
@@ -857,6 +858,24 @@ class CityHomeTest {
             }
         }
         assertTrue(steps > 0 && dug > 0, steps + " steps, " + dug + " over ground dug away");
+    }
+
+    @Test void aSlabRightOutsideADoorIsNoReasonToDig() {
+        Town town = new Town() {
+            // A lane along the front wall, half a block over the floor.
+            @Override public int land(int x, int z) { return 64; }
+            @Override public int footing(int x, int z) { return z < 0 ? 129 : 128; }
+            @Override public boolean carriageway(int x, int z) { return z < 0 && z > -7; }
+        };
+        CityBuilding home = town.add(1, 7, box(0, 0, 12, 11));
+        town.add(2, 7, box(-12, 0, 12, 24));
+        town.add(3, 7, box(12, 0, 12, 24));
+        town.add(4, 7, box(0, 11, 12, 11));
+        town.road(-40, -4, 60, -4, "residential");
+        assertEquals(64, home.bottom());
+        assertTrue(home.door().any(), "no front door");
+        assertEquals(CityHome.Way.LEVEL, home.porch().way());
+        assertEquals(64, home.porch().y(0));
     }
 
     @Test void noHoleIsDugInALaneAndStepsOnlyWhereNothingElseWillDo() {
