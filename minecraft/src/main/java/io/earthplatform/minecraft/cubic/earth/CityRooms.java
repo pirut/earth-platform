@@ -118,6 +118,8 @@ class CityRooms {
             // Where nobody can go no dark space stays behind either: over the rooms, or in all of a building without a way in.
             return above > 0 && s.inset() >= 1.05 && shell.isAir() && s.door() == 0 ? decor.wall().defaultBlockState() : shell;
         }
+        // Most of a building is air, and needs no second look.
+        if (cell == HomeCell.AIR) return AIR.defaultBlockState();
         int floor = storeys.floor(above), flat = storeys.flat(s.x(), floor, s.z());
         int height = above - storeys.base(Math.min(floor, storeys.floors() - 1));
         // Flats have boards on the floor, the same all over a building, as they are the ceiling below too.

@@ -153,14 +153,17 @@ final class CityIndoors {
         if (tiers != null || plain) return tiers;
         int[] heights = heights();
         int bottom = b.bottom(), top = b.top;
-        List<boolean[]> places = new ArrayList<>();
+        List<int[]> places = new ArrayList<>();
         List<CityBuilding> winners = new ArrayList<>();
         for (int k = 0; k < lots.size() && winners.size() < 60; k++) {
             CityBuilding other = overlapping(k);
             boolean[] stands = new boolean[in.length];
             if (other == null || !wins(other) || other.top <= bottom || other.bottom() >= top - 1 || !lots.get(k).stand(x0, z0, wide, deep, stands)) continue;
             winners.add(other);
-            places.add(stands);
+            int count = 0;
+            int[] taken = new int[in.length];
+            for (int i = 0; i < in.length; i++) if (stands[i] && in[i]) taken[count++] = i;
+            places.add(Arrays.copyOf(taken, count));
         }
         // Slanted walls are two blocks thick in places. The inner one is room, as in homes, or a narrow neck would cut a building in two.
         boolean[] thick = new boolean[in.length];
@@ -185,7 +188,7 @@ final class CityIndoors {
                 keys.add(key);
                 byte[] cells = new byte[in.length];
                 boolean[] taken = new boolean[in.length];
-                for (int w : there) for (int i = 0; i < taken.length; i++) taken[i] |= places.get(w)[i];
+                for (int w : there) for (int i : places.get(w)) taken[i] = true;
                 for (int i = 0; i < cells.length; i++) if (in[i] && !taken[i]) {
                     if (steep && b.top - b.rise < b.terrain().land(x0 + i % wide, z0 + i / wide)) continue;
                     double d = Math.sqrt(wall[i]);

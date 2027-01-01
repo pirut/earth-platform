@@ -300,65 +300,115 @@ final class StoreyMaker {
         }
     }
 
+    /** The pieces flats are made of while {@link #merge} joins them: what each block belongs to, and what is known of each piece. */
+    private final class Pieces {
+        final int[] of = new int[size], list = new int[size];
+        final int glass = 1 << p.tier()[floor];
+        /** The lowest block, and how many blocks and windows it has. A piece that is gone has no blocks. */
+        int[] first = new int[64], area = new int[64], light = new int[64];
+        boolean[] way = new boolean[64];
+        int count;
+
+        void all() {
+            Arrays.fill(of, 0);
+            count = 0;
+            for (int i = 0; i < size; i++) if (label[i] >= FLATS && of[i] == 0) measure(i);
+        }
+
+        private void measure(int start) {
+            if (++count == first.length) {
+                first = Arrays.copyOf(first, count * 2);
+                area = Arrays.copyOf(area, count * 2);
+                light = Arrays.copyOf(light, count * 2);
+                way = Arrays.copyOf(way, count * 2);
+            }
+            int blocks = 0, lowest = start, windows = 0;
+            boolean door = false;
+            queue[blocks++] = start;
+            of[start] = count;
+            for (int head = 0; head < blocks; head++) {
+                int at = queue[head];
+                lowest = Math.min(lowest, at);
+                for (int s : step) {
+                    int next = at + s;
+                    if (label[next] == OPEN && !door) door = doorway(at, s);
+                    if (in[next] == HomeShape.OUTER_WALL && (p.glass()[next] & glass) != 0) windows++;
+                    if (label[next] != label[start] || of[next] != 0) continue;
+                    of[next] = count;
+                    queue[blocks++] = next;
+                }
+            }
+            first[count] = lowest;
+            area[count] = blocks;
+            light[count] = windows;
+            way[count] = door;
+        }
+
+        /** The blocks of a piece in reading order, which also takes them out of it. */
+        private int take(int k, int[] into, int at) {
+            int from = at;
+            into[at++] = first[k];
+            of[first[k]] = 0;
+            for (int head = from; head < at; head++) for (int s : step) if (of[into[head] + s] == k) {
+                of[into[head] + s] = 0;
+                into[at++] = into[head] + s;
+            }
+            Arrays.sort(into, from, at);
+            area[k] = 0;
+            return at;
+        }
+
+        /** Looks again at some blocks that have a new label, and at all pieces beside them. */
+        void changed(int[] blocks) {
+            int listed = 0;
+            for (int i : blocks) list[listed++] = i;
+            for (int i : blocks) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+                int k = of[i + dz * width + dx];
+                if (k != 0) listed = take(k, list, listed);
+            }
+            for (int k = 0; k < listed; k++) if (label[list[k]] >= FLATS && of[list[k]] == 0) measure(list[k]);
+        }
+    }
+
     /** Joins what is too small for a flat, has no window or no way in to the flat beside it, digs ways to the rest, and numbers the flats. */
     private void merge() {
-        int glass = 1 << p.tier()[floor];
-        int[] piece = new int[size];
-        for (int round = 0; ; round++) {
-            Arrays.fill(piece, 0);
-            int count = 0, bad = -1, badArea = 0;
-            boolean badWay = false, badGlass = false, digs = false;
-            IntList areas = new IntList();
-            areas.add(0);
-            for (int i = 0; i < size; i++) {
-                if (label[i] < FLATS || piece[i] != 0) continue;
-                count++;
-                int area = 0, light = 0;
-                boolean way = false;
-                queue[area++] = i;
-                piece[i] = count;
-                for (int head = 0; head < area; head++) for (int s : step) {
-                    int next = queue[head] + s;
-                    if (label[next] == OPEN && !way) way = doorway(queue[head], s);
-                    if (in[next] == HomeShape.OUTER_WALL && (p.glass()[next] & glass) != 0) light++;
-                    if (label[next] != label[i] || piece[next] != 0) continue;
-                    piece[next] = count;
-                    queue[area++] = next;
-                }
-                areas.add(area);
-                boolean poor = area < LEAST || light == 0 || !way;
-                // The smallest first, so that two halves of a flat find each other.
-                if (poor && (bad < 0 || area < badArea)) {
-                    bad = i;
-                    badArea = area;
-                    badWay = way;
-                    badGlass = light > 0;
-                    digs = area >= LEAST && light > 0;
-                }
+        Pieces pieces = new Pieces();
+        pieces.all();
+        int[] piece = pieces.of;
+        for (int round = 0; round <= 400; round++) {
+            int own = 0;
+            // The smallest first, so that two halves of a flat find each other.
+            for (int k = 1; k <= pieces.count; k++) {
+                int area = pieces.area[k];
+                if (area == 0 || area >= LEAST && pieces.light[k] > 0 && pieces.way[k]) continue;
+                if (own == 0 || area < pieces.area[own] || area == pieces.area[own] && pieces.first[k] < pieces.first[own]) own = k;
             }
-            if (bad < 0 || round > 400) break;
+            if (own == 0) break;
+            int badArea = pieces.area[own];
+            boolean badWay = pieces.way[own], badGlass = pieces.light[own] > 0, digs = badArea >= LEAST && badGlass;
+            int[] mine = new int[badArea], border = new int[pieces.count + 1];
+            pieces.take(own, mine, 0);
             // The piece beside it with the longest border.
-            int[] border = new int[count + 1];
-            int own = piece[bad], best = 0;
-            int[] mine = new int[badArea];
-            int listed = 0;
-            for (int i = 0; i < size; i++) if (piece[i] == own) {
-                mine[listed++] = i;
-                for (int s : step) if (piece[i + s] != 0 && piece[i + s] != own) border[piece[i + s]]++;
-            }
-            for (int k = 1; k <= count; k++) if (border[k] > 2 && areas.of[k] + badArea <= MOST && (best == 0 || border[k] > border[best])) best = k;
+            for (int i : mine) for (int s : step) border[piece[i + s]]++;
+            int best = 0;
+            for (int k = 1; k <= pieces.count; k++) if (border[k] > 2 && pieces.area[k] + badArea <= MOST
+                    && (best == 0 || border[k] > border[best] || border[k] == border[best] && pieces.first[k] < pieces.first[best])) best = k;
             if (best > 0 && !(digs && badArea > 60)) {
-                short into = 0;
-                for (int i = 0; i < size && into == 0; i++) if (piece[i] == best) into = label[i];
+                short into = label[pieces.first[best]];
                 for (int i : mine) label[i] = into;
+                pieces.changed(mine);
                 continue;
             }
             if (digs) {
                 boolean[] target = new boolean[size];
                 for (int i = 0; i < size; i++) target[i] = label[i] == OPEN;
-                if (dig(mine, badArea, target)) continue;
+                if (dig(mine, badArea, target)) {
+                    pieces.all();
+                    continue;
+                }
             }
             for (int i : mine) label[i] = badWay && (badGlass || badArea > 3) ? OPEN : SOLID;
+            pieces.changed(mine);
         }
         // Numbered in reading order.
         Arrays.fill(piece, 0);

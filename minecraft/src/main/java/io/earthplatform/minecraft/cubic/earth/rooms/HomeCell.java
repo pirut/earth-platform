@@ -10,7 +10,7 @@ public final class HomeCell {
     private static final int UPPER = 1, RIGHT = 2, FRONT = 4;
 
     static final short EMPTY = 0;
-    static final short AIR = (short) Element.AIR.ordinal();
+    public static final short AIR = (short) Element.AIR.ordinal();
     static final short WALL = (short) Element.WALL.ordinal();
     static final short GLASS = (short) Element.GLASS.ordinal();
     static final short PASSAGE = (short) Element.PASSAGE.ordinal();

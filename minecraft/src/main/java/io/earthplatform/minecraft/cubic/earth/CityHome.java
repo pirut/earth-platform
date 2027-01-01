@@ -9,6 +9,7 @@ import io.earthplatform.minecraft.cubic.earth.rooms.HomeShape;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomeUse;
 import io.earthplatform.minecraft.cubic.earth.rooms.Side;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import javax.annotation.Nullable;
 import net.minecraft.core.Direction;
@@ -413,9 +414,24 @@ final class CityHome {
         /** Marks the blocks of a box the building stands on; true if it has any. */
         boolean stand(int x0, int z0, int wide, int deep, boolean[] taken) {
             boolean any = false;
-            for (int z = Math.max(0, (int) Math.floor(north) - z0); z < deep && z0 + z <= south; z++)
-                for (int x = Math.max(0, (int) Math.floor(west) - x0); x < wide && x0 + x <= east; x++)
-                    if (stands(building, x0 + x + .5, z0 + z + .5)) any = taken[z * wide + x] = true;
+            int from = Math.max(0, (int) Math.floor(west) - x0), to = Math.min(wide - 1, (int) Math.floor(east) - x0);
+            if (from > to) return false;
+            boolean[] flip = new boolean[to - from + 2];
+            for (int z = Math.max(0, (int) Math.floor(north) - z0); z < deep && z0 + z <= south; z++) {
+                Arrays.fill(flip, false);
+                // The same as stands for each block, but row by row, as large buildings have many blocks and many walls.
+                double at = z0 + z + .5;
+                for (double[] r : building.rings()) for (int i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+                    if (r[j + 1] > at == r[i + 1] > at) continue;
+                    double cross = r[j] + (at - r[j + 1]) * (r[i] - r[j]) / (r[i + 1] - r[j + 1]);
+                    int first = Math.clamp((int) Math.floor(cross - x0) - 1, from, to + 1);
+                    while (first <= to && x0 + first + .5 < cross) first++;
+                    // Everything west of the crossing.
+                    flip[first - from] ^= true;
+                }
+                boolean in = false;
+                for (int x = to; x >= from; x--) if (in ^= flip[x - from + 1]) any = taken[z * wide + x] = true;
+            }
             return any;
         }
     }
