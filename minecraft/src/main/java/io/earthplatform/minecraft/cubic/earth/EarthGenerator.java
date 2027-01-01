@@ -6765,7 +6765,7 @@ public class EarthGenerator extends SurfaceGenerator {
         return dry;
     }
 
-    /** Water above the sea's level under the bridge a column is mapped as, or {@link #DRY}: {@link #surveyed} clears the deck back to it. */
+    /** Water under the bridge a column is mapped as, or {@link #DRY}: {@link #surveyed} clears the deck back to it. */
     private int deckWater(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel) {
         boolean deck = bridgeDeck(memo, x, z, voxel), mapped = bridges != null && underDeck(x, z, voxel);
         if (!deck && !mapped || cover(memo, x, z, voxel) == WorldCoverSource.WATER) return DRY;
@@ -6789,7 +6789,6 @@ public class EarthGenerator extends SurfaceGenerator {
             if (deck) surface = bridged(dem, memo, x, z, voxel);
             if (surface == DRY && mapped && underBridge(dem, x, z, voxel, under)) surface = under[1];
         } finally { memo.decking = false; }
-        if (surface <= SEA) surface = DRY;
         if (lackMark() != mark) return surface;
         memo.deckKeys[slot] = key;
         memo.deckTiles[slot] = dem;
@@ -6802,7 +6801,7 @@ public class EarthGenerator extends SurfaceGenerator {
         double[] sample = new double[3];
         for (int k = 0; k < 8; k++) {
             int nx = x + BESIDE_X[k] * voxel, nz = z + BESIDE_Z[k] * voxel, code = cover(memo, nx, nz, voxel);
-            if (code == WorldCoverSource.NO_DATA) return true;
+            if (code == WorldCoverSource.NO_DATA || deckWater(dem, memo, nx, nz, voxel) == SEA) return true;
             if (code != WorldCoverSource.WATER) continue;
             double metres = dem.sample(nx + 0.5, nz + 0.5, sample);
             double steep = Math.min(2.5, Math.sqrt(sample[0] * sample[0] + sample[1] * sample[1]));
@@ -6843,7 +6842,11 @@ public class EarthGenerator extends SurfaceGenerator {
         if (lakeLevels != null && voxel <= LAKE_VOXEL) for (int step = 1; step <= 2; step++) for (int k = 0; k < 8; k++) {
             int sx = x + BESIDE_X[k] * step * voxel, sz = z + BESIDE_Z[k] * step * voxel;
             int surface = shoreWater(dem, memo, sx, sz, voxel, sample);
-            if (surface == DRY && step == 1) surface = deckWater(dem, memo, sx, sz, voxel);
+            if (surface == DRY && step == 1) {
+                surface = deckWater(dem, memo, sx, sz, voxel);
+                // The sea under a bridge is no lake or river ({@link #touchesSea}).
+                if (surface == SEA) surface = DRY;
+            }
             if (surface == DRY) continue;
             best = Math.max(best, surface);
             if (step == 1) memo.shoreBeside = Math.max(memo.shoreBeside, surface);
