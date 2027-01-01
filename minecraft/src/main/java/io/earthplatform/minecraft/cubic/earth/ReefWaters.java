@@ -71,6 +71,8 @@ final class ReefWaters {
         @Nullable private Round[] nine;
         private int wayX, wayZ;
         @Nullable private float[] ways;
+        /** What part of the points {@link #way} went by lies in the water, each by its weight. */
+        private double wet;
         private int closeX, closeZ;
         @Nullable private float[] closes;
     }
@@ -101,7 +103,11 @@ final class ReefWaters {
             sea += part * nine[k].sea;
         }
         double clear = clear(open, shelf, sea, warmest), ocean = SeaFloor.ramp(open, 0.6, 0.72);
-        return clear == 0 || ocean == 1 ? clear : clear * (ocean + (1 - ocean) * unenclosed(Math.min(way(x, z, spot), close(x, z, spot))));
+        if (clear == 0 || ocean == 1) return clear;
+        double unenclosed = unenclosed(way(x, z, spot)), known = SeaFloor.ramp(spot.wet, 0.9, 0.995);
+        // Off an open coast all the points round a place lie in the water, and there is no need to look closer.
+        if (unenclosed > 0 && known < 1) unenclosed = Math.min(unenclosed, known + (1 - known) * unenclosed(close(x, z, spot)));
+        return clear * (ocean + (1 - ocean) * unenclosed);
     }
 
     /** How little a place is shut in, 0 to 1, by its {@link #way}: none of a harbour's water, and all of a bay's as wide open as the Gulf of Aqaba's head. */
@@ -127,7 +133,7 @@ final class ReefWaters {
             spot.wayX = ix;
             spot.wayZ = iz;
         }
-        return mean(nine, fx - ix, fz - iz);
+        return mean(nine, fx - ix, fz - iz, spot);
     }
 
     /**
@@ -151,11 +157,11 @@ final class ReefWaters {
             spot.closeX = ix;
             spot.closeZ = iz;
         }
-        return mean(nine, fx - ix, fz - iz);
+        return mean(nine, fx - ix, fz - iz, null);
     }
 
     /** What nine points say of a place among them: {@code tx} and {@code tz} from the edge of the middle one's square. */
-    private static double mean(float[] nine, double tx, double tz) {
+    private static double mean(float[] nine, double tx, double tz, @Nullable Spot spot) {
         double sum = 0, wet = 0;
         for (int k = 0; k < 9; k++) {
             // Points on land see nothing, and say nothing of the water beside them.
@@ -164,6 +170,7 @@ final class ReefWaters {
             sum += part * nine[k];
             wet += part;
         }
+        if (spot != null) spot.wet = wet;
         return wet == 0 ? 0 : sum / wet;
     }
 
