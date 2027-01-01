@@ -644,6 +644,12 @@ final class CityCanals {
     /** The top of the water in the nearest canal, for a column that isn't further than {@value #BANK} blocks from it. */
     int level(int x, int z) { return square(x, z).level[index(x, z)]; }
 
+    /** Whether a dry column holds the water of a canal beside it, or the water on one side of a gate. */
+    boolean holds(int x, int z) {
+        Square s = square(x, z);
+        return s != NOTHING && s.away[index(x, z)] <= 2 && !wet(x, z);
+    }
+
     /** How much of a distant voxel a canal takes from which all of it is drawn as water. */
     private static final double DRAWN = .3;
 

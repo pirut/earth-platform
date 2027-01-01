@@ -32,6 +32,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
@@ -814,6 +815,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         CityPlan early = streetCities() && roomWorkers() != null ? plan(cx, cz) : null;
         List<CityRooms> rooms = early == null ? List.of() : early.rooms(cy << 4, (cy << 4) + 15);
         LevelChunkSection section = super.generate(cx, cy, cz, blockEntities, entities, blocks, fluids);
+        if (canals != null) closeBanks(section, cx, cy, cz);
         CityPlan layout = early == null ? plan(cx, cz) : early;
         // Held until the cube is done, so none is dropped halfway.
         if (early == null && streetCities()) rooms = layout.rooms(cy << 4, (cy << 4) + 15);
@@ -839,6 +841,19 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         if (early != null) roomPlans.release(rooms);
         Reference.reachabilityFence(rooms);
         return section;
+    }
+
+    /** A quay can be steep enough for the mouth of a cave. What holds the water of a canal has none, or the water would stand open to it. */
+    void closeBanks(LevelChunkSection section, int cx, int cy, int cz) {
+        int x0 = cx << 4, y0 = cy << 4, z0 = cz << 4;
+        for (int i = 0; i < 256; i++) {
+            int x = x0 + (i & 15), z = z0 + (i >> 4);
+            if (!canals.holds(x, z)) continue;
+            // From the bed up, also where lower water is on the other side of a gate.
+            int from = Math.max(y0, canals.level(x, z) - 12), to = Math.min(y0 + 15, surfaceY(x, z));
+            for (int y = from; y <= to; y++)
+                if (section.getBlockState(i & 15, y & 15, i >> 4).isAir()) section.setBlockState(i & 15, y & 15, i >> 4, Blocks.STONE.defaultBlockState(), false);
+        }
     }
 
     /** Adds the data of block entities that rooms placed, each at its own block. {@link #stamp} says where they are. */

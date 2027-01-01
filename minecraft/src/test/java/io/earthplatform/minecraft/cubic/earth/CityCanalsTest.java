@@ -556,6 +556,36 @@ class CityCanalsTest {
         }
     }
 
+    /** At a corner a quay can be steep enough for the mouth of a cave, as in Hamburg, and the water stood open to it. */
+    @Test void noCaveOpensIntoACanal() throws Exception {
+        town(save, line("canal"));
+        try (var map = CityStyleFixtureTest.land()) {
+            CityEarthGenerator city = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
+            CityCanals canals = city.canals();
+            int held = 0, left = 0;
+            for (int cx = 2; cx < 6; cx++) for (int cz = 6; cz < 9; cz++) for (int cy = 2; cy < 6; cy++) {
+                // All of it a cave.
+                LevelChunkSection cube = new LevelChunkSection(EarthShorelineTest.biomes);
+                city.closeBanks(cube, cx, cy, cz);
+                for (int i = 0; i < 4096; i++) {
+                    int x = (cx << 4) + (i & 15), y = (cy << 4) + (i >> 8), z = (cz << 4) + (i >> 4 & 15);
+                    boolean beside = false;
+                    for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) beside |= canals.wet(x + dx, z + dz);
+                    boolean wall = beside && !canals.wet(x, z) && y <= city.surfaceY(x, z) && y >= canals.level(x, z) - 3;
+                    boolean solid = !cube.getBlockState(i & 15, i >> 8, i >> 4 & 15).isAir();
+                    if (wall) {
+                        held++;
+                        assertTrue(solid, "open at " + x + ", " + y + ", " + z);
+                    } else if (!beside || canals.wet(x, z) || y > city.surfaceY(x, z)) {
+                        left++;
+                        assertFalse(solid, "filled at " + x + ", " + y + ", " + z);
+                    }
+                }
+            }
+            assertTrue(held > 400 && left > 1000, held + " held, " + left + " left alone");
+        }
+    }
+
     @Test void aStreetOnAJaggedQuayIsLevel() {
         // The bank goes in and out by three blocks. The street's middle is six to nine blocks from it.
         IntBinaryOperator jagged = (x, z) -> z >= 25 && z < 39 + Math.floorMod(x, 4) ? CityWaterfront.LAKE : 0;
