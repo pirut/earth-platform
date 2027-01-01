@@ -51,7 +51,11 @@ class EarthSunkStreamsTest {
                 assertArrayEquals(now, columns(world, generator(world, line, climate, 4), false), "one thread or many");
                 return false;
             }
-            assertArrayEquals(before, now, "all of it or nothing");
+            // v4 also brings the banks up to the water (EarthWaterBanksTest), which is not this rule's: by four blocks at most, and never down.
+            for (int k = 0; k < before.length; k++) {
+                if (k % 5 != 0) assertEquals(before[k], now[k], "all of the water or nothing, at " + k);
+                else assertTrue(now[k] >= before[k] && now[k] <= before[k] + 4, "ground at " + k + ": " + before[k] + " to " + now[k]);
+            }
             return true;
         }
     }
