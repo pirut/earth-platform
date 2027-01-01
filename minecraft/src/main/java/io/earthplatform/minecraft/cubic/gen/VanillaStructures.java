@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntBinaryOperator;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
@@ -35,6 +36,7 @@ import net.minecraft.core.QuartPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.SectionPos;
+import net.minecraft.core.Vec3i;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -54,6 +56,7 @@ import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
@@ -71,6 +74,7 @@ import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.StructureSet;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
+import net.minecraft.world.level.levelgen.structure.TemplateStructurePiece;
 import net.minecraft.world.level.levelgen.structure.pieces.PiecesContainer;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext;
 import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
@@ -79,6 +83,7 @@ import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStruct
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadType;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
 import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
 import net.minecraft.world.level.material.Fluid;
 import org.slf4j.Logger;
 
@@ -124,6 +129,32 @@ final class VanillaStructures {
         @Nullable default Predicate<List<BoundingBox>> sites() { return null; }
         /** Whether a sunken wreck or an ocean ruin that would stand out of the water is left out. Vanilla's seas are deep enough for most. */
         default boolean drowns() { return false; }
+        /** A mark on what the calling thread's ground has lacked so far, for {@link #lackedSince}. */
+        default long lackMark() { return 0; }
+        /**
+         * Null where the ground read since the mark lacked no data. Otherwise a test asked before each later use of what was made by
+         * it: where it says no, the data may be there, and it is made anew.
+         */
+        @Nullable default BooleanSupplier lackedSince(long mark) { return null; }
+    }
+
+    /** What is kept of something made by the ground, and while that lacked data the test of whether it may still be used. */
+    private record Kept<V>(V value, @Nullable BooleanSupplier good) {
+        boolean holds() { return good == null || good.getAsBoolean(); }
+    }
+
+    /** What is kept under a key, or null where nothing is, or what is may be used no more. */
+    @Nullable private static <V> Kept<V> kept(Generations<Kept<V>> map, long key) {
+        Kept<V> known = map.get(key);
+        return known == null || known.holds() ? known : null;
+    }
+
+    /** Keeps something unless another thread's that may still be used is there already. The one that is kept. */
+    private static <V> Kept<V> keep(Generations<Kept<V>> map, long key, Kept<V> made) {
+        Kept<V> there = map.putIfAbsent(key, made);
+        if (there == made || there.holds()) return there;
+        map.put(key, made);
+        return made;
     }
 
     /** Structure sets placed at vanilla's fixed depths under the local floor. */
@@ -154,8 +185,12 @@ final class VanillaStructures {
      * A structure start; {@code reach} covers its pieces and terrain adaptation in real coordinates.
      * {@code low} is the lowest real height its layout may write: in a frame at vanilla's depths, down
      * to the frame's bottom, where YUNG's stronghold legs and zombie dungeon legs reach over a void.
+     * {@code key} is what its blocks and its settled copy are kept under: its place, or where it was laid out on ground that
+     * lacked data a key of its own, so that the one made after it never stands where this one did.
      */
-    private record Start(int kind, int chunkX, int chunkZ, StructureStart start, Frame frame, BoundingBox reach, int low, @Nullable Site site) {}
+    private record Start(int kind, int chunkX, int chunkZ, StructureStart start, Frame frame, BoundingBox reach, int low, @Nullable Site site, long key) {
+        Start underKey(long key) { return new Start(kind, chunkX, chunkZ, start, frame, reach, low, site, key); }
+    }
     /** The ground a start would take, where the world has a say in that, and what it said once it did. */
     private static final class Site {
         final List<BoundingBox> ground;
@@ -177,11 +212,13 @@ final class VanillaStructures {
     private final List<Kind> kinds;
     /** Each structure's decoration step and index within it, from which vanilla seeds its placement. */
     private final Map<Structure, int[]> seeding = new HashMap<>();
-    private final Generations<Optional<Start>> starts = new Generations<>(16384);
+    private final Generations<Kept<Optional<Start>>> starts = new Generations<>(16384);
     /** Single-flight deduplication for cold start computations so concurrent workers never re-run the same start. */
-    private final ConcurrentHashMap<Long, CompletableFuture<Optional<Start>>> computingStarts = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, CompletableFuture<Kept<Optional<Start>>>> computingStarts = new ConcurrentHashMap<>();
+    /** How many starts were laid out on ground that lacked data: each has a key of its own. */
+    private final java.util.concurrent.atomic.AtomicLong passing = new java.util.concurrent.atomic.AtomicLong();
     /** The starts reaching chunk columns. */
-    private final Generations<List<Start>> columns = new Generations<>(4096);
+    private final Generations<Kept<List<Start>>> columns = new Generations<>(4096);
     /** Bounded generational overlay cache (never wiped wholesale) + single-flight in-flight builders. */
     private final Generations<Long2ObjectOpenHashMap<Patch>> overlayCache = new Generations<>(256);
     private final ConcurrentHashMap<Long, CompletableFuture<Long2ObjectOpenHashMap<Patch>>> buildingOverlays = new ConcurrentHashMap<>();
@@ -197,7 +234,7 @@ final class VanillaStructures {
      * always resolves the latest settled/moved {@link StructureStart} from {@link #realStarts}
      * without any stale-snapshot publication race.
      */
-    private final Generations<List<Start>> known = new Generations<>(4096);
+    private final Generations<Kept<List<Start>>> known = new Generations<>(4096);
     /**
      * Columns and starts being laid out aside, at most {@link #MOST_QUEUED} at once. Mob spawns
      * probing every chunk round every player, and columns loaded from the save, may fill only
@@ -214,7 +251,7 @@ final class VanillaStructures {
     /** Set when the world closes: work queued for it is dropped. */
     private volatile boolean closed;
     /** Whether the asking thread is the server's, which never waits for starts to be laid out. */
-    private java.util.function.BooleanSupplier onServerThread;
+    private BooleanSupplier onServerThread;
     private static final java.util.concurrent.ExecutorService LOOKUPS = java.util.concurrent.Executors.newFixedThreadPool(2,
             io.earthplatform.geography.globe.NamedThreads.numbered("Earth structure lookups", Thread.NORM_PRIORITY - 1));
     @Nullable private Frame view;
@@ -432,9 +469,14 @@ final class VanillaStructures {
         }
     }
 
-    /** Whether the world has a say in where any structure of a set stands. */
+    /**
+     * Whether the world has a say in where any structure of a set stands: by what is built there, or, for what lies in the
+     * sea, by how deep the water is.
+     */
     private boolean asksForGround(Kind kind) {
-        return host.sites() != null && kind.set.value().structures().stream().anyMatch(e -> canShow(kind, e.structure().value()));
+        boolean sites = host.sites() != null, drowns = host.drowns();
+        return (sites || drowns) && kind.set.value().structures().stream().map(e -> e.structure().value())
+                .anyMatch(structure -> sites && canShow(kind, structure) || drowns && lies(structure));
     }
 
     /** At most so many starts are laid out aside for one search on the server thread, the nearest ones. */
@@ -451,11 +493,12 @@ final class VanillaStructures {
      *
      * <p>In a world with a say in where structures stand, the server thread is told only what is already known of those it
      * has a say in: whether one stands can take a map that has to come first, so one place after another would be laid out
-     * there for nothing. The nearest unknown ones are laid out aside for the next time.
+     * there for nothing. The nearest unknown ones are laid out aside for the next time. So it is for wrecks and ruins where
+     * those have to lie under the water, which takes the ground under all of each.
      */
     SurfaceGenerator.Located search(java.util.function.Predicate<Structure> wanted, int x, int z, int radius) {
         if (!generate) return SurfaceGenerator.Located.NONE;
-        boolean server = host.sites() != null && onServerThread.getAsBoolean();
+        boolean says = host.sites() != null || host.drowns(), server = says && onServerThread.getAsBoolean();
         long unknown = Long.MAX_VALUE; // how far the nearest place is that could not be judged
         boolean waiting = false;
         int aside = 0;
@@ -491,12 +534,12 @@ final class VanillaStructures {
             Kind kind = kinds.get((int) c[1]);
             int chunkX = (int) c[2], chunkZ = (int) c[3];
             boolean only = server && asksForGround(kind); // what is known
-            if (closed && host.sites() != null) return new SurfaceGenerator.Located(null, null, false, waiting || only);
+            if (closed && says) return new SurfaceGenerator.Located(null, null, false, waiting || only);
             Start start;
             if (only) {
                 Boolean placed = placedIn(kind, chunkX, chunkZ);
                 if (Boolean.FALSE.equals(placed)) continue;
-                Optional<Start> cached = placed == null ? null : starts.get(startKey(kind.index, chunkX, chunkZ));
+                Kept<Optional<Start>> cached = placed == null ? null : kept(starts, startKey(kind.index, chunkX, chunkZ));
                 if (cached == null) {
                     unknown = Math.min(unknown, c[0]);
                     waiting = true;
@@ -505,7 +548,7 @@ final class VanillaStructures {
                         ask(askedStarts, startKey(kind.index, chunkX, chunkZ), () -> start(kind, chunkX, chunkZ), false);
                     continue;
                 }
-                start = cached.orElse(null);
+                start = cached.value.orElse(null);
                 if (start == null || !wanted.test(start.start.getStructure())) continue;
                 if (!standsForLookup(start)) {
                     // A worker can have found it free since. Only one that is known to be refused is none.
@@ -527,7 +570,7 @@ final class VanillaStructures {
             Structure structure = start.start.getStructure();
             boolean sure = unknown > c[0]; // one as near as this may be in its place
             if (start.frame.shift == 0) {
-                StructureStart settled = realStarts.get(startKey(start.kind, start.chunkX, start.chunkZ));
+                StructureStart settled = realStarts.get(start.key);
                 if (settled != null) return new SurfaceGenerator.Located(settled.getBoundingBox().getCenter(), structure, sure, waiting);
             }
             BlockPos centre = start.start.getBoundingBox().getCenter().above(start.frame.shift);
@@ -575,11 +618,11 @@ final class VanillaStructures {
         if (!generate) return List.of();
         long key = ChunkPos.asLong(cx, cz);
         boolean server = onServerThread.getAsBoolean();
-        List<Start> knownLaid = known.get(key);
-        List<Start> laid = knownLaid != null ? knownLaid : columns.get(key); // laid out when the column's cubes generated or loaded
-        List<StructureStart> ready = laid == null ? null : (server ? realIfMade(laid) : real(laid));
+        Kept<List<Start>> knownLaid = kept(known, key);
+        Kept<List<Start>> laid = knownLaid != null ? knownLaid : kept(columns, key); // laid out when the column's cubes generated or loaded
+        List<StructureStart> ready = laid == null ? null : (server ? realIfMade(laid.value) : real(laid.value));
         if (ready != null) {
-            if (allRealStartsPresent(laid)) {
+            if (allRealStartsPresent(laid.value)) {
                 if (knownLaid == null) known.offer(key, laid); // the server thread: kept only if no other thread is writing
             } else if (server && !backingOff(key)) {
                 ask(asked, key, () -> startsLaidOut(cx, cz, true), probe);
@@ -610,7 +653,7 @@ final class VanillaStructures {
             return List.of();
         }
         try {
-            if (wanted != null && !columns.containsKey(key)) return only(real(reaching(cx, cz, holding)), wanted);
+            if (wanted != null && kept(columns, key) == null) return only(real(reaching(cx, cz, holding)), wanted);
             return only(startsLaidOut(cx, cz, false), wanted);
         } catch (StartFailed | MissingTerrainException failed) {
             return List.of(); // nothing kept: asked again next time
@@ -632,25 +675,25 @@ final class VanillaStructures {
 
     private List<StructureStart> startsLaidOut(int cx, int cz, boolean settle) {
         long key = ChunkPos.asLong(cx, cz);
-        List<Start> laid = columns.get(key);
-        if (laid == null) laid = known.get(key);
+        Kept<List<Start>> laid = kept(columns, key);
+        if (laid == null) laid = kept(known, key);
         if (laid == null) {
-            laid = reaching(cx, cz, kind -> true);
-            if (!settle) laid = columns.putIfAbsent(key, laid);
+            laid = reaching(cx, cz);
+            if (!settle) laid = keep(columns, key, laid);
         }
-        for (Start start : laid) {
+        for (Start start : laid.value) {
             if (start.frame.shift != 0) real(start);
-            else if (settle && realStarts.get(startKey(start.kind, start.chunkX, start.chunkZ)) == null) overlay(start);
+            else if (settle && realStarts.get(start.key) == null) overlay(start);
         }
-        if (settle) laid = columns.putIfAbsent(key, laid);
-        if (allRealStartsPresent(laid)) known.put(key, laid);
+        if (settle) laid = keep(columns, key, laid);
+        if (allRealStartsPresent(laid.value)) known.put(key, laid);
         failed.remove(key);
-        return real(laid);
+        return real(laid.value);
     }
 
     private boolean allRealStartsPresent(List<Start> laid) {
         for (Start start : laid) {
-            if (realStarts.get(startKey(start.kind, start.chunkX, start.chunkZ)) == null) return false;
+            if (realStarts.get(start.key) == null) return false;
         }
         return true;
     }
@@ -660,8 +703,7 @@ final class VanillaStructures {
         if (laid.isEmpty()) return List.of();
         List<StructureStart> real = new ArrayList<>(laid.size());
         for (Start start : laid) {
-            long key = startKey(start.kind, start.chunkX, start.chunkZ);
-            StructureStart made = realStarts.get(key);
+            StructureStart made = realStarts.get(start.key);
             if (made == null && start.frame.shift == 0) made = start.start;
             if (made == null) return null;
             real.add(made);
@@ -680,9 +722,9 @@ final class VanillaStructures {
         if (!generate || closed) return;
         long key = ChunkPos.asLong(cx, cz);
         if (backingOff(key)) return;
-        List<Start> knownLaid = known.get(key);
-        List<Start> laid = knownLaid != null ? knownLaid : columns.get(key);
-        if (laid != null && allRealStartsPresent(laid)) {
+        Kept<List<Start>> knownLaid = kept(known, key);
+        Kept<List<Start>> laid = knownLaid != null ? knownLaid : kept(columns, key);
+        if (laid != null && allRealStartsPresent(laid.value)) {
             if (knownLaid == null) known.offer(key, laid);
             return;
         }
@@ -698,9 +740,9 @@ final class VanillaStructures {
     boolean ready(int cx, int cz) {
         if (!generate || closed) return true;
         long key = ChunkPos.asLong(cx, cz);
-        List<Start> knownLaid = known.get(key);
-        List<Start> laid = knownLaid != null ? knownLaid : columns.get(key);
-        if (laid != null && allRealStartsPresent(laid)) {
+        Kept<List<Start>> knownLaid = kept(known, key);
+        Kept<List<Start>> laid = knownLaid != null ? knownLaid : kept(columns, key);
+        if (laid != null && allRealStartsPresent(laid.value)) {
             if (knownLaid == null) known.offer(key, laid);
             return true;
         }
@@ -728,7 +770,7 @@ final class VanillaStructures {
     int queued() { return queued.get(); }
 
     /** Whether a chunk column's starts are laid out and published. For tests. */
-    boolean laidOut(int cx, int cz) { return known.get(ChunkPos.asLong(cx, cz)) != null; }
+    boolean laidOut(int cx, int cz) { return kept(known, ChunkPos.asLong(cx, cz)) != null; }
 
     /**
      * Lays something out aside for the server thread, once per key and at most {@link #MOST_QUEUED}
@@ -793,14 +835,14 @@ final class VanillaStructures {
                 if (kind.set.value().structures().stream().noneMatch(e -> e.structure().value() == structure)) continue;
                 if (!startsInForLookup(kind, chunkX, chunkZ)) continue;
                 long key = startKey(kind.index, chunkX, chunkZ);
-                Optional<Start> cached = starts.get(key);
+                Kept<Optional<Start>> cached = kept(starts, key);
                 if (cached == null) {
                     layAside(kind, chunkX, chunkZ, probe);
                     continue;
                 }
-                Start start = cached.orElse(null);
+                Start start = cached.value.orElse(null);
                 if (start == null || start.start.getStructure() != structure || !standsForLookup(start)) continue;
-                StructureStart made = realStarts.get(key);
+                StructureStart made = realStarts.get(start.key);
                 if (made == null) {
                     if (start.frame.shift != 0) {
                         ask(askedStarts, key, () -> real(start), probe); // a deep start's copy, made aside
@@ -831,7 +873,7 @@ final class VanillaStructures {
             Start made = start(kind, chunkX, chunkZ);
             if (made == null) return;
             if (made.frame.shift != 0) real(made); // a deep start's copy too, so the next ask only reads
-            else if (realStarts.get(key) == null) overlay(made);
+            else if (realStarts.get(made.key) == null) overlay(made);
         }, probe);
     }
 
@@ -857,12 +899,11 @@ final class VanillaStructures {
 
     /** A start as it stands in the real world: settled copies for surface structures, moved copies for deep ones. */
     private StructureStart real(Start start) {
-        long key = startKey(start.kind, start.chunkX, start.chunkZ);
-        StructureStart cached = realStarts.get(key);
+        StructureStart cached = realStarts.get(start.key);
         if (cached != null) return cached;
         if (start.frame.shift == 0) return start.start;
         StructureStart copy = moved(start.start, new ChunkPos(start.chunkX, start.chunkZ), start.frame.shift);
-        return realStarts.putIfAbsent(key, copy != null ? copy : start.start); // one that cannot be copied stands as it is
+        return realStarts.putIfAbsent(start.key, copy != null ? copy : start.start); // one that cannot be copied stands as it is
     }
 
     /**
@@ -913,7 +954,7 @@ final class VanillaStructures {
     void templates(net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager templates) { testTemplates = templates; }
 
     /** For tests: which thread counts as the server's. */
-    void serverThread(java.util.function.BooleanSupplier onServerThread) { this.onServerThread = onServerThread; }
+    void serverThread(BooleanSupplier onServerThread) { this.onServerThread = onServerThread; }
 
     /** The chunk generator vanilla structure code sees this world through, at real heights. */
     ChunkGenerator view() {
@@ -985,14 +1026,21 @@ final class VanillaStructures {
     private List<Start> column(int cx, int cz) {
         if (!generate) return List.of();
         long key = ChunkPos.asLong(cx, cz);
-        List<Start> cached = columns.get(key);
-        if (cached != null) return cached;
+        Kept<List<Start>> cached = kept(columns, key);
+        if (cached != null) return cached.value;
         if (isReentrantStart()) return reaching(cx, cz, kind -> true);
-        List<Start> made = columns.putIfAbsent(key, reaching(cx, cz, kind -> true));
+        Kept<List<Start>> made = keep(columns, key, reaching(cx, cz));
         // Deep starts' moved copies are made here (a few milliseconds), so the server thread only reads them.
-        for (Start start : made) if (start.frame.shift != 0) real(start);
-        if (known.get(key) == null && allRealStartsPresent(made)) known.put(key, made);
-        return made;
+        for (Start start : made.value) if (start.frame.shift != 0) real(start);
+        if (kept(known, key) == null && allRealStartsPresent(made.value)) known.put(key, made);
+        return made.value;
+    }
+
+    /** The starts reaching a chunk column, for as long as the ground they were laid out on may be used. */
+    private Kept<List<Start>> reaching(int cx, int cz) {
+        long mark = host.lackMark();
+        List<Start> found = reaching(cx, cz, kind -> true);
+        return new Kept<>(found, host.lackedSince(mark));
     }
 
     /** The starts of some structure sets reaching a chunk column, in a fixed order. */
@@ -1063,27 +1111,29 @@ final class VanillaStructures {
      * again later), as the failure may pass (map data still coming). Transient
      * {@link MissingTerrainException} never counts toward permanent give-up. Only after
      * {@link #MOST_START_FAILURES} non-terrain failure windows is a start given up and left out.
+     * One laid out on ground that lacked data, or left out for it, is kept as long as that ground is.
      */
     @Nullable private Start laid(Kind kind, int chunkX, int chunkZ) {
         long key = startKey(kind.index, chunkX, chunkZ);
-        Optional<Start> cached = starts.get(key);
-        if (cached != null) return cached.orElse(null);
+        Kept<Optional<Start>> cached = kept(starts, key);
+        if (cached != null) return cached.value.orElse(null);
         // Reentrant calls from inside makeStart / synchronized(STARTS) must stay cache-only to avoid
         // self-join deadlocks and AB-BA lock inversion across computingStarts and STARTS.
         if (isReentrantStart()) return null;
-        CompletableFuture<Optional<Start>> inFlight = computingStarts.get(key);
-        if (inFlight != null) return joinUnwrapping(inFlight).orElse(null);
+        CompletableFuture<Kept<Optional<Start>>> inFlight = computingStarts.get(key);
+        if (inFlight != null) return joined(inFlight, kind, chunkX, chunkZ);
         StartFailure recent = startFailures.get(key);
         if (recent != null && System.nanoTime() - recent.at < startRetryNanos) throw new StartFailed(null); // inside its backoff: not tried
-        CompletableFuture<Optional<Start>> mine = new CompletableFuture<>();
+        CompletableFuture<Kept<Optional<Start>>> mine = new CompletableFuture<>();
         inFlight = computingStarts.putIfAbsent(key, mine);
-        if (inFlight != null) return joinUnwrapping(inFlight).orElse(null);
+        if (inFlight != null) return joined(inFlight, kind, chunkX, chunkZ);
         try {
-            Optional<Start> afterLock = starts.get(key);
+            Kept<Optional<Start>> afterLock = kept(starts, key);
             if (afterLock != null) {
                 mine.complete(afterLock);
-                return afterLock.orElse(null);
+                return afterLock.value.orElse(null);
             }
+            long mark = host.lackMark();
             Start made = null;
             try {
                 try { made = makeStart(kind, chunkX, chunkZ); }
@@ -1122,15 +1172,29 @@ final class VanillaStructures {
                 throw err;
             }
             startFailures.remove(key);
-            Optional<Start> kept = starts.putIfAbsent(key, Optional.ofNullable(made));
+            BooleanSupplier good = host.lackedSince(mark);
+            if (good != null && made != null) {
+                long nth = passing.getAndIncrement();
+                made = made.underKey(startKey(PASSING, (int) (nth >> 22), (int) nth));
+            }
+            Kept<Optional<Start>> kept = keep(starts, key, new Kept<>(Optional.ofNullable(made), good));
             mine.complete(kept);
-            return kept.orElse(null);
+            return kept.value.orElse(null);
         } finally {
             if (!mine.isDone()) {
                 mine.completeExceptionally(new IllegalStateException("single-flight terminated without completion"));
             }
             computingStarts.remove(key, mine);
         }
+    }
+
+    /** The set index, which no set has, of the keys for starts on ground that lacked data. */
+    private static final int PASSING = 0xFFFFF;
+
+    /** The start another thread is laying out. What this one makes of it lacks the same data; has that come meanwhile, it is laid out anew. */
+    @Nullable private Start joined(CompletableFuture<Kept<Optional<Start>>> flight, Kind kind, int chunkX, int chunkZ) {
+        Kept<Optional<Start>> made = joinUnwrapping(flight);
+        return made.holds() ? made.value.orElse(null) : laid(kind, chunkX, chunkZ);
     }
 
     private static <T> T joinUnwrapping(CompletableFuture<T> future) {
@@ -1191,7 +1255,7 @@ final class VanillaStructures {
             if (made.getStructure() instanceof OceanMonumentStructure) {
                 if (!monumentFloor(made.getBoundingBox())) return null;
             } else if (onSurface(kind, made, frame.shift) && !piecesFit(made.getPieces(), host::ground)) return null;
-            if (host.drowns() && lies(made.getStructure()) && !beached(made.getStructure()) && standsOut(made.getPieces())) return null;
+            if (host.drowns() && lies(made.getStructure()) && !beached(made.getStructure()) && standsOut(made)) return null;
             BoundingBox box = made.getBoundingBox().moved(0, frame.shift, 0);
             if (made.getStructure().terrainAdaptation() != TerrainAdjustment.NONE) box = box.inflatedBy(ADAPT, ADAPT_FILL + 4, ADAPT);
             else box = box.inflatedBy(4, 4, 4); // features in pieces (trees) reach a little past them
@@ -1206,7 +1270,7 @@ final class VanillaStructures {
                 box = new BoundingBox(box.minX(), Math.min(box.minY(), low - 48), box.minZ(), box.maxX(), Math.max(box.maxY(), high + 32), box.maxZ());
             }
             Site site = host.sites() != null && shows(kind, made, frame.shift) ? new Site(ground(made, frame.shift)) : null;
-            return new Start(kind.index, chunkX, chunkZ, made, frame, box, lowestWrite(box.minY(), frame.minY, frame.shift), site);
+            return new Start(kind.index, chunkX, chunkZ, made, frame, box, lowestWrite(box.minY(), frame.minY, frame.shift), site, startKey(kind.index, chunkX, chunkZ));
         } finally {
             if (depth == 0) START_DEPTH.remove(); else START_DEPTH.set(depth);
         }
@@ -1261,18 +1325,54 @@ final class VanillaStructures {
     private static boolean beached(Structure structure) { return structure instanceof ShipwreckStructure wreck && wreck.isBeached; }
 
     /** One that vanilla sets on the sea's floor, or a beach, only as its blocks are placed, however deep the water is. */
-    private static boolean lies(Structure structure) { return structure instanceof ShipwreckStructure || structure instanceof OceanRuinStructure; }
+    static boolean lies(Structure structure) { return structure instanceof ShipwreckStructure || structure instanceof OceanRuinStructure; }
 
-    /** Whether any part of a wreck or ruin reaches over the water it lies in, set on the highest floor under it. Vanilla sets wrecks on the mean and ruins on a corner's. */
-    private boolean standsOut(List<StructurePiece> pieces) {
-        for (StructurePiece piece : pieces) {
-            BoundingBox box = piece.getBoundingBox();
-            int ground = Integer.MIN_VALUE, water = host.water(box.getCenter().getX(), box.getCenter().getZ());
-            for (int x : new int[]{box.minX(), box.getCenter().getX(), box.maxX()})
-                for (int z : new int[]{box.minZ(), box.getCenter().getZ(), box.maxZ()}) ground = Math.max(ground, host.ground(x, z));
-            if (ground + box.getYSpan() > water) return true;
+    /** Whether any part of a wreck or ruin reaches over the water it lies in, or takes the place of its topmost block, once vanilla has set it on the floor. */
+    private boolean standsOut(StructureStart made) {
+        for (StructurePiece piece : made.getPieces()) {
+            BlockPos middle = piece.getBoundingBox().getCenter();
+            if (settled(made.getStructure(), piece) + piece.getBoundingBox().getYSpan() > host.water(middle.getX(), middle.getZ())) return true;
         }
         return false;
+    }
+
+    /**
+     * The height vanilla sets the lowest blocks of a piece of a wreck or ruin at as it places them, over the same blocks as there. A wreck
+     * goes on the mean of the floor ({@code ShipwreckPieces}), along its template as it was before it was turned; a ruin on the floor under
+     * its first corner, or on the lowest where much of it would hang over that ({@code OceanRuinPieces}).
+     */
+    private int settled(Structure structure, StructurePiece piece) {
+        if (!(piece instanceof TemplateStructurePiece part)) {
+            BoundingBox box = piece.getBoundingBox();
+            return mean(box.minX(), box.minZ(), box.getXSpan(), box.getZSpan());
+        }
+        Vec3i size = part.template().getSize();
+        BlockPos at = part.templatePosition();
+        if (structure instanceof ShipwreckStructure) {
+            // One so large is not moved at all.
+            return size.getX() > 32 || size.getY() > 32 ? at.getY() : mean(at.getX(), at.getZ(), size.getX(), size.getZ());
+        }
+        int height = host.ground(at.getX(), at.getZ()) + 1, lowest = 512, hanging = 0;
+        BlockPos corner = StructureTemplate.transform(new BlockPos(size.getX() - 1, 0, size.getZ() - 1), Mirror.NONE, part.placeSettings().getRotation(), BlockPos.ZERO);
+        for (BlockPos column : BlockPos.betweenClosed(BlockPos.ZERO, corner)) {
+            int floor = Math.min(height - 1, host.ground(at.getX() + column.getX(), at.getZ() + column.getZ()));
+            lowest = Math.min(lowest, floor);
+            if (floor < height - 3) hanging++;
+        }
+        return height - 1 - lowest > 2 && hanging > Math.abs(corner.getX()) - 2 ? lowest + 1 : height;
+    }
+
+    private int mean(int x, int z, int wide, int deep) {
+        if (wide * deep == 0) return host.ground(x, z) + 1;
+        int sum = 0;
+        for (int dz = 0; dz < deep; dz++) for (int dx = 0; dx < wide; dx++) sum += host.ground(x + dx, z + dz) + 1;
+        return sum / (wide * deep);
+    }
+
+    /** Whether a piece of a wreck or ruin lies in water no deeper than a harbour's. */
+    private boolean inHarbour(StructurePiece piece) {
+        BlockPos middle = piece.getBoundingBox().getCenter();
+        return host.water(middle.getX(), middle.getZ()) - (long) host.ground(middle.getX(), middle.getZ()) <= HARBOUR;
     }
 
     /** Water deeper than this, in blocks, has nobody's quays or bridges near what lies under it. */
@@ -1311,10 +1411,7 @@ final class VanillaStructures {
     private boolean shows(Kind kind, StructureStart made, int shift) {
         if (!canShow(kind, made.getStructure())) return false;
         if (onSurface(kind, made, shift) || beached(made.getStructure())) return true;
-        if (lies(made.getStructure())) {
-            BlockPos middle = made.getBoundingBox().getCenter();
-            return host.water(middle.getX(), middle.getZ()) - (long) host.ground(middle.getX(), middle.getZ()) <= HARBOUR;
-        }
+        if (lies(made.getStructure())) return made.getPieces().stream().anyMatch(this::inHarbour);
         if (!underground(made.getStructure())) return false;
         for (StructurePiece piece : made.getPieces()) {
             BoundingBox box = piece.getBoundingBox();
@@ -1323,12 +1420,17 @@ final class VanillaStructures {
         return false;
     }
 
-    /** The ground each piece of a start takes, with what {@link #adapt} levels round the ones that stand on it. */
-    private static List<BoundingBox> ground(StructureStart made, int shift) {
+    /**
+     * The ground each piece of a start takes, with what {@link #adapt} levels round the ones that stand on it. Of a cluster of ruins in the
+     * sea only those in water as shallow as a harbour's: deep water covers the others.
+     */
+    private List<BoundingBox> ground(StructureStart made, int shift) {
+        boolean cluster = lies(made.getStructure()) && !beached(made.getStructure());
         TerrainAdjustment how = made.getStructure().terrainAdaptation();
         boolean levels = how == TerrainAdjustment.BEARD_THIN || how == TerrainAdjustment.BEARD_BOX;
         List<BoundingBox> ground = new ArrayList<>(made.getPieces().size());
         for (StructurePiece piece : made.getPieces()) {
+            if (cluster && !inHarbour(piece)) continue;
             boolean rigid = !(piece instanceof PoolElementStructurePiece pool)
                     || pool.getElement().getProjection() == StructureTemplatePool.Projection.RIGID;
             BoundingBox box = piece.getBoundingBox().moved(0, shift, 0);
@@ -1422,7 +1524,7 @@ final class VanillaStructures {
     // Layout: a structure's blocks, once -------------------------------------------------------
 
     private Long2ObjectOpenHashMap<Patch> overlay(Start start) {
-        long key = startKey(start.kind, start.chunkX, start.chunkZ);
+        long key = start.key;
         Long2ObjectOpenHashMap<Patch> cached = overlayCache.get(key);
         if (cached != null && (start.frame.shift != 0 || realStarts.get(key) != null)) return cached;
         CompletableFuture<Long2ObjectOpenHashMap<Patch>> existing = buildingOverlays.get(key);
@@ -1540,7 +1642,7 @@ final class VanillaStructures {
     }
 
     private Long2ObjectOpenHashMap<Patch> build(Start start) {
-        long key = startKey(start.kind, start.chunkX, start.chunkZ);
+        long key = start.key;
         Frame frame = start.frame;
         int[] yBounds = StructureLevel.bounds(start.low, start.reach.maxY(), frame.minY, frame.height, frame.shift);
         if (yBounds == null) {

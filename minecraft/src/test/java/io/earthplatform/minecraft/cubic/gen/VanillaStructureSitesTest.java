@@ -312,11 +312,144 @@ class VanillaStructureSitesTest {
     /** A sea shallower than vanilla's leaves out what would stand out of it, where the world says so. A wreck on the beach may. */
     @Test void aWreckTheWaterDoesNotCoverIsLeftOut() {
         ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
-        for (boolean beached : new boolean[]{true, false}) for (boolean drowns : new boolean[]{true, false}) for (int floor : new int[]{53, 54, 100}) {
+        for (boolean beached : new boolean[]{true, false}) for (boolean drowns : new boolean[]{true, false}) for (int floor : new int[]{52, 53, 54, 100}) {
             Structure wreck = new Wreck(beached);
-            // Nine blocks high, from the one on the floor: on a floor at 53 its top is the water's own block.
+            // Nine blocks high, from the one on the floor: on a floor at 53 its top is where the water's topmost block was.
             var host = new Forwarding(host(null, () -> {}, (x, z) -> floor)) { @Override public boolean drowns() { return drowns; } };
-            assertEquals(beached || !drowns || floor == 53, over("minecraft:shipwrecks", wreck, host).startOf(wreck, at.x, at.z) != null, "floor at " + floor);
+            assertEquals(beached || !drowns || floor == 52, over("minecraft:shipwrecks", wreck, host).startOf(wreck, at.x, at.z) != null, "floor at " + floor);
+        }
+    }
+
+    /** Vanilla sets a wreck on the mean of all the floor under it. Nine places of that are no measure of it: these three rows are low, and all between them high. */
+    @Test void aWreckIsJudgedByAllTheFloorVanillaSetsItOn() {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        Structure wreck = new Wreck(false);
+        for (boolean low : new boolean[]{true, false}) {
+            java.util.function.IntBinaryOperator floor = (x, z) -> { int row = z - at.getMinBlockZ(); return row == 0 || row == 6 || row == 12 ? 53 : low ? 51 : 58; };
+            var host = new Forwarding(host(null, () -> {}, floor)) { @Override public boolean drowns() { return true; } };
+            // Its lowest blocks would be at 57, its top at 65, and the water ends at 62; on the lower floor they are at 52 and 60.
+            assertEquals(low, over("minecraft:shipwrecks", wreck, host).startOf(wreck, at.x, at.z) != null);
+        }
+    }
+
+    /** Vanilla's own wrecks and ruins, turned each way, over uneven ground: where they are found to end up is where vanilla puts them. */
+    @Test void wrecksAndRuinsEndUpWhereVanillaSetsThem() throws Exception {
+        VanillaData data = VanillaData.get();
+        Holder<Biome> ocean = data.registries.registryOrThrow(Registries.BIOME).getHolderOrThrow(Biomes.OCEAN);
+        int moved = 0;
+        for (String id : List.of("minecraft:shipwreck", "minecraft:ocean_ruin_cold", "minecraft:ocean_ruin_warm")) {
+            Structure structure = data.registries.registryOrThrow(Registries.STRUCTURE).get(ResourceLocation.parse(id));
+            for (int seed = 0; seed < 24; seed++) {
+                int roll = seed;
+                // Steps, holes and a slope, other ones for each.
+                java.util.function.IntBinaryOperator floor = (x, z) -> 30 + Math.floorMod(x * 7 + z * 13 + roll, 5) + Math.floorMod(x + roll, 29) / (roll % 3 + 2) - (Math.floorMod(x / 5 + z / 3, 7) == 0 ? 4 : 0);
+                var host = new Forwarding(host(null, () -> {}, floor)) {
+                    @Override public Holder<Biome> biome(int x, int y, int z) { return ocean; }
+                    @Override public Stream<Holder<Biome>> possibleBiomes() { return data.registries.registryOrThrow(Registries.BIOME).holders().map(h -> h); }
+                };
+                VanillaStructures structures = new VanillaStructures(null, data.registries, data.randomState(roll), true, host, roll);
+                structures.templates(data.templates);
+                StructureStart start = null;
+                for (int k = 0; start == null && k < 4; k++) start = structures.placed(structure, new ChunkPos(3 * roll + k, -5 * roll));
+                assertNotNull(start, id);
+                for (StructurePiece piece : start.getPieces()) {
+                    int settled = (int) call(structures, "settled", structure, piece);
+                    var level = new StructureLevel(null, data.registries.registryOrThrow(Registries.BIOME), new StructureLevel.Terrain() {
+                        @Override public BlockState block(int x, int y, int z) { return (y <= floor.applyAsInt(x, z) ? Blocks.STONE : y <= 62 ? Blocks.WATER : Blocks.AIR).defaultBlockState(); }
+                        @Override public int ground(int x, int z) { return floor.applyAsInt(x, z); }
+                        @Override public int water(int x, int z) { return 62; }
+                        @Override public Holder<Biome> biome(int x, int y, int z) { return ocean; }
+                    }, 0, -64, 384, 63, piece.getBoundingBox().getCenter(), -64, roll, RandomSource.create(roll));
+                    var at = ((net.minecraft.world.level.levelgen.structure.TemplateStructurePiece) piece).templatePosition();
+                    try { piece.postProcess(level, null, structures.view(), RandomSource.create(roll), new BoundingBox(0, 0, 0, 0, 0, 0), start.getChunkPos(), at); }
+                    catch (RuntimeException | LinkageError needsLevel) { /* it is set down before its blocks are placed */ }
+                    assertEquals(((net.minecraft.world.level.levelgen.structure.TemplateStructurePiece) piece).templatePosition().getY(), settled, id + " " + roll);
+                    moved++;
+                }
+            }
+        }
+        assertTrue(moved > 72, "no cluster of ruins among them: " + moved);
+    }
+
+    /** Ruins lie in clusters. Each is asked about for itself: how deep the water over it is, and what is built there. */
+    @Test void eachRuinOfAClusterIsAskedAboutForItself() {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        int x0 = at.getMinBlockX();
+        Structure ruins = new Ruins();
+        // The first of three lies under 30 blocks of water, the others, and the middle of all, under far more.
+        java.util.function.IntBinaryOperator floor = (x, z) -> x < x0 + 16 ? 32 : 10;
+        List<List<BoundingBox>> asked = Collections.synchronizedList(new ArrayList<>());
+        assertNotNull(structures("minecraft:ocean_ruins", ruins, asked::add, () -> {}, floor).startOf(ruins, at.x, at.z));
+        assertEquals(1, asked.size());
+        assertEquals(List.of(x0), asked.getFirst().stream().map(BoundingBox::minX).toList());
+        assertNull(structures("minecraft:ocean_ruins", ruins, ground -> false, () -> {}, floor).startOf(ruins, at.x, at.z));
+        assertNotNull(structures("minecraft:ocean_ruins", ruins, ground -> false, () -> {}, (x, z) -> 10).startOf(ruins, at.x, at.z), "deep water covers all of them");
+        // The last one alone stands out of the water.
+        var host = new Forwarding(host(null, () -> {}, (x, z) -> x < x0 + 60 ? 32 : 60)) { @Override public boolean drowns() { return true; } };
+        assertNull(over("minecraft:ocean_ruins", ruins, host).startOf(ruins, at.x, at.z));
+    }
+
+    /** A wreck judged by ground that was made without some data is judged again once that is there, as the ground itself is made again, and so are the columns it reaches. */
+    @Test void aWreckJudgedByProvisionalGroundIsJudgedAgain() {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        for (boolean covered : new boolean[]{true, false}) {
+            Structure wreck = new Wreck(false);
+            AtomicBoolean there = new AtomicBoolean();
+            AtomicInteger read = new AtomicInteger();
+            long[] lacks = {0};
+            // Without the data the floor is the wrong one.
+            var host = new Forwarding(host(null, () -> {}, (x, z) -> 100)) {
+                @Override public int ground(int x, int z) {
+                    read.incrementAndGet();
+                    if (!there.get()) lacks[0]++;
+                    return there.get() == covered ? 40 : 60;
+                }
+                @Override public boolean drowns() { return true; }
+                @Override public long lackMark() { return lacks[0]; }
+                @Nullable @Override public java.util.function.BooleanSupplier lackedSince(long mark) {
+                    if (lacks[0] == mark) return null;
+                    return () -> {
+                        if (there.get()) return false;
+                        lacks[0]++;
+                        return true;
+                    };
+                }
+            };
+            VanillaStructures structures = over("minecraft:shipwrecks", wreck, host);
+            assertEquals(!covered, structures.startOf(wreck, at.x, at.z) != null);
+            assertEquals(covered, structures.startsAt(at.x, at.z).isEmpty());
+            int once = read.get();
+            assertEquals(!covered, structures.startOf(wreck, at.x, at.z) != null);
+            assertEquals(covered, structures.startsAt(at.x, at.z).isEmpty());
+            assertEquals(once, read.get(), "kept while the data is away");
+            long mark = lacks[0];
+            structures.startsAt(at.x, at.z);
+            assertTrue(lacks[0] > mark, "whatever is made with it lacks the same");
+            there.set(true);
+            assertEquals(covered, structures.startOf(wreck, at.x, at.z) != null);
+            assertEquals(!covered, structures.startsAt(at.x, at.z).isEmpty());
+            int then = read.get();
+            for (int i = 0; i < 3; i++) structures.startsAt(at.x, at.z);
+            assertEquals(then, read.get(), "kept for good");
+        }
+    }
+
+    /** Whether the water covers a wreck takes the floor under all of it, so a search on the server thread does not wait for that, in a world without cities too. */
+    @Test void aSearchForWrecksOnTheServerThreadReadsNoGround() throws Exception {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        int x = at.getMiddleBlockX(), z = at.getMiddleBlockZ();
+        Thread server = Thread.currentThread();
+        for (Structure structure : List.of(new Wreck(false), new Ruins())) {
+            var host = new Forwarding(host(null, () -> { if (Thread.currentThread() == server) throw new AssertionError("read on the server thread"); }, (i, j) -> 32)) { @Override public boolean drowns() { return true; } };
+            VanillaStructures structures = over("minecraft:ocean_ruins", structure, host);
+            structures.serverThread(() -> Thread.currentThread() == server);
+            assertEquals(new SurfaceGenerator.Located(null, null, false, true), structures.search(s -> s == structure, x, z, 100));
+            SurfaceGenerator.Located found = null;
+            for (long until = System.currentTimeMillis()+30_000; (found == null || found.at() == null) && System.currentTimeMillis() < until; Thread.sleep(10))
+                found = structures.search(s -> s == structure, x, z, 100);
+            assertEquals(at, chunkAt(new BlockPos(at.getMiddleBlockX(), 0, at.getMiddleBlockZ())));
+            assertNotNull(found.at());
+            assertSame(structure, found.structure());
         }
     }
 
@@ -655,6 +788,20 @@ class VanillaStructureSitesTest {
             int x = context.chunkPos().getMinBlockX(), z = context.chunkPos().getMinBlockZ();
             BoundingBox box = new BoundingBox(x, 100, z, x+12, 108, z+12);
             return Optional.of(new GenerationStub(new BlockPos(x, 100, z), builder -> builder.addPiece(new BoxPiece(box))));
+        }
+    }
+
+    /** Three in a row, sixteen blocks wide with what is between them but for the last, which lies farther off. */
+    private static final class Ruins extends net.minecraft.world.level.levelgen.structure.structures.OceanRuinStructure {
+        Ruins() {
+            super(new StructureSettings(HolderSet.direct(plains), Map.of(), GenerationStep.Decoration.SURFACE_STRUCTURES, TerrainAdjustment.NONE),
+                    net.minecraft.world.level.levelgen.structure.structures.OceanRuinStructure.Type.COLD, 0, 0);
+        }
+        @Override public Optional<GenerationStub> findGenerationPoint(GenerationContext context) {
+            int x = context.chunkPos().getMinBlockX(), z = context.chunkPos().getMinBlockZ();
+            return Optional.of(new GenerationStub(new BlockPos(x, 90, z), builder -> {
+                for (int dx : new int[]{0, 20, 70}) builder.addPiece(new BoxPiece(new BoundingBox(x+dx, 90, z, x+dx+6, 95, z+6)));
+            }));
         }
     }
 

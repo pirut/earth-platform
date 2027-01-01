@@ -812,6 +812,93 @@ class EarthSeaFloorTest {
         }
     }
 
+    /** A straight coast that shelves gently, without deep water anywhere near: its floor is sand, near and far, and there is hardly anything for seagrass. */
+    @Test
+    void anOpenBeachThatShelvesGentlyHasASandyFloorAtEveryDistance() throws Exception {
+        DoubleBinaryOperator deep = (x, z) -> z < 0 ? 3 : -Math.min(9, 1 + z / 60);
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 42, -60, deep, (x, z) -> z < 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            int grass = 0, all = 0;
+            for (int dz = 20; dz < 700; dz += 7) for (int dx = -200; dx < 200; dx += 9) {
+                int x = world.homeX + dx, z = world.homeZ + dz, depth = (int) Math.min(9, 2 + dz / 60);
+                double clean = pinned.clean(x, z);
+                assertTrue(clean < 0.05, "no deep water and no warm banks: " + clean);
+                assertEquals(1, pinned.sand(x, z, depth, clean, 1), 1e-6);
+                for (int voxel : new int[] {1, 2, 8, 128}) assertTrue(pinned.seaSurface(x, z, depth, 12, 0, false, 0, voxel).top().is(Blocks.SAND), "sand at " + dz + " from the shore");
+                grass += pinned.seaLife(pinned.seaSurface(x, z, depth, 12, 0, false, 0, 1), x, z, depth, SEA).seagrass();
+                all++;
+            }
+            assertTrue(grass < 60 * all, "as little seagrass as in a harbour: " + grass / all);
+        }
+    }
+
+    /** A bay with a wide mouth, too shut in for a clean floor: mud, but for the strip along its beaches. */
+    @Test
+    void aBaysFloorIsMudButForTheStripAlongTheBeach() throws Exception {
+        // Three sides of it are land, two thirds of the half it opens to are sea.
+        DoubleBinaryOperator deep = (x, z) -> z > 0 && Math.abs(x) < 1000 + z ? -6 : 4;
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 42, -60, deep, (x, z) -> deep.applyAsDouble(x, z) > 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            int x = world.homeX;
+            double shore = pinned.sand(x, world.homeZ + 12, 3, pinned.clean(x, world.homeZ + 12), 1), last = shore;
+            for (int dz = 12; dz < 200; dz++) {
+                double now = pinned.sand(x, world.homeZ + dz, 3, pinned.clean(x, world.homeZ + dz), 1);
+                assertTrue(Math.abs(now - last) < 0.06, "no line where the sand ends, at " + dz);
+                last = now;
+            }
+            assertTrue(shore > last + 0.25, "sand at the shore: " + shore + ", and farther out: " + last);
+            assertEquals(last, pinned.sand(x, world.homeZ + 12, 12, pinned.clean(x, world.homeZ + 12), 1), 0.1, "no beach goes down so deep");
+        }
+    }
+
+    /** The mud of a river's mouth is for where the sea is. A frozen river has no plants, and a lake or a river far from the sea keeps its own, at whatever height it stands. */
+    @Test
+    void onlyRiverMouthsByTheSeaHaveTheSeasMud() throws Exception {
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 42, -60, (x, z) -> x > 2000 ? -20 : 1,
+                (x, z) -> x > 2000 || Math.abs(z) < 200 && x > 1800 || Math.hypot(x, z) < 200 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            var mud = Blocks.MUD.defaultBlockState();
+            java.util.function.Function<net.minecraft.resources.ResourceKey<net.minecraft.world.level.biome.Biome>, io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface> bed =
+                    biome -> new io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface(EarthShorelineTest.biomes.getHolderOrThrow(biome), mud, mud, 0, 0, 0, 0, 0, false);
+            var river = bed.apply(net.minecraft.world.level.biome.Biomes.RIVER);
+            var frozen = bed.apply(net.minecraft.world.level.biome.Biomes.FROZEN_RIVER);
+            int mouth = world.homeX + 1950, z = world.homeZ;
+            for (int water : new int[] {SEA - 1, SEA + 1}) {
+                assertNotNull(pinned.seaLife(river, mouth, z, 2, water), "a river's mouth");
+                assertEquals(0, pinned.seaLife(river, mouth, z, 5, water).seagrass());
+                assertNull(pinned.seaLife(river, world.homeX, z, 2, water), "a lake two thousand blocks from the sea");
+                assertNull(pinned.seaLife(frozen, mouth, z, 2, water), "nothing under the ice");
+            }
+            assertNull(pinned.seaLife(river, mouth, z, 2, SEA + 2));
+        }
+    }
+
+    /** A lagoon that stands over the sea is no harbour, however shut in: sand and seagrass, as ever. */
+    @Test
+    void aLagoonOverTheSeaIsNoHarbour() throws Exception {
+        DoubleBinaryOperator deep = (x, z) -> Math.max(Math.abs(x), Math.abs(z)) < 600 ? -5 : 4;
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 2, -81.4, deep, (x, z) -> deep.applyAsDouble(x, z) > 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            int meadow = 0, bare = 0, grass = 0;
+            for (int k = 0; k < 40_000; k++) {
+                int x = world.homeX - 400 + k % 200 * 4, z = world.homeZ - 400 + k / 200 * 4;
+                assertEquals(0, pinned.clean(x, z), 1e-6, "a harbour, at the sea's level");
+                var floor = pinned.surface(x, z, SEA + 3, SEA + 9, 0);
+                assertTrue(floor.biome().is(net.minecraft.world.level.biome.Biomes.LUKEWARM_OCEAN), "a lagoon: " + floor.biome());
+                assertTrue(floor.top().is(Blocks.SAND) || floor.top().is(Blocks.MUD), "sand, and the mud that seagrass holds: " + floor.top());
+                int life = pinned.seaLife(floor, x, z, 6, SEA + 9).seagrass();
+                if (floor.top().is(Blocks.MUD)) {
+                    meadow++;
+                    assertTrue(life > 300, "a meadow on it: " + life);
+                } else bare++;
+                grass += life;
+            }
+            assertTrue(meadow > 2000 && bare > 2000, meadow + " of meadow and " + bare + " of sand");
+            assertTrue(grass > 0);
+            assertEquals(0, pinned.seaLife(pinned.surface(world.homeX, world.homeZ, SEA + 8, SEA + 9, 0), world.homeX, world.homeZ, 1, SEA + 9).seagrass(), "nothing in water one block deep");
+        }
+    }
+
     /** Metres: an island 256 blocks wide, a shelf nine metres deep and the deep sea from 300 blocks to the south; the shelf runs on to the north. */
     private static double reefDepth(double x, double z) {
         if (Math.max(Math.abs(x), Math.abs(z + 250)) < 128) return 5;
