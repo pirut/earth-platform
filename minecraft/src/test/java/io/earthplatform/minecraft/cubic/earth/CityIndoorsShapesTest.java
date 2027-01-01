@@ -319,6 +319,7 @@ class CityIndoorsShapesTest {
         for (int i = tour.w * tour.d; i < 2 * tour.w * tour.d; i++) if (tour.cells[i] != Storeys.NOT_INSIDE) inside++;
         assertTrue(inside > 480, "rooms on " + inside + " of 504 blocks");
     }
+
     /** What the rooms of a building say they take is what they take, with the flats and the glass. */
     @Test void storeysCountAllTheyKeep() throws Exception {
         for (CityUse use : new CityUse[]{CityUse.HOME, CityUse.OFFICE}) for (int angle : new int[]{0, 40}) {
