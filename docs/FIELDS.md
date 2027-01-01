@@ -10,24 +10,24 @@ Cubes saved during a long outage, or over a square that kept failing, stay green
 
 ## Lines, patches and steps
 
-Near ground draws each field's lines along its long side, as drivers do: east to west or north to south, whichever the box round the whole field is longer in, never on a diagonal. A field cut by field tiles is followed through all of them, once, so every chunk and thread draws the same lines.
+Near ground draws each field's lines along its long side, as drivers do: east to west or north to south, whichever the box round the whole field is longer in, never on a diagonal. A field cut by field tiles is followed through all of them (32 at most) while its square of field data loads, in the background, so every chunk and thread draws the same lines and nothing goes to the network on the thread that asks. Where a further tile cannot be had (offline, or it stays unreadable), or a field runs through more than 32, the direction comes from the field's number alone; where it may still come, the ground is made again later.
 
 | Field | Lines |
 | --- | --- |
 | Wheat, rape, flax, beet, potatoes | pairs of wheel tracks (dirt path) every 20 blocks, and a ring of track 3 blocks in from the edge |
 | Stubble | a swath of straw (stripped oak wood) every 7 blocks, and the same ring |
-| Ploughed | furrows of coarse dirt, 2 blocks in 6 |
+| Ploughed | furrows of terracotta, 2 blocks in 6 |
 | Grass, fallow | mown stripes of moss, 3 blocks in 10 |
 | Maize | none |
 
-Ploughed fields also have broad patches of another tone (coarse dirt), the same at every level. The lines are only one block wide, so only near ground and the first far level draw them: a wider voxel would sample them into dashes. Ripe wheat has no patches: a younger crop would go on growing.
+Ploughed fields also have broad patches of another tone (terracotta), the same at every level. Coarse dirt is not used, because with `earth.coarseDirt=false` it becomes grass. The lines are only one block wide, so only near ground and the first far level draw them: a wider voxel would sample them into dashes. Ripe wheat has no patches: a younger crop would go on growing.
 
-Where a field's column stands above a neighbour, the dirt side of farmland, paths and grass shows under its top. Near ground handles it by what stands on that lower neighbour:
+Where a field's column stands above a neighbour, the dirt side of farmland, paths and grass shows under its top. Near ground handles it by what stands on that lower neighbour. Only the field data is asked: a step down to a road or a building keeps the field's own ground and shows its dirt side. On grassland steeper than a field's look allows (the limit at the end of this page), a step is left as it is.
 
 - **Something tall** (ripe wheat, maize, rape, a hedge): it stands before the side, so the column keeps its own ground and plant, and no line of another colour follows the step.
 - **Nothing tall** (a track or ring of track, the field's edge, stubble, root crops, flax, grass): the column's ground is a block whose sides match its top: stripped oak wood for wheat (wheat stands on farmland only, so the step is a row without it), oak planks for stubble and tracks, moss for everything else, with short grass on the root crops.
 
-From far off, the first far level keeps the field's own far block on every column, steps included. That level draws a block's real side, so on stubble, grass and fallow, whose far blocks are dirt path and grass, a step still shows that block's own dirt side. Wheat (oak planks), maize, rape, flax, beet and potatoes have blocks that look alike on all sides. The sides are shaded as any block's are.
+From far off, the first far level keeps the field's own far block on every column, steps included, and so do saved and edited cubes. That level draws a block's real side, so on stubble, grass and fallow, whose far blocks are dirt path and grass, a step still shows that block's own dirt side. Wheat (oak planks), maize, rape, flax, beet and potatoes have blocks that look alike on all sides. The sides are shaded as any block's are.
 
 ## Which crops
 
