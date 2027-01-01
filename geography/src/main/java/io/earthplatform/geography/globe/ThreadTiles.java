@@ -127,7 +127,7 @@ final class ThreadTiles<T> {
     /** The most all threads' blocks may take: a sixteenth of the memory Java may use, a quarter of that while it is short. */
     static long most() {
         long usual = Math.clamp(Runtime.getRuntime().maxMemory() / 16, 64L << 20, 512L << 20);
-        return MemoryPressure.high() ? usual / 4 : usual;
+        return MemoryPressure.cachesSmall() ? usual / 4 : usual;
     }
 
     /** A block in some slot of some thread, for the sweep, and its {@code age} when it was found: readers go on renewing it. */
@@ -191,7 +191,7 @@ final class ThreadTiles<T> {
      */
     static long tick() {
         tick++;
-        return sweep(MemoryPressure.high() ? 1 : KEEP_TICKS, most());
+        return sweep(MemoryPressure.cachesSmall() ? 1 : KEEP_TICKS, most());
     }
 
     /** Started with the first source, for the life of the game. */

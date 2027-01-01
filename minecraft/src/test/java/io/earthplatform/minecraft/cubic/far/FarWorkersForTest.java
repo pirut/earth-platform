@@ -1,7 +1,10 @@
 package io.earthplatform.minecraft.cubic.far;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.earthplatform.geography.globe.MemoryPressure;
+import io.earthplatform.geography.globe.MemoryPressureTestBridge;
 import org.junit.jupiter.api.Test;
 
 class FarWorkersForTest {
@@ -22,5 +25,21 @@ class FarWorkersForTest {
         // A Ryzen 9 3900X: 24 threads, 11 far workers. The old clamp threw "11 > 8" here.
         assertEquals(11, FarServer.previewWorkersFor(24, FarServer.workersFor(24)));
         assertEquals(12, FarServer.previewWorkersFor(64, FarServer.workersFor(64)));
+    }
+
+    /** A heap that may only be full of garbage trims the caches; the workers are halved once memory is known to be short. */
+    @Test void aHeapThatMayBeFullOfGarbageDoesNotHalveTheWorkers() {
+        MemoryPressureTestBridge.reset();
+        FarWorkers workers = new FarWorkers("test far", 8, 12);
+        try {
+            MemoryPressureTestBridge.triggerCachesSmall();
+            assertTrue(MemoryPressure.cachesSmall());
+            assertEquals(8, workers.allowed());
+            MemoryPressureTestBridge.triggerHigh();
+            assertEquals(4, workers.allowed());
+        } finally {
+            workers.shutdownNow();
+            MemoryPressureTestBridge.reset();
+        }
     }
 }

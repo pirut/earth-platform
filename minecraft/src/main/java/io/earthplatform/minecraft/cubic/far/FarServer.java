@@ -133,7 +133,7 @@ public final class FarServer {
     private void shed() {
         cache.shed();
         // Null while this is being built: the hook is kept before the field below is set.
-        if (MemoryPressure.high() && previewCache != null) previewCache.shed();
+        if (MemoryPressure.cachesSmall() && previewCache != null) previewCache.shed();
     }
     /** The columns kept on disk with the world (see {@link FarStore}), or null when they are not kept. */
     @Nullable private final FarStore store;
@@ -315,7 +315,7 @@ public final class FarServer {
             }
 
             synchronized void shed() {
-                long most = MemoryPressure.high() ? stripeBytes / 4 : stripeBytes;
+                long most = MemoryPressure.cachesSmall() ? stripeBytes / 4 : stripeBytes;
                 for (var it = columns.values().iterator(); bytes > most && columns.size() > 1; ) {
                     charge(it.next(), 0);
                     it.remove();
