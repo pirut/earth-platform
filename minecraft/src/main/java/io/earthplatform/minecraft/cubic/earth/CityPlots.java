@@ -106,6 +106,7 @@ final class CityPlots {
     private final CityStreets.Query query;
     private final RotatingCache<Long, Square> squares = new RotatingCache<>(1024);
     private final RotatingCache<Long, Yard> yards = new RotatingCache<>(8192);
+    private final RotatingCache<Long, List<Road>> lanes = new RotatingCache<>(256);
     private final RotatingCache<Long, Tree[]> trees = new RotatingCache<>(1024);
     private final RotatingCache<Long, int[]> paths = new RotatingCache<>(4096);
 
@@ -118,6 +119,7 @@ final class CityPlots {
     void shed() {
         squares.shed();
         yards.shed();
+        lanes.shed();
         trees.shed();
         paths.shed();
     }
@@ -418,9 +420,7 @@ final class CityPlots {
         // The closest street, or for want of one a lane or alley.
         Road street = null;
         double least = 45, qx = 0, qz = 0;
-        List<Road> roads = new ArrayList<>(query.at(bx - 40, bz - 40, 80).roads());
-        roads.sort(CityPlan.ROAD_ORDER);
-        for (Road road : roads) {
+        for (Road road : lanes(bx, bz)) {
             int rank = CityPlan.rank(road.kind());
             double dx = road.endX() - road.x(), dz = road.endZ() - road.z(), square = dx * dx + dz * dz;
             if (road.bridge() || road.layer() != 0 || rank < 2 || rank > 6 || square < 1e-4) continue;
@@ -468,6 +468,15 @@ final class CityPlots {
         Ground ahead = depth >= 0 && depth < STOOP || row && depth <= (town[0] >= CityStreets.TOWN ? WAY : 10) ? Ground.PAVED : garden;
         double[] drive = garden != Ground.PAVED && ahead != Ground.PAVED && !(one && other) && depth <= WAY && area <= HOUSE ? drive(house, nx, nz, front, rear, left, right, depth) : NONE;
         return new Yard(true, ahead, garden, nx, nz, front, depth, (left + right) / 2, (right - left) / 2, front - rear, drive[0], drive[1]);
+    }
+
+    /** The roads near a square of 64 blocks, which the houses of it share. */
+    private List<Road> lanes(int x, int z) {
+        int x0 = Math.floorDiv(x, LOT) * LOT, z0 = Math.floorDiv(z, LOT) * LOT;
+        List<Road> known = lanes.get(pack(x0, z0));
+        if (known != null) return known;
+        List<Road> made = query.at(x0 - 40, z0 - 40, LOT + 80).roads().stream().sorted(CityPlan.ROAD_ORDER).toList(), raced = lanes.putIfAbsent(pack(x0, z0), made);
+        return raced == null ? made : raced;
     }
 
     private static final double[] NONE = {1, 0};
@@ -605,6 +614,8 @@ final class CityPlots {
 
     private static final Tree[] BARREN = {};
     private static final int INSIDE = CROWN;
+    /** Blocks from a tree to the house whose garden it stands in, at most. */
+    private static final int FROM = 30;
 
     private Tree[] trees(int cx, int cz) {
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
@@ -654,7 +665,7 @@ final class CityPlots {
             west = x0 - APART;
             north = z0 - APART;
             wide = LOT + 2 * APART;
-            features = query.at(west - CityStreets.REACH, north - CityStreets.REACH, wide + 2 * CityStreets.REACH);
+            features = query.at(west - FROM, north - FROM, wide + 2 * FROM);
             roads = features.roads();
             buildings = features.buildings();
             int side = wide + 2 * CROWN;
@@ -681,8 +692,8 @@ final class CityPlots {
 
         Tree[] trees() {
             for (Road road : roads) along(road);
-            java.util.Set<Long> seen = new java.util.HashSet<>();
-            for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) for (var house : square(x0 + i * LOT, z0 + j * LOT).houses) if (seen.add(house.id())) garden(house);
+            double scale = terrain.scale(x0 + LOT / 2, z0 + LOT / 2);
+            for (var house : buildings) if (house.base() == 0 && house.use() != CityUse.RUINS && CityHome.area(house.rings().getFirst()) * scale * scale >= SHED * .95) garden(house);
             List<Tree> out = new ArrayList<>();
             for (Spot spot : spots) {
                 int x = spot.x, z = spot.z;
@@ -745,7 +756,9 @@ final class CityPlots {
                 if (away > CityHome.REACH + 2) continue;
                 CityBuilding home = streets.building(house);
                 // Working out where the steps are takes long, and a door has no more of them than it is high over the ground.
-                if (!home.home || away > 3 + Math.abs(home.bottom() - ground)) continue;
+                // So does whether the floor is raised.
+                if (!home.home || away > 3 + Math.max(Math.abs(home.base - ground), Math.abs(home.base + CityFront.STOOP - ground))
+                        || away > 3 + Math.abs(home.bottom() - ground)) continue;
                 CityHome.Porch porch = home.porch();
                 for (int k = 0; k < porch.length(); k++) if (Math.abs(porch.x(k) - x) <= 1 && Math.abs(porch.z(k) - z) <= 1) return false;
             }

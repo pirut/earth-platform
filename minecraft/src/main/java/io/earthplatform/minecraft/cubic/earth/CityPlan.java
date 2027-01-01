@@ -447,7 +447,7 @@ final class CityPlan {
                     cell.pace = k;
                 }
             }
-            if (b.home && step == 1 && terrain.streets() != null && terrain.streets().plots.approached(f, x0, z0, 16)) {
+            if (b.home && step == 1 && terrain.streets() != null && terrain.streets().plots.approached(f, x0 + minX, z0 + minZ, maxX - minX + 1)) {
                 BlockState paved = (terrain.streets().plots.yard(f).settled() ? SMOOTH_STONE : GRAVEL).defaultBlockState();
                 int[] path = terrain.streets().plots.path(f, b);
                 for (int k = 0; k < path.length; k += 2) {
