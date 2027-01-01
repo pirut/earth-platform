@@ -369,6 +369,8 @@ public final class FarBuilds {
             int most = 0;
             for (var block : bins.get(bin).entrySet()) if (block.getValue() > most) { most = block.getValue(); best = block.getKey(); }
             sections.section(column, index).setBlockState(at & 15, k & 15, at >> 4, best, false);
+            // The water here is not as deep as it was made, if any shows.
+            if (column.depths != null) column.depths[at] = 0;
             shown++;
         }
         return shown;

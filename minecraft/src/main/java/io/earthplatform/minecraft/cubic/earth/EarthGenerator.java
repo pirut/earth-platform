@@ -1327,7 +1327,49 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Level 0 stands for cubes: one-block voxels, read like far level 1. */
     @Override protected void farGround(int level, int x, int z, int[] out) {
+        long mark = lackMark();
         farGround(elevation(zoom(Math.max(1, level)), 1 << level), level, x, z, out);
+        // A height made while data was missing is made again, not kept for the columns beside it.
+        if (level == 0 && fields != null && lackMark() == mark) sampled().keep(x, z, out[0]);
+    }
+
+    /**
+     * The one-block grounds this thread sampled last, in worlds with fields: a column's step faces are told by the ground
+     * beside it, which was sampled just before it, for near cubes and for far columns alike.
+     */
+    private static final class Sampled {
+        // Room for the 18 by 18 columns a cube column or a far column samples, each in a place of its own.
+        private final int[] xs = new int[2048], zs = new int[2048], ys = new int[2048];
+        private final boolean[] held = new boolean[2048];
+        /** The {@link Age} these were made in. */
+        private final int made;
+
+        Sampled(int made) { this.made = made; }
+
+        private static int slot(int x, int z) { return x & 63 | (z & 31) << 6; }
+
+        void keep(int x, int z, int y) {
+            int at = slot(x, z);
+            xs[at] = x;
+            zs[at] = z;
+            ys[at] = y;
+            held[at] = true;
+        }
+    }
+
+    private final ThreadLocal<Sampled> sampledGrounds = new ThreadLocal<>();
+
+    private Sampled sampled() {
+        int now = age();
+        Sampled sampled = sampledGrounds.get();
+        if (sampled == null || sampled.made != now) sampledGrounds.set(sampled = new Sampled(now));
+        return sampled;
+    }
+
+    private int groundBeside(int x, int z) {
+        Sampled sampled = sampled();
+        int at = Sampled.slot(x, z);
+        return sampled.held[at] && sampled.xs[at] == x && sampled.zs[at] == z ? sampled.ys[at] : surfaceY(x, z);
     }
 
     private void farGround(GlobalElevation dem, int level, int x, int z, int[] out) {
@@ -1438,7 +1480,7 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private void askCanopy(int x, int z) {
         if (canopy == null || !forestV2 || canopyReadings != null) return;
-        double outer = (Far.outer() + 2) * (double) Far.width(Far.MAX_LEVEL);
+        double outer = preparedReach();
         for (int level = Integer.numberOfTrailingZeros(COARSE_VOXEL); level <= Far.MAX_LEVEL; level++) {
             double reach = level == Far.MAX_LEVEL ? outer : Math.min(outer, (Far.hole(level + 1) + 2) * (double) Far.width(level + 1));
             // Under half a block of the map at any overview, so that no block is stepped over.
@@ -1446,6 +1488,15 @@ public class EarthGenerator extends SurfaceGenerator {
             for (int j = -steps; j <= steps; j++) for (int i = -steps; i <= steps; i++)
                 askCanopyAt(x + reach * i / steps, z + reach * j / steps, 1 << level);
         }
+    }
+
+    /**
+     * How far the stand-ins' data is fetched ahead: the backdrop of the default distance, as the server makes them
+     * ahead of being asked. A farther distance adds an edge whose stand-ins each load their own as they are asked for, in
+     * their turn: fetched with the rest, the landing waited for the data of the whole distance first.
+     */
+    private static double preparedReach() {
+        return (Math.min(Far.outer(), Far.DEFAULT_OUTER) + 2) * (double) Far.width(Far.MAX_LEVEL);
     }
 
     /**
@@ -1465,7 +1516,7 @@ public class EarthGenerator extends SurfaceGenerator {
             failed.incrementAndGet();
             first.compareAndSet(null, piece + ": " + failure.getMessage());
         };
-        double outer = (Far.outer() + 2) * (double) Far.width(Far.MAX_LEVEL);
+        double outer = preparedReach();
         // The backdrop's few pieces first, then from the finest level out, a few at a time: all asked at once,
         // the near ground's tiles waited their turn behind the whole view's, and the ground round the player came last.
         int[] levels = java.util.stream.IntStream.rangeClosed(Math.max(finest, Far.PREVIEW_LEVEL), Far.MAX_LEVEL).boxed()
@@ -7849,7 +7900,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (seaFloor != null && near.top().is(Blocks.MUD) && (near.biome() == warmOcean || near.biome() == lukewarmOcean || near.biome() == ocean || near.biome() == deepLukewarmOcean || near.biome() == deepOcean || near.biome() == coldOcean || near.biome() == deepColdOcean))
             return new Surface(near.biome(), Blocks.MOSS_BLOCK.defaultBlockState(), Blocks.MOSS_BLOCK.defaultBlockState(), 0, 0, 0, 0, 0, false);
         FieldRules rules = fields;
-        if (rules == null || cover == null || !(near.top().is(Blocks.FARMLAND) || near.top().is(Blocks.GRASS_BLOCK) || near.top().is(Blocks.ROOTED_DIRT))) return near;
+        if (rules == null || cover == null || !FieldRules.mayHaveFarTop(near.top())) return near;
         FieldRules.Plot plot = rules.known(x, z);
         if (plot != null) return rules.far(near, plot, 0);
         FieldRules.Decided again = fieldPlot(rules, x, z);
@@ -9398,7 +9449,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 FieldRules rules = fields;
                 if (rules != null) {
                     Surface plot = rules.cropland(x, z, t, local.rain(), slope, rocky != null, voxel, quick(), plains, () -> hillside(x, z));
-                    if (plot != null) return plot;
+                    if (plot != null) return voxel == 1 ? rules.edged(plot, x, z, this::groundBeside) : plot;
                 }
                 if (cliff) return rock(x, z, y, voxel);
                 // Farmland in a dry climate is watered, as along the Nile, the Indus and in the Imperial Valley: lush and green.
@@ -9430,7 +9481,9 @@ public class EarthGenerator extends SurfaceGenerator {
                         : dry && top == GRASS && (patch > 0.35 || roll < 60) ? sagebrush(scrubGround(x, z), 0, modded)
                         : grassland(top, x, z, y, local, patch, moor, roll, rocky, voxel, modded);
                 FieldRules rules = fields;
-                return rules == null ? made : rules.pasture(made, x, z, t, local.rain(), voxel, quick(), () -> hillside(x, z));
+                if (rules == null) return made;
+                Surface meadow = rules.pasture(made, x, z, t, local.rain(), voxel, quick(), () -> hillside(x, z));
+                return voxel == 1 ? rules.edged(meadow, x, z, this::groundBeside) : meadow;
             }
             case WorldCoverSource.BARE -> {
                 // Bare ground low by the sea is beach and dune, as Whitehaven's silica sand, not rock: the beach rule
@@ -12320,6 +12373,13 @@ public class EarthGenerator extends SurfaceGenerator {
         });
     }
 
+    /** How far round an arrival the far levels' climate is fetched, one square after another, nearest first. */
+    static double[] farClimateReaches(int outer, double dry) {
+        double usual = Math.max(24000, (Math.min(outer, Far.DEFAULT_OUTER) + 1) * (double) Far.width(Far.MAX_LEVEL) + dry);
+        double all = Math.max(24000, (outer + 1) * (double) Far.width(Far.MAX_LEVEL) + dry);
+        return all > usual ? new double[] {24000, usual, all} : new double[] {24000, all};
+    }
+
     /** @param awaited whether someone waits for a landing here, with the far levels' own fetch to follow: theirs is left to that */
     private void fetchArea(int x, int z, double most, boolean far, boolean awaited) {
         record Tile(int zoom, int x, int y) {}
@@ -12409,9 +12469,10 @@ public class EarthGenerator extends SurfaceGenerator {
             // the last of a trip's data to come in, over half of them rows nothing read until the far levels did.
             // The far levels read climate across their whole square, and their rock layers look a zone's reach past
             // that: some 230 rows of each variable, which came in one request each as the columns needed them. The
-            // rows of the levels nearest the player first, which are made first.
+            // rows of the levels nearest the player first, which are made first, and those as far as the default
+            // distance before the rest of a farther one.
             double[] reaches = !far ? new double[] {dryReach(x, z)}
-                    : new double[] {24000, Math.max(24000, (Far.outer() + 1) * (double) Far.width(Far.MAX_LEVEL) + Strata.dryReach(grid.groundMetresPerBlock(x, z)))};
+                    : farClimateReaches(Far.outer(), Strata.dryReach(grid.groundMetresPerBlock(x, z)));
             add.accept("climate", () -> {
                 try {
                     for (double reach : reaches) {
