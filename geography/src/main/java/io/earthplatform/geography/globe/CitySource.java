@@ -175,11 +175,12 @@ public final class CitySource {
      */
     public List<double[]> tracks(int x, int z, int width) {
         if (!uses) return List.of();
-        int margin = 4, span = width + 2 * margin;
+        // The tile next door can have a track as far as its overlap goes, and a little straighter. So every area has to see its copy.
+        int margin = 4, out = margin + overlap(x + width / 2, z + width / 2), span = width + 2 * out;
         List<double[]> found = null;
         Set<Long> seen = new HashSet<>();
         for (int j = 0; j < span + 64; j += 64) for (int i = 0; i < span + 64; i += 64) {
-            long key = tileAt(x - margin + Math.min(i, span - 1) + .5, z - margin + Math.min(j, span - 1) + .5);
+            long key = tileAt(x - out + Math.min(i, span - 1) + .5, z - out + Math.min(j, span - 1) + .5);
             if (key == NOWHERE || !seen.add(key)) continue;
             Map<Long, List<double[]>> tracks = index(key).tracks;
             if (tracks.isEmpty()) continue;

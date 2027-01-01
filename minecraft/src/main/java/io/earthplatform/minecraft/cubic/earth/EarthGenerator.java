@@ -901,6 +901,10 @@ public class EarthGenerator extends SurfaceGenerator {
     protected boolean cities() { return false; }
     /** Whether mapped plots pave a town and lay out its gardens, so that built-up land is plain ground here. */
     protected boolean plainTowns() { return false; }
+    /** Whether a place is in dry country, for {@link #plainTowns}. */
+    protected boolean dryTown(int x, int z) { return false; }
+    /** Yearly rain in mm under which a town is in dry country, in streets-v4. */
+    static final int DRY_RAIN = 350;
     public GlobeProjection grid() { return grid; }
 
     /**
@@ -4415,16 +4419,34 @@ public class EarthGenerator extends SurfaceGenerator {
         return worldCoverAt(x, z, voxel);
     }
 
-    private int worldCoverAt(double x, double z, int voxel) {
+    private int worldCoverAt(double x, double z, int voxel) { return worldCoverAt(x, z, voxel, false); }
+
+    /**
+     * Asks again for the land cover of a place that seemed to have none: its server may have refused the file. If it still does, what is
+     * being made lacks it. If it came in the meantime this is its answer, which memos of worlds without the sea's floor miss.
+     */
+    private int lateCover(int x, int z, int voxel) {
+        if (quick()) return WorldCoverSource.NO_DATA;
+        int[] code = {WorldCoverSource.NO_DATA};
+        unlessCoverRefused(() -> {
+            code[0] = worldCoverAt(x, z, voxel, true);
+            return true;
+        });
+        return code[0];
+    }
+
+    private int worldCoverAt(double x, double z, int voxel, boolean certain) {
         double metresPerBlock = grid.groundMetresPerBlock(x, z);
         double wx = warpCoverX(x, z, voxel, metresPerBlock), wz = warpCoverZ(x, z, voxel, metresPerBlock);
         int overview = overview(metresPerBlock, voxel);
         if (mercator != null) {
             double lat = mercator.latitude(wz + 0.5);
-            return Double.isNaN(lat) ? WorldCoverSource.NO_DATA : cover.code(lat, mercator.longitude(wx + 0.5), overview);
+            if (Double.isNaN(lat)) return WorldCoverSource.NO_DATA;
+            return certain ? cover.certainCode(lat, mercator.longitude(wx + 0.5), overview) : cover.code(lat, mercator.longitude(wx + 0.5), overview);
         }
         GeoPoint point = grid.tryGeographic(wx + 0.5, wz + 0.5);
-        return point == null ? WorldCoverSource.NO_DATA : cover.code(point.latitude(), point.longitude(), overview);
+        if (point == null) return WorldCoverSource.NO_DATA;
+        return certain ? cover.certainCode(point.latitude(), point.longitude(), overview) : cover.code(point.latitude(), point.longitude(), overview);
     }
 
     /** Whether bare ground lies among buildings, where it is a lot or yard rather than wild rock or sand. */
@@ -4437,12 +4459,15 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Blocks between the places where it is known how much of a town is built up, by level, and the share from which it is paved. */
     private static final int DENSE_CELL = 32;
     private static final double DENSE_SHARE = .4;
+    /** The same in dry country, where only what the map calls built up counts: all of a desert is bare, and a freeway through it is no town. */
+    private static final double DRY_SHARE = .6;
     private final HydroCache<Float> townShares = new HydroCache<>(1 << 14, age);
 
     /** Whether the land itself is drawn as the paved ground of a town, in streets-v4. */
     public boolean townPaved(int x, int z, int voxel) {
         if (cover == null || !plainTowns()) return false;
         int code = groundCover(x, z, voxel);
+        if (code == WorldCoverSource.NO_DATA) code = lateCover(x, z, voxel);
         return (code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE && inTown(x, z, voxel)) && townDense(x, z, voxel);
     }
 
@@ -4460,25 +4485,32 @@ public class EarthGenerator extends SurfaceGenerator {
                 + v * ((1 - u) * townShare(cx, cz + 1, voxel) + u * townShare(cx + 1, cz + 1, voxel)) >= DENSE_SHARE;
     }
 
-    /** What is built up of the dry land round a place, within 128 blocks; all of it where a lot fills most of what is within 32. */
+    /** What is built up of the dry land round a place, within 128 blocks; all of it where a lot fills most of what is within 32, but in dry country. */
     private float townShare(int cx, int cz, int voxel) {
         long key = (long) (cx & 0xFFFFFFF) << 32 | (long) (cz & 0xFFFFFFF) << 4 | Integer.numberOfTrailingZeros(voxel);
         Float known = townShares.get(key);
         if (known != null) return known;
         long mark = lackMark();
-        double wide = built(cx, cz, 64, voxel), solid = built(cx, cz, 16, voxel);
-        float made = (float) Math.max(wide, solid >= .8 ? 1 : 0);
+        float made;
+        if (dryTown(cx * DENSE_CELL, cz * DENSE_CELL)) made = (float) (built(cx, cz, 64, voxel, false) * DENSE_SHARE / DRY_SHARE);
+        else {
+            double wide = built(cx, cz, 64, voxel, true), solid = built(cx, cz, 16, voxel, true);
+            made = (float) Math.max(wide, solid >= .8 ? 1 : 0);
+        }
         if (lackMark() == mark) townShares.put(key, made);
         return made;
     }
 
-    private double built(int cx, int cz, int apart, int voxel) {
+    private double built(int cx, int cz, int apart, int voxel, boolean bare) {
         int built = 0, land = 0;
+        long mark = lackMark();
         for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
-            int code = cover(cx * DENSE_CELL + i * apart, cz * DENSE_CELL + j * apart, voxel);
+            int x = cx * DENSE_CELL + i * apart, z = cz * DENSE_CELL + j * apart, code = cover(x, z, voxel);
+            // Once is enough to have all of it made again when the map comes.
+            if (code == WorldCoverSource.NO_DATA && lackMark() == mark) code = lateCover(x, z, voxel);
             if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA) continue;
             land++;
-            if (code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE) built++;
+            if (code == WorldCoverSource.BUILT_UP || bare && code == WorldCoverSource.BARE) built++;
         }
         return land == 0 ? 0 : built / (double) land;
     }
@@ -8564,20 +8596,22 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         if (local != null) {
             int code = groundCover(x, z, voxel);
+            // It may be the paved ground of a town.
+            if (code == WorldCoverSource.NO_DATA && plainTowns()) code = lateCover(x, z, voxel);
             int mapped = code;
             boolean built = code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE && inTown(x, z, voxel);
-            if (built && cities()) {
+            // Where nobody waters it, the edge of a town and the sides of a freeway are the desert they lie in.
+            boolean dry = local.rain() < (plainTowns() ? DRY_RAIN : 300);
+            if (built && cities() && !(dry && plainTowns() && !quick() && !townDense(x, z, voxel))) {
                 // Leave mapped green spaces alone. Break up developed ground with planted verges and paving.
                 if (voxel >= 8 && !(plainTowns() && voxel == 8)) {
-                    BlockState ground = (local.rain() < 300 ? Blocks.SMOOTH_SANDSTONE : Blocks.ANDESITE).defaultBlockState();
+                    BlockState ground = (dry ? Blocks.SMOOTH_SANDSTONE : Blocks.ANDESITE).defaultBlockState();
                     return new Surface(plains, ground, STONE, 0, 0, 0, 0, 0, false);
                 }
                 if (plainTowns()) {
                     // The plots of the houses lie over this, so here are the lots, yards and aprons of no house, and the edge of a town.
                     // Nothing that ores and pockets of dirt grow into, as they do into andesite.
-                    boolean dry = local.rain() < 300, paved = quick() || townDense(x, z, voxel);
-                    return paved ? new Surface(plains, (dry ? Blocks.GRAVEL : Blocks.LIGHT_GRAY_CONCRETE).defaultBlockState(), STONE, 0, 0, 0, 0, 0, false)
-                            : dry ? new Surface(plains, SAND, SANDSTONE, 0, 0, 0, 0, 0, false)
+                    return quick() || townDense(x, z, voxel) ? new Surface(plains, (dry ? Blocks.GRAVEL : Blocks.LIGHT_GRAY_CONCRETE).defaultBlockState(), STONE, 0, 0, 0, 0, 0, false)
                             : new Surface(plains, GRASS, DIRT, 0, 0, 0, voxel == 8 ? 0 : 40, voxel == 8 ? 0 : 46, false);
                 }
                 double green = patches.getValue(x / 38.0, z / 38.0)
@@ -8592,6 +8626,8 @@ public class EarthGenerator extends SurfaceGenerator {
                 return new Surface(plains, pavement, STONE, 0, 0, 0, 0, 0, false);
             }
             if (built) code = townWild(x, z, voxel);
+            // Nobody farms it or plants it: scrub and grass as round it, or bare ground.
+            if (built && cities() && code != WorldCoverSource.SHRUBLAND && code != WorldCoverSource.GRASSLAND) code = WorldCoverSource.BARE;
             if (coast != null) code = coast.behind(code, x, z, y, voxel, local.rain(), local.temperature());
             Surface covered = code == WorldCoverSource.NO_DATA ? null : covered(code, x, z, y, local, steep, roll, slope, voxel, modded);
             if (covered == null) {
@@ -11442,7 +11478,8 @@ public class EarthGenerator extends SurfaceGenerator {
         if (cover == null) return -1;
         int code = groundCover(x, z, 1);
         if (code == WorldCoverSource.BUILT_UP || (code == WorldCoverSource.BARE && inTown(x, z, 1))) {
-            if (cities()) return TOWN_TREES;
+            // A dry town's edge has the trees of the scrub round it.
+            if (cities()) return plainTowns() && !townDense(x, z, 1) ? DRY_TREES : TOWN_TREES;
             code = townWild(x, z, 1);
         }
         // Dwarf pine stands on ground the map calls open, with more attempts than any forest.
@@ -11460,6 +11497,9 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** The most a town garden's trees may roll, the same upper bound as parkland. */
     private static final int TOWN_TREES = 738;
+
+    /** The most that the trees of scrub, grass and bare ground may roll in {@link #treeRolls}. */
+    private static final int DRY_TREES = 1383;
 
     /** The most a land cover's trees may roll, in 65536ths a column; -1 where it has no bound of its own. */
     private int treeRolls(int code, int ground, int x, int z) {

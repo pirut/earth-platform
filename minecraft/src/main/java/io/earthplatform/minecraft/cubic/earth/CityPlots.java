@@ -554,7 +554,7 @@ final class CityPlots {
         return raced == null ? made : raced;
     }
 
-    /** Whether the map has nothing of its own, such as a beach or a park, where a path would run. */
+    /** Whether the map has nothing of its own, such as a beach, a park or a railway, where a path would run. */
     private boolean open(int[] path) {
         int west = path[0], east = west, north = path[1], south = north;
         for (int k = 2; k < path.length; k += 2) {
@@ -563,8 +563,13 @@ final class CityPlots {
             north = Math.min(north, path[k + 1]);
             south = Math.max(south, path[k + 1]);
         }
-        CityWaterfront map = terrain.mapped(west, north, Math.max(east - west, south - north) + 1);
-        for (int k = 0; k < path.length; k += 2) if (!CityStreets.open(map, path[k], path[k + 1])) return false;
+        int width = Math.max(east - west, south - north) + 1;
+        CityWaterfront map = terrain.mapped(west, north, width);
+        List<double[]> tracks = terrain.tracks(west, north, width);
+        for (int k = 0; k < path.length; k += 2) {
+            if (!CityStreets.open(map, path[k], path[k + 1])) return false;
+            for (double[] track : tracks) if (CityStreets.away(track, path[k] + .5, path[k + 1] + .5) < CityStreets.TRACK) return false;
+        }
         return true;
     }
 
@@ -750,15 +755,21 @@ final class CityPlots {
                 }
             }
             // Stoops and the steps before a door, and the way from there to the street.
+            int[] levels = null;
             for (var house : buildings) {
                 if (!homely(house)) continue;
                 double away = away(house, x, z);
                 if (away > CityHome.REACH + 2) continue;
                 CityBuilding home = streets.building(house);
-                // Working out where the steps are takes long, and a door has no more of them than it is high over the ground.
-                // So does whether the floor is raised.
-                if (!home.home || away > 3 + Math.max(Math.abs(home.base - ground), Math.abs(home.base + CityFront.STOOP - ground))
-                        || away > 3 + Math.abs(home.bottom() - ground)) continue;
+                // Working out where the steps are takes long, and so does whether the floor is raised. The next step out is one
+                // further down or up, so none is further out than the floor is from the ground right there, beside the tree.
+                if (!home.home) continue;
+                if (away > 3) {
+                    if (levels == null) levels = levels(x, z, ground, street);
+                    if (away > 3 + Math.max(home.base + CityFront.STOOP - levels[0], levels[1] - home.base)) continue;
+                    int floor = home.bottom();
+                    if (away > 3 + Math.max(floor - levels[0], levels[1] - floor)) continue;
+                }
                 CityHome.Porch porch = home.porch();
                 for (int k = 0; k < porch.length(); k++) if (Math.abs(porch.x(k) - x) <= 1 && Math.abs(porch.z(k) - z) <= 1) return false;
             }
@@ -776,6 +787,18 @@ final class CityPlots {
                 for (int k = 0; k < path.length; k += 2) if (Math.abs(path[k] - x) <= 1 && Math.abs(path[k + 1] - z) <= 1) return false;
             }
             return true;
+        }
+
+        /** The lowest and the highest ground at a tree and right round it. */
+        private int[] levels(int x, int z, int ground, boolean street) {
+            int low = ground, high = ground;
+            for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) if (i != 0 || j != 0) {
+                int level = street ? streets.paving(x + i, z + j) : CityPlan.NO_FOOTING;
+                if (level == CityPlan.NO_FOOTING) level = terrain.land(x + i, z + j);
+                low = Math.min(low, level);
+                high = Math.max(high, level);
+            }
+            return new int[] {low, high};
         }
 
         /** Whether a building can be a home with a front door, as far as that is known before it is made. */

@@ -362,12 +362,13 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             var near = cityClimate.coarse(point.latitude(), point.longitude(), 0);
             if (near != null) rain = near.precipitation();
         } else if (cityClimate != null) rain = cityClimate.precipitation(point.latitude(), point.longitude());
-        if (!Double.isNaN(rain)) return rain < 350;
+        if (!Double.isNaN(rain)) return rain < DRY_RAIN;
         Ecoregions map = Ecoregions.get();
         int biome = map == null ? Ecoregions.NONE : map.biome(map.ecoregion(point.latitude(), point.longitude()));
         return biome == Ecoregions.DESERT || biome == Ecoregions.FLOODED_GRASSLAND;
     }
 
+    @Override protected boolean dryTown(int x, int z) { return dry(x, z); }
     @Override public List<double[]> tracks(int x0, int z0, int width) { return source.tracks(x0, z0, width); }
     @Override public boolean inBuiltUp(int x, int z, int step) { return townGround(x, z, step); }
     @Override public io.earthplatform.geography.globe.CityWaterfront mapped(int x0, int z0, int width) { return source.query(x0, z0, width, true).waterfront(); }
