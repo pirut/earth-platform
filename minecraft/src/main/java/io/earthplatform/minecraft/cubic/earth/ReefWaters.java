@@ -151,12 +151,13 @@ final class ReefWaters {
 
     /**
      * How much a place is a fjord or a deep sound, 0 to 1, between mountains or in deep water. What a river carries there sinks to the bottom of the
-     * deep, and the shores are rock and sand. The coarse chart has most of Norway's and Chile's as land, but it has the mountains.
+     * deep, and the shores are rock and sand. The coarse chart has most of Norway's and Chile's as land, but it has the mountains. No harbour in
+     * mud has as much deep water near it as the straits of the Seto Inland Sea: not two parts in a hundred.
      */
-    static double sound(double near, double high) { return Math.max(SeaFloor.ramp(near, 0.12, 0.28), SeaFloor.ramp(high, 0.07, 0.15)); }
+    static double sound(double near, double high) { return Math.max(SeaFloor.ramp(near, 0.04, 0.12), SeaFloor.ramp(high, 0.07, 0.15)); }
 
     /** 0 in a harbour's basin to 1 in water as wide as the narrowest fjord, by {@link #close}. */
-    private static double roomy(double close) { return SeaFloor.ramp(close, 0.15, 0.4); }
+    static double roomy(double close) { return SeaFloor.ramp(close, 0.15, 0.4); }
 
     static double clean(double shelf, double sea) { return Math.max(SeaFloor.ramp(shelf, 0.06, 0.25), uncharted(sea)); }
 
@@ -166,10 +167,11 @@ final class ReefWaters {
      * How good a coast is for kelp, 0 to 1, where the water is {@link #clean}: it wants rock to hold on to, which a coast that falls away
      * into the open sea or a fjord has, and one that runs out flat under sand has not; and no hot summers. Goes by the place asked for last.
      */
-    static double kelp(Spot spot, double warmest) { return kelp(spot.round.open, spot.round.sea, sound(spot.round.near, spot.round.high), warmest); }
+    static double kelp(Spot spot, double warmest) { return kelp(spot.round, warmest); }
 
-    static double kelp(double open, double sea, double sound, double warmest) {
-        return Math.max(Math.max(SeaFloor.ramp(open, 0.15, 0.35), uncharted(sea)), sound) * (1 - SeaFloor.ramp(warmest, 20.5, 22.5));
+    static double kelp(Round round, double warmest) {
+        double steep = Math.max(SeaFloor.ramp(round.near, 0.12, 0.28), SeaFloor.ramp(round.high, 0.07, 0.15));
+        return Math.max(Math.max(SeaFloor.ramp(round.open, 0.15, 0.35), uncharted(round.sea)), steep) * (1 - SeaFloor.ramp(warmest, 20.5, 22.5));
     }
 
     /** 1 where the coarse chart has no sea at all, as in the fjords of Norway: only the ways over the water tell anything there. */
@@ -416,7 +418,7 @@ final class ReefWaters {
     private static long key(int cx, int cz) { return it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL); }
 
     /** How many ways the round is cut in half. */
-    private static final int HALVES = 8;
+    private static final int HALVES = 16;
 
     private Round round(int cx, int cz) {
         double x = (cx + 0.5) * side, z = (cz + 0.5) * side, reach = REACH / scale.metresPerBlock(x, z) / side;

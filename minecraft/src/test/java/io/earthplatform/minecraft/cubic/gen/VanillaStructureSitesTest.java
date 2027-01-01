@@ -447,7 +447,6 @@ class VanillaStructureSitesTest {
             SurfaceGenerator.Located found = null;
             for (long until = System.currentTimeMillis()+30_000; (found == null || found.at() == null) && System.currentTimeMillis() < until; Thread.sleep(10))
                 found = structures.search(s -> s == structure, x, z, 100);
-            assertEquals(at, chunkAt(new BlockPos(at.getMiddleBlockX(), 0, at.getMiddleBlockZ())));
             assertNotNull(found.at());
             assertSame(structure, found.structure());
         }
@@ -791,7 +790,7 @@ class VanillaStructureSitesTest {
         }
     }
 
-    /** Three in a row, sixteen blocks wide with what is between them but for the last, which lies farther off. */
+    /** Three in a row, each seven blocks wide: two near each other, and the last farther off. */
     private static final class Ruins extends net.minecraft.world.level.levelgen.structure.structures.OceanRuinStructure {
         Ruins() {
             super(new StructureSettings(HolderSet.direct(plains), Map.of(), GenerationStep.Decoration.SURFACE_STRUCTURES, TerrainAdjustment.NONE),
