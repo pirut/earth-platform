@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.mojang.serialization.Lifecycle;
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.TerrainNotYetException;
 import io.earthplatform.geography.globe.FieldShapes;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
@@ -1158,9 +1159,26 @@ class FieldRulesTest {
         now[0] += FieldRules.LONGEST_PAUSE;
         var held = new java.util.concurrent.CountDownLatch(1);
         hold.set(held);
-        assertTrue(onServer(() -> plot(rules, 1)) instanceof MissingTerrainException, "due again");
-        assertTrue(onServer(() -> plot(rules, 1)) instanceof MissingTerrainException, "being asked");
+        assertTrue(asksAgain(onServer(() -> plot(rules, 1))), "due again");
+        assertTrue(asksAgain(onServer(() -> plot(rules, 1))), "being asked");
         held.countDown();
+    }
+
+    @Test void theServerThreadIsNotToldToAskAgainForASquareJustRefused() throws Exception {
+        FieldRules rules = new FieldRules((south, west, north, east) -> { throw new MissingTerrainException("refused"); }, true, GRID);
+        long[] now = {1_000_000};
+        rules.clock = () -> now[0];
+        assertThrows(MissingTerrainException.class, () -> plot(rules, 1));
+        Throwable refused = onServer(() -> plot(rules, 1));
+        assertTrue(refused instanceof MissingTerrainException && !asksAgain(refused), "a pause first: " + refused);
+        now[0] += FieldRules.LONGEST_PAUSE;
+        assertTrue(asksAgain(onServer(() -> plot(rules, 1))), "asked for again");
+    }
+
+    /** Whether a failure, or one of its causes, asks to be asked again in a moment. */
+    private static boolean asksAgain(Throwable failure) {
+        for (; failure != null; failure = failure.getCause()) if (failure instanceof TerrainNotYetException) return true;
+        return false;
     }
 
     /** What making this threw on a thread named as the server's, or null. */
@@ -1203,6 +1221,30 @@ class FieldRulesTest {
             maker.join();
             assertFalse(waited, "the server thread waited for the maker");
             assertTrue(thrown[0] instanceof MissingTerrainException, String.valueOf(thrown[0]));
+            assertTrue(asksAgain(thrown[0]), "a load that must have the ground now tries again");
+            assertTrue(world.generator.askAgain(new TerrainNotYetException("loading")));
+            assertFalse(world.generator.askAgain(new MissingTerrainException("offline")));
+        }
+    }
+
+    @Test void aCubeTheServerThreadCannotHaveYetAsksToBeAskedForAgain() throws Exception {
+        try (var world = cropland(49.1, -0.25)) {
+            int cx = world.homeX >> 4, cz = world.homeZ >> 4, cy = world.generator.surfaceY(world.homeX, world.homeZ) >> 4;
+            var answer = new java.util.concurrent.CountDownLatch(1);
+            world.generator.enableFields((south, west, north, east) -> {
+                try { answer.await(); }
+                catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+                return wheat().area(south, west, north, east);
+            }, true);
+            Throwable first = onServer(() -> world.generator.generate(cx, cy, cz));
+            answer.countDown();
+            assertTrue(asksAgain(first), String.valueOf(first));
+            Throwable last = first;
+            for (long end = System.nanoTime() + 60_000_000_000L; last != null && System.nanoTime() < end; Thread.sleep(5)) {
+                last = onServer(() -> world.generator.generate(cx, cy, cz));
+                assertTrue(last == null || asksAgain(last), String.valueOf(last));
+            }
+            assertNull(last, "made once the fields are there");
         }
     }
 

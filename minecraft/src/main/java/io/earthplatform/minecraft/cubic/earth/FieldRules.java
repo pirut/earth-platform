@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.TerrainNotYetException;
 import io.earthplatform.geography.globe.FieldShapes;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.RotatingCache;
@@ -278,7 +279,11 @@ final class FieldRules {
     static final class Missing extends MissingTerrainException {
         private static final long serialVersionUID = 1L;
         Missing(String message) { super(message); }
-        Missing(MissingTerrainException why) { super(why.getMessage(), why.trouble()); }
+        /** The first failure is kept as the cause, as it may be one to ask again after ({@link TerrainNotYetException}). */
+        Missing(MissingTerrainException why) {
+            super(why.getMessage(), why.trouble());
+            initCause(why);
+        }
     }
 
     /**
@@ -1078,8 +1083,7 @@ final class FieldRules {
         Lookup ready = cells.get(key);
         if (ready != null) return ready;
         if ("Server thread".equals(Thread.currentThread().getName())) {
-            later(key, row, column);
-            throw new MissingTerrainException("Field shapes here are not loaded yet");
+            throw lacking(later(key, row, column));
         }
         Failure failed = failures.get(key);
         if (failed != null && clock.getAsLong() < failed.until) throw new MissingTerrainException(failed.why.getMessage(), failed.why.trouble());
@@ -1212,11 +1216,24 @@ final class FieldRules {
         if (now - silentSince >= SILENCE) away = wasAway = true;
     }
 
-    /** Loads a square on its own thread, unless it was lately refused. */
-    private void later(long key, int row, int column) {
+    /** Loads a square on its own thread, unless it was lately refused: false then. */
+    private boolean later(long key, int row, int column) {
         Failure failed = failures.get(key);
-        if (failed != null && clock.getAsLong() < failed.until) return;
+        if (failed != null && clock.getAsLong() < failed.until) return false;
         asking(key, row, column);
+        return true;
+    }
+
+    /** What the server thread is told in place of a wait: to ask again in a moment, where the squares are on their way. */
+    private static MissingTerrainException lacking(boolean coming) {
+        String why = "Field shapes here are not loaded yet";
+        return coming ? new TerrainNotYetException(why) : new MissingTerrainException(why);
+    }
+
+    /** As {@link #ready}, and throws where they are not. */
+    void demand(double west, double north, double size) {
+        boolean[] refused = {false};
+        if (!ready(west, north, size, refused)) throw lacking(!refused[0]);
     }
 
     /**
@@ -1225,7 +1242,9 @@ final class FieldRules {
      * sample asks for every field square within that spacing of it, so none is missed however the grid lies; a few
      * beyond the square may be asked for too.
      */
-    boolean ready(double west, double north, double size) {
+    boolean ready(double west, double north, double size) { return ready(west, north, size, new boolean[1]); }
+
+    private boolean ready(double west, double north, double size, boolean[] refused) {
         double scale = grid.metresPerBlock(), step = Math.min(size, SAMPLE_METRES / scale);
         // A box partly off a folded map may have every corner off it and ground inside: looked at much more closely.
         for (double y : new double[] {north, north + size}) {
@@ -1247,7 +1266,7 @@ final class FieldRules {
                     int column = Math.floorMod(at + TURN / 2, TURN) - TURN / 2;
                     long key = key(row, column);
                     if (cells.get(key) != null) continue;
-                    later(key, row, column);
+                    if (!later(key, row, column)) refused[0] = true;
                     ready = false;
                 }
             }

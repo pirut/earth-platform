@@ -610,14 +610,47 @@ public final class ServerCubeWorld extends CubeWorld {
         }
     }
 
-    /** Synchronous load for places that must exist this tick, such as an arrival point. */
+    /** More tries for cubes whose generator asked {@link #loadNow} to ask again ({@link CubeGenerator#askAgain}). */
+    private final SyncRetries syncRetries = new SyncRetries(System::nanoTime, EarthPlatformMod.LOGGER::warn);
+
+    /**
+     * Synchronous load for places that must exist this tick, such as an arrival point; null if it can't be had. A
+     * generator that only asks to be asked again ({@link CubeGenerator#askAgain}) is, for a second at most, while the
+     * server's own tasks run in between ({@link SyncRetries}).
+     */
     @Nullable public Cube loadNow(int x, int y, int z) {
         if (closed) return null;
         long key = CubeKey.pack(x, y, z);
         Cube cube = cubes.get(key);
         if (cube != null) return cube;
-        return loadNowUncached(key, untouchedStores, () -> produce(key, x, y, z), this::adoptReady, this::readoptPending, cubes::get);
+        return loadNowUncached(key, untouchedStores, () -> produce(key, x, y, z), this::adoptOrAskAgain, this::readoptPending, cubes::get);
     }
+
+    /** What a synchronous load's first try came to: tried again where the generator asked for that, on the server thread only. */
+    private void adoptOrAskAgain(Ready result) {
+        if (asking.askedAgain(result) == null || !server.getServer().isSameThread() || asking.stopped()) adoptReady(result);
+        else syncRetries.run(Map.of(result.key, result), asking);
+    }
+
+    /** Server thread. The tries after the first of {@link #loadNow}, made on this thread as the first is. */
+    private final SyncRetries.Host<Ready> asking = new SyncRetries.Host<>() {
+        @Override public boolean stopped() { return closed || closing || !server.getServer().isRunning(); }
+        @Override public void await(BooleanSupplier done) { server.getServer().managedBlock(() -> done.getAsBoolean() || stopped()); }
+        @Override public boolean loaded(long key) { return cubes.containsKey(key); }
+        @Override @Nullable public CompletableFuture<Ready> attempt(long key) {
+            // As the first try: a task run in the pause may have loaded and unloaded the cube, and its save lands first.
+            CompletableFuture<Ready> made = new CompletableFuture<>();
+            loadNowUncached(key, untouchedStores, () -> produce(key, CubeKey.x(key), CubeKey.y(key), CubeKey.z(key)), made::complete,
+                    ServerCubeWorld.this::readoptPending, cubes::get);
+            return made.isDone() ? made : null;
+        }
+        @Override public void ended(long key, CompletableFuture<Ready> attempt) { /* made on this thread: nothing is left running */ }
+        @Override @Nullable public Throwable askedAgain(Ready result) {
+            return result.section != null ? null : SyncRetries.find(result.failure, generator::askAgain);
+        }
+        @Override public void adopt(long key, Ready result) { adoptReady(result); }
+        @Override public void gaveUp(long key, Ready result) { failed(result, true); }
+    };
 
     /**
      * Re-adopts an authoritative pending untouched snapshot directly into {@link #cubes} when its
@@ -1133,13 +1166,7 @@ public final class ServerCubeWorld extends CubeWorld {
         pending.remove(result.key);
         if (cubes.containsKey(result.key)) return;
         if (result.section == null) {
-            // In-memory per-session exponential backoff: never persist an empty placeholder cube.
-            failures++;
-            FailureRetries.RetryState state = recordNearFailure(failureRetries, result.key, ticks, failures, result.failure);
-            // It waits for that file until it is made, or no longer asked for: a while after its next try was due.
-            if (result.failure != null) waits.needed(result.key, result.failure, () -> !closed && !cubes.containsKey(result.key)
-                    && (wanted(result.x, result.y, result.z) || resident.holds(result.key))
-                    && (pending.contains(result.key) || ticks < state.nextRetryTick() + RETRY_LATE_TICKS));
+            failed(result, false);
             return;
         }
         waits.done(result.key);
@@ -1172,6 +1199,19 @@ public final class ServerCubeWorld extends CubeWorld {
         staleLightAround(cube.x, cube.y, cube.z);
     }
 
+    /** Takes a cube that could not be made; {@code told} where the log has its line already. */
+    private void failed(Ready result, boolean told) {
+        pending.remove(result.key);
+        // In-memory per-session exponential backoff: never persist an empty placeholder cube.
+        failures++;
+        FailureRetries.RetryState state = told ? recordToldFailure(failureRetries, result.key, ticks, result.failure)
+                : recordNearFailure(failureRetries, result.key, ticks, failures, result.failure);
+        // It waits for that file until it is made, or no longer asked for: a while after its next try was due.
+        if (result.failure != null) waits.needed(result.key, result.failure, () -> !closed && !cubes.containsKey(result.key)
+                && (wanted(result.x, result.y, result.z) || resident.holds(result.key))
+                && (pending.contains(result.key) || ticks < state.nextRetryTick() + RETRY_LATE_TICKS));
+    }
+
     /**
      * Initializes persistence flags for an adopted cube: fresh cubes outside the surface save band
      * with pending structure ticks are marked unsaved (preserving {@code UNTOUCHED}) so undrained
@@ -1183,6 +1223,13 @@ public final class ServerCubeWorld extends CubeWorld {
         cube.dirty = !saved && kept;
         cube.edited = edited;
         if (!saved && pendingTicks != null && !pendingTicks.isEmpty()) cube.markUnsaved();
+    }
+
+    /** As {@link #recordNearFailure}, for a failure told in the log already: no line of its own. */
+    static FailureRetries.RetryState recordToldFailure(FailureRetries failureRetries, long key, int currentTick, @Nullable Throwable failure) {
+        FailureRetries.RetryState state = failureRetries.recordFailure(key, currentTick, failure);
+        if (failure != null) PerfFailures.record(PerfFailures.Stage.NEAR_GENERATION, FailureRetries.rootCause(failure));
+        return state;
     }
 
     /** Records a near-cube generation failure under {@link PerfFailures.Stage#NEAR_GENERATION} with backoff and rate-limited logging. */
