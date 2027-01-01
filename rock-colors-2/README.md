@@ -5,6 +5,7 @@ Before (integration at a341e7b2) and after, drawn from real map data by the gene
 - `from-the-side.png`: seven places as a player sees them, from blocks close by into the far levels: the Grand Canyon, Death Valley, Wadi Rum, the hills at Hoover Dam, Saguaro, Ormiston Gorge and the Brandberg. Three columns: before this PR, as the council last saw it (8ce70790), now.
 - `round-2-dunes.png`: after the council's second round. Erg Chebbi and Liwa as a player sees them and from above. Three columns: before this PR, as last reviewed (c21ff38d), now.
 - `round-2-rocks.png`: the same for Socotra beside the Haggier, Lanzarote's scrub, Wadi Rum and the Valley of Fire.
+- `round-2-limestone.png`: limestone plains at Riyadh and Palmyra, buff sandstone and sand where they were white terracotta.
 - `round-2-bushes.png`: dead bushes (crosses) in real red scrub, 96 x 96 m, as last reviewed and now: 31 and 193 in the Valley of Fire, 38 and 97 at AlUla.
 - `volcanic-and-limestone.png`: Hoover Dam's hills and the desert beside I-11, Socotra's Diksam plateau and Haggier mountains.
 - `deserts.png`: Death Valley, the Atacama's coast and its core, the Grand Canyon.
@@ -49,12 +50,12 @@ How many of a hundred neighbouring voxels have a different block:
 | CapitolReef | 25.8 / 25.6 / **5.6** | 28.1 / 36.5 / **8.0** | 31.0 / 34.1 / **17.6** | 48.1 / 50.2 / **41.0** |
 | Zhangye | 3.3 / 34.2 / **6.8** | 0.0 / 54.9 / **5.7** | 5.9 / 45.9 / **1.9** | 16.6 / 52.2 / **6.8** |
 | JebelShams | 46.3 / 13.2 / **6.1** | 47.2 / 20.3 / **9.4** | 51.8 / 39.5 / **19.0** | 59.1 / 54.1 / **39.2** |
-| DeadSea | 8.5 / 26.6 / **3.7** | 8.5 / 41.1 / **5.4** | 15.7 / 31.7 / **5.5** | 14.5 / 39.4 / **11.4** |
+| DeadSea | 8.5 / 26.6 / **4.4** | 8.5 / 41.1 / **7.0** | 15.7 / 31.7 / **7.7** | 14.5 / 39.4 / **15.6** |
 | Guadalupe | 48.6 / 47.7 / **5.0** | 48.5 / 47.1 / **6.5** | 48.5 / 48.2 / **11.5** | 53.9 / 48.3 / **24.7** |
 | Mojave | 2.2 / 27.3 / **5.0** | 2.6 / 44.4 / **5.2** | 13.1 / 38.9 / **8.8** | 27.3 / 45.0 / **18.2** |
 | Sonora | 11.6 / 31.2 / **7.6** | 13.4 / 43.9 / **8.6** | 26.2 / 40.1 / **6.9** | 26.2 / 44.7 / **17.6** |
 | Sahara | 6.2 / 34.3 / **4.1** | 6.5 / 54.2 / **5.0** | 7.6 / 46.4 / **0.8** | 7.2 / 51.9 / **2.4** |
-| Zagros | 19.5 / 7.1 / **2.8** | 19.6 / 11.1 / **4.3** | 28.5 / 27.3 / **10.7** | 24.1 / 43.9 / **31.1** |
+| Zagros | 19.5 / 7.1 / **3.2** | 19.6 / 11.1 / **5.1** | 28.5 / 27.3 / **13.1** | 24.1 / 43.9 / **33.9** |
 | Purnululu | 47.9 / 47.8 / **3.1** | 47.8 / 47.7 / **4.6** | 46.8 / 45.9 / **0.6** | 49.5 / 48.2 / **17.2** |
 | Troodos | 39.7 / 39.7 / **39.7** | 48.6 / 48.6 / **48.6** | 56.5 / 56.5 / **56.5** | 51.6 / 51.6 / **51.6** |
 | StCatherine | 40.7 / 19.7 / **11.8** | 45.1 / 27.5 / **17.7** | 46.0 / 40.4 / **14.9** | 48.8 / 52.0 / **16.2** |
@@ -85,12 +86,12 @@ The mean jump in brightness from a voxel to its neighbour (0 to 255, blocks that
 | CapitolReef | 25.72 / 8.50 / **1.08** | 27.67 / 11.90 / **2.14** | 18.25 / 8.84 / **6.10** | 26.76 / 11.34 / **9.83** |
 | Zhangye | 2.30 / 8.44 / **2.65** | 0.00 / 9.30 / **0.55** | 3.86 / 4.95 / **0.38** | 12.20 / 6.47 / **1.62** |
 | JebelShams | 31.58 / 5.59 / **3.67** | 32.20 / 9.96 / **6.03** | 30.35 / 15.26 / **9.70** | 36.29 / 22.89 / **18.98** |
-| DeadSea | 7.27 / 12.34 / **0.72** | 7.20 / 20.88 / **0.71** | 12.58 / 15.36 / **2.53** | 10.88 / 19.79 / **5.71** |
+| DeadSea | 7.27 / 12.34 / **0.75** | 7.20 / 20.88 / **1.41** | 12.58 / 15.36 / **2.92** | 10.88 / 19.79 / **6.46** |
 | Guadalupe | 7.24 / 10.70 / **1.54** | 7.50 / 10.53 / **1.80** | 13.95 / 12.55 / **4.07** | 26.57 / 15.46 / **8.61** |
 | Mojave | 1.40 / 2.67 / **0.29** | 1.65 / 4.68 / **0.13** | 13.23 / 4.74 / **0.06** | 24.66 / 7.51 / **0.03** |
 | Sonora | 12.80 / 3.15 / **2.58** | 14.71 / 5.37 / **3.24** | 28.81 / 4.73 / **0.02** | 28.18 / 7.28 / **0.40** |
 | Sahara | 5.29 / 2.43 / **0.31** | 5.56 / 4.21 / **0.27** | 6.50 / 3.30 / **0.05** | 6.17 / 3.92 / **0.13** |
-| Zagros | 8.81 / 4.06 / **1.93** | 7.87 / 6.52 / **2.36** | 24.83 / 14.09 / **5.80** | 18.39 / 23.37 / **17.36** |
+| Zagros | 8.81 / 4.06 / **2.18** | 7.87 / 6.52 / **3.32** | 24.83 / 14.09 / **7.52** | 18.39 / 23.37 / **18.90** |
 | Purnululu | 10.26 / 10.23 / **0.65** | 10.26 / 10.16 / **0.99** | 9.98 / 9.59 / **0.06** | 14.94 / 13.60 / **5.80** |
 | Troodos | 7.75 / 7.75 / **7.75** | 9.77 / 9.77 / **9.77** | 10.11 / 10.11 / **10.11** | 12.06 / 12.06 / **12.06** |
 | StCatherine | 29.37 / 1.86 / **0.76** | 31.32 / 2.36 / **0.80** | 29.18 / 2.36 / **0.75** | 32.03 / 2.87 / **0.84** |
@@ -115,4 +116,6 @@ Places of `round-2-dunes.png` and `round-2-rocks.png`, **before this PR / as las
 | Lanzarote's scrub | 46.2 / 7.2 / **7.8** | 48.5 / 11.8 / **11.1** | 31.7 / 15.6 / **8.8** | 48.4 / 25.7 / **24.9** |
 | Wadi Rum | 6.8 / 3.4 / **3.4** | 5.9 / 5.0 / **5.0** | 12.1 / 4.0 / **4.0** | 21.7 / 23.1 / **23.1** |
 
-Of the tables above, only Lanzarote was measured again after this round. Beside the Haggier the jumps in brightness are larger than at the last review (8.33 for 3.57 at the third level), because pale and grey-brown beds differ more than two reds.
+Riyadh (as last reviewed / now: 4.0 / **3.4**, 5.8 / **5.8**, 1.4 / **1.7**, 6.0 / **5.9**) and Palmyra (8.2 / **7.3**, 9.3 / **8.9**, 8.4 / **7.6**, 12.5 / **12.2**) are as calm as before.
+
+Of the tables above, Lanzarote, the Dead Sea, Zagros, Diksam, Haggier, Jebel Shams, Petra and Wadi Rum were measured again after this round; the last five are the same. The Dead Sea and the Zagros are a little less calm, for buff and tan limestone differ more in brightness than the two pale clays did. `more.png` and `after-elsewhere.png` still show those two as they were in round 1. Beside the Haggier the jumps in brightness are larger than at the last review (8.33 for 3.57 at the third level), because pale and grey-brown beds differ more than two reds.
