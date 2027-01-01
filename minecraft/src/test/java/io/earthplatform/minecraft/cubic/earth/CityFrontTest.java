@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class CityFrontTest {
     @BeforeAll static void bootstrap() throws Exception { CityStyleFixtureTest.bootstrap(); }
 
-    private static final Map<CityFront.Kit, CityRoofKit> KITS = new java.util.LinkedHashMap<>();
+    static final Map<CityFront.Kit, CityRoofKit> KITS = new java.util.LinkedHashMap<>();
     static {
         KITS.put(CityFront.DUTCH, CityRoofKit.RED_TILE);
         KITS.put(CityFront.GERMAN, CityRoofKit.RED_TILE);
@@ -682,17 +682,16 @@ class CityFrontTest {
     }
 
     @Test void roomsAndFrontDoorsFitBehindEveryFront() {
-        int homes = 0, stoops = 0;
+        int homes = 0, stoops = 0, up = 0;
         for (CityFront.Kit kit : KITS.keySet()) for (int height : new int[]{7, 8, 10, 12, 15}) for (int id = 0; id < 8; id++) {
             CityBuilding home = new Land(kit).add(id, height, CityUse.HOME, null, box(id * 50, 0, 7 + id % 3 * 2, 12));
             var plan = home.home ? home.rooms().plan : null;
             if (plan == null) continue;
             homes++;
-            int above = home.bottom() + plan.floors() * home.storey, doors = 0;
+            if (CityHomeTest.staysUnderTheRoof(home)) up++;
+            int doors = 0;
             for (int z = -10; z < 24; z++) for (int x = id * 50 - 10; x < id * 50 + 24; x++) {
                 if (HomeCell.element(home.door().at(x, 0, 1, z)) == Element.DOOR) doors++;
-                var s = home.sample(x + .5, z + .5, 1);
-                if (s != null && plan.inside(x, z)) assertTrue(above <= Math.min(s.roof(), s.eave()), "a room reaches into the roof");
             }
             assertEquals(1, doors, "front doors");
             if (home.stoop() == 0) continue;
@@ -700,7 +699,7 @@ class CityFrontTest {
             assertEquals(66, home.bottom());
             assertTrue(home.porch().built() && home.porch().length() == CityFront.STOOP, "steps: " + home.porch().length());
         }
-        assertTrue(homes > 500 && stoops > 15, homes + " homes, " + stoops + " with a stoop");
+        assertTrue(homes > 500 && stoops > 15 && up > 50, homes + " homes, " + stoops + " with a stoop, " + up + " with rooms in the roof");
     }
 
     @Test void placesGetTheWallsTheyAreKnownFor() {

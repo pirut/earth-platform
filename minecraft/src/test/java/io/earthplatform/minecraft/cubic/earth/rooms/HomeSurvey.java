@@ -56,6 +56,10 @@ final class HomeSurvey {
             if (HomeCell.element(plan.at(x, floor, 1, z)) == Element.STAIR) {
                 Side s = HomeCell.facing(plan.at(x, floor, 1, z));
                 foot = at(x - s.dx, z - s.dz);
+                // Winding stairs go on from the last step of the flight below.
+                int before = plan.at(x - s.dx, floor, 0, z - s.dz);
+                if (floor > 0 && HomeCell.element(before) == Element.STAIR)
+                    foot = at(x - s.dx + HomeCell.facing(before).dx, z - s.dz + HomeCell.facing(before).dz);
             }
             if (floor == 0 && HomeCell.frontDoor(plan.at(x, 0, 1, z)) && HomeCell.element(plan.at(x, 0, 1, z)) == Element.DOOR) {
                 Side s = HomeCell.facing(plan.at(x, 0, 1, z));
