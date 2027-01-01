@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.client;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import io.earthplatform.minecraft.cubic.Cubic;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -52,7 +53,7 @@ final class FarWaterShader {
             uniform int EarthPrecise;
             uniform sampler2D EarthBlocks;
             uniform vec4 EarthDepthLinear;
-            """;
+            """ + "#define EARTH_NEAR_HEIGHT " + Cubic.VERTICAL_RADIUS * 16 + ".0\n";
 
     /**
      * How far, in pixels on screen, a far water top reaches past its edges: enough to close what rounding leaves open
