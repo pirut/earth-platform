@@ -30,6 +30,8 @@ final class ReefWaters {
     private static final int RAYS = 16, FARTHEST = 160;
     /** The floor's points from one whose ways are looked along to the next. */
     private static final int APART = 4;
+    /** Such points each way in a square whose ways are looked along together, for they cross the same water, and the cells that takes. */
+    private static final int WAYS = 8, WAYS_CELLS = WAYS * APART / SeaFloor.SIDE + 2 * ((FARTHEST + SeaFloor.SIDE) / SeaFloor.SIDE);
 
     private final SeaFloor.World world;
     private final GroundScale scale;
@@ -40,8 +42,8 @@ final class ReefWaters {
     private static final int BLOCK = 8;
     private final EarthGenerator.HydroCache<SeaFloor.Kept<Round>> rounds = new EarthGenerator.HydroCache<>(1 << 11);
 
-    /** Shares of the ways over the water from points {@value #APART} of the floor's apart that are free, or -1 on land. */
-    private final EarthGenerator.HydroCache<SeaFloor.Kept<Float>> ways = new EarthGenerator.HydroCache<>(1 << 13);
+    /** Shares of the ways over the water from points {@value #APART} of the floor's apart that are free, or -1 on land, by squares of {@value #WAYS}. */
+    private final EarthGenerator.HydroCache<SeaFloor.Kept<float[]>> ways = new EarthGenerator.HydroCache<>(1 << 9);
 
     /** Metres on the ground a block spans at a place. */
     @FunctionalInterface interface GroundScale { double metresPerBlock(double x, double z); }
@@ -109,8 +111,9 @@ final class ReefWaters {
             boolean lasts = true;
             for (int k = 0; k < 9; k++) {
                 int px = ix + k % 3 - 1, pz = iz + k / 3 - 1;
-                SeaFloor.Kept<Float> made = SeaFloor.kept(world, ways, key(px, pz), () -> ways(px, pz));
-                nine[k] = made.value();
+                int bx = Math.floorDiv(px, WAYS), bz = Math.floorDiv(pz, WAYS);
+                SeaFloor.Kept<float[]> made = SeaFloor.kept(world, ways, key(bx, bz), () -> ways(bx, bz));
+                nine[k] = made.value()[Math.floorMod(pz, WAYS) * WAYS + Math.floorMod(px, WAYS)];
                 lasts &= made.good() == null;
             }
             spot.ways = lasts ? nine : null;
@@ -128,31 +131,66 @@ final class ReefWaters {
         return wet == 0 ? 0 : sum / wet;
     }
 
-    private float ways(int px, int pz) {
-        int ox = px * APART + APART / 2, oz = pz * APART + APART / 2;
-        Masks masks = new Masks();
+    private float[] ways(int bx, int bz) {
+        Masks masks = new Masks(Math.floorDiv(bx * WAYS * APART - FARTHEST - 1, SeaFloor.SIDE), Math.floorDiv(bz * WAYS * APART - FARTHEST - 1, SeaFloor.SIDE));
+        float[] ways = new float[WAYS * WAYS];
+        for (int k = 0; k < ways.length; k++) ways[k] = way(masks, (bx * WAYS + k % WAYS) * APART + APART / 2, (bz * WAYS + k / WAYS) * APART + APART / 2);
+        return ways;
+    }
+
+    private float way(Masks masks, int ox, int oz) {
         if (!masks.water(ox, oz)) return -1;
         double most = Math.min(FARTHEST, FREE / scale.metresPerBlock((ox + 0.5) * SeaFloor.STEP, (oz + 0.5) * SeaFloor.STEP) / SeaFloor.STEP), sum = 0;
         for (int ray = 0; ray < RAYS; ray++) {
             double dx = Math.cos(ray * 2 * Math.PI / RAYS), dz = Math.sin(ray * 2 * Math.PI / RAYS);
             int k = 1;
-            while (k <= most && masks.water(Mth.floor(ox + 0.5 + k * dx), Mth.floor(oz + 0.5 + k * dz))) k++;
-            sum += Math.min(1, (k - 0.5) / most);
+            while (k <= most) {
+                int x = Mth.floor(ox + 0.5 + k * dx), z = Mth.floor(oz + 0.5 + k * dz);
+                if (!masks.water(x, z)) break;
+                // Over a cell that is all water at once, to its last point on the way.
+                if (masks.open(x, z)) k = Math.max(k, (int) Math.min(leaves(ox + 0.5, dx, x), leaves(oz + 0.5, dz, z)));
+                k++;
+            }
+            sum += Math.min(1, (Math.min(k, Math.floor(most) + 1) - 0.5) / most);
         }
         return (float) (sum / RAYS);
     }
 
-    /** The land cover's water at the floor's points, the cell asked last at hand. */
+    /** How many steps of {@code d} from {@code from} stay within the cell that has point {@code at}, or hardly fewer. */
+    private static double leaves(double from, double d, int at) {
+        int cell = Math.floorDiv(at, SeaFloor.SIDE) * SeaFloor.SIDE;
+        return Math.abs(d) < 1e-9 ? FARTHEST : ((d > 0 ? cell + SeaFloor.SIDE : cell) - from) / d - 1e-6;
+    }
+
+    /** The land cover's water at the floor's points in a square of {@value #WAYS_CELLS} by {@value #WAYS_CELLS} cells, each asked for once. */
     private final class Masks {
-        private int cx, cz;
-        @Nullable private long[] cell;
+        private final int west, north;
+        private final long[][] cells = new long[WAYS_CELLS * WAYS_CELLS][];
+        private final boolean[] open = new boolean[cells.length];
+
+        Masks(int west, int north) {
+            this.west = west;
+            this.north = north;
+        }
+
+        private int cell(int i, int j) {
+            int x = Math.floorDiv(i, SeaFloor.SIDE), z = Math.floorDiv(j, SeaFloor.SIDE), at = (z - north) * WAYS_CELLS + x - west;
+            if (cells[at] == null) {
+                cells[at] = world.water(x, z, false);
+                long all = -1;
+                for (long row : cells[at]) all &= row;
+                open[at] = all == -1;
+            }
+            return at;
+        }
 
         boolean water(int i, int j) {
-            int x = Math.floorDiv(i, SeaFloor.SIDE), z = Math.floorDiv(j, SeaFloor.SIDE);
-            if (cell == null || cx != x || cz != z) cell = world.water(cx = x, cz = z, false);
             int k = Math.floorMod(j, SeaFloor.SIDE) * SeaFloor.SIDE + Math.floorMod(i, SeaFloor.SIDE);
-            return (cell[k >> 6] >>> (k & 63) & 1) != 0;
+            return (cells[cell(i, j)][k >> 6] >>> (k & 63) & 1) != 0;
         }
+
+        /** Whether the cell of a point is water throughout. */
+        boolean open(int i, int j) { return open[cell(i, j)]; }
     }
 
     /**
