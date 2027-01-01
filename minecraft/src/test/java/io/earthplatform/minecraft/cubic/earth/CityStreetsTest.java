@@ -414,11 +414,11 @@ class CityStreetsTest {
     /** Blocks of air between the surface of a street and the bed of a deck over it, which can be none, or 99 without both. */
     static int air(CityPlan.Cell cell) {
         try {
-            return cell == null || BRIDGE.get(cell) == null || ROAD.get(cell) == null ? 99 : (int) DECK.get(cell) - 2 - (int) SURFACE.get(cell);
+            return cell == null || BRIDGE.get(cell) == null || ROAD.get(cell) == null ? 99 : (int) DECK.get(cell) - 2 - (int) SURFACE.get(cell) - ((boolean) SLAB.get(cell) ? 1 : 0);
         } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
     }
 
-    private static final java.lang.reflect.Field DECK = part("deck"), BRIDGE = part("bridge"), ROAD = part("road"), SURFACE = part("roadY");
+    private static final java.lang.reflect.Field DECK = part("deck"), BRIDGE = part("bridge"), ROAD = part("road"), SURFACE = part("roadY"), SLAB = part("roadSlab");
     private static java.lang.reflect.Field part(String name) {
         try {
             var field = CityPlan.Cell.class.getDeclaredField(name);
