@@ -97,6 +97,32 @@ class CausewaysTest {
         all(true, bridges(nasa, high, new int[][] {house(-800, 10), house(700, -12)}, SEA, ROAD));
     }
 
+    /** A strip 80 m wide of mown grass, the road's own pixels built-up along some of it, and some pixels beside it wild. */
+    private static RoadlessGroundTest.Place mown(double built, double wild) {
+        return (x, z) -> {
+            if (Math.abs(z) >= 40) return WATER;
+            double along = (x + 10_000) % 400 / 400;
+            return Math.abs(z) < 19 ? along < built ? BUILT : GRASS : along < wild ? TREES : GRASS;
+        };
+    }
+
+    /** The Memorial Causeway of Clearwater, Florida, as measured: 75 m wide, a hair under 0.3 built-up, 0.09 wild, the rest mown grass. */
+    @Test void clearwatersMemorialCausewayGoes() throws IOException {
+        RoadlessGroundTest.Place high = (x, z) -> Math.abs(z) < 40 ? 2 : 0;
+        goes(mown(0.6, 0.15), high, SEA, ROAD);
+        // Not where more of it is wild, where less of it is built-up, or without a bridge in line.
+        stays(mown(0.6, 0.6), high, SEA, ROAD);
+        stays(mown(0.48, 0.15), high, SEA, ROAD);
+        stays(mown(0.6, 0.15), high, SEA, ALONE);
+    }
+
+    /** The spit of Notsuke, Japan: 75 m wide, low, 0.23 built-up and only 0.12 wild by its thin grass; no bridge, but it would stay with one. */
+    @Test void notsukeStays() throws IOException {
+        RoadlessGroundTest.Place spit = mown(0.48, 0.22), high = (x, z) -> Math.abs(z) < 40 ? 2 : 0;
+        stays(spit, high, SEA, ALONE);
+        stays(spit, high, SEA, ROAD);
+    }
+
     private static int[] house(double x, double z) { return new int[] {RoadlessGroundTest.unit(x), RoadlessGroundTest.unit(z)}; }
 
     /**
