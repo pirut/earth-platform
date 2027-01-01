@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.stream.IntStream;
 import java.util.zip.GZIPInputStream;
+import net.minecraft.world.level.block.Blocks;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -136,7 +137,7 @@ class EarthSeaFloorTest {
     void onlyThePinnedWorldsStampNamesTheFloor() throws Exception {
         try (SyntheticWorld world = coast()) {
             String older = generator(world, world.tiles, false).farFingerprint(), now = generator(world, world.tiles, true).farFingerprint();
-            assertEquals(older + ",seaFloor=v1.2", now);
+            assertEquals(older + ",seaFloor=v1.3", now);
         }
     }
 
@@ -174,6 +175,50 @@ class EarthSeaFloorTest {
             return all;
         }
     }
+
+    /** A pier off Horseshoe Bay that the land cover has as built-up, over five metres of water, stood on a round shoal one block deep. */
+    @Test
+    void noShoalGrowsUnderAPierOverKnownDepths() throws Exception {
+        // On one of the points the floor looks for the shore from: between them nothing this small is seen.
+        int[] middle = new int[2];
+        try (SyntheticWorld world = coast()) {
+            middle[0] = Math.floorDiv(world.homeX, 64) * 64 + 32 - world.homeX;
+            middle[1] = Math.floorDiv(world.homeZ, 64) * 64 + 32 - world.homeZ;
+        }
+        int[][] beds = new int[3][];
+        for (int k = 0; k < 3; k++) {
+            boolean built = k > 0;
+            double ground = k < 2 ? -6 : 3;
+            try (SyntheticWorld world = new SyntheticWorld((x, z) -> pier(x - middle[0], z - middle[1]) ? ground : -6,
+                    (x, z) -> built && pier(x - middle[0], z - middle[1]) ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER)) {
+                EarthGenerator generator = generator(world, world.tiles, true);
+                beds[k] = new int[25 * 25];
+                for (int i = 0; i < beds[k].length; i++)
+                    beds[k][i] = bed(generator, 0, world.homeX + middle[0] + (i % 25 - 12) * 3, world.homeZ + middle[1] + (i / 25 - 12) * 3);
+            }
+        }
+        assertArrayEquals(beds[0], beds[1], "the floor with a pier over it, and without one");
+        // An island with a town on it still shelves.
+        int shallower = 0;
+        for (int i = 0; i < beds[0].length; i++) if (beds[2][i] > beds[0][i] && beds[2][i] < SEA) shallower++;
+        assertTrue(shallower > 40, shallower + " columns of water shallower for a built-up islet");
+    }
+
+    @Test
+    void theSeaDoesNotPassUnderABridgeOverWaterBelowItsLevel() throws Exception {
+        for (boolean basin : new boolean[] {true, false}) {
+            // Water far inland and under the sea's level, or the sea, with a bridge of sixteen blocks over it whose ground reads as deep as the sea's floor.
+            try (SyntheticWorld world = new SyntheticWorld((x, z) -> !basin ? -6 : Math.max(Math.abs(x), Math.abs(z)) < 200 ? -40 : -30,
+                    (x, z) -> Math.abs(z) < 8 && Math.abs(x) < 90 ? WorldCoverSource.BUILT_UP : !basin || Math.max(Math.abs(x), Math.abs(z)) < 200 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND)) {
+                EarthGenerator generator = generator(world, world.tiles, true);
+                int level = generator.waterLevelAt(0, world.homeX, world.homeZ + 30);
+                assertTrue(basin ? level < SEA - 1 : level == SEA, "the water on both sides: " + (level - SEA));
+                assertEquals(!basin, generator.noShore(world.homeX + 0.5, world.homeZ + 0.5, 1), basin ? "the bridge is a bank" : "a pier in the sea is none");
+            }
+        }
+    }
+
+    private static boolean pier(double x, double z) { return Math.abs(x) < 13 && Math.abs(z) < 13; }
 
     @Test
     void aQuayInSightDoesNotDeepenTheShelfOfTheBeach() throws Exception {
@@ -479,6 +524,16 @@ class EarthSeaFloorTest {
         return drowned;
     }
 
+    /** The pixel of the surface water record a column of the round lies in, or -1. */
+    private static int pixel(SyntheticWorld world, Strip strip, int k) {
+        GeoPoint point = world.generator.grid().tryGeographic(world.homeX + x(k) + 0.5, world.homeZ + z(k) + 0.5);
+        int i = (int) ((point.longitude() + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE) - strip.column, j = (int) ((SurfaceWaterSource.NORTH - point.latitude()) * SurfaceWaterSource.PIXELS_PER_DEGREE) - strip.row;
+        return i < 0 || j < 0 || i >= strip.wide || j >= strip.high ? -1 : j * strip.wide + i;
+    }
+
+    /** Whether a column or the next, eight blocks to the west or the east, is water: banks wander by some blocks from the pixels. */
+    private static boolean wetBy(boolean[] wet, int k) { return wet[k] || k % 200 > 0 && wet[k - 1] || k % 200 < 199 && wet[k + 1]; }
+
     @Test
     void theStripAtNahantHasNoChannelDownItsMiddle() throws Exception {
         Strip strip = new Strip();
@@ -487,9 +542,50 @@ class EarthSeaFloorTest {
                 boolean[] older = wet(world, water, false, level), now = wet(world, water, true, level);
                 int before = drowned(strip, older), left = drowned(strip, now);
                 assertTrue(before > 150, "level " + level + ", the channel this is about: " + before);
-                assertTrue(left < before / 5, "level " + level + ": " + left + " of " + before + " columns are still water");
+                assertTrue(left < before / 10, "level " + level + ": " + left + " of " + before + " columns are still water");
                 for (int k = 0; k < now.length; k++) if (now[k] != older[k])
                     assertTrue(older[k] && strip.metres(x(k), z(k)) > 0, "only the strip changes, not the shore: " + x(k) + ", " + z(k));
+            }
+        }
+    }
+
+    @Test
+    void aNarrowInletThroughTheStripStaysThoughItWasSeldomSeenWet() throws Exception {
+        // The same strip as bare sand that was never seen wet but for one trace across it, from the bay to the sea, which the river map has too.
+        // How often it was, in percent, from one end to the other: as often all along, and least of all at its sill.
+        int[][] inlets = {{3, 4, 5, 3, 4, 5, 3, 4, 5}, {2, 2, 5, 2, 2}, {20, 10, 5, 3, 2, 1, 2, 3, 5, 10, 20}, {20, 8, 5, 4, 2, 2, 4, 5, 8, 20}};
+        for (int width : new int[] {1, 3}) for (int inlet = 0; inlet <= inlets.length; inlet++) {
+            boolean trace = inlet < inlets.length;
+            Strip strip = new Strip();
+            java.util.Arrays.fill(strip.river, (byte) 0);
+            int row = strip.high / 2, west = strip.wide, east = -1;
+            // Over the strip's own ground, so that the sill is on it and not in the flats beside it.
+            try (SyntheticWorld world = new Strip().world()) {
+                for (int k = 0; k < 200 * 200; k++) {
+                    int at = pixel(world, strip, k);
+                    if (at < 0 || at / strip.wide != row || strip.seen[at] >= 40 || !strip.ground(x(k), z(k))) continue;
+                    west = Math.min(west, at % strip.wide);
+                    east = Math.max(east, at % strip.wide);
+                }
+            }
+            for (int j = 0; j < strip.high; j++) for (int i = 0; i < strip.wide; i++) {
+                int k = j * strip.wide + i;
+                if (strip.seen[k] >= 40) continue;
+                boolean in = Math.abs(j - row) <= width / 2;
+                strip.seen[k] = (byte) (trace && in ? inlets[inlet][Math.clamp(i - (west + east) / 2 + inlets[inlet].length / 2, 0, inlets[inlet].length - 1)] : !trace ? 3 : 0);
+                if (in) strip.river[k] = (byte) 220;
+            }
+            for (int k = 0; k < strip.cover.length; k++) if (strip.cover[k] != WorldCoverSource.WATER) strip.cover[k] = WorldCoverSource.BARE;
+            try (SyntheticWorld world = strip.world(); Water water = new Water(world, strip)) {
+                boolean[] older = wet(world, water, false, 0), pinned = wet(world, water, true, 0);
+                int before = 0, now = 0;
+                for (int k = 0; k < older.length; k++) if (older[k] && strip.ground(x(k), z(k)) && pixel(world, strip, k) >= 0 && strip.river[pixel(world, strip, k)] != 0) {
+                    before++;
+                    if (wetBy(pinned, k)) now++;
+                }
+                assertTrue(before > 5, "the river map's water across the strip: " + before);
+                if (trace) assertTrue(now > before * 9 / 10, width + " pixels wide, wet " + java.util.Arrays.toString(inlets[inlet]) + " percent, " + now + " of " + before + " are left");
+                else assertTrue(now < before / 5, "sand as wet all round is no inlet: " + now + " of " + before);
             }
         }
     }
@@ -499,13 +595,19 @@ class EarthSeaFloorTest {
         // The same ground, with water seen along the river map's line, often or but one year in five, and then with a stream drained along it.
         for (int seen : new int[] {60, 20, 0}) {
             boolean stream = seen == 0;
-            Strip strip = new Strip();
+            Strip strip = new Strip(), tides = new Strip();
             for (int k = 0; k < strip.seen.length; k++) if (strip.river[k] != 0) {
                 if (stream) strip.drained[k] = 1;
                 else strip.seen[k] = (byte) Math.max(strip.seen[k], seen);
             }
             try (SyntheticWorld world = strip.world(); Water water = new Water(world, strip)) {
-                int before = drowned(strip, wet(world, water, false, 0)), now = drowned(strip, wet(world, water, true, 0));
+                boolean[] older = wet(world, water, false, 0), pinned = wet(world, water, true, 0);
+                int before = 0, now = 0;
+                // Where the record itself saw the tides is beach, not creek.
+                for (int k = 0; k < older.length; k++) if (older[k] && strip.ground(x(k), z(k)) && pixel(world, tides, k) >= 0 && tides.seen[pixel(world, tides, k)] <= 5) {
+                    before++;
+                    if (wetBy(pinned, k)) now++;
+                }
                 assertTrue(before > 150 && now > before * 9 / 10, (stream ? "a stream: " : "a creek seen " + seen + " %: ") + now + " of " + before);
             }
         }
@@ -529,48 +631,161 @@ class EarthSeaFloorTest {
             int before = 0, left = 0, beside = 0;
             for (int k = 0; k < now.length; k++) {
                 if (!older[k] || !strip.ground(x(k), z(k))) continue;
-                GeoPoint point = world.generator.grid().tryGeographic(world.homeX + x(k) + 0.5, world.homeZ + z(k) + 0.5);
-                int i = (int) ((point.longitude() + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE) - strip.column, j = (int) ((SurfaceWaterSource.NORTH - point.latitude()) * SurfaceWaterSource.PIXELS_PER_DEGREE) - strip.row;
-                if (i < 0 || j < 0 || i >= strip.wide || j >= strip.high) continue;
-                if (!creek[j * strip.wide + i]) {
+                int pixel = pixel(world, strip, k);
+                if (pixel < 0) continue;
+                if (!creek[pixel]) {
                     if (!now[k]) beside++;
                     continue;
                 }
                 before++;
-                if (now[k]) left++;
+                if (wetBy(now, k)) left++;
             }
             assertTrue(before > 40 && left > before * 9 / 10, left + " of " + before + " columns of the creek are still water, and " + beside + " beside it are land");
         }
     }
 
-    /** The year's mean and the warmest quarter as the climate maps have them: the floors of Tampa Bay and Clearwater were reefs. */
+    /** The year's mean and the warmest quarter as the climate maps have them. */
     @Test
-    void coralGrowsOnlyWhereWintersAreWarmAndInNoSquares() throws Exception {
+    void onlySeasWithWarmWintersHaveTheWarmSeasColour() throws Exception {
         try (var world = new SyntheticWorld((x, z) -> -8, (x, z) -> WorldCoverSource.WATER)) {
             EarthGenerator before = generator(world, world.tiles, false), pinned = generator(world, world.tiles, true);
-            double[][] reefs = {{25.0, 27.9}, {24.6, 27.6}, {24.3, 29.5}, {24.7, 26.9}, {22.8, 25.6}}, none = {{22.3, 27.4}, {22.7, 27.4}, {23.1, 28.4}, {20.4, 27.5}};
-            for (double[] c : reefs) assertTrue(pinned.reefs(climate(c)), "Looe Key, Miami, Hurghada, Cairns, Heron Island: " + c[0]);
+            double[][] warm = {{25.0, 27.9}, {24.6, 27.6}, {24.3, 29.5}, {24.7, 26.9}, {22.8, 25.6}}, none = {{22.3, 27.4}, {22.7, 27.4}, {23.1, 28.4}, {20.4, 27.5}};
+            for (double[] c : warm) assertTrue(pinned.reefs(climate(c)), "Looe Key, Miami, Hurghada, Cairns, Heron Island: " + c[0]);
             for (double[] c : none) {
                 assertFalse(pinned.reefs(climate(c)), "Tampa Bay, Sarasota, Laguna Madre, Lake Pontchartrain: " + c[0]);
                 assertTrue(before.reefs(climate(c)), "worlds made before go by the mean alone");
             }
-            int warm = 0, squares = 0, pairs = 0, old = 0, oldPairs = 0;
-            for (int z = 0; z < 600; z++) for (int x = 0; x < 600; x++) {
-                var cool = pinned.seaSurface(x, z, 7, 22.3, 0, false);
-                assertFalse(coral(cool) || cool.biome().is(net.minecraft.world.level.biome.Biomes.WARM_OCEAN), "no coral, and no biome that plants it, at " + x + ", " + z);
-                var here = pinned.seaSurface(x, z, 7, 25, 0, true);
-                if (coral(here)) warm++;
+            var cool = pinned.seaSurface(5, 9, 7, 22.3, 0, false, 0, 1);
+            assertFalse(cool.biome().is(net.minecraft.world.level.biome.Biomes.WARM_OCEAN));
+            assertTrue(pinned.seaSurface(5, 9, 7, 22.3, 0, false, 0.5, 1).biome().is(net.minecraft.world.level.biome.Biomes.WARM_OCEAN), "Bermuda has reefs, and their sea's colour");
+        }
+    }
+
+    @Test
+    void theFloorIsReefWhereTheWaterIsGoodAndMeadowsAndSandWhereItIsNot() throws Exception {
+        try (var world = new SyntheticWorld((x, z) -> -8, (x, z) -> WorldCoverSource.WATER)) {
+            EarthGenerator before = generator(world, world.tiles, false), pinned = generator(world, world.tiles, true);
+            int size = 500, reef = 0, squares = 0, pairs = 0, old = 0, oldPairs = 0, meadow = 0, sand = 0;
+            for (int j = 0; j < size; j++) for (int i = 0; i < size; i++) {
+                int x = world.homeX + i, z = world.homeZ + j;
+                var bay = pinned.seaSurface(x, z, 7, 25, 0, true, 0, 1);
+                assertFalse(coral(bay), "no coral in a bay's water, however warm");
+                if (bay.top().is(Blocks.MUD)) meadow++;
+                if (bay.top().is(Blocks.SAND)) sand++;
+                var here = pinned.seaSurface(x, z, 7, 25, 0, true, 1, 1);
+                if (coral(here)) reef++;
                 // Between two reef columns side by side, how many changes of kind lie on the lines of the squares of seven.
-                var next = pinned.seaSurface(x + 1, z, 7, 25, 0, true);
+                var next = pinned.seaSurface(x + 1, z, 7, 25, 0, true, 1, 1);
                 if (coral(here) && coral(next) && here.top() != next.top()) { pairs++; if (Math.floorMod(x + 1, 7) == 0) squares++; }
-                here = before.seaSurface(x, z, 7, 25, 0, true);
-                next = before.seaSurface(x + 1, z, 7, 25, 0, true);
+                var far = pinned.seaSurface(x, z, 7, 25, 0, true, 1, 2);
+                assertEquals(coral(here) ? here.top() : null, coral(far) ? far.top() : null, "the same reef from afar");
+                assertEquals(here.top().is(Blocks.MUD), far.top().is(Blocks.MOSS_BLOCK), "and meadows, which show their blades' colour there");
+                here = before.seaSurface(x, z, 7, 25, 0, true, 1, 1);
+                next = before.seaSurface(x + 1, z, 7, 25, 0, true, 1, 1);
                 if (coral(here) && coral(next) && here.top() != next.top()) { oldPairs++; if (Math.floorMod(x + 1, 7) == 0) old++; }
             }
-            assertTrue(warm > 3000, "reefs where they may grow: " + warm);
-            assertEquals(oldPairs, old, "in worlds made before every change lies on such a line");
-            assertEquals(1 / 7.0, squares / (double) pairs, 0.06, "and here no more than anywhere");
+            int all = size * size;
+            assertEquals(all, meadow + sand);
+            assertTrue(meadow > all / 20 && sand > all / 20, "both: " + meadow + " of meadow, " + sand + " of sand");
+            assertTrue(reef > all / 20 && reef < all * 2 / 3, "reefs, and sand between them: " + reef);
+            assertEquals(oldPairs, old, "in worlds made before every change of kind lies on such a line");
+            assertEquals(1 / 7.0, squares / (double) pairs, 0.04, "and here no more than anywhere");
         }
+    }
+
+    @Test
+    void whatGrowsStandsOnItsOwnFloor() throws Exception {
+        // Near the equator, for the climate without its map goes by latitude. Deep sea in the south, a reef's shelf before it, and an island with a harbour on the shelf.
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 2, -81.4, EarthSeaFloorTest::reefDepth, (x, z) -> reefDepth(x, z) > 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator pinned = generator(world, world.tiles, true), before = generator(world, world.tiles, false);
+            assertEquals(1, pinned.reefShare(world.homeX, world.homeZ), 1e-6, "clear water by the deep");
+            assertEquals(0, pinned.reefShare(world.homeX, world.homeZ - 30_000), 1e-6, "none far behind it");
+            int corals = 0, near = 0, all = 0;
+            int[] at = new int[2];
+            for (int dz = -500; dz < 200; dz += 3) for (int dx = -400; dx < 400; dx += 3) {
+                int x = world.homeX + dx, z = world.homeZ + dz;
+                pinned.farGround(0, x, z, at);
+                if (at[1] <= at[0]) continue;
+                all++;
+                var floor = pinned.surface(x, z, at[0], at[1], 0);
+                var life = pinned.seaLife(floor, x, z, at[1] - at[0], at[1]);
+                assertNotNull(life);
+                assertEquals(coral(floor), life.coral() >= 0, "coral on coral, and nowhere else");
+                if (life.coral() >= 0) {
+                    assertTrue(floor.top().is(io.earthplatform.minecraft.cubic.gen.SeaLife.coralBlock(life.kind()).getBlock()), "of its kind");
+                    assertEquals(0, life.seagrass());
+                    corals++;
+                    if (Math.max(Math.abs(dx), Math.abs(dz + 250)) < 128 + 30) near++;
+                }
+                assertEquals(0, life.kelp(), "no kelp in a warm sea");
+                assertNull(before.seaLife(floor, x, z, at[1] - at[0], at[1]), "worlds made before strew as they did");
+            }
+            assertTrue(corals > all / 20, "reefs: " + corals + " of " + all);
+            assertEquals(0, near, "none in the surf of the island");
+        }
+    }
+
+    @Test
+    void noLevelHasCoralInTheSurfThatNearGroundHasNot() throws Exception {
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 2, -81.4, EarthSeaFloorTest::reefDepth, (x, z) -> reefDepth(x, z) > 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            double[] share = new double[7];
+            int[] at = new int[2];
+            for (int level = 0; level < share.length; level++) {
+                int voxel = 1 << level, step = Math.max(voxel, 4), all = 0, corals = 0, surf = 0;
+                for (int dz = -700; dz < 250; dz += step) for (int dx = -600; dx < 600; dx += step) {
+                    int x = Math.floorDiv(world.homeX + dx, voxel) * voxel + voxel / 2, z = Math.floorDiv(world.homeZ + dz, voxel) * voxel + voxel / 2;
+                    pinned.farGround(level, x, z, at);
+                    if (at[1] <= at[0]) continue;
+                    all++;
+                    if (!coral(pinned.seaSurface(x, z, at[1] - at[0], 27, 0, true, pinned.reefShare(x, z), voxel))) continue;
+                    corals++;
+                    if (Math.max(Math.abs(x - world.homeX), Math.abs(z - world.homeZ + 250)) < 128 + 30) surf++;
+                }
+                share[level] = corals / (double) all;
+                assertEquals(0, surf, "level " + level + " has coral in the surf");
+            }
+            for (int level = 1; level < share.length; level++)
+                assertEquals(share[0], share[level], level < 5 ? 0.03 : 0.1, "coral at level " + level + ": " + java.util.Arrays.toString(share));
+        }
+    }
+
+    @Test
+    void coralGrowsInWaterAtTheSeasLevelAlone() throws Exception {
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 2, -81.4, (x, z) -> reefDepth(x, z), (x, z) -> reefDepth(x, z) > 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            int corals = 0;
+            for (int k = 0; k < 40_000; k++) {
+                int x = world.homeX + k % 200 * 3, z = world.homeZ + 50 + k / 200;
+                var bed = pinned.seaSurface(x, z, 9, 27, 0, true, pinned.reefShare(x, z), 1);
+                if (pinned.seaLife(bed, x, z, 9, SEA).coral() >= 0) corals++;
+                for (int over : new int[] {2, 12, 24}) assertEquals(-1, pinned.seaLife(bed, x, z, 9, SEA + over).coral(), "a lagoon " + over + " blocks up is a lake");
+            }
+            assertTrue(corals > 1000, "reefs in the sea there: " + corals);
+        }
+    }
+
+    @Test
+    void aMeadowIsGreenInTheNearestFarLevelToo() throws Exception {
+        try (var world = new SyntheticWorld((x, z) -> -8, (x, z) -> WorldCoverSource.WATER)) {
+            EarthGenerator before = generator(world, world.tiles, false), pinned = generator(world, world.tiles, true);
+            int meadow = 0;
+            for (int k = 0; k < 40_000; k++) {
+                int x = world.homeX + k % 200 * 3, z = world.homeZ + k / 200 * 3;
+                var near = pinned.seaSurface(x, z, 7, 25, 0, true, 0, 1);
+                var far = pinned.farCover(near, x, z);
+                assertEquals(pinned.seaSurface(x, z, 7, 25, 0, true, 0, 2).top(), far.top(), "level 0 as level 1");
+                if (near.top().is(Blocks.MUD)) { meadow++; assertEquals(near, before.farCover(near, x, z), "worlds made before have no such rule"); }
+                else assertEquals(near, far);
+            }
+            assertTrue(meadow > 1000, "meadows to look at: " + meadow);
+        }
+    }
+
+    /** Metres: an island 256 blocks wide, a shelf nine metres deep and the deep sea from 300 blocks to the south; the shelf runs on to the north. */
+    private static double reefDepth(double x, double z) {
+        if (Math.max(Math.abs(x), Math.abs(z + 250)) < 128) return 5;
+        return z < 300 ? -9 : Math.max(-400, -9 - (z - 300));
     }
 
     private static EarthGenerator.Local climate(double[] c) { return new EarthGenerator.Local(ClimateZone.OCEANIC, c[0], c[1], 1200, 0); }
