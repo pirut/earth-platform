@@ -359,6 +359,7 @@ class FarPlainDepthGlTest {
      * Far terrain against the game's blocks at the seam: far terrain a few hundred blocks out, swept from clearly in front of
      * a block to clearly behind it through the depth step. Wherever a fragment's colour replaces the block's, the merged depth
      * is the fragment's, and wherever the block's colour stays, so does its depth; never the one without the other.
+     * A fragment in front of the block by less than one step of the game's depth may be stored as the block's own value.
      */
     @Test void farTerrainsColourAndTheMergedDepthAgreeAtTheSeamWithTheGamesBlocks() {
         int size = 4;
@@ -386,8 +387,12 @@ class FarPlainDepthGlTest {
                 long merged = storedDepth(0, 0);
                 if (farColour) {
                     wins++;
-                    assertTrue(merged < blocks, "far terrain's colour is only drawn where the merged depth is nearer than the block's: offset " + offset + " at " + blockDepth
-                            + ", block " + blocks + ", merged " + merged);
+                    // The colour is decided on a float cutoff about half a step before the block's stored depth, so a surface
+                    // that close in front can win the colour and still be stored as the same value.
+                    double step = blockDepth * blockDepth / 0.05 / (1 << 24);
+                    assertTrue(offset < 0 && (merged < blocks || merged == blocks && -offset < step),
+                            "far terrain's colour is only drawn in front of the block, with its depth: offset " + offset + " at " + blockDepth
+                                    + ", block " + blocks + ", merged " + merged);
                 } else {
                     loses++;
                     assertEquals(blocks, merged, "the block keeps its colour and its depth: offset " + offset + " at " + blockDepth);
