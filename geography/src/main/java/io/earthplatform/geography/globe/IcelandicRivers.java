@@ -96,6 +96,18 @@ public final class IcelandicRivers {
         return data().covers(at[0], at[1], HALF_WIDTH * cosh, least, cosh);
     }
 
+    /** Whether a place lies in the land the map covers: a river that is not on it there is none. */
+    public static boolean covers(double latitude, double longitude) {
+        double[] at = MercatorGrid.UNIT.toBlock(latitude, longitude);
+        return mercator(MercatorGrid.UNIT, at[0], at[1], 0) != null;
+    }
+
+    /** Whether a mapped river lies within so many ground metres of a place. */
+    public static boolean near(double latitude, double longitude, double metres) {
+        double[] at = MercatorGrid.UNIT.toBlock(latitude, longitude);
+        return nearest(MercatorGrid.UNIT, at[0], at[1], metres).isPresent();
+    }
+
     /**
      * The mapped channel whose centre line is closest, if one is within {@code radiusMetres} ground metres of
      * {@code (x, z)}. Inside a wide river the closest line can be a side stream that joins it there; for the channel
