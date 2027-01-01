@@ -497,7 +497,15 @@ final class CityBuilding {
             h = floors * 3 + 2;
             storeys = floors;
         }
-        ground = Math.max(terrain.land(x, z), terrain.water(x, z));
+        int middle = Math.max(terrain.land(x, z), terrain.water(x, z));
+        if (terrain.streets() == null) ground = middle;
+        else {
+            // In streets-v4 the ground floor is level with the street at the front. A storey from the ground under the
+            // middle is the most: further down a steep hill the house would disappear in it.
+            int before = front == 0 ? outline.length - 2 : front - 2;
+            ground = Math.clamp(terrain.streets().doorstep((outline[front] + outline[before]) / 2, (outline[front+1] + outline[before+1]) / 2),
+                    middle - 3, middle + 3);
+        }
         bottom = ground + feature.base();
         height = h - feature.base();
         top = ground + h;

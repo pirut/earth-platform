@@ -48,6 +48,7 @@ class CubicSettingsWorldDetailPinTest {
             "earthplatform.earth.forest"
     };
     private static final String CITY_STYLE = "earthplatform.earth.cityStyle";
+    private static final String ROADLESS = "earthplatform.earth.roadless";
     private static Registry<Biome> biomes;
 
     @BeforeAll
@@ -198,6 +199,48 @@ class CubicSettingsWorldDetailPinTest {
     }
 
     @Test
+    void roadsAreTakenOutOfTheGroundOnlyInNewWorldsWithoutCities() throws Exception {
+        Path world = tempDir.resolve("no-roads");
+        CubicSettings.pinEarth(world, EarthSettings.defaults(), "");
+        assertEquals("roadless-v1", loadProps(world).getProperty("earth.roads"));
+        EarthGenerator earth = open(world);
+        assertTrue(earth.roadless());
+        assertTrue(earth.farFingerprint().contains("roads=roadless-v1"));
+
+        Path city = tempDir.resolve("with-cities");
+        CubicSettings.pinEarth(city, EarthSettings.defaults(), "", true);
+        assertNull(loadProps(city).getProperty("earth.roads"));
+        assertFalse(open(city).roadless());
+        assertFalse(open(city).farFingerprint().contains("roads="));
+        // Even with the line written in by hand, a world with cities keeps the ground its streets lie on.
+        Path file = city.resolve("generator.properties");
+        Files.writeString(file, Files.readString(file) + "\nearth.roads=roadless-v1\n");
+        assertFalse(open(city).roadless());
+
+        Path old = tempDir.resolve("from-before");
+        writeEarthProperties(old, Map.of());
+        byte[] saved = Files.readAllBytes(old.resolve("generator.properties"));
+        assertFalse(open(old).roadless());
+        assertFalse(open(old).farFingerprint().contains("roads="));
+        CubicSettings.pinEarth(old, EarthSettings.defaults(), "");
+        assertArrayEquals(saved, Files.readAllBytes(old.resolve("generator.properties")), "a saved world is not pinned anew");
+        assertFalse(Files.exists(old.resolve("roads")));
+
+        Path later = tempDir.resolve("from-later");
+        writeEarthProperties(later, Map.of("earth.roads", "roadless-v2"));
+        assertTrue(assertThrows(IllegalStateException.class, () -> open(later)).getMessage().contains("roadless-v2"));
+
+        System.setProperty(ROADLESS, "false");
+        try {
+            Path off = tempDir.resolve("switched-off");
+            CubicSettings.pinEarth(off, EarthSettings.defaults(), "");
+            assertNull(loadProps(off).getProperty("earth.roads"));
+        } finally {
+            System.clearProperty(ROADLESS);
+        }
+    }
+
+    @Test
     void citiesAreOptInAndPinnedOnlyOnce() throws Exception {
         Path wild = tempDir.resolve("wild");
         CubicSettings.pinEarth(wild, EarthSettings.defaults(), "");
@@ -286,11 +329,11 @@ class CubicSettingsWorldDetailPinTest {
         assertFalse(switched.shoreV2(), "choosing v1 leaves v2, as it does for relief");
         assertTrue(switched.farFingerprint().contains("shore=v1"));
         var tokens = java.util.List.of(city.farFingerprint().split(","));
-        for (String token : new String[]{"cityStyle=streets-v4", "shore=v2.4", "cityHeights=city-heights-3dep-v1",
-                "roadRules=v1", "countries=EPC3", "homes=v1", "roofs=v1", "skyline=wsf3d-v02-1"})
+        for (String token : new String[]{"cityStyle=streets-v4", "shore=v2.5", "cityHeights=city-heights-3dep-v1",
+                "roadRules=v1", "countries=EPC3", "homes=v1", "roofs=v1", "skyline=wsf3d-v02-1", "streets=v1"})
             assertEquals(1, java.util.Collections.frequency(tokens, token), token);
         assertEquals(open(plain).farFingerprint().replace("cityStyle=horizon-v3", "cityStyle=streets-v4")
-                .replace("shore=v1", "shore=v2.4").replace("skyline=v1", "homes=v1,roofs=v1,skyline=wsf3d-v02-1"), city.farFingerprint());
+                .replace("shore=v1", "shore=v2.5").replace("skyline=v1", "homes=v1,roofs=v1,skyline=wsf3d-v02-1") + ",streets=v1", city.farFingerprint());
         assertEquals(open(plain).credits() + ". Distant building heights: " + BuildingHeightSource.ATTRIBUTION + " (heights modified)", city.credits());
         assertArrayEquals(saved, Files.readAllBytes(streets.resolve("generator.properties")));
 
@@ -308,6 +351,44 @@ class CubicSettingsWorldDetailPinTest {
             byte[] kept = Files.readAllBytes(world.resolve("generator.properties"));
             assertThrows(IllegalStateException.class, () -> open(world), bad[0] + "=" + bad[1]);
             assertArrayEquals(kept, Files.readAllBytes(world.resolve("generator.properties")));
+        }
+    }
+
+    @Test
+    void onlyNewCityWorldsKeepStructuresClearAndKeepTheirChoice() throws Exception {
+        String flag = "earthplatform.earth.structures", before = System.clearProperty(flag);
+        try {
+            Path wild = tempDir.resolve("wild-structures"), city = tempDir.resolve("city-structures"), off = tempDir.resolve("any-structures");
+            CubicSettings.pinEarth(wild, EarthSettings.defaults(), "", false);
+            assertNull(loadProps(wild).getProperty("earth.structures"));
+            CubicSettings.pinEarth(city, EarthSettings.defaults(), "", true);
+            assertEquals("clear-v1", loadProps(city).getProperty("earth.structures"));
+            System.setProperty(flag, "false");
+            CubicSettings.pinEarth(off, EarthSettings.defaults(), "", true);
+            assertNull(loadProps(off).getProperty("earth.structures"));
+            // The save decides, not today's setting. A city world from before this has no pin and stays as it is.
+            assertTrue(((CityEarthGenerator) open(city)).keepsStructuresClear());
+            System.setProperty(flag, "clear-v1");
+            byte[] saved = Files.readAllBytes(off.resolve("generator.properties"));
+            assertFalse(((CityEarthGenerator) open(off)).keepsStructuresClear());
+            assertArrayEquals(saved, Files.readAllBytes(off.resolve("generator.properties")));
+            // No level of the far view draws Minecraft's structures, so what is stored of it is good for both.
+            assertEquals(open(city).farFingerprint(), open(off).farFingerprint());
+            // A pin without cities means nothing, and neither does one in a world of an older city style.
+            Path stray = tempDir.resolve("stray-structures"), old = tempDir.resolve("old-structures");
+            writeEarthProperties(stray, Map.of("earth.structures", "clear-v1"));
+            assertEquals(EarthGenerator.class, open(stray).getClass());
+            writeEarthProperties(old, Map.of("earth.cities", "openfreemap-v1", "earth.cityStyle", "waterfront-v2", "earth.structures", "clear-v1"));
+            assertFalse(((CityEarthGenerator) open(old)).keepsStructuresClear());
+            System.setProperty(flag, "clear-v2");
+            Path bad = tempDir.resolve("bad-structures");
+            assertThrows(IllegalStateException.class, () -> CubicSettings.pinEarth(bad, EarthSettings.defaults(), "", true));
+            assertFalse(Files.exists(bad.resolve("generator.properties")));
+            writeEarthProperties(bad, Map.of("earth.cities", "openfreemap-v1", "earth.cityStyle", "horizon-v3", "earth.structures", "clear-v2"));
+            assertThrows(IllegalStateException.class, () -> open(bad));
+        } finally {
+            if (before == null) System.clearProperty(flag);
+            else System.setProperty(flag, before);
         }
     }
 
@@ -386,6 +467,45 @@ class CubicSettingsWorldDetailPinTest {
             assertArrayEquals(saved, Files.readAllBytes(world.resolve("generator.properties")));
             reopened.enableForestV1();
             assertDetail(reopened, "v3", "v1", "v1");
+        }
+    }
+
+    @Test
+    void newWorldsPinTheIslandsOwnPlantsAndOlderSavesStayWithoutThem() throws Exception {
+        String flag = "earthplatform.earth.islandPlants", before = System.clearProperty(flag);
+        try {
+            Path fresh = tempDir.resolve("islands-new");
+            CubicSettings.pinEarth(fresh, EarthSettings.defaults(), "");
+            assertEquals("v1", loadProps(fresh).getProperty("earth.islandPlants"));
+            assertTrue(open(fresh).islandPlants());
+            assertTrue(open(fresh).farFingerprint().contains("islandPlants=v1"), "saved far terrain is its world's own");
+
+            System.setProperty(flag, "false");
+            Path off = tempDir.resolve("islands-off");
+            CubicSettings.pinEarth(off, EarthSettings.defaults(), "");
+            assertNull(loadProps(off).getProperty("earth.islandPlants"));
+            assertFalse(open(off).islandPlants());
+            assertTrue(open(fresh).islandPlants(), "the save decides, not today's setting");
+
+            System.setProperty(flag, "v2");
+            Path bad = tempDir.resolve("islands-bad");
+            assertThrows(IllegalStateException.class, () -> CubicSettings.pinEarth(bad, EarthSettings.defaults(), ""));
+            assertFalse(Files.exists(bad.resolve("generator.properties")));
+
+            System.clearProperty(flag);
+            Path old = tempDir.resolve("islands-old");
+            writeEarthProperties(old, Map.of("earth.forest", "v1"));
+            byte[] saved = Files.readAllBytes(old.resolve("generator.properties"));
+            assertFalse(open(old).islandPlants());
+            assertFalse(open(old).farFingerprint().contains("islands"));
+            assertArrayEquals(saved, Files.readAllBytes(old.resolve("generator.properties")));
+            Path unknown = tempDir.resolve("islands-unknown");
+            writeEarthProperties(unknown, Map.of("earth.islandPlants", "v2"));
+            IllegalStateException refused = assertThrows(IllegalStateException.class, () -> open(unknown));
+            assertTrue(refused.getMessage().contains("earth.islandPlants"), refused.getMessage());
+        } finally {
+            if (before == null) System.clearProperty(flag);
+            else System.setProperty(flag, before);
         }
     }
 
@@ -556,6 +676,29 @@ class CubicSettingsWorldDetailPinTest {
         }
     }
 
+    @Test
+    void newWorldsPinTheSeaFloorAndSavedOnesKeepWhatTheyHave() throws Exception {
+        String key = "earthplatform.earth.seaFloor", before = System.getProperty(key);
+        try {
+            System.clearProperty(key);
+            Path world = tempDir.resolve("floor-new");
+            assertTrue(open(world).seaFloor());
+            assertEquals("v1", loadProps(world).getProperty("earth.seaFloor"));
+            System.setProperty(key, "false");
+            assertTrue(open(world).seaFloor(), "a saved world does not look at the switch");
+            Path off = tempDir.resolve("floor-off");
+            assertFalse(open(off).seaFloor());
+            assertNull(loadProps(off).getProperty("earth.seaFloor"));
+            System.clearProperty(key);
+            assertFalse(open(off).seaFloor(), "a world made without the pin stays as it was");
+            Path bad = tempDir.resolve("floor-bad");
+            writeEarthProperties(bad, Map.of("earth.seaFloor", "v9"));
+            assertTrue(assertThrows(IllegalStateException.class, () -> open(bad)).getMessage().contains("earth.seaFloor"));
+        } finally {
+            if (before == null) System.clearProperty(key); else System.setProperty(key, before);
+        }
+    }
+
     private static EarthGenerator open(Path world) {
         return assertInstanceOf(EarthGenerator.class, CubicSettings.open(world, 1234L, biomes));
     }
@@ -570,9 +713,12 @@ class CubicSettingsWorldDetailPinTest {
         assertEquals("v2".equals(forest), earth.forestV2());
         String stamp = "";
         if (!relief.isEmpty()) stamp = "relief=" + relief;
-        if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + (shore.equals("v2") ? "v2.4" : shore);
+        if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + (shore.equals("v2") ? "v2.5" : shore);
         if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + forest;
+        if (earth.islandPlants()) stamp += (stamp.isEmpty() ? "" : ",") + "islandPlants=v1";
         if (earth.levelLakes()) stamp += (stamp.isEmpty() ? "" : ",") + "hydrology=v4";
+        if (earth.seaFloor()) stamp += (stamp.isEmpty() ? "" : ",") + "seaFloor=v1.2";
+        if (earth.roadless()) stamp += (stamp.isEmpty() ? "" : ",") + "roads=roadless-v1";
         earth.customTrees(true);
         assertEquals(stamp, earth.farFingerprint());
         earth.customTrees(false);

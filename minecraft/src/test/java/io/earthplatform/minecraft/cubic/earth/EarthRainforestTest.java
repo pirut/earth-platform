@@ -8,6 +8,7 @@ import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
+import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Tree;
 import java.net.URI;
@@ -71,12 +72,22 @@ class EarthRainforestTest {
 
     private static void in(Wood wood, Over over) throws Exception { in(wood, EarthForestPlacementTest.HEIGHT, over); }
 
+    /** Woods in strips 96 blocks wide with open land between, for every kind of edge. */
     private static void in(Wood wood, double ground, Over over) throws Exception {
-        HttpServer chelsa = EarthForestPlacementTest.chelsa(wood.mean, wood.warmest, wood.rain, wood.koppen);
+        in(wood, ground, (dx, dz) -> Math.floorMod(dx, 128) < 96 ? WorldCoverSource.TREE_COVER : WorldCoverSource.GRASSLAND, over);
+    }
+
+    private static void in(Wood wood, double ground, java.util.function.IntBinaryOperator cover, Over over) throws Exception {
+        in(wood, Map.of(), ground, cover, over);
+    }
+
+    /** The same, with some rows of the warmest quarter as given. */
+    private static void in(Wood wood, Map<Integer, short[]> warmestRows, double ground, java.util.function.IntBinaryOperator cover,
+                           Over over) throws Exception {
+        HttpServer chelsa = EarthForestPlacementTest.chelsa(wood.mean, wood.warmest, warmestRows, wood.rain, wood.koppen);
         URI base = URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/");
-        // Woods in strips 96 blocks wide with open land between, for every kind of edge.
         try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, wood.latitude, wood.longitude,
-                     (dx, dz) -> ground, (dx, dz) -> Math.floorMod(dx, 128) < 96 ? WorldCoverSource.TREE_COVER : WorldCoverSource.GRASSLAND);
+                     (dx, dz) -> ground, cover);
              var climate = new ClimateSource(base, null, true, 64, 2, Duration.ofSeconds(10))) {
             var earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(wood.latitude, wood.longitude),
                     world.tiles, world.cover, climate, null);
@@ -179,6 +190,69 @@ class EarthRainforestTest {
         return tops;
     }
 
+    @Test void farRainforestCrownsShareJungleLeavesFromLevelTwoOn() throws Exception {
+        BlockState dark = Blocks.DARK_OAK_LEAVES.defaultBlockState(), mangrove = Blocks.MANGROVE_LEAVES.defaultBlockState(),
+                jungle = Blocks.JUNGLE_LEAVES.defaultBlockState();
+        in(AMAZON, (earth, world) -> {
+            int x = world.homeX, z = world.homeZ;
+            for (BlockState leaves : new BlockState[] {dark, mangrove}) {
+                assertEquals(leaves, earth.farTreeBlock(leaves, x, z, 2), "level 1 keeps the near trees' greens");
+                for (int voxel : new int[] {4, 8, 32}) assertEquals(jungle, earth.farTreeBlock(leaves, x, z, voxel), voxel + "");
+            }
+            // Whatever distance to its trunk a leaf keeps, far off it is one block, so faces merge.
+            for (BlockState leaves : new BlockState[] {jungle, Blocks.SPRUCE_LEAVES.defaultBlockState()})
+                for (int voxel : new int[] {2, 4})
+                    assertEquals(leaves, earth.farTreeBlock(leaves.setValue(LeavesBlock.DISTANCE, 2), x, z, voxel));
+        });
+        in(AMAZON, EarthForestPlacementTest.HEIGHT, (dx, dz) -> WorldCoverSource.MANGROVES,
+                (earth, world) -> assertEquals(mangrove, earth.farTreeBlock(mangrove, world.homeX, world.homeZ, 4), "a mapped swamp"));
+        in(TEMPERATE, (earth, world) -> {
+            for (BlockState leaves : new BlockState[] {dark, mangrove})
+                assertEquals(leaves, earth.farTreeBlock(leaves, world.homeX, world.homeZ, 4), "no rainforest");
+        });
+    }
+
+    @Test void aStandInAndARealColumnEachAskForThemselvesWhetherTheySeeRainforest() throws Exception {
+        // Stand-ins read every thirty-second row of the climate alone: here the Amazon's is cold, and no column reads it.
+        int row = (int) Math.floor((84 - AMAZON.latitude) * 120) / 32 * 32 + 16;
+        short[] cold = new short[43200];
+        java.util.Arrays.fill(cold, (short) 2781);
+        BlockState dark = Blocks.DARK_OAK_LEAVES.defaultBlockState(), jungle = Blocks.JUNGLE_LEAVES.defaultBlockState();
+        for (boolean previewFirst : new boolean[] {true, false})
+            in(AMAZON, Map.of(row, cold), EarthForestPlacementTest.HEIGHT, (dx, dz) -> WorldCoverSource.TREE_COVER, (earth, world) -> {
+                for (boolean preview : new boolean[] {previewFirst, !previewFirst, previewFirst}) {
+                    earth.previewing(preview ? 5 : 0);
+                    assertEquals(preview ? dark : jungle, earth.farTreeBlock(dark, world.homeX, world.homeZ, 32),
+                            "preview " + preview + ", preview first " + previewFirst);
+                }
+                earth.previewing(0);
+            });
+    }
+
+    @Test void lowConifersAreConesAndShowOnFewerBlocksOfAFarVoxel() throws Exception {
+        // A world each: readings are kept once a column has asked.
+        for (int reading : new int[] {8, 60}) in(BOREAL, (earth, world) -> {
+                int[] at = new int[2];
+                int x = world.homeX - 480, z = world.homeZ;
+                earth.ground(x, z, at);
+                earth.setCanopyReadings((cx, cz) -> reading);
+                Surface surface = earth.surface(x, z, at[0], at[1], 0, 1, null);
+                int cones = 0;
+                for (long roll = 0; roll < 100; roll++) {
+                    var species = earth.regionalTree(x, z, at[0] + 1, surface, Tree.SPRUCE, roll << 36);
+                    if (species == RegionalTrees.Species.CONIFER_LOW || species == RegionalTrees.Species.CONIFER) cones++;
+                }
+                assertEquals(reading < 20, cones > 0, reading + " m: " + cones);
+            BlockState spruce = Blocks.SPRUCE_LEAVES.defaultBlockState(), oak = Blocks.OAK_LEAVES.defaultBlockState();
+            assertEquals(4, earth.farTreeFill(spruce, 4, 16));
+            assertEquals(12, earth.farTreeBaseFill(spruce, 4, 16));
+            assertEquals(2, earth.farTreeFill(spruce, 2, 2));
+            assertEquals(2, earth.farTreeBaseFill(spruce, 2, 2));
+            assertEquals(16, earth.farTreeFill(oak, 4, 16));
+            assertEquals(16, earth.farTreeBaseFill(oak, 4, 16));
+        });
+    }
+
     /** New Zealand's Fiordland, whose closed forest the canopy map may read as bare. */
     private static final Wood FIORDLAND = new Wood("Fiordland", -44.8, 167.7, 2812, 2862, 40000, ClimateSource.CFB);
 
@@ -213,9 +287,9 @@ class EarthRainforestTest {
                 String line = String.format("%s %d m on ground %d: level 2 %+.1f, %d of %d crowns gone", wood.name, height, at,
                         both == 0 ? 0 : gap / both, vanished, both + vanished);
                 seen.add(line);
-                // As measured: level 2 draws the trees in 4-block voxels, a mean up to 6.8 blocks lower where the thin tips of
-                // conifers fill none, and loses up to 7 crowns in 44.
-                if (Math.abs(gap / Math.max(1, both)) > 7 || vanished * 6 > both + vanished) apart.add(line);
+                // As measured: level 2 draws the trees in 4-block voxels, a mean within one voxel (4 blocks) of level 3's, and loses up
+                // to 7 crowns in 44.
+                if (Math.abs(gap / Math.max(1, both)) > 4 || vanished * 6 > both + vanished) apart.add(line);
             });
         }
         System.out.println(String.join("\n", seen));

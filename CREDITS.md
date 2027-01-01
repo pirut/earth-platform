@@ -10,7 +10,7 @@ The same credits appear in game under Mods → Earth Platform, on the Credits pa
 
 **Thank you** to © OpenStreetMap contributors for mapping streets and buildings, to © OpenMapTiles for the vector tiles and to OpenFreeMap for hosting them.
 
-[OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). OpenStreetMap data is available under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Earth Platform requests vector tiles only in worlds with Cities & Roads enabled. It projects footprints and street centrelines onto the terrain, estimates missing dimensions and supplies Minecraft materials and details.
+[OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). OpenStreetMap data is available under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). New worlds with Cities & Roads off use the lines of roads, railways and bridges to take them out of the ground, and the waters, land use and buildings to tell a causeway of fill from natural land. With it on, Earth Platform projects footprints and street centrelines onto the terrain, estimates missing dimensions and supplies Minecraft materials and details.
 
 ## West Palm Beach building heights (bundled)
 
@@ -388,6 +388,13 @@ Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com.
 **Attribution and license:**
 
 Town names and positions from [GeoNames](https://www.geonames.org/) (`cities1000`, `admin1CodesASCII` and `countryInfo` from https://download.geonames.org/export/dump/), packed into `minecraft/src/main/resources/earthplatform/towns.bin` by `minecraft/scripts/towns.py` (names, regions and positions rounded to 1/1000 degree; nothing else kept). Natural feature names and positions from the same gazetteer (`allCountries`, with `alternateNamesV2` for which have an English Wikipedia page), packed into `minecraft/src/main/resources/earthplatform/features.bin` by `minecraft/scripts/features.py` in the same way. Licensed under [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+## Landmarks
+
+The [landmarks](docs/CITIES.md#landmarks) are original models made for Earth Platform from published measures. No 3D model, scan or build by anyone else was copied or turned into blocks.
+
+- Outlines of Stonehenge's stones, the moai's platform, Tokyo Tower, the pyramids, the Great Sphinx with its hollow, the Sphinx and valley temples and the temple of Amenhotep II: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
+- Heights and lengths: [English Heritage](https://www.english-heritage.org.uk/visit/places/stonehenge/) for Stonehenge, the [U.S. National Park Service](https://www.nps.gov/moru/learn/kidsyouth/how-big-are-the-heads.htm) for Mount Rushmore, [cromwell-intl.com](https://cromwell-intl.com/) for the moai, and Wikipedia for the [Great Sphinx](https://en.wikipedia.org/wiki/Great_Sphinx_of_Giza), the [ways into Khufu's pyramid](https://en.wikipedia.org/wiki/Great_Pyramid_of_Giza), the other pyramids, Ahu Tongariki, Tokyo Tower and the Hollywood Sign.
 
 ## Software
 
