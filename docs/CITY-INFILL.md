@@ -16,19 +16,19 @@ One map tile (1.3 to 2.4 km wide) for each place, of 27 December 2026. Streets w
 | Nairobi (Umoja) | 21,416 | 80% | 84% | 89% | 33% | 34% | 36% |
 | Karachi (Orangi) | 27 | 1% | 95% | 96% | 0% | 36% | 43% |
 | Delhi (Laxmi Nagar) | 3,588 | 36% | 88% | 66% | 15% | 37% | 26% |
-| Mumbai (Dharavi-Sion) | 2,061 | 50% | 69% | 76% | 17% | 27% | 30% |
+| Mumbai (Dharavi-Sion) | 2,061 | 50% | 68% | 76% | 17% | 27% | 30% |
 | Dhaka (Mirpur) | 21,362 | 96% | 96% | 96% | 60% | 60% | 50% |
 | Jakarta (Tambora) | 35,698 | 91% | 91% | 92% | 51% | 51% | 52% |
 | Manila (Tondo) | 25,971 | 88% | 89% | 93% | 48% | 49% | 51% |
-| Hanoi (Dong Da) | 3,881 | 40% | 72% | 83% | 17% | 32% | 33% |
+| Hanoi (Dong Da) | 3,881 | 40% | 74% | 83% | 17% | 33% | 33% |
 | Shanghai (Hongkou) | 1,162 | 36% | 61% | 60% | 19% | 27% | 27% |
-| Chengdu (Wuhou) | 1,681 | 61% | 61% | 68% | 29% | 29% | 32% |
-| Seoul (Mapo) | 7,278 | 78% | 83% | 83% | 31% | 32% | 32% |
+| Chengdu (Wuhou) | 1,681 | 61% | 61% | 68% | 29% | 30% | 32% |
+| Seoul (Mapo) | 7,278 | 78% | 83% | 83% | 31% | 33% | 32% |
 | Riyadh (Malaz) | 1,271 | 37% | 77% | 55% | 20% | 39% | 28% |
 | Tehran (Narmak) | 125 | 4% | 88% | 63% | 3% | 48% | 30% |
 | Istanbul (Fatih) | 9,354 | 90% | 90% | 91% | 44% | 44% | 44% |
-| Lima (Los Olivos) | 1,147 | 16% | 83% | 77% | 9% | 40% | 30% |
-| Mexico City (Iztapalapa) | 468 | 10% | 81% | 73% | 7% | 44% | 38% |
+| Lima (Los Olivos) | 1,147 | 16% | 82% | 77% | 9% | 39% | 30% |
+| Mexico City (Iztapalapa) | 468 | 10% | 83% | 73% | 7% | 44% | 38% |
 | Bogota (Kennedy) | 760 | 10% | 87% | 86% | 5% | 42% | 40% |
 | Sao Paulo (Sapopemba) | 29,911 | 87% | 87% | 91% | 46% | 47% | 49% |
 | US suburb (Naperville IL) | 1,014 | 27% | 32% | 31% | 14% | 15% | 16% |
@@ -62,17 +62,21 @@ Most places fall in two groups. Where people have mapped the houses, 71 to 96 of
 - The ground is built up by land cover (10 m), and so is half of all ground within 45 m. That leaves out farms and scattered villages.
 - The height map (DLR's WSF 3D, 90 m) has buildings there.
 - At most 40 of 100 built-up spots within 90 m, streets not counted, have a mapped building within 8 m. Otherwise people have mapped the place, and what is open is open.
-- Nothing is laid on parks, pitches, playgrounds, cemeteries, schools, hospitals, industry, barracks, quarries, stadiums, car parks, airfields, fields, woods, water, historic sites such as the Giza plateau, railways, canals, or within 30 m of a landmark.
+- Nothing is laid on squares, forecourts, footways, bridges and car parks that the map has with their area; on parks, pitches, playgrounds, cemeteries, schools, libraries, hospitals, industry, barracks, quarries, stadiums, rows of garages, airfields with their runways and taxiways, fields, meadows, grass, golf courses, sand, woods, water, historic sites such as the Giza plateau, railways or canals; or within 30 m of a landmark. None of that counts as ground that lacks houses either, so a campus or a rail yard does not make the mapped town round it look unmapped.
 
 **The plots.**
 
 1. Streets come in order of their class, then by their points. Motorways, ramps, bridges, driveways and aisles of car parks have no houses. Footpaths have them only where houses stand wall to wall.
-2. Each side is walked from its start. Wherever a house of the size that is usual there fits, one is set, or a smaller one. It must not touch a mapped building, a street and its pavement, closed ground or another house.
+2. Each side is walked from its start. Wherever a house of the size that is usual there fits, one is set, or a smaller one. It must not touch a mapped building, a street and its pavement, closed ground or another house. A street gets the room that is usual for its class, or what its mapped width or lanes are drawn with and 2 m of pavement, whichever is more. In the 52 tiles looked at no street had a width or a number of lanes, so today that is the class.
 3. Two more rows follow behind the first, as deep blocks have houses in their middle. Small houses then fill corners in countries that build wall to wall.
 
 **What stands on them.** By country: wall to wall (Egypt, South Asia, Latin America, the Mediterranean, the Middle East), very narrow houses (Vietnam), a house in a small yard (most of Africa, Indonesia), a house in a garden (northern Europe, North America, Japan), or long blocks of flats where roofs are high (China, Korea, Central Asia). Size and storeys follow the height map, with a spread from house to house; a main street has higher ones, and a house is at most about three times as high as it is wide.
 
-**The same from every side.** A tile is worked out whole, from what that tile holds, and no house reaches over its edge. So chunks, far levels 0 to 3 and neighbours agree, and no tile waits for the next. Land cover and heights are saved with the world in `cities/infill-v1`, 1 to 4 KB for each tile. A street is then the same years later, or when a server does not answer. If the heights do not come within 20 seconds, the town is built with the usual height of the country, and stays so.
+**The same from every side.** A tile is worked out whole, from what that tile holds, and no house reaches over its edge. So chunks, far levels 0 to 3 and neighbours agree, and no tile waits for the next. A tile that lies on the date line is the same one from both sides.
+
+**What is saved, and when a server is out.** Land cover and heights are saved with the world in `cities/infill-v1`, 1 to 4 KB for each tile. A street is then the same years later, or when a server does not answer. Only a whole answer is saved, and the first one saved stays. That a place has no height map at all is an answer too. A damaged file is told of in the log and made again. One that cannot be read now, as when another program holds it, is asked for again and not replaced.
+
+When the heights do not come within 20 seconds, the town is built for now with the usual height of the country. When land cover is refused, it has only its mapped houses for now. Neither is saved. What is made of such a tile is marked as lacking something, as ground without its trees or depth is, and what lacks is asked for again. Once it is there, far columns are made again. Chunks are saved only where somebody has changed them, so the others come right when they are next loaded. One that was changed in the meantime stays as it is.
 
 **Into the normal code.** The houses join the mapped footprints as they are read (`CitySource`), with outline and height and no other mark. Streets, pavements, roofs, fronts, doors, rooms, the far levels and the rule that keeps villages out of towns treat them like any other building.
 
@@ -81,7 +85,9 @@ Most places fall in two groups. Where people have mapped the houses, 71 to 96 of
 - The streets are real, the houses are not. Nobody will find their own.
 - A mosque, a market or a tower that is not mapped is not there either; a house stands in its place.
 - The height map knows a mean of 90 m. A lone tower makes its neighbours too high.
-- Squares and yards that are neither mapped nor told apart by land cover are built over if a street leads past them.
+- Squares and yards that the map does not have as an area, and that land cover does not tell apart, are built over if a street leads past them. So are old quarters that are mapped as a protected area only, as whole towns are.
+- The second and third row stand in the block without a path to the street. Their doors open to a gap between houses.
+- Houses along trunk roads are no homes with a street door (`CityHome` leaves out trunk roads), as with mapped houses.
 - There is a gap of a few metres along the edges of map tiles, every 1.2 to 2.4 km.
 - One-storey houses, as in Kinshasa or the edge of Jakarta, have their own roofs up to 4 m voxels. In the ring of 8 m voxels they are lower than a voxel, and the far renderer evens their colour into the pavement round them (`FarMesher.evenCover`), as it does with mapped ones. From 16 m voxels on the horizon has the colours of a town again.
 - Steep ground is not asked about. Land cover says that houses are there, and the building code sets each on its own slope.

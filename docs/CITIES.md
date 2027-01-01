@@ -125,7 +125,7 @@ Left before and right after, close up, in the street and at far levels 1 and 2: 
 
 ### Houses nobody has mapped
 
-In many cities the map has the streets and no houses. Where land cover says that such ground is built up, `streets-v4` lays plots along both sides of the streets and builds on them as the country does, as high as DLR's height map says: blocks of flats wall to wall in Cairo, low houses under metal roofs in Kinshasa. A mapped building always wins, a place that is mapped gets none, and parks, schools, fields, railways and historic sites stay open. These houses are a guess; the streets are real. What was measured, the rule, and what is not right about it are in [City infill](CITY-INFILL.md).
+In many cities the map has the streets and no houses. Where land cover says that such ground is built up, `streets-v4` lays plots along both sides of the streets and builds on them as the country does, as high as DLR's height map says: blocks of flats wall to wall in Cairo, low houses under metal roofs in Kinshasa. A mapped building always wins, a place that is mapped gets none, and squares, parks, schools, fields, railways and historic sites stay open. When the height map does not answer, the houses have the usual height of the country until it does. These houses are a guess; the streets are real. What was measured, the rule, and what is not right about it are in [City infill](CITY-INFILL.md).
 
 Worlds already made with the experimental `streets-v4` get these houses in new chunks, so there can be an edge to the old ones.
 
