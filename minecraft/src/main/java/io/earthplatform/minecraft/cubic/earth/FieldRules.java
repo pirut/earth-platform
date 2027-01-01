@@ -1216,12 +1216,12 @@ final class FieldRules {
         if (now - silentSince >= SILENCE) away = wasAway = true;
     }
 
-    /** Loads a square on its own thread, unless it was lately refused: false then. */
+    /** Loads a square on its own thread, unless it was lately refused. Whether it can be expected in a moment: not while the host is away. */
     private boolean later(long key, int row, int column) {
         Failure failed = failures.get(key);
         if (failed != null && clock.getAsLong() < failed.until) return false;
         asking(key, row, column);
-        return true;
+        return !away;
     }
 
     /** What the server thread is told in place of a wait: to ask again in a moment, where the squares are on their way. */

@@ -2,11 +2,14 @@ package io.earthplatform.minecraft.cubic;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -21,11 +24,12 @@ import javax.annotation.Nullable;
  * lost without a word, though what it waited for comes a moment later.
  *
  * <p>The server thread waits for this, so it is bounded: at most {@link #TRIES} tries of a cube, and {@link #LIMIT_NANOS}
- * for all tries and the pauses between them, after which no try starts. Loads that follow one another (a large edit)
- * share that second, which fills up again at a tenth of the time that passes, and a load nested in another's pause ends
- * with the outer one. Nothing is tried again once the world closes. Owner thread only.
+ * for all tries and the pauses between them, after which no try starts. Loads that follow one another (a large edit),
+ * in whichever of a server's worlds, share that second ({@link Allowance}), which fills up again at a tenth of the time
+ * that passes, and a load nested in another's pause ends with the outer one. A cube that an outer load is trying is
+ * given up, and told of, by that one alone. Nothing is tried again once the world closes. Owner thread only.
  */
-final class SyncRetries {
+final class SyncRetries<R> {
     /** Most tries of one cube, the load's own first one included. */
     static final int TRIES = 20;
     /** The longest the owner thread is held by more tries. */
@@ -44,7 +48,7 @@ final class SyncRetries {
     interface Host<R> {
         /** Whether the world is closing, or the server stopping: nothing is tried again, and no wait goes on. */
         boolean stopped();
-        /** Runs the server's own tasks until {@code done} or {@link #stopped}. */
+        /** Waits until {@code done} or {@link #stopped}. */
         void await(BooleanSupplier done);
         boolean loaded(long key);
         /** Makes a cube once more, here or on a thread of its own; null when there is nothing to try (it was taken back). */
@@ -59,22 +63,50 @@ final class SyncRetries {
         void gaveUp(long key, R result);
     }
 
-    private final LongSupplier clock;
-    private final Consumer<String> log;
-    private long allowance = LIMIT_NANOS;
-    private long filled;
-    /** Loads under way, one in another's pause; the outermost one's limit holds for all. */
-    private int depth;
-    private long deadline;
-    private boolean logged;
-    private long lastLog;
-    private int untold;
+    /** What the worlds of one server share: the time there is for more tries, and when the log last had a line of them. */
+    static final class Allowance {
+        private static final Map<Object, Allowance> SERVERS = new WeakHashMap<>();
+        private final LongSupplier clock;
+        private final Consumer<String> log;
+        private long left = LIMIT_NANOS;
+        private long filled;
+        /** Loads under way, one in another's pause; the outermost one's limit holds for all. */
+        private int depth;
+        private long deadline;
+        private boolean logged;
+        private long lastLog;
+        private int untold;
 
-    SyncRetries(LongSupplier clock, Consumer<String> log) {
-        this.clock = clock;
-        this.log = log;
-        this.filled = clock.getAsLong();
+        Allowance(LongSupplier clock, Consumer<String> log) {
+            this.clock = clock;
+            this.log = log;
+            this.filled = clock.getAsLong();
+        }
+
+        /** The one all worlds of a server share. */
+        static Allowance of(Object server, Consumer<String> log) {
+            synchronized (SERVERS) { return SERVERS.computeIfAbsent(server, first -> new Allowance(System::nanoTime, log)); }
+        }
+
+        private boolean over() { return clock.getAsLong() - deadline >= 0; }
     }
+
+    private final Allowance time;
+    private final LongSupplier clock;
+    private final Host<R> host;
+    /** The cubes a load of this world is trying, with what their last try came to; the outermost load that does has them. */
+    private final Map<Long, R> trying = new HashMap<>();
+    /** Those of them that a load nested in a pause got a last answer for. */
+    private final Set<Long> settled = new HashSet<>();
+
+    SyncRetries(Allowance time, Host<R> host) {
+        this.time = time;
+        this.clock = time.clock;
+        this.host = host;
+    }
+
+    /** What the last try of a cube came to that a load this one is nested in is trying; null for any other cube. */
+    @Nullable R lastTry(long key) { return trying.get(key); }
 
     /** The failure of a chain that {@code asks} claims, or null. */
     @Nullable static Throwable find(@Nullable Throwable failure, Predicate<Throwable> asks) {
@@ -84,53 +116,60 @@ final class SyncRetries {
     }
 
     /** Tries cubes again, given with what their first try came to. Every one is adopted, given up, or dropped as the world closes. */
-    <R> void run(Map<Long, R> asked, Host<R> host) {
+    void run(Map<Long, R> asked) {
         Map<Long, R> left = new LinkedHashMap<>(asked);
         long began = clock.getAsLong();
-        if (depth == 0) {
-            allowance = Math.min(LIMIT_NANOS, allowance + Math.max(0, began - filled) / REFILL);
-            deadline = began + (allowance < LEAST_NANOS ? 0 : allowance);
+        if (time.depth == 0) {
+            time.left = Math.min(LIMIT_NANOS, time.left + Math.max(0, began - time.filled) / REFILL);
+            time.deadline = began + (time.left < LEAST_NANOS ? 0 : time.left);
         }
-        depth++;
+        time.depth++;
+        Set<Long> own = new HashSet<>();
+        left.forEach((key, last) -> { if (trying.putIfAbsent(key, last) == null) own.add(key); });
         int tries = 1;
         try {
-            while (!left.isEmpty() && tries < TRIES && !over()) {
+            while (!left.isEmpty() && tries < TRIES && !time.over()) {
                 long pause = TimeUnit.MILLISECONDS.toNanos(PAUSES_MILLIS[Math.min(tries, PAUSES_MILLIS.length) - 1]), from = clock.getAsLong();
-                host.await(() -> over() || clock.getAsLong() - from >= pause);
+                host.await(() -> time.over() || clock.getAsLong() - from >= pause);
                 if (host.stopped()) return;
-                if (over()) break;
+                if (time.over()) break;
                 tries++;
-                round(left, host);
+                round(left);
                 if (host.stopped()) return;
             }
             // Loaded by a task that ran meanwhile, or by a worker.
-            left.keySet().removeIf(host::loaded);
+            left.keySet().removeIf(this::over);
+            // One that an outer load tries too is that one's to give up.
+            left.keySet().retainAll(own);
             if (left.isEmpty()) return;
-            tell(left, host, tries, clock.getAsLong() - began);
+            tell(left, tries, clock.getAsLong() - began);
             left.forEach(host::gaveUp);
         } finally {
-            if (--depth == 0) {
-                filled = clock.getAsLong();
-                allowance = Math.max(0, allowance - (filled - began));
+            trying.keySet().removeAll(own);
+            settled.removeAll(own);
+            if (--time.depth == 0) {
+                time.filled = clock.getAsLong();
+                time.left = Math.max(0, time.left - (time.filled - began));
             }
         }
     }
 
-    private boolean over() { return clock.getAsLong() - deadline >= 0; }
+    /** Whether there is nothing left to do for a cube. */
+    private boolean over(long key) { return host.loaded(key) || settled.contains(key); }
 
-    private <R> void round(Map<Long, R> left, Host<R> host) {
+    private void round(Map<Long, R> left) {
         Map<Long, CompletableFuture<R>> round = new LinkedHashMap<>();
         try {
             for (Long key : new ArrayList<>(left.keySet())) {
-                if (host.loaded(key)) { left.remove(key); continue; }
+                if (over(key)) { left.remove(key); continue; }
                 // An attempt made here and now takes its time too.
-                if (over()) break;
+                if (time.over()) break;
                 CompletableFuture<R> attempt = host.attempt(key);
                 if (attempt == null) left.remove(key);
                 else round.put(key, attempt);
             }
             CompletableFuture<Void> all = CompletableFuture.allOf(round.values().toArray(new CompletableFuture<?>[0]));
-            if (!all.isDone()) host.await(() -> all.isDone() || over());
+            if (!all.isDone()) host.await(() -> all.isDone() || time.over());
         } finally {
             round.forEach(host::ended);
         }
@@ -138,24 +177,30 @@ final class SyncRetries {
         round.forEach((key, attempt) -> {
             if (!attempt.isDone()) return; // given up with the answer before it
             R result = attempt.isCompletedExceptionally() ? null : attempt.getNow(null);
-            if (result != null && !host.loaded(key) && host.askedAgain(result) != null) { left.put(key, result); return; }
+            if (result != null && !over(key) && host.askedAgain(result) != null) {
+                left.put(key, result);
+                trying.put(key, result);
+                return;
+            }
             left.remove(key);
-            if (result != null && !host.loaded(key)) host.adopt(key, result);
+            if (result == null || over(key)) return;
+            settled.add(key);
+            host.adopt(key, result);
         });
     }
 
-    private <R> void tell(Map<Long, R> left, Host<R> host, int tries, long took) {
+    private void tell(Map<Long, R> left, int tries, long took) {
         long now = clock.getAsLong();
-        if (logged && now - lastLog < LOG_EVERY_NANOS) { untold += left.size(); return; }
-        logged = true;
-        lastLog = now;
+        if (time.logged && now - time.lastLog < LOG_EVERY_NANOS) { time.untold += left.size(); return; }
+        time.logged = true;
+        time.lastLog = now;
         List<String> names = new ArrayList<>();
         for (long key : left.keySet()) if (names.size() < NAMED) names.add(CubeKey.toString(key));
         int more = left.size() - names.size();
-        log.accept("Could not load " + (left.size() == 1 ? "cube " : left.size() + " cubes ") + String.join("; ", names) + (more > 0 ? " and " + more + " more" : "")
+        time.log.accept("Could not load " + (left.size() == 1 ? "cube " : left.size() + " cubes ") + String.join("; ", names) + (more > 0 ? " and " + more + " more" : "")
                 + " at once: the data was still on its way after " + tries + (tries == 1 ? " try" : " tries") + " in " + TimeUnit.NANOSECONDS.toMillis(took)
                 + " ms, so what was to be changed there is not (" + host.askedAgain(left.values().iterator().next()) + ")"
-                + (untold > 0 ? "; " + untold + " more since the last such line" : ""));
-        untold = 0;
+                + (time.untold > 0 ? "; " + time.untold + " more since the last such line" : ""));
+        time.untold = 0;
     }
 }

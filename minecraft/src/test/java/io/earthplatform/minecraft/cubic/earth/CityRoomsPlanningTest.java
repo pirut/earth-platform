@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.earth;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.TerrainNotYetException;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Building;
 import java.util.ArrayDeque;
@@ -73,7 +74,12 @@ class CityRoomsPlanningTest {
         }
     }
 
+    /** Told to ask again in a moment: a worker is on it. */
     private static void awaits(CityBuilding building) {
+        assertThrowsExactly(TerrainNotYetException.class, building::rooms);
+    }
+    /** Told only that they are missing, as a worker just could not plan them: nobody waits for that. */
+    private static void lacks(CityBuilding building) {
         assertThrowsExactly(MissingTerrainException.class, building::rooms);
     }
 
@@ -129,17 +135,32 @@ class CityRoomsPlanningTest {
         town.missing = true;
         CityBuilding home = town.building(3);
         for (int attempt = 1; attempt <= 2; attempt++) {
-            awaits(home);
+            if (attempt == 1) awaits(home);
+            else lacks(home);
             assertEquals(1, town.jobs.size());
             town.work();
             assertEquals(attempt, town.plans.get());
             assertTrue(town.jobs.isEmpty(), "a failure doesn't queue itself again");
         }
         town.missing = false;
-        awaits(home);
+        lacks(home);
         town.work();
         assertNotNull(home.rooms());
         assertEquals(3, town.plans.get());
+    }
+
+    @Test void aCubeWithOneHomeNobodyCouldPlanIsNotWaitedFor() {
+        Town town = new Town();
+        town.arrived.countDown();
+        CityPlan plan = row(town);
+        assertThrowsExactly(TerrainNotYetException.class, () -> plan.rooms(64, 79));
+        // One of the three fails, and the other two are still to come.
+        town.missing = true;
+        CompletableFuture.runAsync(town.jobs.poll()).join();
+        assertThrowsExactly(MissingTerrainException.class, () -> plan.rooms(64, 79));
+        town.missing = false;
+        town.work();
+        assertEquals(3, plan.rooms(64, 79).size());
     }
 
     @Test void repeatedRequestsQueueOneJobAndManyBuildingsAFew() {
@@ -173,7 +194,7 @@ class CityRoomsPlanningTest {
                 b -> made.computeIfAbsent(b.id(), id -> new CityBuilding(b, 1234, town)))).join();
         plan.rooms(-64, -49);
         assertTrue(town.jobs.isEmpty(), "a cube far below needs no rooms");
-        assertThrowsExactly(MissingTerrainException.class, () -> plan.rooms(64, 79));
+        assertThrowsExactly(TerrainNotYetException.class, () -> plan.rooms(64, 79));
         assertEquals(4, town.jobs.size());
         town.work();
         plan.rooms(64, 79);
@@ -187,11 +208,11 @@ class CityRoomsPlanningTest {
         List<CityBuilding> street = new ArrayList<>();
         // More than fit in the queue: were a refused one still counted, the last could never ask.
         for (int i = 0; i < CityBuilding.MAX_REQUESTED + 1; i++) street.add(town.building(200 + i));
-        for (CityBuilding home : street) awaits(home);
+        for (CityBuilding home : street) lacks(home);
         assertTrue(town.jobs.isEmpty());
         town.refusing = false;
         CityBuilding last = street.getLast();
-        awaits(last);
+        lacks(last);
         assertEquals(1, town.jobs.size());
         town.work();
         assertNotNull(last.rooms());
@@ -230,7 +251,7 @@ class CityRoomsPlanningTest {
             for (int y = 64; y < 128; y += 16) {
                 int from = y;
                 // From the ninth storey on they share the plans of those below.
-                if (from < 96) assertThrowsExactly(MissingTerrainException.class, () -> plan.rooms(from, from + 15), "nobody has planned these storeys");
+                if (from < 96) assertThrowsExactly(TerrainNotYetException.class, () -> plan.rooms(from, from + 15), "nobody has planned these storeys");
                 else try { plan.rooms(from, from + 15); } catch (MissingTerrainException later) { assertEquals(112, from, "only the highest storey is one of its own"); }
                 town.work();
                 CityRooms rooms = plan.rooms(from, from + 15).getFirst();
@@ -353,7 +374,7 @@ class CityRoomsPlanningTest {
         other.arrived.countDown();
         other.kept = new RoomPlans(RoomPlans.LIMIT);
         CityPlan later = row(other);
-        assertThrowsExactly(MissingTerrainException.class, () -> later.rooms(64, 79));
+        assertThrowsExactly(TerrainNotYetException.class, () -> later.rooms(64, 79));
         other.work();
         long waiting = other.kept.awaitedBytes();
         assertTrue(waiting > 0);

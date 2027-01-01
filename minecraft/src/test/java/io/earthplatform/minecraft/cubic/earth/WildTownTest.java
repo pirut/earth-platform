@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.TerrainNotYetException;
 import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.LocalServers;
@@ -249,7 +250,10 @@ class WildTownTest {
                         green[0] = top(wild, 0, x, z).is(Blocks.GRASS_BLOCK);
                         return;
                     } catch (MissingTerrainException later) {
-                        if (later.getMessage().contains("wild land")) told[0]++;
+                        if (later.getMessage().contains("wild land")) {
+                            told[0]++;
+                            assertTrue(wild.askAgain(later), "an edit tries again: " + later);
+                        }
                         Thread.sleep(50);
                     }
                 } catch (Throwable t) { failed[0] = t; }
@@ -504,7 +508,7 @@ class WildTownTest {
             try {
                 assertTrue(far.await(30, TimeUnit.SECONDS), "the worker reads the far heights");
                 var told = new FutureTask<>(() -> {
-                    try { chunk(earth, cx, cz); return false; } catch (MissingTerrainException later) { return true; }
+                    try { chunk(earth, cx, cz); return false; } catch (TerrainNotYetException later) { return true; }
                 });
                 Thread server = new Thread(told, "Server thread");
                 server.setDaemon(true);

@@ -1139,7 +1139,7 @@ class FieldRulesTest {
         assertEquals(1, asked.get(), "the one load, left running");
     }
 
-    @Test void theServerThreadIsToldToAskAgainWhileAnAwayHostIsTried() throws Exception {
+    @Test void theServerThreadIsNotToldToAskAgainWhileAnAwayHostIsTried() throws Exception {
         var up = new java.util.concurrent.atomic.AtomicBoolean();
         var hold = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch>();
         FieldRules.Areas areas = switched(up, new AtomicInteger());
@@ -1159,9 +1159,17 @@ class FieldRulesTest {
         now[0] += FieldRules.LONGEST_PAUSE;
         var held = new java.util.concurrent.CountDownLatch(1);
         hold.set(held);
-        assertTrue(asksAgain(onServer(() -> plot(rules, 1))), "due again");
-        assertTrue(asksAgain(onServer(() -> plot(rules, 1))), "being asked");
+        for (String when : new String[] {"due again", "being asked"}) {
+            Throwable told = onServer(() -> plot(rules, 1));
+            assertTrue(told instanceof MissingTerrainException, when + ": " + told);
+            // No edit waits a second for a host that is away.
+            assertFalse(asksAgain(told), when);
+        }
+        // The square is asked for all the same, and there once the host is back.
+        up.set(true);
         held.countDown();
+        for (int k = 0; k < 2000 && onServer(() -> plot(rules, 1)) != null; k++) Thread.sleep(5);
+        assertNotNull(java.util.concurrent.CompletableFuture.supplyAsync(() -> plot(rules, 1)).join());
     }
 
     @Test void theServerThreadIsNotToldToAskAgainForASquareJustRefused() throws Exception {

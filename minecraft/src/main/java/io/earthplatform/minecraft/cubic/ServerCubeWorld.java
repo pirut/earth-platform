@@ -230,6 +230,7 @@ public final class ServerCubeWorld extends CubeWorld {
         super(level);
         this.server = level;
         this.generator = generator;
+        this.syncRetries = new SyncRetries<>(SyncRetries.Allowance.of(level.getServer(), EarthPlatformMod.LOGGER::warn), new Asking());
         generator.attach(level);
         this.codec = new CubeCodec(level.registryAccess().registryOrThrow(Registries.BIOME));
         var biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
@@ -611,12 +612,12 @@ public final class ServerCubeWorld extends CubeWorld {
     }
 
     /** More tries for cubes whose generator asked {@link #loadNow} to ask again ({@link CubeGenerator#askAgain}). */
-    private final SyncRetries syncRetries = new SyncRetries(System::nanoTime, EarthPlatformMod.LOGGER::warn);
+    private final SyncRetries<Ready> syncRetries;
 
     /**
      * Synchronous load for places that must exist this tick, such as an arrival point; null if it can't be had. A
-     * generator that only asks to be asked again ({@link CubeGenerator#askAgain}) is, for a second at most, while the
-     * server's own tasks run in between ({@link SyncRetries}).
+     * generator that only asks to be asked again ({@link CubeGenerator#askAgain}) is, for a second at most
+     * ({@link SyncRetries}).
      */
     @Nullable public Cube loadNow(int x, int y, int z) {
         if (closed) return null;
@@ -628,29 +629,48 @@ public final class ServerCubeWorld extends CubeWorld {
 
     /** What a synchronous load's first try came to: tried again where the generator asked for that, on the server thread only. */
     private void adoptOrAskAgain(Ready result) {
-        if (asking.askedAgain(result) == null || !server.getServer().isSameThread() || asking.stopped()) adoptReady(result);
-        else syncRetries.run(Map.of(result.key, result), asking);
+        if (askedAgain(result) == null || !server.getServer().isSameThread() || stopping()) adoptReady(result);
+        else syncRetries.run(Map.of(result.key, result));
+    }
+
+    private boolean stopping() { return closed || closing || !server.getServer().isRunning(); }
+
+    @Nullable private Throwable askedAgain(Ready result) {
+        return result.section != null ? null : SyncRetries.find(result.failure, generator::askAgain);
+    }
+
+    /**
+     * Server thread. Waits in short naps. None of the server's own tasks are run meanwhile: the callers of {@link #loadNow}
+     * hold things half done (a {@code /place}, a respawn, a mod's edit) which a packet or a command must not come between,
+     * and nothing Earth's generation waits for needs this thread.
+     */
+    static void nap(BooleanSupplier over) {
+        boolean interrupted = false;
+        while (!over.getAsBoolean()) {
+            // An interrupt would end every nap at once: handed back after.
+            interrupted |= Thread.interrupted();
+            java.util.concurrent.locks.LockSupport.parkNanos(1_000_000);
+        }
+        if (interrupted) Thread.currentThread().interrupt();
     }
 
     /** Server thread. The tries after the first of {@link #loadNow}, made on this thread as the first is. */
-    private final SyncRetries.Host<Ready> asking = new SyncRetries.Host<>() {
-        @Override public boolean stopped() { return closed || closing || !server.getServer().isRunning(); }
-        @Override public void await(BooleanSupplier done) { server.getServer().managedBlock(() -> done.getAsBoolean() || stopped()); }
+    final class Asking implements SyncRetries.Host<Ready> {
+        @Override public boolean stopped() { return stopping(); }
+        @Override public void await(BooleanSupplier done) { nap(() -> done.getAsBoolean() || stopped()); }
         @Override public boolean loaded(long key) { return cubes.containsKey(key); }
         @Override @Nullable public CompletableFuture<Ready> attempt(long key) {
-            // As the first try: a task run in the pause may have loaded and unloaded the cube, and its save lands first.
+            // As the first try, whatever save of the cube is still being written lands first.
             CompletableFuture<Ready> made = new CompletableFuture<>();
             loadNowUncached(key, untouchedStores, () -> produce(key, CubeKey.x(key), CubeKey.y(key), CubeKey.z(key)), made::complete,
                     ServerCubeWorld.this::readoptPending, cubes::get);
             return made.isDone() ? made : null;
         }
         @Override public void ended(long key, CompletableFuture<Ready> attempt) { /* made on this thread: nothing is left running */ }
-        @Override @Nullable public Throwable askedAgain(Ready result) {
-            return result.section != null ? null : SyncRetries.find(result.failure, generator::askAgain);
-        }
+        @Override @Nullable public Throwable askedAgain(Ready result) { return ServerCubeWorld.this.askedAgain(result); }
         @Override public void adopt(long key, Ready result) { adoptReady(result); }
         @Override public void gaveUp(long key, Ready result) { failed(result, true); }
-    };
+    }
 
     /**
      * Re-adopts an authoritative pending untouched snapshot directly into {@link #cubes} when its
@@ -1163,7 +1183,8 @@ public final class ServerCubeWorld extends CubeWorld {
     }
 
     private void adoptReady(Ready result) {
-        pending.remove(result.key);
+        // One that a synchronous load could not have may still come from a worker asked for it: that stays asked for.
+        if (result.section != null) pending.remove(result.key);
         if (cubes.containsKey(result.key)) return;
         if (result.section == null) {
             failed(result, false);
@@ -1201,7 +1222,6 @@ public final class ServerCubeWorld extends CubeWorld {
 
     /** Takes a cube that could not be made; {@code told} where the log has its line already. */
     private void failed(Ready result, boolean told) {
-        pending.remove(result.key);
         // In-memory per-session exponential backoff: never persist an empty placeholder cube.
         failures++;
         FailureRetries.RetryState state = told ? recordToldFailure(failureRetries, result.key, ticks, result.failure)
@@ -1310,6 +1330,7 @@ public final class ServerCubeWorld extends CubeWorld {
         for (int i = 0; i < MAX_ADOPT_PER_TICK; i++) {
             Ready result = ready.poll();
             if (result == null) break;
+            pending.remove(result.key);
             adoptReady(result);
         }
         for (Long key; (key = droppedKeys.poll()) != null; ) pending.remove(key.longValue());

@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.TerrainNotYetException;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.minecraft.cubic.earth.rooms.Element;
@@ -131,7 +132,8 @@ final class CityPlan {
             CityBuilding building = part.building();
             if (part.bottom() > y1 || part.roof() < y0 || !asked.add(building)) continue;
             try { held.add(building.takeRooms(new CityBuilding.Cube(part.x() & ~15, part.z() & ~15, y0, y1))); }
-            catch (MissingTerrainException pending) { missing = pending; }
+            // One that could not be had says more than those on their way: asking again in a moment would not help.
+            catch (MissingTerrainException pending) { if (missing == null || !(pending instanceof TerrainNotYetException)) missing = pending; }
         }
         if (missing == null) return held;
         // Only a cube that has to come back needs those it got already to wait for it.

@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -45,12 +46,21 @@ class SyncRetriesTest {
         boolean closing;
         /** A clock moved by hand, or the real one. */
         long now = -1;
-        final SyncRetries retries;
+        final SyncRetries.Allowance time;
+        final SyncRetries<Object> retries;
 
         World(int again, boolean byHand) {
             this.again = again;
             if (byHand) now = 0;
-            retries = new SyncRetries(() -> now < 0 ? System.nanoTime() : now, log::add);
+            time = new SyncRetries.Allowance(() -> now < 0 ? System.nanoTime() : now, log::add);
+            retries = new SyncRetries<>(time, this);
+        }
+
+        /** Another world of the same server. */
+        World(World other) {
+            this.again = Integer.MAX_VALUE;
+            time = other.time;
+            retries = new SyncRetries<>(time, this);
         }
 
         Object generate(long key) {
@@ -62,11 +72,13 @@ class SyncRetriesTest {
             Map<Long, Object> asked = new java.util.LinkedHashMap<>();
             for (long key : keys) {
                 if (loaded(key)) continue;
+                Object last = retries.lastTry(key);
+                if (last != null) { asked.put(key, last); continue; }
                 Object first = generate(key);
                 if (askedAgain(first) != null && !stopped()) asked.put(key, first);
                 else adopt(key, first);
             }
-            if (!asked.isEmpty()) retries.run(asked, this);
+            if (!asked.isEmpty()) retries.run(asked);
             return cubes.get(keys[0]);
         }
 
@@ -213,5 +225,58 @@ class SyncRetriesTest {
         assertFalse(world.loaded(KEY));
         assertTrue(world.running.isEmpty() && world.adopted.isEmpty());
         assertEquals(List.of(KEY), world.gaveUp);
+    }
+
+    @Test void aNestedLoadOfACubeThatNeverComesLeavesGivingUpToTheOuterOne() {
+        World world = new World(Integer.MAX_VALUE, true);
+        List<Object> nested = new ArrayList<>();
+        world.server.tell(() -> nested.add(world.load(KEY)));
+        assertNull(world.load(KEY));
+        assertEquals(1, nested.size());
+        assertNull(nested.get(0));
+        assertEquals(List.of(KEY), world.gaveUp, "one failure, not one of each load");
+        assertEquals(1, world.log.size());
+        assertTrue(world.now <= SyncRetries.LIMIT_NANOS + 50_000_000, "held for " + world.now);
+        // Nor does the next line count it among those it did not tell of.
+        world.now += SyncRetries.LIMIT_NANOS * SyncRetries.REFILL;
+        world.load(OTHER);
+        assertEquals(2, world.log.size());
+        assertFalse(world.log.get(1).contains("more since"), world.log.get(1));
+        assertEquals(List.of(KEY, OTHER), world.gaveUp);
+    }
+
+    @Test void aFailureForGoodInANestedLoadIsTakenOnce() {
+        World world = new World(1, true) {
+            @Override Object generate(long key) { return super.generate(key) instanceof Throwable asked ? asked : new IllegalStateException("broken"); }
+        };
+        world.server.tell(() -> assertNull(world.load(KEY)));
+        assertNull(world.load(KEY));
+        assertEquals(2, world.calls, "the outer load does not try what the nested one found broken");
+        assertEquals(1, world.adopted.size());
+        assertTrue(world.log.isEmpty() && world.gaveUp.isEmpty());
+        // Only for as long as that load: the next one is a new try.
+        assertNull(world.load(KEY));
+        assertEquals(3, world.calls);
+    }
+
+    @Test void theWorldsOfAServerShareTheLimitAndTheLine() {
+        World one = new World(Integer.MAX_VALUE, true);
+        World two = new World(one) {
+            @Override public void await(BooleanSupplier done) { one.await(done); }
+        };
+        for (int i = 0; i < 20; i++) {
+            assertNull(one.load(CubeKey.pack(i, 0, 0)));
+            assertNull(two.load(CubeKey.pack(i, 0, 0)));
+        }
+        assertTrue(one.now <= SyncRetries.LIMIT_NANOS * 12 / 10, "held for " + one.now);
+        assertEquals(1, one.log.size());
+        assertTrue(two.log.isEmpty());
+        assertEquals(20, two.gaveUp.size());
+    }
+
+    @Test void eachServerHasItsOwnLimit() {
+        Object server = new Object(), other = new Object();
+        assertSame(SyncRetries.Allowance.of(server, line -> { }), SyncRetries.Allowance.of(server, line -> { }));
+        assertNotSame(SyncRetries.Allowance.of(server, line -> { }), SyncRetries.Allowance.of(other, line -> { }));
     }
 }

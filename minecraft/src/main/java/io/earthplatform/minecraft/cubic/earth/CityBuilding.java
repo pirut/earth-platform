@@ -202,6 +202,8 @@ final class CityBuilding {
     // Shared, as few of the many buildings are being planned at any moment.
     private static final ConcurrentHashMap<CityBuilding, CompletableFuture<CityRooms>> PLANNING = new ConcurrentHashMap<>();
     private static final Set<CityBuilding> REQUESTED = ConcurrentHashMap.newKeySet();
+    /** When a worker last could not plan the rooms for the server thread, by {@link System#nanoTime}; null for never. */
+    @Nullable private volatile Long roomsFailed;
     static final int MAX_REQUESTED = 16;
     /** The first buildings the planner failed on. The same building can be made again after it leaves the cache. */
     private static final int MOST_LOGGED = 256;
@@ -266,16 +268,19 @@ final class CityBuilding {
         if (REQUESTED.size() < MAX_REQUESTED && REQUESTED.add(this)) {
             try {
                 workers.execute(() -> {
-                    try { keepAwaited(prepared(planRooms(), cube)); }
-                    catch (MissingTerrainException pending) { /* A later request can retry. */ }
+                    try {
+                        keepAwaited(prepared(planRooms(), cube));
+                        roomsFailed = null;
+                    } catch (MissingTerrainException pending) { roomsFailed = System.nanoTime(); /* A later request can retry. */ }
                     finally { REQUESTED.remove(this); }
                 });
             } catch (RuntimeException refused) {
                 REQUESTED.remove(this);
                 if (!(refused instanceof RejectedExecutionException)) throw refused;
+                roomsFailed = System.nanoTime();
             }
         }
-        throw new MissingTerrainException("Awaiting the rooms of building " + id);
+        throw AskedLater.lacking(roomsFailed, "Awaiting the rooms of building " + id);
     }
 
     private static CityRooms prepared(CityRooms plan, @Nullable Cube cube) {

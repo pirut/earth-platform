@@ -119,7 +119,9 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         if (landmarks != null) landmarks.shed();
         if (turbines != null) turbines.shed();
     }
-    private final Set<Long> landingRequests = ConcurrentHashMap.newKeySet();
+    /** Chunks whose plan a worker makes because the server thread asked, and when one last failed. */
+    private final Set<Long> requested = ConcurrentHashMap.newKeySet();
+    private final RotatingCache<Long, Long> failedPlans = new RotatingCache<>(1024);
     private volatile MinecraftServer server;
 
     public CityEarthGenerator(long seed, Registry<Biome> biomes, EarthSettings settings, TerrariumTileSource tiles,
@@ -617,8 +619,10 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         CityPlan cached = plans.get(key);
         if (cached != null) return cached;
         MinecraftServer current = server;
-        if (current != null && current.isSameThread())
-            throw new MissingTerrainException("Awaiting city plan at " + cx + ", " + cz);
+        if (current != null && current.isSameThread()) {
+            if (!AskedLater.failedLately(failedPlans.get(key))) request(cx, cz, net.minecraft.Util.ioPool());
+            throw AskedLater.lacking(failedPlans.get(key), "Awaiting city plan at " + cx + ", " + cz);
+        }
         return RotatingCache.singleFlight(loading, key, () -> {
             CityPlan again = plans.get(key);
             if (again != null) return again;
@@ -717,14 +721,25 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
         CityPlan ready = plans.get(key);
         if (ready != null) return open(ready, x, z);
-        if (landingRequests.size() < 16 && landingRequests.add(key)) {
+        request(cx, cz, workers);
+        throw new MissingTerrainException("Awaiting city landing plan at " + cx + ", " + cz);
+    }
+
+    /** Has a worker make a chunk's plan, unless one does or enough are asked for: the next ask gets its turn then. */
+    private void request(int cx, int cz, Executor workers) {
+        long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+        if (requested.size() >= 16 || !requested.add(key)) return;
+        try {
             workers.execute(() -> {
                 try { plan(cx, cz); }
-                catch (MissingTerrainException pending) { /* A later arrival tick can retry. */ }
-                finally { landingRequests.remove(key); }
+                catch (MissingTerrainException pending) { failedPlans.put(key, System.nanoTime()); /* A later tick can retry. */ }
+                catch (RuntimeException bug) { failedPlans.put(key, System.nanoTime()); throw bug; }
+                finally { requested.remove(key); }
             });
+        } catch (java.util.concurrent.RejectedExecutionException closing) {
+            requested.remove(key);
+            failedPlans.put(key, System.nanoTime());
         }
-        throw new MissingTerrainException("Awaiting city landing plan at " + cx + ", " + cz);
     }
 
     private static boolean open(CityPlan plan, int x, int z) {
@@ -774,10 +789,10 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
 
     @Override public LevelChunkSection generate(int cx, int cy, int cz, List<CompoundTag> blockEntities,
             List<CompoundTag> entities, List<CubeCodec.PendingTick<Block>> blocks, List<CubeCodec.PendingTick<Fluid>> fluids) {
-        // The server thread asks for its rooms before anything else, as it has to come back if they are not there. A worker makes
-        // the ground first, which the plan then need not work out again.
-        CityPlan early = streetCities() && roomWorkers() != null ? plan(cx, cz) : null;
-        List<CityRooms> rooms = early == null ? List.of() : early.rooms(cy << 4, (cy << 4) + 15);
+        // The server thread asks for the plan and its rooms before anything else, as it has to come back if they are not there. A
+        // worker makes the ground first, which the plan then need not work out again.
+        CityPlan early = onTick() ? plan(cx, cz) : null;
+        List<CityRooms> rooms = early == null || !streetCities() ? List.of() : early.rooms(cy << 4, (cy << 4) + 15);
         LevelChunkSection section = super.generate(cx, cy, cz, blockEntities, entities, blocks, fluids);
         CityPlan layout = early == null ? plan(cx, cz) : early;
         // Held until the cube is done, so none is dropped halfway.

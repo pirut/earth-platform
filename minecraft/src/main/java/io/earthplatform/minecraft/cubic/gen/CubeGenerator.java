@@ -174,8 +174,8 @@ public interface CubeGenerator {
     /**
      * Whether a failure while generating only asks to be asked again in a moment: what the cube needs is on its way, and
      * was not waited for (a generator does not hold up the server thread). Asked of each failure in the cause chain. A
-     * load that must have the cube now ({@code ServerCubeWorld.loadNow}) then tries again up to 19 times, running the
-     * server's own tasks in between, for a second at most; workers ask again later, as after any failure.
+     * load that must have the cube now ({@code ServerCubeWorld.loadNow}) then tries again up to 19 times, for a
+     * second at most; workers ask again later, as after any failure.
      * Answer false for data that may not come.
      */
     default boolean askAgain(Throwable failure) { return false; }
