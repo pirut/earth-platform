@@ -138,6 +138,9 @@ final class ZoomPatch {
         /** A stone cube under a tile's range when no reduced bottom halo is provided. */
         static final PalettedContainer<BlockState> STONE =
                 new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.STONE.defaultBlockState(), PalettedContainer.Strategy.SECTION_STATES);
+        /** What is over a tile's range, or in a halo that came empty: air, and known to be. With no cube there its light would be guessed. */
+        static final PalettedContainer<BlockState> AIR =
+                new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(), PalettedContainer.Strategy.SECTION_STATES);
     }
 
     /** Render-layer indices into {@link CubeMesher#LAYERS}, resolved lazily when drawing. */
@@ -922,6 +925,8 @@ final class ZoomPatch {
                     if (enc != null && enc.length > 0) {
                         if (reducedHalos == null) reducedHalos = new byte[27][];
                         reducedHalos[i] = ZoomReducedHalo.decode(enc);
+                    } else {
+                        states[i] = Shared.AIR;
                     }
                 } else {
                     states[i] = Shared.STONE;
@@ -930,11 +935,13 @@ final class ZoomPatch {
             } else if (at <= data.maxY()) {
                 states[i] = data.states()[ZoomTileData.index(data.minY(), at, dx, dz)];
                 biomes[i] = data.biomes()[ZoomTileData.index(data.minY(), at, dx, dz)];
-            } else if (at == data.maxY() + 1 && data.topHalo() != null && col < data.topHalo().length) {
-                byte[] enc = data.topHalo()[col];
+            } else {
+                byte[] enc = at == data.maxY() + 1 && data.topHalo() != null && col < data.topHalo().length ? data.topHalo()[col] : null;
                 if (enc != null && enc.length > 0) {
                     if (reducedHalos == null) reducedHalos = new byte[27][];
                     reducedHalos[i] = ZoomReducedHalo.decode(enc);
+                } else {
+                    states[i] = Shared.AIR;
                 }
             }
         }
