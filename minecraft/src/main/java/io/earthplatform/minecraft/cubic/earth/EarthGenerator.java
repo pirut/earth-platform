@@ -3673,10 +3673,14 @@ public class EarthGenerator extends SurfaceGenerator {
             if (lakeLevels != null) findLakes();
             shoreV2 = new EarthShoreV2(this);
             docks = new EarthDocks(dockWorld());
+            coverArrived();
             cachesAsOf = asOf;
             age.now = now + 2;
         }
     }
+
+    /** Drops what else was made of this generator's water, while everybody waits for it to be begun anew. */
+    void coverArrived() {}
 
     /** The land cover overview a voxel's cover is read at: its pixels no bigger than the voxel. */
     private int coverOverview(double x, double z, int voxel) { return overview(grid.groundMetresPerBlock(x, z), voxel); }
@@ -7661,7 +7665,7 @@ public class EarthGenerator extends SurfaceGenerator {
         for (int d = 8; d <= r; d <<= 1)
             for (int k = 0; k < 8; k++) {
                 int px = x + (int) (RING_X[k] * d), pz = z + (int) (RING_Z[k] * d);
-                if (coarse ? coarseSea(px, pz, seaVoxel) : waterY(px, pz) == SEA) return true;
+                if (coarse ? coarseSea(px, pz, seaVoxel) : sea(px, pz, voxel)) return true;
             }
         return false;
     }
@@ -7671,6 +7675,15 @@ public class EarthGenerator extends SurfaceGenerator {
         if (cover(px, pz, voxel) != WorldCoverSource.WATER) return false;
         return plain[COARSEST_ZOOM].metres(px + 0.5, pz + 0.5) <= 1.0;
     }
+
+    /** Whether a column has water at the height of the sea, for voxels of a size. */
+    boolean sea(int x, int z, int voxel) { return waterY(x, z) == SEA; }
+
+    /** As {@link #waterY}, but without the water a town has dug: for levels that have no town, which may not ask for its map. */
+    int naturalWater(int x, int z) { return waterY(x, z); }
+
+    /** The ground and water of a level without those a town has dug, which say nothing about where the sea is. */
+    void naturalGround(int level, int x, int z, int[] out) { farGround(level, x, z, out); }
 
     /**
      * Whether the sea lies a few blocks from a column: one to six up close (always catching one or two blocks away,
@@ -7689,11 +7702,11 @@ public class EarthGenerator extends SurfaceGenerator {
             return previewSea(level, x + d, z, at) || previewSea(level, x - d, z, at)
                     || previewSea(level, x, z + d, at) || previewSea(level, x, z - d, at);
         }
-        if (voxel == 1 && (waterY(x + 1, z) == SEA || waterY(x - 1, z) == SEA || waterY(x, z + 1) == SEA || waterY(x, z - 1) == SEA
-                || waterY(x + 2, z) == SEA || waterY(x - 2, z) == SEA || waterY(x, z + 2) == SEA || waterY(x, z - 2) == SEA))
+        if (voxel == 1 && (sea(x + 1, z, voxel) || sea(x - 1, z, voxel) || sea(x, z + 1, voxel) || sea(x, z - 1, voxel)
+                || sea(x + 2, z, voxel) || sea(x - 2, z, voxel) || sea(x, z + 2, voxel) || sea(x, z - 2, voxel)))
             return true;
         int d = voxel == 1 ? 3 + (int) Math.floorMod(mix(x, 0x42454143L, z), 4) : 4;
-        return waterY(x + d, z) == SEA || waterY(x - d, z) == SEA || waterY(x, z + d) == SEA || waterY(x, z - d) == SEA;
+        return sea(x + d, z, voxel) || sea(x - d, z, voxel) || sea(x, z + d, voxel) || sea(x, z - d, voxel);
     }
 
     private boolean previewSea(int level, int x, int z, int[] at) {
@@ -7711,8 +7724,8 @@ public class EarthGenerator extends SurfaceGenerator {
         if (y <= SEA || voxel >= SHORE_VOXEL || quick()) return false;
         int sea = 0;
         for (int k = 0; k < 8; k++) {
-            if (waterY(x + (int) (RING_X[k] * STACK_REACH / 2), z + (int) (RING_Z[k] * STACK_REACH / 2)) == SEA
-                    || waterY(x + (int) (RING_X[k] * STACK_REACH), z + (int) (RING_Z[k] * STACK_REACH)) == SEA) sea++;
+            if (sea(x + (int) (RING_X[k] * STACK_REACH / 2), z + (int) (RING_Z[k] * STACK_REACH / 2), voxel)
+                    || sea(x + (int) (RING_X[k] * STACK_REACH), z + (int) (RING_Z[k] * STACK_REACH), voxel)) sea++;
             if (sea + 7 - k < 6) return false;
         }
         return true;
@@ -7722,12 +7735,12 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final int STACK_REACH = 32;
 
     /** Whether a dry column sits on a tiny offshore speck surrounded by sea on at least three sides. */
-    boolean seaSurrounded(int x, int z) {
+    boolean seaSurrounded(int x, int z, int voxel) {
         int sea = 0;
-        if (waterY(x + 4, z) == SEA) sea++;
-        if (waterY(x - 4, z) == SEA) sea++;
-        if (waterY(x, z + 4) == SEA) sea++;
-        if (waterY(x, z - 4) == SEA) sea++;
+        if (sea(x + 4, z, voxel)) sea++;
+        if (sea(x - 4, z, voxel)) sea++;
+        if (sea(x, z + 4, voxel)) sea++;
+        if (sea(x, z - 4, voxel)) sea++;
         return sea >= 3;
     }
 
@@ -8530,7 +8543,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 // overriding inland/high-elevation NO_DATA columns (e.g. steep Pantanal uplands).
                 boolean coastalFallback = (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA)
                         && (y <= SEA + 4 && (voxel < SHORE_VOXEL && nearSea(x, z, voxel) || seaWithin(x, z, 32, voxel))
-                        || y <= SEA + 8 && voxel < SHORE_VOXEL && !quick() && seaSurrounded(x, z));
+                        || y <= SEA + 8 && voxel < SHORE_VOXEL && !quick() && seaSurrounded(x, z, voxel));
                 int marsh = coastalFallback ? marshyFallback(x, z, voxel, code) : WorldCoverSource.NO_DATA;
                 if (coastalFallback && marsh == WorldCoverSource.NO_DATA) {
                     covered = steep > 0.8 ? new Surface(stonyShore, STONE, STONE, 0, 0, 0, 0, 0, false)
@@ -8862,10 +8875,10 @@ public class EarthGenerator extends SurfaceGenerator {
         // Amazon, it alone answers; reading the ring for every warm river voxel of a far column thrashed the tiles.
         if (!seaAround(x, z, Integer.numberOfTrailingZeros(voxel))) return false;
         // A lagoon is wide water: ponds and fish farms on a delta are not. Judged in full detail, as near by.
-        int level = voxel == 1 ? water : waterY(x, z), wide = 0;
+        int level = voxel == 1 ? water : naturalWater(x, z), wide = 0;
         int[] at = new int[2];
         for (int k = 0; k < 8; k++) {
-            ground(x + (int) (RING_X[k] * 150), z + (int) (RING_Z[k] * 150), at);
+            naturalGround(0, x + (int) (RING_X[k] * 150), z + (int) (RING_Z[k] * 150), at);
             if (at[1] == level && at[0] < level) wide++;
         }
         return wide >= 5;
@@ -8947,7 +8960,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 for (int k = 0; k < 8 && !near; k++) {
                     int px = mx + (int) (RING_X[k] * radius), pz = mz + (int) (RING_Z[k] * radius);
                     if (coast != null && read == 0) farGround(coast, 0, px, pz, at);
-                    else farGround(read, px, pz, at);
+                    else naturalGround(read, px, pz, at);
                     near = at[1] == SEA && ++sea >= 2;
                 }
             keep(seaAround, key, near, made);
@@ -9298,7 +9311,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (biome == Ecoregions.MANGROVE && y <= SEA + 4) return groundCovered(WorldCoverSource.MANGROVES, x, z, y, local, steep, roll, slope, voxel, modded);
             if (biome == Ecoregions.FLOODED_GRASSLAND) {
                 // A frost-free marsh coast, as the Everglades' Florida Bay and Ten Thousand Islands: mangrove islands among the creeks.
-                if (mangroveClimate(local) && y <= SEA + 1 && patch > 0.4 && !horizonPreview() && lagoon(x, z, waterY(x, z), 1))
+                if (mangroveClimate(local) && y <= SEA + 1 && patch > 0.4 && !horizonPreview() && lagoon(x, z, naturalWater(x, z), 1))
                     return new Surface(mangroveSwamp, MUD, MUD, 45, 0, 0, 0, 0, false, Tree.MANGROVE);
                 // Sloughs and ponds: standing water among the sawgrass, the more of it the wetter the climate, so that the
                 // Everglades are a river of grass and water, the Pantanal less so, and the Okavango's dry edges little.
@@ -10333,7 +10346,7 @@ public class EarthGenerator extends SurfaceGenerator {
             }
         }
         if (candidate == WorldCoverSource.NO_DATA) return WorldCoverSource.NO_DATA;
-        if (voxel < SHORE_VOXEL && !quick() && seaSurrounded(x, z)) return WorldCoverSource.NO_DATA;
+        if (voxel < SHORE_VOXEL && !quick() && seaSurrounded(x, z, voxel)) return WorldCoverSource.NO_DATA;
         return candidate;
     }
 

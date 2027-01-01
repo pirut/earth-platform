@@ -140,6 +140,8 @@ class EarthDrownedMemoTest {
                             world.generator.settings(), world.tiles, world.cover, null, null, null, null,
                             save.resolve(under + "-" + style.name()), false, style);
                 }
+                // From streets-v4 on, what is land follows the canals of the map too. Here the map has none.
+                CityCanalsTest.mapWithout(save.resolve(under + "-" + CityEarthGenerator.Style.STREETS_V4.name()), world.generator, world.homeX, world.homeZ);
                 // Stay inside one hydrology cell, away from the support-square boundaries.
                 int sx = Math.floorDiv(world.homeX, 1024) * 16 + 4;
                 int sz = Math.floorDiv(world.homeZ, 1024) * 16 + 4;

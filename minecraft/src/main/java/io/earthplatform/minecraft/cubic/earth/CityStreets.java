@@ -187,7 +187,8 @@ final class CityStreets {
                     whole += w;
                 }
             }
-            return sum / whole;
+            double height = sum / whole;
+            return terrain.canals() == null ? height : terrain.canals().street(x, z, height);
         }
 
         /** What the ends of bridges change. */
@@ -220,7 +221,7 @@ final class CityStreets {
                 }
                 by = Math.min(by, -pass.depth(ways, along));
             }
-            return by;
+            return by < 0 && terrain.canals() != null ? Math.max(by, -terrain.canals().room(x, z)) : by;
         }
 
         private double node(int k) {
@@ -293,12 +294,15 @@ final class CityStreets {
             double length = (side == 0 ? 1 : -1) * Math.max(Math.hypot(bridge.endX() - bridge.x(), bridge.endZ() - bridge.z()), .01);
             double dx = (bridge.endX() - bridge.x()) / length, dz = (bridge.endZ() - bridge.z()) / length;
             double rimX = x - flat * dx, rimZ = z - flat * dz;
-            double by = Math.max(ground[0], ground[1]) + 1 - new Field(rimX, rimZ, 1, List.of(), List.of()).at(rimX, rimZ);
+            double by = footing(bx, bz, Math.max(ground[0], ground[1])) + 1 - new Field(rimX, rimZ, 1, List.of(), List.of()).at(rimX, rimZ);
             found.merge(List.of(x, z), new End(x, z, dx, dz, Math.clamp(by, -LIFT, LIFT), flat), CityStreets::wider);
         }
         End[] made = found.values().toArray(End[]::new), raced = ends.putIfAbsent(key, made);
         return raced == null ? made : raced;
     }
+
+    /** What a bridge stands on at a place with this ground. */
+    private int footing(int x, int z, int ground) { return terrain.canals() == null ? ground : terrain.canals().footing(x, z, ground); }
 
     /** Of the bridges that end at one point, in an order that doesn't depend on the map's. */
     private static End wider(End a, End b) {
@@ -342,8 +346,8 @@ final class CityStreets {
             int deck = Integer.MAX_VALUE;
             for (double e = -Math.ceil(half); e <= half + 1; e++) {
                 double at = Math.clamp(s + e, 0, span);
-                deck = Math.min(deck, terrain.land((int) Math.floor(bridge.x() + at * bx), (int) Math.floor(bridge.z() + at * bz))
-                        + CityPlan.rise(bridge, Math.min(bridge.before() + at, bridge.after() + span - at)));
+                int over = (int) Math.floor(bridge.x() + at * bx), down = (int) Math.floor(bridge.z() + at * bz);
+                deck = Math.min(deck, footing(over, down, terrain.land(over, down)) + CityPlan.rise(bridge, Math.min(bridge.before() + at, bridge.after() + span - at)));
             }
             double flat = Math.min(UNDER, 1 + (wide + design.extent * cosine) / Math.abs(sine)), by = 0;
             Field field = new Field(x - flat, z - flat, 2 * flat, near(x - flat, z - flat, 2 * flat, REACH + EASE * LIFT, this::ends), List.of());
@@ -686,7 +690,7 @@ final class CityStreets {
         return raced == null ? made : raced;
     }
 
-    private static void fill(long[] rows, List<double[]> rings, int x0, int z0) {
+    static void fill(long[] rows, List<double[]> rings, int x0, int z0) {
         double north = Double.MAX_VALUE, south = -Double.MAX_VALUE;
         double[] outline = rings.getFirst();
         for (int i = 1; i < outline.length; i += 2) {
@@ -787,7 +791,7 @@ final class CityStreets {
     /** Whether paved courts are possible in an area, even one without a building or street of its own. */
     boolean centre(int x0, int z0, int width) { return new Cover(x0, z0, width).most >= CENTRE; }
 
-    private static boolean bricks(String country, double latitude) {
+    static boolean bricks(String country, double latitude) {
         return country.equals("Netherlands") || country.equals("Belgium") || country.equals("Germany") && latitude > 52.9;
     }
 

@@ -34,11 +34,13 @@ final class CityTile {
     final List<Road> roads = new ArrayList<>();
     final List<Area> areas = new ArrayList<>();
     final List<Stroke> strokes = new ArrayList<>();
+    /** The middle lines of canals, empty unless uses are asked for. */
+    final List<int[]> canals = new ArrayList<>();
     /** Points of interest and land use, empty unless asked for. */
     CityUses uses = CityUses.EMPTY;
     private int points, paths;
 
-    private enum Layer { BUILDING, TRANSPORTATION, WATER, LANDCOVER, LANDUSE, POI }
+    private enum Layer { BUILDING, TRANSPORTATION, WATER, LANDCOVER, LANDUSE, POI, WATERWAY }
 
     static final int MAX_USE_FEATURES = 50000, MAX_USE_POINTS = 250000;
     private final boolean wantsUses, wantsRuins;
@@ -82,7 +84,7 @@ final class CityTile {
                 else layer.skip(tag);
             }
         } catch (IOException malformed) {
-            if (wantsUses && (name.equals("poi") || name.equals("landuse"))) return;
+            if (wantsUses && (name.equals("poi") || name.equals("landuse") || name.equals("waterway"))) return;
             throw malformed;
         }
         Layer kind = switch (name) {
@@ -92,10 +94,12 @@ final class CityTile {
             case "landcover" -> Layer.LANDCOVER;
             case "landuse" -> Layer.LANDUSE;
             case "poi" -> wantsUses ? Layer.POI : null;
+            case "waterway" -> wantsUses ? Layer.WATERWAY : null;
             default -> null;
         };
         if (kind == null) return;
-        if (wantsUses && (kind == Layer.LANDUSE || kind == Layer.POI)) optional(records, kind, extent);
+        if (kind == Layer.WATERWAY) waterways(records, extent);
+        else if (wantsUses && (kind == Layer.LANDUSE || kind == Layer.POI)) optional(records, kind, extent);
         else features(records, kind, extent);
     }
 
@@ -124,6 +128,16 @@ final class CityTile {
             pois.subList(keptPois, pois.size()).clear();
             zones.subList(keptZones, zones.size()).clear();
         }
+    }
+
+    /** Reads the lines of canals within a budget of their own. Without them a tile only has no canals. */
+    private void waterways(Reader records, int extent) {
+        int tilePoints = points, tilePaths = paths;
+        points = paths = 0;
+        try { features(records, Layer.WATERWAY, extent); }
+        catch (IOException malformed) { canals.clear(); }
+        points = tilePoints;
+        paths = tilePaths;
     }
 
     private void useFeatures(Reader records, Layer kind, int extent) throws IOException {
@@ -255,6 +269,8 @@ final class CityTile {
         if (geometry == null) return;
         if (layerKind == Layer.TRANSPORTATION) {
             if (type != 2 && type != 3) return;
+        } else if (layerKind == Layer.WATERWAY) {
+            if (type != 2) return;
         } else if (type != 3) {
             return;
         }
@@ -327,6 +343,7 @@ final class CityTile {
                 };
                 if (areaFlags == 0) return;
             }
+            case WATERWAY -> { if (!kind.equals("canal") || !bridge.isEmpty() || intermittent) return; }
             case LANDCOVER -> {
                 areaFlags = switch (kind) {
                     case "grass" -> CityWaterfront.GRASS;
@@ -376,6 +393,7 @@ final class CityTile {
                 }
                 if (rings != null && area != 0) rings.add(line);
             } else {
+                if (layerKind == Layer.WATERWAY) canals.add(line);
                 if (isRoad) {
                     boolean dirt = surface.equals("unpaved") || kind.equals("track") && !surface.equals("paved");
                     Tags roadTags = new Tags(direction, ramp || kind.endsWith("_link") || sub.endsWith("_link"), expressway,

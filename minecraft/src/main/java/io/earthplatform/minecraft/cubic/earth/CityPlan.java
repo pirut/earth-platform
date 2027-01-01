@@ -84,7 +84,7 @@ final class CityPlan {
         /** The building of a mapped footprint, as it stands in the world. */
         default CityBuilding building(CitySource.Building feature, long seed) { return new CityBuilding(feature, seed, this); }
         /** Whether a building up to this roof is left out in a column, or cut through: in open water, or where a bridge takes its place. */
-        default boolean cleared(int x, int z, int roof) { return water(x, z) > land(x, z) + 2; }
+        default boolean cleared(int x, int z, int roof) { return water(x, z) > land(x, z) + 2 && !canal(x, z); }
         /** Interiors plug in at {@link CityRooms}; only tests replace this. */
         default CityRooms planRooms(CityBuilding building) { return new CityRooms(building); }
         default boolean warmCoast(int x, int z) { return false; }
@@ -102,6 +102,10 @@ final class CityPlan {
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
         /** Heights, widths and paving of streets-v4; null in older styles. */
         @Nullable default CityStreets streets() { return null; }
+        /** The canals that are part of {@link #land} and {@link #water} in streets-v4; null in older styles. */
+        @Nullable default CityCanals canals() { return null; }
+        /** Whether the water in a column is a canal's, which streets cross and houses stand in. */
+        default boolean canal(int x, int z) { return canals() != null && canals().wet(x, z); }
         /** Ground and water of a column on its own, whose neighbours nobody will ask for. Only asked for by {@link #streets()}. */
         default int[] groundAndWater(int x, int z) { return new int[] {land(x, z), water(x, z)}; }
         /** The bundled English name of the country, empty where unknown. Only asked for by {@link #streets()}. */
@@ -272,6 +276,7 @@ final class CityPlan {
         double scale = terrain.horizonCities() ? measuredScale : Math.clamp(measuredScale, .55, 2.5);
         List<Road> roads = features.roads();
         CityStreets streets = terrain.streets();
+        CityCanals canals = terrain.canals();
         CityStreets.Field field = streets == null ? null : streets.field(x0, z0, step*16);
         CityRoads[] profiles = null;
         Map<Node, Arms> nodes = null;
@@ -323,6 +328,9 @@ final class CityPlan {
                 // A mapped lawn or water beyond the pavement ends the paving of a town centre.
                 if (streets != null && dist > radius+design.verge && !CityStreets.open(features.waterfront(), (int)Math.floor(bx), (int)Math.floor(bz))) continue;
                 if (path && terrain.pathless(x0 + x*step + (step>>1), z0 + z*step + (step>>1), step)) continue;
+                // A street along a canal ends at the quay. One across it goes on.
+                if (canals != null && !r.bridge() && canals.wet(step, x0 + x*step + (step>>1), z0 + z*step + (step>>1))
+                        && !canals.crossed(step, px, pz, dx/length, dz/length)) continue;
                 double along = Math.abs(dx) >= Math.abs(dz) ? bx : bz;
                 Street s = new Street(r, rank, dist, radius, signed, (int)Math.floor(along), dx/length, dz/length,
                         px, pz, Math.min(r.before() + t*length, r.after() + (1-t)*length),
@@ -793,13 +801,14 @@ final class CityPlan {
             ground = t.land(x, z);
             int water = waterTop = t.water(x, z);
             wet = water > ground;
+            boolean canal = wet && t.canals() != null && t.canals().wet(step, x, z);
             // The span takes the place of the generic elevated deck. An independent
             // street or a low building beneath an approach still needs its own grade.
             if (suspension != null) bridge = null;
             if (parts != null) {
                 // No solid plinth across a mapped river or bay. Small shoreline discrepancies
                 // are left to the foundation, as are steep-sided lots on sloping streets.
-                if (wet && water - ground > 2) parts = null;
+                if (wet && water - ground > 2 && !canal) parts = null;
                 else {
                     // The passage outside a front door is lower than a wall, and has to be dug out of a slope.
                     parts.removeIf(p -> p.roof() <= ground - 1 && !(p.closing() && HomeCell.element((short) p.door()) == Element.PASSAGE) ||
@@ -849,7 +858,7 @@ final class CityPlan {
                 // A short ditch under an otherwise continuous road can have a culvert.
                 // Never extend an untagged causeway across open water.
                 int dx = (int)Math.round(road.dx*4), dz = (int)Math.round(road.dz*4);
-                if (graded && road.verge() || water-ground > 3 || t.land(x-dx,z-dz) < water || t.land(x+dx,z+dz) < water) road = null;
+                if (!canal && (graded && road.verge() || water-ground > 3 || t.land(x-dx,z-dz) < water || t.land(x+dx,z+dz) < water)) road = null;
             }
             if (road == null && parts == null && bridge == null && suspension == null) {
                 if (shore == null) return false;
@@ -861,15 +870,17 @@ final class CityPlan {
             top = ground;
             if (bridge != null) {
                 int centre = Math.max(t.land(bridge.centreX(), bridge.centreZ()), t.water(bridge.centreX(), bridge.centreZ()));
-                deck = Math.max(Math.max(ground, water) + 1, centre + rise(bridge.road, bridge.run));
+                // Over a canal and on its quays it starts from one height, or it would dip between them.
+                if (t.canals() != null) centre = t.canals().footing(bridge.centreX(), bridge.centreZ(), centre);
+                deck = Math.max(Math.max(ground, water) + (canal ? 3 : 1), centre + rise(bridge.road, bridge.run));
                 // The street a deck ends on goes under it, never through it.
                 if (graded && road != null && Math.max(halves + 1 >> 1, wet ? water + 1 : Integer.MIN_VALUE) >= deck) road = null;
             }
             if (road != null) {
                 int centre = graded ? 0 : intersection ? t.land(nodeX, nodeZ) : road.grade(t);
-                roadY = wet ? water + 1 : Math.clamp(centre, ground-2, ground+2);
+                roadY = wet ? water + (canal ? 2 : 1) : Math.clamp(centre, ground-2, ground+2);
                 if (graded) {
-                    if (wet) halves = Math.max(halves, 2*water + 2);
+                    if (wet) halves = Math.max(halves, 2*water + (canal ? 4 : 2));
                     roadY = halves >> 1;
                     // Under a low deck the half block goes, for the head room.
                     roadSlab = (halves & 1) != 0 && (bridge == null || deck - roadY > 5) && (level == null || roadY < level.home().bottom()) && CityStreets.slab(crossing && !junction ? WHITE_CONCRETE : road.paving(junction || wet, 1)) != null;

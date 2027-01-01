@@ -544,7 +544,7 @@ class LandmarksTest {
         return out;
     }
     /** Takes this thread for the one that ticks a generator's world. */
-    private static void tickedHere(CityEarthGenerator city) throws Exception {
+    static void tickedHere(CityEarthGenerator city) throws Exception {
         var unsafe = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
         unsafe.setAccessible(true);
         Object server = ((sun.misc.Unsafe) unsafe.get(null)).allocateInstance(net.minecraft.gametest.framework.GameTestServer.class);

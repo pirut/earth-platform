@@ -47,6 +47,8 @@ Its streets are level across, climb in half blocks and are as wide as their clas
 
 `CityStreetsBench` in the tests draws these and measures the streets.
 
+Its towns have their canals: Amsterdam, Bruges, Venice, Delft, Giethoorn, Birmingham or Bangkok. The land cover and the river map that the rest of the world's water comes from are too coarse for most of them. A canal is water on the city map within 60 m of the middle line of one. It is two or three blocks deep with a bed of mud, gravel and clay. In a town it has quays of brick or stone, in a village the grass comes down to it. Streets go over on decks with a clear block over the water, also where the map has no bridge, and houses that stand in the water have walls down to the bed. Far levels 1 to 3 show the same water. Where a canal meets a river, a lake or a dock it comes to its level in steps of one block, and ends at a closed wall if that lies more than seven blocks higher or lower. Ditches, ponds, streams, the sea and the docks of a harbour stay as they were, and so do canals in the mountains and towns whose water the map has as sea or without a canal's line, like Christianshavn in Copenhagen and the suburbs of Fort Lauderdale. There are no boats yet. [The rules](ROAD-DESIGN.md#canals-of-streets-v4) are in the road design notes.
+
 ### Roofs
 
 In `streets-v4` a town has the roofs of its part of the world. The city tiles carry only the height, base, colour and use of a building, and nothing of OpenStreetMap's `roof:shape`, `roof:material` or `roof:colour`. So the shape and covering of a roof are always a rule, never the map's own, and a single well-known roof can be wrong. The rules go by country, by latitude and region where there is none, and by the use, size and height of the building:

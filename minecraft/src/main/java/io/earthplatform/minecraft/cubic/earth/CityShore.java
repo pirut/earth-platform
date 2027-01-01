@@ -171,6 +171,8 @@ final class CityShore {
             int x = x0 + i*step + (step >> 1), z = z0 + j*step + (step >> 1);
             int f = (i & 15) == i && (j & 15) == j ? flags[j*16+i] : map.flags(x,z);
             if ((f & (OCEAN | SAND | POOL)) != 0) continue;
+            // A canal has its own bed and banks, also where it runs into the harbour.
+            if (terrain.canals() != null && terrain.canals().wet(step,x,z)) continue;
             int y = terrain.land(x,z);
             if (y >= SEA || y < SEA-12 || terrain.water(x,z) != SEA || !urban.harbour(x,z)) continue;
             if (found == null) found = new boolean[18*18];
@@ -203,9 +205,12 @@ final class CityShore {
             if (!candidate[i]) continue;
             int x = x0 + (i & 15)*step + (step >> 1), z = z0 + (i >> 4)*step + (step >> 1);
             int f = flags[i];
+            boolean canal = terrain.canals() != null && terrain.canals().wet(step,x,z);
             // In a town's harbour the bed is even right up to the quays, wherever the water's edge was mapped.
             double dock = input.basin == null || !input.basin[cell(i)] ? 0 : input.town.at(x,z)*mapped(rootMap,x,z);
             boolean wetLake = (f & LAKE) != 0 && (f & (OCEAN | PIER | POOL)) == 0;
+            // A canal that was dug here has a bed of its own.
+            if (wetLake && canal && terrain.canals().dug(step,x,z)) continue;
             if (wetLake && dock < 1) {
                 if (developed.near(x,z,192,false) && broadWater(rootMap,x,z)) dock = dock > 0 ? 1 : 0;
                 else if (dock <= 0) continue;
@@ -242,6 +247,7 @@ final class CityShore {
                     c = new Column(y,y,Math.max(y+1,water+2),Integer.MIN_VALUE,Kind.BOARDWALK,post,STONE);
                 } else {
                     c = new Column(y,bed,water+2,water,Kind.PIER,post,sediment);
+                    c.canal = canal;
                 }
             } else if ((f & OCEAN) != 0) {
                 // The map wins over low false sand bars, only within a developed waterfront.
@@ -263,11 +269,11 @@ final class CityShore {
                 c = new Column(y,y-3,y, y-1,edge ? Kind.POOL_EDGE : Kind.POOL,false,WHITE_CONCRETE);
             } else {
                 int coast = distance(map,x,z,OCEAN,6);
-                boolean quay = coast <= 3 && y >= SEA-1 && y <= SEA+6
+                boolean quay = !canal && coast <= 3 && y >= SEA-1 && y <= SEA+6
                         && distance(map,x,z,SAND,4) > 4 && developed.near(x,z,96,false)
                         && (!input.harbours || !pebbles((Urban) terrain,x,z));
                 // Where the water's edge lies elsewhere than on the map, or the map has no sea, the quay follows the water.
-                if (!quay && (f & (LAKE | POOL)) == 0 && input.basin != null && beside(input.basin,i) && y >= SEA && y <= SEA+6 && terrain.water(x,z) <= y
+                if (!quay && !canal && (f & (LAKE | POOL)) == 0 && input.basin != null && beside(input.basin,i) && y >= SEA && y <= SEA+6 && terrain.water(x,z) <= y
                         && beachDistance(rootMap,x,z) > 48 && !pebbles((Urban) terrain,x,z) && input.town.at(x,z)*mapped(rootMap,x,z) >= .5) {
                     quay = true;
                     coast = 1;
@@ -573,6 +579,7 @@ final class CityShore {
         private final boolean post;
         private final Block sediment;
         private PalmPart palm;
+        private boolean canal;
         private Column(int original,int bed,int surface,int water,Kind kind,boolean post,Block sediment) {
             this.original=original; this.bed=bed; this.surface=surface; this.water=water;
             this.kind=kind; this.post=post; this.sediment=sediment;
@@ -615,6 +622,8 @@ final class CityShore {
                     if (y == surface) return SPRUCE_PLANKS.defaultBlockState();
                     if (post && y < surface) return STRIPPED_SPRUCE_LOG.defaultBlockState();
                 }
+                // Water that comes down a canal's sill falls on under a pier.
+                if (canal && y == water+1) return null;
                 return (y <= water ? WATER : AIR).defaultBlockState();
             }
             if (kind == Kind.POOL || kind == Kind.POOL_EDGE) {

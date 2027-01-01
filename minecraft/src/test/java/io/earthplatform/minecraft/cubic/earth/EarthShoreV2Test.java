@@ -77,7 +77,7 @@ class EarthShoreV2Test {
         return world;
     }
 
-    private static void pin(EarthGenerator earth, boolean v2) {
+    static void pin(EarthGenerator earth, boolean v2) {
         earth.enableHydrologyV2();
         if (v2) earth.enableShoreV2(); else earth.enableShoreV1();
     }
@@ -575,6 +575,7 @@ class EarthShoreV2Test {
     void nothingReadFromARefusedMapIsKept(@TempDir Path save) throws Exception {
         IntBinaryOperator map = (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > 0 || Math.abs(z - 200) < 14 && x > -900 ? WorldCoverSource.WATER : x > -100 ? WorldCoverSource.BARE : WorldCoverSource.BUILT_UP;
         try (SyntheticWorld world = world((x, z) -> x > 0 ? -3 : z > 100 ? 6 : 1.2, map, true)) {
+            CityCanalsTest.mapWithout(save, world.generator, world.homeX, world.homeZ);
             refused(world, (cover, arrive) -> {
                 var city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(), world.tiles, cover, null, null, null, null,
                         save, false, CityEarthGenerator.Style.STREETS_V4);
@@ -602,10 +603,10 @@ class EarthShoreV2Test {
         }
     }
 
-    private interface Refused { void test(WorldCoverSource cover, java.util.concurrent.Callable<Void> arrive) throws Exception; }
+    interface Refused { void test(WorldCoverSource cover, java.util.concurrent.Callable<Void> arrive) throws Exception; }
 
     /** A world's land cover from a server that refuses it, until told that it does so no more. */
-    private static void refused(SyntheticWorld world, Refused test) throws Exception {
+    static void refused(SyntheticWorld world, Refused test) throws Exception {
         AtomicBoolean refused = new AtomicBoolean(true);
         var gate = LocalServers.create();
         try (var client = java.net.http.HttpClient.newHttpClient()) {
@@ -750,7 +751,7 @@ class EarthShoreV2Test {
     }
 
     /** An answer that may have to wait for its data. */
-    private static <T> T whenThere(java.util.function.Supplier<T> asked) throws InterruptedException {
+    static <T> T whenThere(java.util.function.Supplier<T> asked) throws InterruptedException {
         for (int wait = 0; ; wait++) try { return asked.get(); }
         catch (MissingTerrainException missing) {
             if (wait > 1000) throw missing;

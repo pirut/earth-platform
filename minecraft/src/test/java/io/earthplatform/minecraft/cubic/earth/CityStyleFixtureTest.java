@@ -307,7 +307,7 @@ class CityStyleFixtureTest {
                 // CityRoofTest has those.
                 streets.regionalRoofs = false;
                 var v4 = digests(streets);
-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v2,roofs=v1,fronts=v1,interiors=v1,turbines=v1,skyline=") + ",streets=v1", v4.remove("stamp"));
+                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v2,roofs=v1,fronts=v1,interiors=v1,turbines=v1,skyline=") + ",streets=v1,canals=v1", v4.remove("stamp"));
                 assertEquals(2 + 3 * 9, v3.size());
                 // Homes and the other buildings change the views that show their doors, with the old streets.
                 CityEarthGenerator homes = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));
@@ -504,6 +504,8 @@ class CityStyleFixtureTest {
     }
 
     @Test void aHeightSourceDecidesTheRaisedSkyline() throws Exception {
+        // The ground close by asks the map for canals, and there are none.
+        for (int x = 8191; x <= 8194; x++) for (int z = 8191; z <= 8194; z++) CityFixture.write(save, x, z, new byte[0]);
         try (var map = land()) {
             for (int level = 0; level <= 8; level++) {
                 int[] inferred = {0, EarthGenerator.DRY}, fixed = {0, EarthGenerator.DRY};

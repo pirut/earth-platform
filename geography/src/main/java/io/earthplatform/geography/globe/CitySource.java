@@ -190,7 +190,43 @@ public final class CitySource {
 
     private boolean read(int x, int z, int width, int margin, Set<Long> seen, Map<Long, Building> buildings, Map<Road, Road> roads,
                          List<CityWaterfront.TileSlice> waterfrontTiles) {
-        boolean anyWaterfront = false;
+        boolean[] anyWaterfront = {false};
+        visit(x, z, width, margin, seen, index -> {
+            index.collect(x, z, width, buildings, roads);
+            if (waterfrontTiles != null) {
+                CityWaterfront.TileData data = index.waterfront();
+                waterfrontTiles.add(new CityWaterfront.TileSlice(index.tx, index.ty, data));
+                if (!data.isEmpty()) anyWaterfront[0] = true;
+            }
+        });
+        return anyWaterfront[0];
+    }
+
+    /**
+     * The pieces of the middle lines of canals that come within a margin of a square, as {@code {x, z, endX, endZ}}. A piece on
+     * the border of two tiles can come twice. Empty for a source that doesn't read uses.
+     */
+    public List<double[]> canals(int x, int z, int width, int margin) {
+        if (!uses) return List.of();
+        List<double[]> found = new ArrayList<>();
+        visit(x, z, width, margin, new HashSet<>(), index -> {
+            for (double[] s : index.canals)
+                if (Math.max(s[0], s[2]) >= x - margin && Math.min(s[0], s[2]) <= x + width + margin
+                        && Math.max(s[1], s[3]) >= z - margin && Math.min(s[1], s[3]) <= z + width + margin) found.add(s);
+        });
+        return found;
+    }
+
+    /** Only the waterfront of {@link #query(int, int, int, boolean)}, for less work. */
+    public CityWaterfront waterfront(int x, int z, int width) {
+        if (width < 1 || width > 512) throw new IllegalArgumentException("City query size");
+        List<CityWaterfront.TileSlice> slices = new ArrayList<>(4);
+        visit(x, z, width, CityWaterfront.HALO, new HashSet<>(), index -> slices.add(new CityWaterfront.TileSlice(index.tx, index.ty, index.waterfront())));
+        return slices.stream().allMatch(slice -> slice.data().isEmpty()) ? CityWaterfront.EMPTY : CityWaterfront.of(x, z, width, projection, slices);
+    }
+
+    /** Hands on every tile that a square and the margin round it touch, once. */
+    private void visit(int x, int z, int width, int margin, Set<Long> seen, java.util.function.Consumer<Index> to) {
         // The grid also covers the two sides of a cut on the Dymaxion net. Never span the
         // rectangle between their geographic positions (which may be continents apart).
         // The tile's own overlap can be narrower than half a road near the poles.
@@ -199,16 +235,8 @@ public final class CitySource {
             double bx = x - margin + Math.min(i, span - 1) + .5;
             double bz = z - margin + Math.min(j, span - 1) + .5;
             long key = tileAt(bx, bz);
-            if (key == NOWHERE || !seen.add(key)) continue;
-            Index index = index(key);
-            index.collect(x, z, width, buildings, roads);
-            if (waterfrontTiles != null) {
-                CityWaterfront.TileData data = index.waterfront();
-                waterfrontTiles.add(new CityWaterfront.TileSlice(index.tx, index.ty, data));
-                if (!data.isEmpty()) anyWaterfront = true;
-            }
+            if (key != NOWHERE && seen.add(key)) to.accept(index(key));
         }
-        return anyWaterfront;
     }
 
     /** No tile's {@link #key}: a tile's row is never negative. */
@@ -457,6 +485,7 @@ public final class CitySource {
         // Building centres by 64-block cell, for a bounded 3×3 neighbourhood count per road segment.
         final Map<Long, double[]> centres = new HashMap<>();
         final ConcurrentHashMap<Lot, Building> stitched = new ConcurrentHashMap<>();
+        final double[][] canals;
         private CityTile rawTile;
         private volatile CityWaterfront.TileData waterfrontData;
 
@@ -467,6 +496,13 @@ public final class CitySource {
             edition = snapshot.edition();
             CityTile tile = snapshot.tile();
             evidence = tile.uses;
+            List<double[]> pieces = new ArrayList<>();
+            for (int[] line : tile.canals) {
+                double[] p = project(tx, ty, line);
+                for (int i = 2; i < p.length; i += 2)
+                    if (!jump(p, i - 2, i, line)) pieces.add(new double[] {p[i - 2], p[i - 1], p[i], p[i + 1]});
+            }
+            canals = pieces.toArray(double[][]::new);
             if (!tile.areas.isEmpty() || !tile.strokes.isEmpty()) rawTile = tile;
             else waterfrontData = CityWaterfront.TileData.EMPTY;
             for (var b : tile.buildings) {
