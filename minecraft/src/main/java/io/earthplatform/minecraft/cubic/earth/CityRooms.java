@@ -97,7 +97,7 @@ class CityRooms {
         return switch (HomeCell.element(cell)) {
             // The floor, and the free space of an open-plan home, whatever the shell has there: the inner half of a thick wall,
             // a column in the middle, or a slab under the roof at head height.
-            case EMPTY -> (height == 0 ? tiled(s, floor) ? decor.tile() : building.floor() : AIR).defaultBlockState();
+            case EMPTY -> height > 0 && plan.furnished() ? over(s, y) : (height == 0 ? tiled(s, floor) ? decor.tile() : building.floor() : AIR).defaultBlockState();
             case AIR, OPENING, PASSAGE -> AIR.defaultBlockState();
             case WALL -> decor.wall().defaultBlockState();
             case GLASS -> building.pane(height).defaultBlockState();
@@ -107,6 +107,12 @@ class CityRooms {
                     : LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, HomeCell.mount(cell) == Mount.CEILING);
             case FURNITURE -> furniture(cell);
         };
+    }
+
+    /** What fills the space a furnished home leaves between its rooms and the slope, where a lower roof beside it would leave a hole. */
+    private BlockState over(CityBuilding.Slice s, int y) {
+        BlockState shell = s.shell(y);
+        return shell.isAir() ? decor.wall().defaultBlockState() : shell;
     }
 
     /** Kitchens and baths have tiles, but not upstairs, where they would show in the ceiling below. */

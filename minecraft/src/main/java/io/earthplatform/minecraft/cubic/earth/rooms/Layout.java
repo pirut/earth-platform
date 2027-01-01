@@ -480,7 +480,8 @@ final class Layout {
         boolean bath = baths > 0 || floor != 1 && !needsBath && site.shape.floors() > 1;
         flawed = !bath || beds == 0 && !(baths > 0 && washes()) && (floor > 0 || site.shape.floors() == 1);
         if (!bath) score -= 22;
-        score -= blinded * 5;
+        // There are few windows under a slope, and each is missed.
+        score -= blinded * (site.slopes(floor) ? 40 : 5);
         if (floor > 0 || site.shape.floors() == 1) score -= beds > 0 || baths > 0 && washes() ? 0 : 25;
         // Only small houses do without a kitchen of their own.
         if (floor == 0 && dining >= 0 && (type[dining] == Room.STUDIO || type[dining] == Room.GREAT_ROOM)) {

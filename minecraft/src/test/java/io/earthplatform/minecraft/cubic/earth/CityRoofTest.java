@@ -323,6 +323,11 @@ class CityRoofTest {
             }
             assertEquals(1, doors, "front doors of " + height + " m");
         }
+        // Eleven blocks under the eaves hold two storeys and one of three blocks, and no fourth one starts in the slope.
+        for (CityRoofKit kit : List.of(CityRoofKit.RED_TILE, CityRoofKit.SLATES)) for (double wide : new double[]{12.7, 12.8, 12.9}) for (int deep = 14; deep <= 16; deep++) {
+            CityBuilding home = new Land(kit).add(deep, 16, CityUse.HOME, box(0, 0, wide, deep));
+            if (home.home && home.rooms().plan != null) CityHomeTest.staysUnderTheRoof(home);
+        }
         assertTrue(homes > 300 && pitched > 150 && up > 60, pitched + " of " + homes + ", " + up + " with rooms in the roof");
     }
 

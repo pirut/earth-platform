@@ -361,11 +361,15 @@ final class CityBuilding {
     /** The lowest floor, at full size. From afar a house has no stoop. */
     int bottom() { return row ? base + stoop() : base; }
 
-    /** The storeys under the eaves of a building with a {@link #facade}. Within a parapet the roof lies a block lower. */
-    private int storeys(Slice s) {
+    /**
+     * The storeys under the eaves of a building with a {@link #facade}. Within a parapet the roof lies a block lower.
+     *
+     * @param loft whether rooms lie in the roof
+     */
+    private int storeys(Slice s, boolean loft) {
         int room = s.eave - (parapet ? 1 : 0) - s.bottom;
         // One that reaches up into the roof counts if its window is under the eaves.
-        return Math.max(1, home ? CityHome.fit(room, storey) + (attic > 0 && storeyTop(room) ? 1 : 0) : room / storey);
+        return Math.max(1, home ? CityHome.fit(room, storey) + (loft && storeyTop(room) ? 1 : 0) : room / storey);
     }
 
     /** Whether the eaves are high enough for a window in the storey that reaches up into the roof. */
@@ -798,7 +802,8 @@ final class CityBuilding {
      */
     private boolean attic(int room) {
         int floor = CityHome.fit(room, CityHome.STOREY) * CityHome.STOREY, high = floor + CityHome.STOREY - room;
-        return roof.width(high) >= 2.6 && roof.width(high - 1) >= 4.6 && (roof.gabled || floor + 1 < room);
+        // Three blocks left under the eaves are a storey of their own, and the next floor would lie in the slope.
+        return floor <= room && roof.width(high) >= 2.6 && roof.width(high - 1) >= 4.6 && (roof.gabled || floor + 1 < room);
     }
 
     /**
@@ -823,6 +828,8 @@ final class CityBuilding {
 
     /** Whether the highest storey can reach up into the roof. */
     boolean sloped() { return roof != null; }
+    /** Whether a storey more than fits under the eaves may lie in the roof. Whether one does is for the plan to say, see {@link CityHome.Front#loft}. */
+    boolean lofty() { return attic > 0; }
 
     /** Blocks over the lowest floor, counted as if all storeys were equally high: what walls with their windows go by. */
     private int row(int floor) { return floor >= dip ? floor + 1 : floor; }
@@ -978,8 +985,10 @@ final class CityBuilding {
                 if (front == Element.DOOR) return CityHome.doorState(building.palette.floor == DARK_OAK_PLANKS ? SPRUCE_DOOR : DARK_OAK_DOOR, cell);
                 if (front != Element.EMPTY) return (front == Element.WALL ? building.wall : front == Element.GLASS ? building.pane(h) : AIR).defaultBlockState();
             }
-            return sloped(y) ? CityRoof.state(building.tile, kit) : building.block(this, y, 1).defaultBlockState();
+            return sloped(y) ? CityRoof.state(building.tile, kit) : building.outside(this, y).defaultBlockState();
         }
+        /** Whether there is glass at a height, with rooms in the roof or without. Only for planning them: {@link #shell} has what comes of it. */
+        boolean glass(int y, boolean loft) { return building.block(this, y, 1, loft) == building.palette.glazing; }
         /** Whether a block is the top of a slope. A chimney there is only bricks. */
         private boolean sloped(int y) { return y == roof && kit >= CityRoof.FULL && y > bottom && building.block(this, y, 1) == building.tile.full(); }
         BlockState state(int y, int voxel, CitySampling purpose) {
@@ -1192,7 +1201,20 @@ final class CityBuilding {
                 && style >= 3 && Math.floorMod(s.u, 11) < 2;
     }
 
-    private Block block(Slice s, int y, int voxel) {
+    /** A block at full size. What glass the storey in the roof of a home has, if there is one, its plan says. */
+    private Block outside(Slice s, int y) {
+        if (attic == 0 || !s.edge || y <= s.bottom || y >= s.roof) return block(s, y, 1);
+        CityHome.Loft loft = front().loft();
+        if (y <= s.bottom + loft.floor() || !loft.window(s.x, s.z)) return block(s, y, 1);
+        if (loft.glass(s.x, y - s.bottom - loft.floor(), s.z)) return palette.glazing;
+        Block other = block(s, y, 1, true);
+        return other == palette.glazing ? wall : other;
+    }
+
+    private Block block(Slice s, int y, int voxel) { return block(s, y, voxel, false); }
+
+    /** @param loft whether rooms lie in the roof, and its gables or the walls under its eaves have windows for them */
+    private Block block(Slice s, int y, int voxel, boolean loft) {
         int floor = row(y - s.bottom);
         // A few stones of another cut, which from afar are not to be told apart.
         if (ruin != 0) return voxel == 1 && Math.floorMod(mix(look + y*31L + s.x*7919L + s.z*104729L), 7) == 0 ? palette.trim : wall;
@@ -1201,7 +1223,7 @@ final class CityBuilding {
         if (bearing && y >= top) return roofMaterial;
         if (s.chimney && y >= s.eave) return BRICKS;
         if (tower && depth <= 2.5 && top - ground > 100) return height > 100 && y % 9 == 0 ? IRON_BLOCK : palette.frame;
-        if (coastal) return coast(s, y, voxel, floor);
+        if (coastal) return coast(s, y, voxel, floor, loft);
         if (rise == 0 && roofVent(s) && y == s.roof) return POLISHED_TUFF;
         if (y >= s.roof) {
             if (rise > 0) return roofMaterial;
@@ -1216,7 +1238,7 @@ final class CityBuilding {
         }
         if (rise > 0 && y >= s.eave) {
             // Where a wall goes up into the roof it is a gable.
-            if (roof != null) return !s.edge ? roofMaterial : facade != null && voxel == 1 ? facade.gable(s.pane, s.corner, floor, storey, attic > 0 && y < s.roof - 1) : wall;
+            if (roof != null) return !s.edge ? roofMaterial : facade != null && voxel == 1 ? facade.gable(s.pane, s.corner, floor, storey, loft && y < s.roof - 1) : wall;
             if (s.dormer && s.edge && y == s.eave + 1)
                 return palette.glazing;
             return y >= s.roof - 1 ? roofMaterial : palette.frame;
@@ -1224,7 +1246,7 @@ final class CityBuilding {
         if (voxel > 1) {
             // Do not turn every distant tower into the same dark slab with white stripes.
             // Retain facade rhythm down to paired windows, with solid proxy glass for the skyline.
-            if (facade != null && voxel == 2) return facade.distant(s.pane, floor, storey, storeys(s), s.eave - y);
+            if (facade != null && voxel == 2) return facade.distant(s.pane, floor, storey, storeys(s, loft), s.eave - y);
             if (house || belfry || nave || voxel >= 8 || facade != null) return wall;
             int col = Math.floorMod(s.along, bay);
             if (col < 2 && (style == 3 || voxel <= 2)) return style == 3 ? wall : palette.frame;
@@ -1247,7 +1269,7 @@ final class CityBuilding {
         }
         if (s.entry && base == ground && floor <= 2) return AIR;
         if (s.entry && floor == 3) return palette.frame;
-        if (facade != null) return facade.wall(s.pane, s.corner, floor, storey, storeys(s), s.eave - y, rise == 0, s.grounded());
+        if (facade != null) return facade.wall(s.pane, s.corner, floor, storey, storeys(s, loft), s.eave - y, rise == 0, s.grounded());
         if (nave) return s.corner || y == s.eave - 1 ? palette.trim : Math.floorMod(s.along, 5) == 2 && s.end > 2 && floor > 2 && y < s.eave - 2 ? palette.glazing : wall;
         if (belfry) return row == 2 && col == bay/2 && s.end > 1.5 || y >= s.eave - 3 && y < s.eave - 1 && s.end > 1.5 && (s.along & 1) == 0 ? palette.glazing
                 : s.corner || y == s.eave - 1 ? palette.trim : wall;
@@ -1264,7 +1286,7 @@ final class CityBuilding {
         }
         // Under low eaves the block at the floor is all the window there is.
         // What is left over the highest storey of a home is no room.
-        if (home && floor > storeys(s) * storey) return wall;
+        if (home && floor > storeys(s, loft) * storey) return wall;
         if (col == 0 || row == 1 && (storey == 4 && !home || sill && y + 2 < s.eave)) return wall;
         if (house && col == bay-1) return style % 2 == 0 ? palette.frame : wall;
         return palette.glazing;
@@ -1276,7 +1298,7 @@ final class CityBuilding {
     }
 
     /** Warm-coast masonry: stucco, restrained tinted glass, shaded balcony recesses and light roofs. */
-    private Block coast(Slice s, int y, int voxel, int floor) {
+    private Block coast(Slice s, int y, int voxel, int floor, boolean loft) {
         if (y >= s.roof) {
             if (rise > 0) return s.roof == top && s.inset >= 4 && deck != roofMaterial ? deck : roofMaterial;
             if (s.edge) return palette.trim;
@@ -1314,7 +1336,7 @@ final class CityBuilding {
         if (s.entry && floor == 3) return palette.trim;
         if (!house && (rise == 0 ? y == s.roof - 1 : y == s.eave - 1)) return palette.trim;
         if (s.corner) return form == MEDITERRANEAN && (y & 1) == 0 ? palette.trim : form == GLASS ? palette.frame : wall;
-        if (house && home && (floor > storeys(s) * storey || parapet && y == s.roof - 1)) return wall;
+        if (house && home && (floor > storeys(s, loft) * storey || parapet && y == s.roof - 1)) return wall;
         if (house) return row == 0 || row == 1 && sill(floor) && y + 1 < s.eave || col == 0 || col == bay - 1 ? wall : palette.glazing;
         if (terrace && !s.edge) return col == 0 ? wall : row == 0 ? palette.trim : palette.glazing;
         boolean lobby = !upper;

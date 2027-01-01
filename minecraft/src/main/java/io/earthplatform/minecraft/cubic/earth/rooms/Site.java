@@ -134,6 +134,8 @@ final class Site {
     /** The fewest blocks of floor worth climbing up to under a roof. */
     private static final int LEAST_LOFT = 12;
 
+    /** Whether a floor lies under a slope. */
+    boolean slopes(int floor) { return clear[floor] != null; }
     boolean low(int floor, int cell) { return (low[cell] >> floor & 1) != 0; }
     /** Clear blocks over a floor, or how high a wall is before the roof comes down on it. */
     int clear(int floor, int cell) { return clear[floor] == null ? shape.floorHeight(floor) - 1 : clear[floor][cell]; }

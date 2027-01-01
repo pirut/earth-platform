@@ -805,8 +805,9 @@ final class Furnisher {
                 int pane = c + site.step[s], across = site.step[s + 1 & 3];
                 if (layout.window(pane)) for (int turn = -1; turn <= 1; turn += 2) {
                     int side = c + across * turn;
-                    if (room[side] != here || !wall(side + site.step[s]) || layout.window(side + site.step[s]) || byStairs(side)) continue;
-                    for (int h = 2; h <= 3; h++) if (clear(h, side)) hang(Furniture.CURTAIN, h, side, s + 2 & 3);
+                    if (room[side] != here || byStairs(side)) continue;
+                    // Under a slope the wall beside a window can end below it.
+                    for (int h = 2; h <= 3; h++) if (clear(h, side) && holds(h, side + site.step[s])) hang(Furniture.CURTAIN, h, side, s + 2 & 3);
                 }
             }
         }

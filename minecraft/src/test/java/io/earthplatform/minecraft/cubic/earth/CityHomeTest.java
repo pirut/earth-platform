@@ -792,7 +792,7 @@ class CityHomeTest {
                 CityHome.Porch porch = new CityHome.Porch(next, x, z, Direction.NORTH, run == 3 ? CityHome.Way.LEVEL : CityHome.Way.DOWN, new int[]{step});
                 var entrance = CityBuilding.class.getDeclaredField("entrance");
                 entrance.setAccessible(true);
-                entrance.set(next, new CityHome.Front(next.door(), porch));
+                entrance.set(next, new CityHome.Front(next.door(), porch, next.front().loft()));
                 assertSame(wall.shell(65), before.at(x, 65, z), "the wall stands without the steps");
                 crossed[run]++;
                 if (run == 3) {

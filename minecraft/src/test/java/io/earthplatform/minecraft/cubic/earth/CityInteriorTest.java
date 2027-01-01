@@ -72,7 +72,7 @@ class CityInteriorTest {
         @Override public CitySource.Features nearby(int x0, int z0, int width) {
             return new CitySource.Features(buildings, List.of(new Road(-60, -10, 90, -10, "residential", false, false, false, 0, 0, 0)));
         }
-        CityBuilding add(long id, int x, int w, int d, int height) {
+        CityBuilding add(long id, double x, double w, double d, int height) {
             Building made = new Building(id, List.of(new double[]{x, 0, x + w, 0, x + w, d, x, d}), height, 0, "", null, CityUse.HOME);
             buildings.add(made);
             return new CityBuilding(made, 1234, this);
@@ -108,6 +108,11 @@ class CityInteriorTest {
         List<Inside> homes = new ArrayList<>();
         for (CityFront.Kit kit : KITS.keySet()) for (int[] size : SIZES) for (int id = 1; id <= 4; id++) {
             CityBuilding home = new Street(kit).add(id * 31L + size[2], 0, size[0], size[1], size[2]);
+            if (home.home && home.rooms().plan != null) homes.add(Inside.of(kit, home));
+        }
+        // Eleven blocks under the eaves: two storeys and one of three blocks.
+        for (CityFront.Kit kit : List.of(CityFront.GERMAN, CityFront.BRITISH)) for (double wide : new double[]{12.7, 12.8, 12.9}) for (int deep = 14; deep <= 16; deep++) {
+            CityBuilding home = new Street(kit).add(deep, 0, wide, deep, 16);
             if (home.home && home.rooms().plan != null) homes.add(Inside.of(kit, home));
         }
         assertTrue(homes.size() > 100, homes.size() + " homes");
@@ -234,6 +239,27 @@ class CityInteriorTest {
             if (HomeCell.element(first) == Element.STAIR) flights++;
         }
         assertTrue(flights > 100 && curtains > 500, flights + " flights, " + curtains + " curtains");
+    }
+    /** Not on the roof, nor in the air under it, where the wall beside a window is low. */
+    @Test void everyCurtainHangsOnAWall() {
+        int curtains = 0, loose = 0, homes = 0;
+        for (CityFront.Kit kit : KITS.keySet()) for (int[] size : new int[][]{{10, 12, 8}, {9, 11, 8}, {12, 10, 11}, {11, 13, 12}}) for (int id = 1; id <= 12; id++) {
+            CityBuilding home = new Street(kit).add(id * 131L, 0, size[0], size[1], size[2]);
+            if (!home.home || home.rooms().plan == null) continue;
+            homes++;
+            Inside in = Inside.of(kit, home);
+            for (var e : in.blocks.entrySet()) if (e.getValue().getBlock() instanceof TrapDoorBlock && e.getValue().getValue(TrapDoorBlock.OPEN)) {
+                BlockPos wall = e.getKey().relative(e.getValue().getValue(TrapDoorBlock.FACING).getOpposite());
+                curtains++;
+                var slice = home.sample(wall.getX() + .5, wall.getZ() + .5, 1);
+                int over = wall.getY() - home.bottom(), floor = in.plan.floorAt(over);
+                boolean held = slice != null && wall.getY() < slice.roof() && slice.state(wall.getY(), 1, CitySampling.NEAR).isCollisionShapeFullBlock(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO)
+                        && (!in.plan.inside(wall.getX(), wall.getZ()) || HomeCell.element(in.plan.at(wall.getX(), floor, over - in.plan.level(floor), wall.getZ())) == Element.WALL);
+                if (!held) loose++;
+            }
+        }
+        assertTrue(homes > 200 && curtains > 2000, homes + " homes, " + curtains + " curtains");
+        assertEquals(0, loose, "curtains on no wall, of " + curtains);
     }
     private static boolean curtain(HomePlan plan, int x, int f, int h, int z) {
         int cell = plan.at(x, f, h, z);
