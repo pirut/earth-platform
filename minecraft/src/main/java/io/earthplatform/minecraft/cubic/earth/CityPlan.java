@@ -30,12 +30,24 @@ import static net.minecraft.world.level.block.Blocks.*;
  * column samples the same silhouettes and street profiles at the centres of its voxels.
  */
 final class CityPlan {
+    /** What the buildings of a place are like. */
+    record Looks(CityRoofKit roofs, CityFront.Kit fronts) {}
+
     interface Terrain {
         int land(int x, int z);
         int water(int x, int z);
         double latitude(int x, int z);
         default int realm(int x, int z) { return Ecoregions.NO_REALM; }
         default int typicalHeight(int x, int z) { return 0; }
+        /** What roofs are like at a place, or null for those of the styles before streets-v4. */
+        @Nullable default CityRoofKit roofs(int x, int z) { return null; }
+        /** What walls and windows are like there, given what {@link #roofs} said. */
+        default CityFront.Kit fronts(int x, int z, CityRoofKit roofs) { return CityFront.kit(null, 90, roofs); }
+        /** Both, for one look at where the place is. Null where there are no {@link #roofs}. */
+        @Nullable default Looks looks(int x, int z) {
+            CityRoofKit roofs = roofs(x, z);
+            return roofs == null ? null : new Looks(roofs, fronts(x, z, roofs));
+        }
         double scale(int x, int z);
         default CityBridges bridges() { return null; }
         /** Landmarks in one column of cells, or null if none is near it, or this world has none. */
@@ -119,7 +131,7 @@ final class CityPlan {
         MissingTerrainException missing = null;
         for (Cell cell : cells) if (cell != null && cell.parts != null) for (CityBuilding.Slice part : cell.parts) {
             CityBuilding building = part.building();
-            if (building.bottom > y1 || building.top < y0 || !asked.add(building)) continue;
+            if (part.bottom() > y1 || part.roof() < y0 || !asked.add(building)) continue;
             try { held.add(building.takeRooms()); }
             catch (MissingTerrainException pending) { missing = pending; }
         }
@@ -860,7 +872,7 @@ final class CityPlan {
                     if (wet) halves = Math.max(halves, 2*water + (canal ? 4 : 2));
                     roadY = halves >> 1;
                     // Under a low deck the half block goes, for the head room.
-                    roadSlab = (halves & 1) != 0 && (bridge == null || deck - roadY > 5) && (level == null || roadY < level.home().bottom) && CityStreets.slab(crossing && !junction ? WHITE_CONCRETE : road.paving(junction || wet, 1)) != null;
+                    roadSlab = (halves & 1) != 0 && (bridge == null || deck - roadY > 5) && (level == null || roadY < level.home().bottom()) && CityStreets.slab(crossing && !junction ? WHITE_CONCRETE : road.paving(junction || wet, 1)) != null;
                 }
                 low = roadBed = wet ? roadY : Math.min(roadY - 1, ground);
                 lamp = step == 1 && road.light() && !junction && bridge == null && parts == null

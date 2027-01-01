@@ -80,6 +80,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private final RotatingCache<Long, Boolean> warmCoasts = new RotatingCache<>(2048);
     private final RotatingCache<Long, CitySource.Features> shoreContext = new RotatingCache<>(128);
     private final RotatingCache<Long, CityShore.WaterEvidence> shoreEvidence = new RotatingCache<>(2048);
+    private final RotatingCache<Long, CityShore.Town> towns = new RotatingCache<>(2048);
+    private final RotatingCache<Long, Boolean> strands = new RotatingCache<>(4096);
     private final RotatingCache<Long, Boolean> urbanMarkers = new RotatingCache<>(2048);
     private final RotatingCache<Long, CityPlan> plans = new RotatingCache<>(4096);
     private final RotatingCache<Long, Integer> districts = new RotatingCache<>(2048);
@@ -102,6 +104,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         warmCoasts.clear();
         shoreContext.shed();
         shoreEvidence.shed();
+        towns.shed();
+        strands.shed();
         urbanMarkers.shed();
         shedStreets();
         shedLandmarks();
@@ -195,7 +199,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,skyline=" + heights.stamp() + ",streets=v1,canals=v1";
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,roofs=v1,fronts=v1,skyline=" + heights.stamp() + ",streets=v1,canals=v1";
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -337,7 +341,12 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Override public boolean dry(int x, int z) {
         var point = grid().tryBlockCentre(x, z);
         if (point == null) return false;
-        double rain = cityClimate == null ? Double.NaN : cityClimate.precipitation(point.latitude(), point.longitude());
+        double rain = Double.NaN;
+        if (cityClimate != null && quick()) {
+            // A stand-in has only every so many rows of the climate at hand, and must not wait for others.
+            var near = cityClimate.coarse(point.latitude(), point.longitude(), 0);
+            if (near != null) rain = near.precipitation();
+        } else if (cityClimate != null) rain = cityClimate.precipitation(point.latitude(), point.longitude());
         if (!Double.isNaN(rain)) return rain < 350;
         Ecoregions map = Ecoregions.get();
         int biome = map == null ? Ecoregions.NONE : map.biome(map.ecoregion(point.latitude(), point.longitude()));
@@ -363,6 +372,41 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         boolean built=point != null && cityCover.code(point.latitude(),point.longitude(),3) == WorldCoverSource.BUILT_UP;
         urbanMarkers.put(key,built);
         return built;
+    }
+
+    @Override public boolean harbours() { return shoreV2(); }
+    @Override public boolean bare(int x,int z) { return cover(x,z,1) == WorldCoverSource.BARE && strand(x >> 4,z >> 4); }
+
+    @Override public boolean mayHaveBare(int x0,int z0,int width) {
+        for (int j=z0 >> 4; j<=z0+width >> 4; j++) for (int i=x0 >> 4; i<=x0+width >> 4; i++) if (strand(i,j)) return true;
+        return false;
+    }
+
+    /** Whether bare ground round a square of 16 blocks is as wide as a beach's: a pixel or two on a quay are a yard or a roof. */
+    private boolean strand(int i,int j) {
+        long key=((long)i << 32) ^ (j & 0xffffffffL);
+        Boolean cached=strands.get(key);
+        if (cached != null) return cached;
+        freshCover();
+        int bare=0;
+        boolean known=true;
+        for (int dz=-24; dz<=24; dz+=8) for (int dx=-24; dx<=24; dx+=8) {
+            int x=(i << 4)+8+dx, z=(j << 4)+8+dz, code=cover(x,z,1);
+            if (code == WorldCoverSource.BARE) bare++;
+            // Refused land cover reads as none, which is no answer to keep.
+            if (code == WorldCoverSource.NO_DATA && known) known=coverKnown(x,z);
+        }
+        if (known) strands.put(key,bare >= 10);
+        return bare >= 10;
+    }
+
+    @Override public CityShore.Town town(int x,int z,CitySource.Features central) {
+        long key=((long)x << 32) ^ (z & 0xffffffffL);
+        var cached=towns.get(key);
+        if (cached != null) return cached;
+        var made=new CityShore.Town(x,z,central);
+        var raced=towns.putIfAbsent(key,made);
+        return raced == null ? made : raced;
     }
 
     CityShore.WaterEvidence shoreEvidence(int x,int z,CitySource.Features central) {
@@ -413,6 +457,13 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         @Override public boolean streetCities() { return CityEarthGenerator.this.streetCities(); }
         @Override public boolean warmCoast(int x,int z) { return CityEarthGenerator.this.warmCoast(x,z); }
         @Override public boolean builtUp(int x,int z) { return CityEarthGenerator.this.builtUp(x,z); }
+        @Override public boolean harbours() { return shoreV2(); }
+        @Override public boolean harbour(int x,int z) { return CityEarthGenerator.this.harbour(x,z); }
+        @Override public boolean bare(int x,int z) { return CityEarthGenerator.this.bare(x,z); }
+        @Override public boolean mayHaveBare(int x0,int z0,int width) { return CityEarthGenerator.this.mayHaveBare(x0,z0,width); }
+        @Override public CityShore.Town town(int x,int z,CitySource.Features central) {
+            return CityEarthGenerator.this.town(x,z,central);
+        }
         @Override public boolean wildTurf(int x,int z,int y) { return CityEarthGenerator.this.wildTurf(x,z,y); }
         @Override public CitySource.Features surroundings(int x,int z,int width) {
             return CityEarthGenerator.this.surroundings(x,z,width);
@@ -440,6 +491,25 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         Ecoregions regions = Ecoregions.get();
         if (p == null || regions == null) return Ecoregions.NO_REALM;
         return regions.realm(regions.ecoregion(p.latitude(), p.longitude()));
+    }
+
+    /** Off only in tests that compare streets-v4 with horizon-v3 but for one thing. */
+    boolean regionalRoofs = true;
+
+    @Override public CityRoofKit roofs(int x, int z) {
+        CityPlan.Looks looks = looks(x, z);
+        return looks == null ? null : looks.roofs();
+    }
+
+    /** Not null only in tests, which want the town houses of a place that is not on their map. */
+    @Nullable CityFront.Kit onlyFronts;
+
+    @Override public CityPlan.Looks looks(int x, int z) {
+        var p = regionalRoofs && streetCities() ? grid().tryBlockCentre(x, z) : null;
+        if (p == null) return null;
+        String country = CityRegions.at(p.latitude(), p.longitude());
+        CityRoofKit roofs = CityRoofKit.of(country, p.latitude(), () -> realm(x, z), () -> dry(x, z));
+        return new CityPlan.Looks(roofs, onlyFronts != null ? onlyFronts : CityFront.kit(country, p.latitude(), roofs));
     }
 
     /** A fixed neighbourhood around the lot, independent of the camera, zoom and request order. */
@@ -831,6 +901,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             // Helpers can probe terrain during setup too; those are not the output lattice.
             job.depth++;
             if (preview || level > LAST_CITY_LEVEL) job.horizon = new CityHorizon(this, level, cx, cz, heights);
+            if (job.horizon != null && streetCities()) job.horizon.roofs(this);
             if (!preview && job.horizon != null) job.horizon.real();
             job.clearings = landmarks != null && landmarks.nearOpen(job.x0, job.z0, 16*job.step);
             if (job.horizon != null && landmarks != null) {
