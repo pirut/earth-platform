@@ -12106,7 +12106,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Holds the counter and no generator. */
-    private static java.util.function.BooleanSupplier until(java.util.function.IntSupplier arrivals, int asOf) {
+    static java.util.function.BooleanSupplier until(java.util.function.IntSupplier arrivals, int asOf) {
         return () -> arrivals.getAsInt() == asOf;
     }
 

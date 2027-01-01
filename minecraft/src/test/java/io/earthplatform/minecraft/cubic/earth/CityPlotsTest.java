@@ -94,6 +94,60 @@ class CityPlotsTest {
         assertEquals(all(even, squares), all(new Town(FLAT, "Germany", new Features(odd, suburb("Germany").roads())), squares));
     }
 
+    /** Houses that are laid again, as where the map has none and their heights come late, have their plots made anew. */
+    @Test void plotsGoByTheHousesAsTheyWereLaidLast() {
+        List<int[]> squares = new ArrayList<>();
+        for (int z = -48; z < 80; z += 16) for (int x = -80; x < 144; x += 16) squares.add(new int[] {x, z});
+        Features before = suburb("Germany");
+        // The same houses further from the street, and one in five gone.
+        List<Building> moved = new ArrayList<>();
+        for (Building b : before.buildings()) if (b.id() % 5 != 0) {
+            double[] p = b.rings().getFirst();
+            int off = p[1] > 8 ? 5 : -5;
+            moved.add(new Building(b.id(), List.of(new double[] {p[0], p[1] + off, p[2], p[3] + off, p[4], p[5] + off, p[6], p[7] + off}), 9, 0, ""));
+        }
+        Features after = new Features(moved, before.roads());
+        var town = new Town(FLAT, "Germany", before);
+        var fresh = new Town(FLAT, "Germany", after);
+        town.homes = fresh.homes = true;
+        var old = all(town, squares);
+        List<String> ways = ways(town, before);
+        town.map = fresh::local;
+        town.laid++;
+        var anew = all(fresh, squares);
+        assertNotEquals(old, anew);
+        assertEquals(anew, all(town, squares));
+        assertNotEquals(ways, ways(fresh, after));
+        assertEquals(ways(fresh, after), ways(town, after));
+    }
+
+    private static List<String> ways(Town town, Features features) {
+        var plots = town.streets.plots;
+        return features.buildings().stream().map(b -> plots.yard(b) + java.util.Arrays.toString(plots.path(b, town.streets.building(b)))).toList();
+    }
+
+    /** Whoever is given something kept of a plot learns of all the houses that had a say in it. */
+    @Test void whatIsKeptOfAPlotSaysFromHowFarItsHousesCome() {
+        var features = suburb("Germany");
+        Building house = features.buildings().get(4 * 6);
+        for (String what : List.of("whose ground it is", "a yard", "the trees", "the way to a door")) {
+            var town = new Town(FLAT, "Germany", features);
+            town.homes = true;
+            keptSaysWhatItIsMadeOf(town, what, streets -> {
+                switch (what) {
+                    case "whose ground it is" -> assertTrue(streets.plots.any(0, 0, 16) && streets.plots.at(4, 20, 1) != Ground.WILD);
+                    case "a yard" -> assertTrue(streets.plots.yard(house).settled());
+                    case "the trees" -> assertFalse(streets.plots.trees(0, 0, 64).isEmpty());
+                    default -> assertTrue(streets.plots.path(house, home(town, house)).length > 0);
+                }
+            });
+        }
+    }
+
+    private final java.util.Map<Town, CityBuilding> homes = new java.util.HashMap<>();
+    /** Made once, as the game does. */
+    private CityBuilding home(Town town, Building house) { return homes.computeIfAbsent(town, t -> t.streets.building(house)); }
+
     @Test void stoneRunsRoundEveryHouse() {
         var farm = new Features(List.of(house(1, 20, 24, 14, 10, 7)), List.of(road(-160, 8.5, 360, 8.5, "minor", false, false, "Germany")));
         for (Town town : List.of(new Town(FLAT, "Germany", suburb("Germany")), new Town(FLAT, "Germany", farm),

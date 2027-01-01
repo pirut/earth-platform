@@ -281,4 +281,83 @@ class DiskCacheTest {
         assertArrayEquals(fresh, Files.readAllBytes(target), "mutable move must overwrite target with new bytes, never keeping stale data");
         assertFalse(Files.exists(temp), "source temp cleaned up after copy fallback");
     }
+
+    /** What must not replace a file does not do so after many tries either. */
+    @Test
+    void moveFirstNeverReplacesAFile() throws Exception {
+        Path target = cache.resolve("save/survey.gz");
+        Files.createDirectories(target.getParent());
+        Path temp = Files.createTempFile(target.getParent(), "survey", ".part");
+        Files.write(temp, new byte[] {2});
+        long saved = DiskCache.retryWaitMs;
+        DiskCache.retryWaitMs = 0;
+        int[] tries = {0};
+        try {
+            assertThrows(AccessDeniedException.class, () -> DiskCache.moveFirst(temp, target, (from, to, atomic) -> {
+                // Somebody else's comes meanwhile.
+                if (++tries[0] == 3) Files.write(to, new byte[] {1});
+                throw new AccessDeniedException(from.toString(), to.toString(), "Access is denied");
+            }));
+            assertEquals(5, tries[0]);
+            assertArrayEquals(new byte[] {1}, Files.readAllBytes(target));
+            assertThrows(java.nio.file.FileAlreadyExistsException.class, () -> DiskCache.moveFirst(temp, target));
+            assertArrayEquals(new byte[] {1}, Files.readAllBytes(target));
+            Files.delete(target);
+            tries[0] = 0;
+            DiskCache.moveFirst(temp, target, (from, to, atomic) -> {
+                if (++tries[0] < 3) throw new AccessDeniedException(from.toString(), to.toString(), "Access is denied");
+                Files.move(from, to);
+            });
+            assertArrayEquals(new byte[] {2}, Files.readAllBytes(target));
+        } finally { DiskCache.retryWaitMs = saved; }
+    }
+
+    /** Of several that save the same file at once one is first, and all but that one are told. */
+    @Test
+    void onlyOneOfManyAtOnceIsFirst() throws Exception {
+        int many = 8;
+        var ready = new java.util.concurrent.CyclicBarrier(many);
+        try (var threads = java.util.concurrent.Executors.newFixedThreadPool(many)) {
+            for (int round = 0; round < 300; round++) {
+                Path folder = Files.createDirectories(cache.resolve("at once/" + round)), target = folder.resolve("survey.gz");
+                List<java.util.concurrent.Future<Boolean>> all = new java.util.ArrayList<>();
+                for (int i = 0; i < many; i++) {
+                    Path temp = folder.resolve(i + ".part");
+                    Files.write(temp, new byte[] {(byte) i});
+                    all.add(threads.submit(() -> {
+                        ready.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                        try { DiskCache.moveFirst(temp, target); }
+                        catch (java.nio.file.FileAlreadyExistsException another) { return false; }
+                        return true;
+                    }));
+                }
+                int first = -1;
+                for (int i = 0; i < many; i++) if (all.get(i).get(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                    assertEquals(-1, first, "two were first in round " + round);
+                    first = i;
+                }
+                assertArrayEquals(new byte[] {(byte) first}, Files.readAllBytes(target));
+                assertFalse(Files.exists(folder.resolve(first + ".part")), "its own name stays behind");
+            }
+        }
+    }
+
+    /** A disk that knows no second names for a file gets it all the same, and still never in place of another. */
+    @Test
+    void moveFirstGoesWithoutLinks() throws Exception {
+        Path target = cache.resolve("save/survey.gz"), temp = cache.resolve("save/survey.part");
+        Files.createDirectories(target.getParent());
+        List<DiskCache.Placer> without = List.of((from, to, atomic) -> { throw new UnsupportedOperationException(); },
+                (from, to, atomic) -> { throw new java.nio.file.FileSystemException(to.toString(), from.toString(), "Operation not permitted"); });
+        for (DiskCache.Placer link : without) {
+            Files.write(temp, new byte[] {2});
+            DiskCache.first(temp, target, link);
+            assertArrayEquals(new byte[] {2}, Files.readAllBytes(target));
+            assertFalse(Files.exists(temp));
+            Files.write(temp, new byte[] {3});
+            assertThrows(java.nio.file.FileAlreadyExistsException.class, () -> DiskCache.first(temp, target, link));
+            assertArrayEquals(new byte[] {2}, Files.readAllBytes(target));
+            Files.delete(target);
+        }
+    }
 }
