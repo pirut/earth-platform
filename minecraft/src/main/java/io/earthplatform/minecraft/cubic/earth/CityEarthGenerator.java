@@ -73,6 +73,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Nullable private final WorldCoverSource cityCover;
     @Nullable private final CityStreets streets;
     @Nullable private final Landmarks landmarks;
+    /** Streets-v4 only. */
+    @Nullable private final Turbines turbines;
     @Nullable private StructureSites structureSites;
     /** What a bamboo jungle is where a landmark keeps it clear. Grass has nearly the same green in both. */
     private final net.minecraft.core.Holder<Biome> lawn;
@@ -110,7 +112,10 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         shedLandmarks();
     });
     /** The hook above is made before the landmarks are. */
-    private void shedLandmarks() { if (landmarks != null) landmarks.shed(); }
+    private void shedLandmarks() {
+        if (landmarks != null) landmarks.shed();
+        if (turbines != null) turbines.shed();
+    }
     private final Set<Long> landingRequests = ConcurrentHashMap.newKeySet();
     private volatile MinecraftServer server;
 
@@ -161,6 +166,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         this.cityClimate = climate;
         this.cityCover = cover;
         lawn = biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.SPARSE_JUNGLE);
+        this.turbines = streetCities() ? new Turbines(source, grid(), SEA) : null;
     }
 
     /** Before the world opens: keeps Minecraft's own surface buildings clear of the real ones. Not in styles before horizon-v3. */
@@ -197,7 +203,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,roofs=v1,fronts=v1,skyline=" + heights.stamp() + ",streets=v1,infill=" + io.earthplatform.geography.globe.CityInfill.ID;
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,roofs=v1,fronts=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v1,infill=" + io.earthplatform.geography.globe.CityInfill.ID;
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -228,7 +234,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     /** The landmarks small or fine enough to need it. None in a world without landmarks. */
     @Override public java.util.List<io.earthplatform.minecraft.cubic.far.Far.Sight> sights() { return landmarks == null ? java.util.List.of() : landmarks.sights(); }
     @Override @Nullable public Landmarks.Stamp landmarks(int x0, int z0, int step) {
-        return landmarks == null ? null : landmarks.stamp(x0, z0, step, footings);
+        Landmarks.Stamp marks = landmarks == null ? null : landmarks.stamp(x0, z0, step, footings);
+        return turbines == null ? marks : turbines.stamp(marks, x0, z0, step, footings);
     }
     /** The landmarks of a column the map's buildings are not drawn in: a coarse one, or any quick stand-in, which can't wait. */
     @Nullable private Landmarks.Stamp distantLandmarks(int level, int x0, int z0, boolean preview) {
@@ -575,9 +582,9 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         return raced == null ? made : raced;
     }
     @Override public RoomPlans roomPlans() { return roomPlans; }
-    /** Nobody walks through a landmark, so no way in leads there. */
+    /** Nobody walks through a landmark, or the tower of a turbine, so no way in leads there. */
     @Override public int footing(int x, int z) {
-        return landmarks != null && landmarks.fills(x, z, footings) ? CityPlan.NO_FOOTING : ground(x >> 4, z >> 4).footing(this, x, z);
+        return landmarks != null && landmarks.fills(x, z, footings) || turbines != null && turbines.stands(x, z, footings) ? CityPlan.NO_FOOTING : ground(x >> 4, z >> 4).footing(this, x, z);
     }
     @Override public boolean carriageway(int x, int z) { return ground(x >> 4, z >> 4).carriageway(x, z); }
     @Override public int standingWater(int x, int z) { return Math.max(water(x, z), ground(x >> 4, z >> 4).mappedWater(x, z)); }
@@ -1099,17 +1106,18 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             if (c == null) continue;
             int roof = c.top(), high = (roof - base) >> level;
             if (high < 0) continue;
+            int skin = c.skin(), skinRow = skin == Integer.MIN_VALUE ? -1 : (skin - base) >> level;
             // On a corrected bank the original drop describes land. Align newly flooded
             // voxels with the surrounding water, even under a dock or elevated roadway.
             int water = c.mappedWater();
             if (water != Integer.MIN_VALUE) {
                 out.drops[i] = (short) Math.round((step - Math.floorMod(water, step) - Far.WATER_SURFACE) * Far.DROP_UNIT);
-            } else if (!c.overWater()) {
-                out.drops[i] = (short) ((step - 1 - Math.floorMod(roof, step)) * Far.DROP_UNIT);
+            } else if (!c.overWater() && skin != Integer.MIN_VALUE) {
+                out.drops[i] = (short) ((step - 1 - Math.floorMod(skin, step)) * Far.DROP_UNIT);
             }
             for (int row = Math.max(0, (layout.lowest-base) >> level); row <= Math.min(last, high + (layout.clearance >> level)); row++) {
                 int y0 = base + row*step;
-                int y = row == high ? roof : y0 + (step>>1);
+                int y = row == high ? roof : row == skinRow ? skin : y0 + (step>>1);
                 BlockState state = c.state(y, step, CitySampling.FAR);
                 if (state == null) continue;
                 int sy = row >> 4;
