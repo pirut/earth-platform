@@ -7,16 +7,18 @@ import net.minecraft.world.level.block.state.BlockState;
 
 /**
  * Relief v3's bare ground in dry country, by the rock of the place: dark brown varnish on old lava, grey or warm granite, and between the hills
- * plains of gravel and grit, with sand only where a place is bright from orbit or a hollow gathers it. Every mark is drawn in clumps a few
- * blocks across at least, and by place alone, so near and far show the same.
+ * plains of one quiet ground each, sand where a place is bright from orbit or a hollow gathers it and grit elsewhere. A second ground, close to
+ * the first in brightness, lies on it in drifts tens of blocks across. Every mark has its own size and place, and a voxel too coarse for one shows
+ * what most of it is made of, so a plain grows calmer with distance and never flickers.
  */
 final class DryGround {
     private DryGround() {}
 
     private static final BlockState BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), BROWN = Blocks.BROWN_TERRACOTTA.defaultBlockState(), COARSE_DIRT = Blocks.COARSE_DIRT.defaultBlockState(),
             TUFF = Blocks.TUFF.defaultBlockState(), DRIPSTONE = Blocks.DRIPSTONE_BLOCK.defaultBlockState(), PACKED_MUD = Blocks.PACKED_MUD.defaultBlockState(), GRANITE = Blocks.GRANITE.defaultBlockState(),
-            STONE = Blocks.STONE.defaultBlockState(), ANDESITE = Blocks.ANDESITE.defaultBlockState(), GRAVEL = Blocks.GRAVEL.defaultBlockState(), DUSTY = Blocks.LIGHT_GRAY_TERRACOTTA.defaultBlockState(),
-            TERRACOTTA = Blocks.TERRACOTTA.defaultBlockState(), ORANGE = Blocks.ORANGE_TERRACOTTA.defaultBlockState(), SAND = Blocks.SAND.defaultBlockState(), PINK = Blocks.WHITE_TERRACOTTA.defaultBlockState(), RED_SAND = Blocks.RED_SAND.defaultBlockState();
+            STONE = Blocks.STONE.defaultBlockState(), ANDESITE = Blocks.ANDESITE.defaultBlockState(), DIORITE = Blocks.DIORITE.defaultBlockState(), GRAVEL = Blocks.GRAVEL.defaultBlockState(),
+            DUSTY = Blocks.LIGHT_GRAY_TERRACOTTA.defaultBlockState(), TERRACOTTA = Blocks.TERRACOTTA.defaultBlockState(), ORANGE = Blocks.ORANGE_TERRACOTTA.defaultBlockState(), SAND = Blocks.SAND.defaultBlockState(),
+            PINK = Blocks.WHITE_TERRACOTTA.defaultBlockState(), RED_SAND = Blocks.RED_SAND.defaultBlockState();
 
     /** Rise per run from which a hillside shows its rock in patches, and from which it is all rock. */
     static final double ROCKY = 0.14, ROCK = 0.36;
@@ -24,18 +26,47 @@ final class DryGround {
     /** How bright a plain is from orbit from where some of it is sand, and where nearly all is. */
     private static final double STONY = 112, SANDY = 146;
 
+    /** How high the noise stands where a drift begins. */
+    private static final double DRIFT = 0.5;
+
+    /** How many of a thousand blocks of grit are single stones. */
+    private static final int STONES = 6;
+
+    /** A mark so many blocks wide, about -1 to 1. It fades from ten voxels across and is gone at five: a mark of a few voxels is a speck in the picture. */
+    private static double mark(Noise noise, double x, double z, double wide, int voxel) {
+        double kept = Mth.clamp(wide / voxel / 5 - 1, 0, 1);
+        return kept > 0 ? kept * noise.at(x / wide, z / wide) : 0;
+    }
+
+    /** What one stretch of a plain has more of than the next, about -1 to 1: a kilometre or two across, with a wandering edge. */
+    private static double stretch(Noise noise, double x, double z, int voxel) {
+        return 0.85 * mark(noise, x + 7100, z - 3300, 2600, voxel) + 0.16 * mark(noise, x - 905, z + 441, 420, voxel) + 0.03 * mark(noise, x + 83, z + 29, 90, voxel) + 0.012 * mark(noise, x - 47, z + 66, 21, voxel);
+    }
+
+    /** Whether a plain's second ground lies at a column: in drifts 10 to 60 blocks across, more of them towards the foot of a slope, and none to be seen from afar. */
+    static boolean drift(Noise noise, int x, int z, double slope, int voxel) {
+        return 0.8 * mark(noise, x - 371, z + 1214, 46, voxel) + 0.28 * mark(noise, x + 655, z - 87, 17, voxel) + 0.1 * mark(noise, x - 23, z + 61, 10, voxel)
+                > DRIFT - 1.6 * Mth.clamp(slope - 0.03, 0, ROCKY - 0.03);
+    }
+
+    /** Whether a column has a single stone on it. Only blocks do: in a voxel it is lost. */
+    private static boolean stone(int x, int z, int voxel) {
+        if (voxel > 1) return false;
+        long h = (x * 0x9E3779B97F4A7C15L ^ z * 0xC2B2AE3D27D4EB4FL) * 0xFF51AFD7ED558CCDL;
+        return Math.floorMod(h ^ h >>> 33, 1000L) < STONES;
+    }
+
     /** Whether a hillside shows its rock at a column, rather than the grit that lies on gentler ground. */
     static boolean rocky(Noise noise, int x, int z, double slope, int voxel) {
         double share = (slope - ROCKY) / (ROCK - ROCKY);
         if (share <= 0 || share >= 1) return share >= 1;
-        double wide = MountainGround.mark(42, voxel), clump = MountainGround.mark(9, voxel);
-        return 0.5 + 0.55 * noise.at(x / wide + 63.9, z / wide - 18.4) + 0.2 * noise.at(x / clump - 31.2, z / clump + 77.7) < share;
+        return 0.5 + 0.55 * mark(noise, x + 2683, z - 773, 42, voxel) + 0.14 * mark(noise, x - 281, z + 699, 9, voxel) < share;
     }
 
-    /** A tone from about 0, the darkest, to 1: long streaks down the slope over broad stretches, brighter where the land is from orbit. */
+    /** A tone from about 0, the darkest, to 1: long streaks down the slope over broad stretches, brighter where the land is from orbit. Far levels have the middle tone alone. */
     private static double tone(Noise noise, int x, int z, double fallX, double fallZ, double light, int voxel) {
-        double wide = MountainGround.mark(95, voxel), run = MountainGround.streak(noise, x + 377.1, z - 912.4, fallX, fallZ, 17, 130, voxel);
-        return 0.44 + 0.26 * run + 0.22 * noise.at(x / wide - 52.6, z / wide + 9.3) + Mth.clamp((light - 95) / 130, -0.15, 0.3);
+        double thin = MountainGround.kept(17, voxel), run = thin > 0 ? thin * MountainGround.streak(noise, x + 377.1, z - 912.4, fallX, fallZ, 17, 130, voxel) : 0;
+        return 0.44 + 0.26 * run + 0.22 * mark(noise, x - 4997, z + 883.5, 95, 2 * voxel) + Mth.clamp((light - 95) / 130, -0.15, 0.3);
     }
 
     /**
@@ -60,7 +91,8 @@ final class DryGround {
         if (top == COARSE_DIRT || top == BROWN) return BROWN;
         if (top == PACKED_MUD || top == GRANITE || top == DRIPSTONE || top == DUSTY) return DUSTY;
         if (top == TUFF || top == ANDESITE || top == STONE || top == GRAVEL) return STONE;
-        return top;
+        if (top == SAND) return Blocks.SANDSTONE.defaultBlockState();
+        return top == RED_SAND ? Blocks.RED_SANDSTONE.defaultBlockState() : top;
     }
 
     /**
@@ -75,51 +107,47 @@ final class DryGround {
     }
 
     /**
-     * The sand of a place by how red the land is from orbit: pale in most deserts; pale, pink and orange in small drifts where it has a red cast or
-     * its rock is red, as in Wadi Rum and on the Namib's dunes near the coast; rust where it is as red as the dunes of Sossusvlei; and the deep red earth of
-     * Australia's centre, duller than any sand.
+     * The sand of a place by how red the land is from orbit: pale in most deserts; pinkish with pale drifts where it has a red cast or its rock is red,
+     * as in Wadi Rum; rust where it is as red as the dunes of Sossusvlei; and in Australia's centre with drifts of deep red earth, duller than any sand.
+     * A stretch of a plain has one of them, for pale sand and red mixed block by block flicker.
      */
-    static BlockState sandOf(Noise noise, boolean redRock, int x, int z, double red, int voxel) {
-        // Sand between red rocks is made of them.
-        double share = Math.max((red - 0.2) / 0.28, redRock ? 0.33 : 0);
-        // A few red grains in a hundred are no colour but single wrong blocks.
-        if (share < 0.12) return SAND;
-        double clump = MountainGround.mark(4, voxel), wide = MountainGround.mark(60, voxel);
+    static BlockState sandOf(Noise noise, boolean redRock, int x, int z, double red, double slope, int voxel) {
+        double share = (red - 0.2) / 0.28;
         if (share < 1) {
-            double lie = 0.5 + 0.72 * noise.at(x / clump + 57.1, z / clump - 23.9) + 0.25 * noise.at(x / wide - 33.5, z / wide + 81.2), rust = Math.pow(share, 1.3);
-            if (lie >= rust) return lie < rust + 1.2 * share * (1 - share) ? PINK : SAND;
+            // Sand between red rocks is made of them.
+            double lie = Math.max(share, redRock ? 0.4 : 0) + 0.2 * stretch(noise, x + 5200, z, voxel);
+            if (share < 0.12 && !redRock || lie < 0.12) return SAND;
+            if (lie < 0.66) return drift(noise, x, z, slope, voxel) == (lie < 0.3) ? PINK : SAND;
         }
-        double earth = Mth.clamp((red - 0.68) / 0.16, 0, 1) * 0.5;
-        if (earth <= 0) return RED_SAND;
-        clump = MountainGround.mark(5, voxel);
-        double lie = 0.5 + 0.42 * noise.at(x / clump - 12.7, z / clump + 48.2) + 0.22 * noise.at(x / wide + 71.9, z / wide - 5.3);
-        return lie >= earth ? RED_SAND : lie < 0.42 * earth ? TERRACOTTA : ORANGE;
+        return red > 0.68 && drift(noise, x, z, slope, voxel) ? ORANGE : RED_SAND;
     }
 
     /** Metres a wash, a valley floor or the foot of a slope lies under the ground round it from where sand gathers in it, and where it gathers most. */
     private static final double SHALLOW = 4, DEEP = 20;
 
-    /** How much of a hollow is sand, 0 to 0.6: more the deeper it lies, and none on a slope steep enough to show rock. Gravel and clay lie between it. */
+    /** How much of a hollow is sand, 0 to 0.6: more the deeper it lies, and none on a slope steep enough to show rock. */
     static double gathered(double depth, double slope) {
         return 0.6 * Mth.clamp((depth - SHALLOW) / (DEEP - SHALLOW), 0, 1) * Mth.clamp((ROCKY - slope) / 0.06, 0, 1);
     }
 
-    /** Whether a column of a plain is sand: thicker and thinner over a few hundred metres, in clumps a few blocks across, so that no stretch of it has an outline. */
-    static boolean sand(Noise noise, int x, int z, double sandy, int voxel) {
-        // A few clumps in a hundred are no sand but specks.
-        sandy = (sandy - 0.12) / 0.88;
+    /** Whether a column of a plain is sand: whole stretches are and others not. Sand runs out in tongues at their edges, longer ones up the foot of a slope, where it would end in a line. */
+    static boolean sand(Noise noise, int x, int z, double sandy, double slope, int voxel) {
         if (sandy <= 0 || sandy >= 1) return sandy >= 1;
-        double ux = x / 380.0 + 0.8 * noise.at(x / 900.0 - 2.1, z / 900.0 + 6.6), uz = z / 380.0 + 0.8 * noise.at(x / 900.0 + 9.4, z / 900.0 - 3.8), clump = MountainGround.mark(5, voxel);
-        return 0.5 + 0.24 * noise.at(ux + 7.7, uz - 19.3) + 0.14 * noise.at(x / 60.0 - 3.9, z / 60.0 + 4.4) + 0.5 * noise.at(x / clump - 88.3, z / clump + 15.8) < sandy;
+        double ragged = 0.05 * mark(noise, x - 234, z + 264, 60, voxel) + 0.08 * mark(noise, x + 941, z + 77, 18, voxel) + 0.06 * mark(noise, x - 530, z + 95, 10, voxel);
+        return 0.5 + 0.26 * stretch(noise, x, z, voxel) + Mth.clamp((slope - 0.07) / 0.05, 0.1, 1) * ragged < sandy;
     }
 
-    /** The ground of a stony plain: clay and grit under gravel, browner where the land is dark from orbit and redder where its rock is red. */
-    static BlockState stony(Noise noise, int kind, int x, int z, double light, int voxel) {
-        double clump = MountainGround.mark(7, voxel), wide = MountainGround.mark(70, voxel);
-        double lie = 0.62 * noise.at(x / clump + 21.4, z / clump - 66.1) + 0.55 * noise.at(x / wide - 8.2, z / wide + 35.9) + Mth.clamp((light - 102) / 75, -0.25, 0.4);
-        if (kind == DryMaps.RED) return lie < -0.3 ? COARSE_DIRT : lie < 0.12 ? TERRACOTTA : lie < 0.5 ? PACKED_MUD : GRANITE;
+    /** The ground of a stony plain: clay and grit, browner where the land is dark from orbit and redder where its rock is red, with a stone here and there. */
+    static BlockState stony(Noise noise, int kind, int x, int z, double light, double slope, int voxel) {
+        double lie = Mth.clamp((light - 102) / 75, -0.25, 0.4) + 0.3 * stretch(noise, x, z + 2900, voxel);
+        boolean drift = drift(noise, x, z, slope, voxel), stone = !drift && stone(x, z, voxel);
+        if (kind == DryMaps.RED) return lie < 0.2 ? drift ? GRANITE : stone ? COARSE_DIRT : TERRACOTTA : drift ? TERRACOTTA : stone ? GRAVEL : PACKED_MUD;
         // Chalk and lime dust, white where the land is brightest.
-        if (kind == DryMaps.PALE && light > 118) return lie < 0.05 ? PACKED_MUD : lie < 0.3 ? DUSTY : PINK;
-        return lie < -0.12 ? COARSE_DIRT : lie < 0.3 ? PACKED_MUD : lie < 0.5 ? DRIPSTONE : GRAVEL;
+        if (kind == DryMaps.PALE && light > 118) return lie > 0.3 ? drift ? DIORITE : PINK : drift ? PACKED_MUD : stone ? GRAVEL : DUSTY;
+        if (lie < -0.16) return drift ? PACKED_MUD : stone ? TUFF : COARSE_DIRT;
+        return stone ? GRAVEL : drift == (lie < 0.3) ? DRIPSTONE : PACKED_MUD;
     }
+
+    /** Bare soil between the shrubs of a dry steppe: brown dirt with drifts of pale alkaline crust. */
+    static BlockState soil(Noise noise, int x, int z, int voxel) { return drift(noise, x, z, 0.06, voxel) ? DUSTY : COARSE_DIRT; }
 }

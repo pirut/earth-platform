@@ -111,7 +111,8 @@ class CanyonBedsTest {
                 if (seen.size() > 1) change++;
             }
             assertTrue(same > all * 0.985, "torn: " + (1 - same / (double) all));
-            assertTrue(change > depths * 0.15, "beds that end somewhere along the wall: " + change + " of " + depths);
+            // The bands 8 blocks high and more never end; the thinner beds do.
+            assertTrue(change > depths * 0.12, "beds that end somewhere along the wall: " + change + " of " + depths);
         });
     }
 
@@ -120,13 +121,13 @@ class CanyonBedsTest {
         grandCanyon((v2, v3, x, z) -> {
             assertMostly(v3, x, z, 0, 90, 0.6, Blocks.WHITE_TERRACOTTA, Blocks.SANDSTONE);
             assertMostly(v3, x, z, 160, 260, 0.8, Blocks.SANDSTONE, Blocks.SMOOTH_SANDSTONE);
-            assertMostly(v3, x, z, 260, 360, 0.75, Blocks.TERRACOTTA, Blocks.GRANITE, Blocks.RED_TERRACOTTA);
-            assertMostly(v3, x, z, 360, 660, 0.7, Blocks.TERRACOTTA, Blocks.GRANITE, Blocks.RED_TERRACOTTA);
-            assertMostly(v3, x, z, 660, 810, 0.6, Blocks.TERRACOTTA);
-            // Red beds, but no slope of nothing but dark red: behind a few miles of blue air it was purple.
+            assertMostly(v3, x, z, 260, 360, 0.6, Blocks.RED_TERRACOTTA);
+            assertMostly(v3, x, z, 360, 660, 0.9, Blocks.TERRACOTTA, Blocks.PACKED_MUD, Blocks.RED_TERRACOTTA, Blocks.ORANGE_TERRACOTTA);
+            assertMostly(v3, x, z, 660, 810, 0.85, Blocks.TERRACOTTA);
+            // The Hermit is deep red and the ledges under it have bands of that, but no more: behind a few miles of blue air dark red is purple.
             int red = 0;
-            for (int k = 0; k < 24; k++) for (int d = 260; d < 810; d++) if (at(v3, x + k * 97, z + 700, d).is(Blocks.RED_TERRACOTTA)) red++;
-            assertTrue(red > 0.03 * 24 * 550 && red < 0.2 * 24 * 550, "red " + red);
+            for (int k = 0; k < 24; k++) for (int d = 360; d < 810; d++) if (at(v3, x + k * 97, z + 700, d).is(Blocks.RED_TERRACOTTA)) red++;
+            assertTrue(red > 0.04 * 24 * 450 && red < 0.2 * 24 * 450, "red " + red);
             assertMostly(v3, x, z, 810, 930, 0.45, Blocks.LIGHT_GRAY_TERRACOTTA);
             assertMostly(v3, x, z, 930, 1030, 0.55, Blocks.TUFF);
             assertMostly(v3, x, z, 930, 1030, 0.95, Blocks.TUFF, Blocks.DRIPSTONE_BLOCK, Blocks.LIGHT_GRAY_TERRACOTTA, Blocks.BROWN_TERRACOTTA);
@@ -143,7 +144,40 @@ class CanyonBedsTest {
         });
     }
 
-    private static void assertMostly(EarthGenerator earth, int x, int z, int from, int to, double share, Block... rocks) throws Exception {
+/** From across a canyon its walls are bands of different rocks, 8 blocks high and more, that run on along the wall: with nothing but thin beds in them they were one brown. */
+@Test void wallsHaveBandsToBeSeenFromAfar() {
+    var noise = new net.minecraft.world.level.levelgen.synth.SimplexNoise(new net.minecraft.world.level.levelgen.LegacyRandomSource(5));
+    var beds = new CanyonBeds(noise::getValue);
+    // Where the red rock of each lies, and how many bands it has at least.
+    Object[][] walls = {{"Grand Canyon", 260, 660, 14}, {"Zion", 690, 980, 9}, {"Zion", 1100, 1400, 9}, {"Monument Valley", 300, 500, 6}, {"Canyonlands", 500, 620, 5}};
+    for (Object[] wall : walls) for (int k = 0; k < 40; k++) {
+        var rock = beds.at((String) wall[0], k * 171, 500 - k * 33);
+        int bands = 0, from = (int) wall[1], to = (int) wall[2];
+        BlockState last = null;
+        for (int d = from, n = 1; d < to; d++, n++) if (d + 1 == to || rock.at(d) != rock.at(d + 1)) {
+            if (n >= 8 && rock.at(d) != last) { bands++; last = rock.at(d); }
+            n = 0;
+        }
+        assertTrue(bands >= (int) wall[3], wall[0] + " from " + from + ": " + bands + " bands at " + k);
+    }
+}
+
+/** The grass and trees on the canyon's benches and slopes are where the land cover has them, as they were. */
+@Test void plantsStayOnTheCanyonsSlopes() throws Exception {
+    worlds(CANYON, (dx, dz) -> Math.max(700, Math.min(2200, 700 + (Math.abs(dz) - 200) * 0.45)), ClimateSource.BSK, 10, 22, 380, WorldCoverSource.GRASSLAND, (v2, v3, x, z) -> {
+        int before = 0, after = 0;
+        for (int k = 0; k < 2500; k++) {
+            int bx = x + k % 50 * 13, bz = z + 400 + k / 50 * 23, y = v3.surfaceY(bx, bz);
+            boolean was = v2.surface(bx, bz, y, Integer.MIN_VALUE, 1, 1, null).top().is(Blocks.GRASS_BLOCK);
+            if (!was) continue;
+            before++;
+            if (v3.surface(bx, bz, y, Integer.MIN_VALUE, 1, 1, null).top().is(Blocks.GRASS_BLOCK)) after++;
+        }
+        assertTrue(before > 300 && after > 0.9 * before, before + " before, " + after + " after");
+    });
+}
+
+private static void assertMostly(EarthGenerator earth, int x, int z, int from, int to, double share, Block... rocks) throws Exception {
         int of = 0, all = 0;
         for (int k = 0; k < 24; k++) for (int d = from; d < to; d++) {
             BlockState s = at(earth, x + k * 97, z + 700, d);

@@ -81,7 +81,10 @@ class DryGroundTest {
         });
     }
 
-    /** What a place is painted with does not change with the distance it is seen from. */
+    /**
+     * What a place is painted with does not change with the distance it is seen from. Drifts and streaks too small for the voxels of the third level
+     * give way there to the ground they lie on: it may have less of them, but it is about as bright and has nothing on it that is not there close by.
+     */
     @Test void nearAndFarHaveTheSameColours() throws Exception {
         for (var place : NOT_RED.entrySet()) desert(place.getValue(), (v2, v3, x, z) -> {
             var near = seen(v3, x, z, -1200, 1200, 0);
@@ -90,10 +93,16 @@ class DryGroundTest {
                 double apart = 0;
                 for (BlockState s : near.keySet()) apart += Math.abs(near.get(s) - far.getOrDefault(s, 0.0));
                 for (BlockState s : far.keySet()) if (!near.containsKey(s)) apart += far.get(s);
-                assertTrue(apart / 2 < 0.12, place.getKey() + " level " + level + ": " + apart / 2 + "\n" + near + "\n" + far);
+                double strange = far.entrySet().stream().filter(e -> near.getOrDefault(e.getKey(), 0.0) < 0.01).mapToDouble(Map.Entry::getValue).sum();
+                String seen = place.getKey() + " level " + level + ": " + near + " " + far;
+                assertTrue(level == 3 || apart / 2 < 0.12, apart / 2 + " " + seen);
+                assertTrue(strange < 0.02, strange + " " + seen);
+                assertEquals(bright(near), bright(far), 7, seen);
             }
         });
     }
+
+    private static double bright(Map<BlockState, Double> seen) { return seen.entrySet().stream().mapToDouble(e -> e.getValue() * DryGroundRulesTest.bright(e.getKey())).sum(); }
 
     /** Only what the ground is made of is new, never its height. */
     @Test void theGroundKeepsItsShape() throws Exception {

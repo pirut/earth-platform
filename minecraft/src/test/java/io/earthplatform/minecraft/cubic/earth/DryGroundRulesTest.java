@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.levelgen.synth.SimplexNoise;
 import org.junit.jupiter.api.BeforeAll;
@@ -32,29 +33,73 @@ class DryGroundRulesTest {
         assertEquals(1, DryGround.sandy(false, 95, 0.55));
     }
 
-    /** Half sand is a mix everywhere: no window of it is all sand or none, near or far, as the patches with an outline were. */
-    @Test void sandHasNoOutline() {
-        for (int voxel : new int[] {1, 2, 8}) for (int w = 0; w < 400; w++) {
-            int x0 = w % 20 * 173 * voxel, z0 = w / 20 * 211 * voxel, sand = 0;
-            for (int k = 0; k < 1024; k++) if (DryGround.sand(noise, x0 + k % 32 * voxel, z0 + k / 32 * voxel, 0.5, voxel)) sand++;
-            assertTrue(sand > 30 && sand < 994, "voxel " + voxel + " window " + w + ": " + sand + " of 1024");
+    /** The ground of a plain as the generator lays it, without its terrain. */
+    private BlockState floor(int kind, double light, double red, int x, int z, int voxel) {
+        return DryGround.sand(noise, x, z, DryGround.sandy(kind == DryMaps.PALE, light, red), 0, voxel) ? DryGround.sandOf(noise, kind == DryMaps.RED, x, z, red, 0, voxel) : DryGround.stony(noise, kind, x, z, light, 0, voxel);
+    }
+
+    /** How bright the ground blocks look, 0 to 255: the mean of each one's texture. Their map colours are others, tuff's near black. */
+    private static final java.util.Map<String, Integer> BRIGHT = java.util.Map.ofEntries(java.util.Map.entry("blackstone", 39), java.util.Map.entry("brown_terracotta", 57), java.util.Map.entry("smooth_basalt", 73),
+            java.util.Map.entry("coarse_dirt", 93), java.util.Map.entry("orange_terracotta", 102), java.util.Map.entry("tuff", 108), java.util.Map.entry("terracotta", 108), java.util.Map.entry("dripstone_block", 114),
+            java.util.Map.entry("packed_mud", 114), java.util.Map.entry("light_gray_terracotta", 114), java.util.Map.entry("granite", 115), java.util.Map.entry("red_sandstone", 115), java.util.Map.entry("red_sand", 121),
+            java.util.Map.entry("stone", 126), java.util.Map.entry("gravel", 129), java.util.Map.entry("andesite", 136), java.util.Map.entry("white_terracotta", 186), java.util.Map.entry("diorite", 189),
+            java.util.Map.entry("sand", 206), java.util.Map.entry("sandstone", 212), java.util.Map.entry("calcite", 224));
+
+    static double bright(BlockState s) { return BRIGHT.get(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(s.getBlock()).getPath()); }
+
+    /** A desert floor is one quiet ground with drifts of another on it, and calmer with distance: two or three blocks mixed one by one flickered like an old television. */
+    @Test void aPlainIsOneGroundWithDrifts() {
+        double[][] floors = {{DryMaps.VOLCANIC, 125, 0.1}, {DryMaps.VOLCANIC, 98, 0.1}, {DryMaps.VOLCANIC, 112, 0.1}, {DryMaps.RED, 128, 0.25}, {DryMaps.RED, 110, 0.1}, {DryMaps.PALE, 130, 0.05}, {DryMaps.TAN, 135, 0.1}, {DryMaps.UNKNOWN, 90, 0.9}};
+        for (double[] floor : floors) for (int voxel : new int[] {1, 2, 8, 32}) {
+            int pairs = 0, differ = 0, windows = 0;
+            double jump = 0, lead = 0;
+            for (int w = 0; w < 200; w++) {
+                int x0 = w % 20 * 1713 * 8, z0 = w / 20 * 1911 * 8;
+                var seen = new java.util.HashMap<Block, Integer>();
+                for (int k = 0; k < 256; k++) {
+                    BlockState here = floor((int) floor[0], floor[1], floor[2], x0 + (k & 15) * voxel, z0 + (k >> 4) * voxel, voxel), next = floor((int) floor[0], floor[1], floor[2], x0 + (k & 15) * voxel + voxel, z0 + (k >> 4) * voxel, voxel);
+                    seen.merge(here.getBlock(), 1, Integer::sum);
+                    pairs++;
+                    if (here != next) { differ++; jump += Math.abs(bright(here) - bright(next)); }
+                }
+                windows++;
+                lead += seen.values().stream().mapToInt(n -> n).max().orElseThrow() / 256.0;
+            }
+            String where = "kind " + (int) floor[0] + " light " + floor[1] + " voxel " + voxel + ": ";
+            assertTrue(lead / windows > 0.8, where + "leading " + lead / windows);
+            assertTrue(differ < 0.07 * pairs, where + "differ " + differ / (double) pairs);
+            assertTrue(jump / pairs < 2.5, where + "jump " + jump / pairs);
         }
+    }
+
+    /** The drifts are marks of their own size in their own place: a far level has the same ones until they are too small for it, and then none. */
+    @Test void driftsStayInPlaceAndFadeFromAfar() {
+        int near = 0, same = 0, far = 0;
+        for (int k = 0; k < 40_000; k++) {
+            int x = k % 200 * 2, z = k / 200 * 2;
+            boolean drift = DryGround.drift(noise, x, z, 0, 1);
+            if (drift) near++;
+            if (drift == DryGround.drift(noise, x, z, 0, 2)) same++;
+            if (DryGround.drift(noise, x * 16, z * 16, 0, 16)) far++;
+        }
+        assertTrue(near > 0.04 * 40_000 && near < 0.25 * 40_000, "drifts " + near);
+        assertTrue(same > 0.95 * 40_000, "in place " + same);
+        assertEquals(0, far);
     }
 
     private double share(Block block, boolean redRock, double red) {
         int of = 0;
-        for (int k = 0; k < 10_000; k++) if (DryGround.sandOf(noise, redRock, k % 100 * 7, k / 100 * 7, red, 1).is(block)) of++;
+        for (int k = 0; k < 10_000; k++) if (DryGround.sandOf(noise, redRock, k % 100 * 97, k / 100 * 97, red, 0, 1).is(block)) of++;
         return of / 10_000.0;
     }
 
     @Test void sandIsAsRedAsItsLand() {
         assertEquals(1, share(Blocks.SAND, false, 0.1));
-        // Between red rocks it is never only pale.
-        double rum = share(Blocks.RED_SAND, true, 0.1);
-        assertTrue(rum > 0.08 && rum < 0.45, "red " + rum);
-        assertTrue(share(Blocks.WHITE_TERRACOTTA, true, 0.1) > 0.1);
+        // Between red rocks it is mostly pinkish, and never pale and orange mixed.
+        assertTrue(share(Blocks.WHITE_TERRACOTTA, true, 0.1) > 0.5, "pink " + share(Blocks.WHITE_TERRACOTTA, true, 0.1));
+        assertEquals(0, share(Blocks.RED_SAND, true, 0.1));
         assertEquals(1, share(Blocks.RED_SAND, true, 0.58));
         double earth = 1 - share(Blocks.RED_SAND, false, 0.9);
-        assertTrue(earth > 0.25 && earth < 0.75, "earth " + earth);
+        assertTrue(earth > 0.04 && earth < 0.25, "earth " + earth);
     }
 }

@@ -53,16 +53,16 @@ final class CanyonBeds {
             unit("Toroweap Formation, Seligman Member", 15, SAND, 3, 6, bed(YELLOW, 1, 2.5, 1), bed(GREY, 1, 2.5, 1)),
             // One pale cliff of wind-laid sand in sets of about 11 m, with hardly a mark on it.
             unit("Coconino Sandstone", 100, SAND, 14, 40, bed(WHITE, 1.5, 6, 1), bed(Blocks.SMOOTH_SANDSTONE, 4, 12, 2)),
-            // Crumbling red-brown siltstone. Red terracotta is far redder than any of this rock, and blue haze turns much of it purple: it is kept to thin beds.
-            unit("Hermit Formation", 100, TAN, 3, 12, bed(RED, 3, 11, 4), bed(GRANITE, 2, 7, 2)),
+            // Crumbling deep red siltstone, the reddest rock of the wall. Red terracotta is redder than it and turns purple in blue haze, so no other formation is mostly red.
+            unit("Hermit Formation", 100, RED, 12, 26, bed(TAN, 11, 16, 3), bed(GRANITE, 1.5, 4, 1)),
             // Red ledges and slopes: the light red Esplanade cliff, then siltstone and sandstone by turns, greyer with limestone at the foot.
-            unit("Supai Group, Esplanade Sandstone", 90, TAN, 6, 18, bed(RED, 1, 6, 2), bed(GRANITE, 2, 7, 2), bed(MUD, 3, 9, 2)),
-            unit("Supai Group, Wescogame Formation", 45, TAN, 3, 10, bed(GRANITE, 2, 7, 2), bed(RED, 1, 5, 2), bed(DUN, 1, 3, 1)),
-            unit("Supai Group, Manakacha Formation", 75, GRANITE, 4, 13, bed(TAN, 2, 9, 4), bed(RED, 1, 5, 2), bed(GREY, 1, 2.5, 1)),
-            unit("Supai Group, Watahomigi Formation", 90, TAN, 3, 12, bed(DUN, 2, 7, 3), bed(GREY, 1, 3, 2), bed(RED, 1, 5, 2), bed(BROWN, 1, 3, 1)),
+            unit("Supai Group, Esplanade Sandstone", 90, TAN, 8, 22, bed(RED, 11, 18, 3), bed(MUD, 8, 16, 2), bed(BROWN, 1, 3, 2)),
+            unit("Supai Group, Wescogame Formation", 45, MUD, 6, 13, bed(RED, 10, 15, 3), bed(BROWN, 1, 3, 1)),
+            unit("Supai Group, Manakacha Formation", 75, TAN, 7, 16, bed(ORANGE, 10, 16, 2), bed(RED, 10, 15, 2), bed(GREY, 1, 3, 2)),
+            unit("Supai Group, Watahomigi Formation", 90, MUD, 6, 16, bed(RED, 11, 18, 3), bed(BROWN, 2, 5, 2), bed(GREY, 1.5, 4, 1)),
             // Grey limestone stained red by what washes down from the Supai: a sheer wall, grey only where it is fresh.
-            unit("Redwall Limestone", 150, TAN, 12, 36, bed(MUD, 4, 16, 3), bed(GREY, 1.5, 6, 2), bed(RED, 1, 4, 1)),
-            unit("Muav Limestone", 120, GREY, 4, 14, bed(BROWN, 1, 4, 2), bed(WHITE, 1.5, 5, 2), bed(Blocks.TUFF, 1.5, 6, 2), bed(TAN, 1, 3, 1)),
+            unit("Redwall Limestone", 150, TAN, 15, 36, bed(MUD, 2, 6, 2), bed(GREY, 1.5, 4, 2)),
+            unit("Muav Limestone", 120, GREY, 9, 22, bed(WHITE, 3, 9, 2), bed(Blocks.TUFF, 8, 14, 3), bed(BROWN, 1, 4, 2)),
             // Grey-green shale, dull and never bright, with more and more brown sandstone towards the foot. Tuff has that very grey.
             unit("Bright Angel Shale", 65, Blocks.TUFF, 4, 13, bed(GREY, 1, 5, 3), bed(Blocks.DRIPSTONE_BLOCK, 1, 3, 1)),
             unit("Bright Angel Shale, sandy foot", 35, Blocks.TUFF, 2, 6, bed(Blocks.DRIPSTONE_BLOCK, 1.5, 5, 3), bed(BROWN, 1, 2.5, 1)),
@@ -70,17 +70,17 @@ final class CanyonBeds {
             unit("Vishnu Schist", 600, Blocks.DEEPSLATE, 0, 0));
 
     /**
-     * The other sequences' formations at the engine's depths and in its colours. What the engine has in dark red is red-brown here with thin dark
-     * red beds, as at the Grand Canyon: whole slopes of it were redder than any real one, and purple behind a few miles of blue air.
+     * The other sequences' formations at the engine's depths and in its colours. What the engine has in dark red is red-brown here with bands of dark
+     * red, as at the Grand Canyon: whole slopes of it were redder than any real one, and purple behind a few miles of blue air.
      */
     private static final List<Unit> ZION = List.of(
             unit("Carmel Formation", 40, GREY, 2, 8, bed(WHITE, 2, 7, 1)),
             unit("Navajo Sandstone, upper", 250, WHITE, 12, 45, bed(SAND, 4, 18, 3), bed(ORANGE, 1.5, 6, 1)),
             unit("Navajo Sandstone, lower", 400, ORANGE, 14, 48, bed(TAN, 4, 20, 3), bed(RED_SAND, 3, 12, 2)),
-            unit("Kayenta Formation", 180, TAN, 4, 14, bed(RED, 1, 5, 2), bed(GRANITE, 2, 9, 2), bed(BROWN, 1, 4, 1)),
-            unit("Moenave Formation", 110, TAN, 4, 14, bed(ORANGE, 2, 11, 3), bed(RED, 1, 5, 2), bed(WHITE, 1, 3, 1)),
-            unit("Chinle Formation", 120, GREY, 3, 12, bed(PURPLE, 2, 7, 2), bed(RED, 1.5, 6, 2)),
-            unit("Moenkopi Formation", 300, TAN, 3, 14, bed(RED, 1, 5, 2), bed(WHITE, 1, 4, 2), bed(BROWN, 1.5, 6, 2)),
+            unit("Kayenta Formation", 180, TAN, 10, 24, bed(RED, 11, 24, 4), bed(MUD, 8, 15, 1), bed(BROWN, 1, 4, 3)),
+            unit("Moenave Formation", 110, RED, 9, 20, bed(ORANGE, 8, 18, 3), bed(TAN, 8, 16, 2), bed(WHITE, 1, 4, 2)),
+            unit("Chinle Formation", 120, GREY, 9, 20, bed(PURPLE, 3, 9, 2), bed(RED, 8, 14, 2), bed(WHITE, 1, 4, 2)),
+            unit("Moenkopi Formation", 300, TAN, 10, 24, bed(RED, 11, 26, 4), bed(WHITE, 2, 9, 2), bed(BROWN, 1.5, 8, 2)),
             unit("Kaibab Limestone", 90, WHITE, 4, 18, bed(GREY, 1.5, 7, 1)));
 
     private static final List<Unit> BRYCE = List.of(
@@ -90,21 +90,21 @@ final class CanyonBeds {
             unit("Straight Cliffs Formation", 300, WHITE, 5, 20, bed(YELLOW, 2, 9, 2), bed(GREY, 2, 10, 2)));
 
     private static final List<Unit> MONUMENT_VALLEY = List.of(
-            unit("Shinarump and Moenkopi", 50, BROWN, 3, 9, bed(GREY, 1.5, 6, 2), bed(RED, 2, 7, 2)),
+            unit("Shinarump and Moenkopi", 50, BROWN, 5, 12, bed(GREY, 3, 9, 2), bed(RED, 8, 12, 2)),
             unit("De Chelly Sandstone", 250, ORANGE, 14, 46, bed(TAN, 4, 18, 2), bed(RED_SAND, 3, 14, 2)),
-            unit("Organ Rock Formation", 200, TAN, 5, 18, bed(RED, 1, 4, 2), bed(GRANITE, 2, 9, 2)),
+            unit("Organ Rock Formation", 200, TAN, 10, 22, bed(RED, 12, 30, 4), bed(BROWN, 1, 4, 2)),
             // No yellow sandstone among the pinkish white: beside it and in the blue of distance it reads green.
             unit("Cedar Mesa Sandstone", 200, WHITE, 6, 24, bed(GREY, 2, 8, 1), bed(TAN, 2, 9, 1)));
 
     private static final List<Unit> CANYONLANDS = List.of(
             unit("Entrada Sandstone", 100, ORANGE, 10, 34, bed(RED_SAND, 3, 12, 1), bed(TAN, 3, 12, 1)),
             unit("Navajo Sandstone", 120, WHITE, 10, 36, bed(SAND, 4, 16, 1)),
-            unit("Kayenta Formation", 70, TAN, 3, 12, bed(RED, 1, 5, 2), bed(GRANITE, 2, 8, 2), bed(BROWN, 1, 4, 1)),
+            unit("Kayenta Formation", 70, TAN, 9, 18, bed(RED, 10, 18, 3), bed(BROWN, 1, 4, 2)),
             unit("Wingate Sandstone", 110, ORANGE, 14, 40, bed(TAN, 4, 16, 1)),
-            unit("Chinle Formation", 100, GREY, 3, 12, bed(PURPLE, 2, 7, 1), bed(RED, 2, 8, 1)),
-            unit("Moenkopi Formation", 120, TAN, 4, 14, bed(RED, 1, 5, 1), bed(BROWN, 1.5, 7, 1)),
+            unit("Chinle Formation", 100, GREY, 9, 18, bed(PURPLE, 3, 9, 1), bed(RED, 8, 15, 1), bed(WHITE, 1, 4, 1)),
+            unit("Moenkopi Formation", 120, TAN, 9, 18, bed(RED, 11, 24, 3), bed(BROWN, 1.5, 8, 2)),
             unit("White Rim Sandstone", 60, WHITE, 6, 22, bed(SAND, 3, 12, 1)),
-            unit("Organ Rock Formation", 100, TAN, 3, 13, bed(RED, 1, 5, 1), bed(GRANITE, 2, 9, 1)),
+            unit("Organ Rock Formation", 100, TAN, 9, 18, bed(RED, 11, 24, 3), bed(BROWN, 1, 4, 1)),
             unit("Cedar Mesa Sandstone", 200, WHITE, 6, 24, bed(SAND, 3, 14, 1), bed(ORANGE, 2, 10, 1)));
 
     /**
@@ -138,6 +138,9 @@ final class CanyonBeds {
             unit("red, slope", 50, GRANITE, 3, 11, bed(TAN, 1.5, 7, 3), bed(RED, 1, 3, 1)),
             unit("red, massive", 110, TAN, 12, 38, bed(MUD, 3, 11, 2), bed(ORANGE, 2, 8, 1), bed(RED, 1, 3, 1)),
             unit("red, ledges", 60, TAN, 3, 10, bed(RED, 1, 3, 1), bed(DUN, 1.5, 5, 2), bed(GRANITE, 2, 6, 2)));
+
+    /** Metres from which a bed is a band that marks its formation from afar. It thins and swells like the others, but never ends along a wall. */
+    private static final double BAND = 8;
 
     /** Blocks along a wall over which a bed swells and pinches, for the thinnest and the thickest. */
     private static final double SHORT = 110, LONG = 460;
@@ -309,10 +312,10 @@ final class CanyonBeds {
         private static int first(long span) { return (int) (span >>> 20) & 0xFFFFF; }
         private static int after(long span) { return (int) span & 0xFFFFF; }
 
-        /** Half the bed's thickness at this column: nothing where it has pinched out, over about a sixth of its length. */
+        /** Half the bed's thickness at this column: nothing where it has pinched out, over about a sixth of its length, but for a {@link #BAND}. */
         private double half(int bed) {
             double wave = column.wave[bed], across = bed * 71.3, swell = noise.applyAsDouble(x / wave + across, z / wave - across);
-            return column.thick[bed] / 2 * Mth.clamp(0.5 + 1.25 * swell, 0, 1);
+            return column.thick[bed] / 2 * Mth.clamp(0.5 + 1.25 * swell, column.thick[bed] >= BAND ? 0.75 : 0, 1);
         }
 
         /** Dark schist stood on end, cut by upright dikes and sheets of pink granite, as the Zoroaster's are. */

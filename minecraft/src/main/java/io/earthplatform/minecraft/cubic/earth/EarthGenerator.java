@@ -612,23 +612,23 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private Surface dryBare(int kind, int x, int z, int y, double steep, int voxel, ModdedBiomes modded) {
         // A dune has no rock in it, however steep.
-        if (dunes(x, z)) return drySand(kind, x, z, voxel, modded);
+        if (dunes(x, z)) return drySand(kind, x, z, 0, voxel, modded);
         Fall fall = dryFall(x, z, voxel);
         // Close by a cliff can stand between two heights of the survey.
         if (steep > 0.9 && voxel <= 2 && fall.slope() > DryGround.ROCKY || DryGround.rocky(patches::getValue, x, z, fall.slope(), voxel)) return dryRock(kind, x, z, y, fall, voxel);
         double light = brightness(x, z), sandy = DryGround.sandy(kind == DryMaps.PALE && rock(x, z) != EarthMaps.SEDIMENT, light, redness(x, z));
         if (DryMaps.bedded(kind) && fall.slope() < DryGround.ROCKY && !quick() && cachedStrata(x, z) != null) sandy = 1 - (1 - sandy) * (1 - DryGround.gathered(hollow(x, z), fall.slope()));
-        if (redCountry(x, z) || DryGround.sand(patches::getValue, x, z, sandy, voxel)) return drySand(kind, x, z, voxel, modded);
-        BlockState top = DryGround.stony(patches::getValue, kind, x, z, light, voxel);
+        if (redCountry(x, z) || DryGround.sand(patches::getValue, x, z, sandy, fall.slope(), voxel)) return drySand(kind, x, z, fall.slope(), voxel, modded);
+        BlockState top = DryGround.stony(patches::getValue, kind, x, z, light, fall.slope(), voxel);
         return new Surface(desert, top, DryGround.side(top), 0, 0, 0, 0, 0, false);
     }
 
     /** Loose sand, as red as the land is from orbit. */
-    private Surface drySand(int kind, int x, int z, int voxel, ModdedBiomes modded) {
-        BlockState top = DryGround.sandOf(patches::getValue, kind == DryMaps.RED, x, z, redness(x, z), voxel);
+    private Surface drySand(int kind, int x, int z, double slope, int voxel, ModdedBiomes modded) {
+        BlockState top = DryGround.sandOf(patches::getValue, kind == DryMaps.RED, x, z, redness(x, z), slope, voxel);
         if (top == SAND) return new Surface(desert, SAND, SANDSTONE, 0, 0, 0, 0, 0, false);
         // Biomes O' Plenty's orange sand lies between the two.
-        if (top == RED_SAND && modded.hasOrangeSand() && (mix(x, 0x4F52414EL, z) & 1) == 0) return new Surface(desert, modded.orangeSand, modded.orangeSandstone, 0, 0, 0, 0, 0, false);
+        if (top == RED_SAND && modded.hasOrangeSand() && DryGround.drift(patches::getValue, x + 9000, z, slope, voxel)) return new Surface(desert, modded.orangeSand, modded.orangeSandstone, 0, 0, 0, 0, 0, false);
         return new Surface(desert, top, top == RED_SAND ? RED_SANDSTONE : top, 0, 0, 0, 0, 0, false);
     }
 
@@ -8909,7 +8909,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (steep > 0.9 && (dryKind == DryMaps.UNKNOWN || dryKind == DryMaps.RED) && !dunes(x, z)) return new Surface(badlands, roll < 65 ? ORANGE_TERRACOTTA : Math.floorMod(y, 7) < 2 ? RED_TERRACOTTA : RED_SANDSTONE,
                     RED_SANDSTONE, 0, 0, 0, 0, 0, false);
             if (dryMaps() != null && code == WorldCoverSource.SHRUBLAND) {
-                Surface sand = drySand(dryKind, x, z, voxel, modded);
+                Surface sand = drySand(dryKind, x, z, 0, voxel, modded);
                 return new Surface(modded.dryland != savanna ? modded.dryland : desert, sand.top(), sand.under(), 0, 0, 0, 40, 40, false);
             }
             if (code == WorldCoverSource.SHRUBLAND || code == WorldCoverSource.BARE && dryKind == DryMaps.UNKNOWN || code == WorldCoverSource.BUILT_UP)
@@ -9031,7 +9031,7 @@ public class EarthGenerator extends SurfaceGenerator {
                     case HOT_DESERT -> dryKind != DryMaps.UNKNOWN ? scrubbed(dryBare(dryKind, x, z, y, steep, voxel, modded), cacti(x, z) ? 31 : 25) : new Surface(desert, rocky != null ? rocky : patch > 0.2 ? COARSE_DIRT : SAND, SANDSTONE, 0, 0, 0, 25, cacti(x, z) ? 31 : 25, false);
                     // Sagebrush and saltbush: mostly bare tan ground with low grey shrubs, grass only in patches.
                     case COLD_DESERT, COLD_STEPPE -> coldSnowy(x, z, local) ? new Surface(snowyPlains, top, DIRT, 0, 0, 0, 200, 210, false)
-                            : sagebrush(rocky != null ? rocky : patch > 0.3 || roll < 55 ? scrubGround(x, z) : GRASS, trees, modded);
+                            : sagebrush(rocky != null ? rocky : patch > 0.3 || roll < 55 ? scrubGround(x, z, voxel) : GRASS, trees, modded);
                     // Chaparral and maquis: dry where summers are hot.
                     // Maquis and garrigue: oaks and pines among the scrub, never acacias.
                     case MEDITERRANEAN -> parched(local, x, z) ? garrigue(x, z, local, patch, rocky, trees, modded)
@@ -9083,7 +9083,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 BlockState top = rocky != null ? rocky : GRASS;
                 Surface made = coldSnowy(x, z, local) ? new Surface(snowyPlains, top, DIRT, 0, 0, 0, 160, 170, false)
                         // Cold steppe, as in Mongolia and the Great Basin: tufts of grass on bare ground, about a third grass.
-                        : dry && top == GRASS && (patch > 0.35 || roll < 60) ? sagebrush(scrubGround(x, z), 0, modded)
+                        : dry && top == GRASS && (patch > 0.35 || roll < 60) ? sagebrush(scrubGround(x, z, voxel), 0, modded)
                         : grassland(top, x, z, y, local, patch, moor, roll, rocky, voxel, modded);
                 FieldRules rules = fields;
                 return rules == null ? made : rules.pasture(made, x, z, t, local.rain(), voxel, quick(), () -> hillside(x, z));
@@ -9906,7 +9906,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 int trees = local.zone() == ClimateZone.HOT_DESERT || local.rain() < 350 ? 0
                         : local.zone() == ClimateZone.HOT_STEPPE || tropicalGrassland(x, z) ? 6
                         : local.rain() < 900 ? 0 : 2;
-                yield new Surface(local.rain() < 900 ? savanna : modded.lushSavanna, top == GRASS && local.rain() < 1100 && patch > dust ? scrubGround(x, z) : top,
+                yield new Surface(local.rain() < 900 ? savanna : modded.lushSavanna, top == GRASS && local.rain() < 1100 && patch > dust ? scrubGround(x, z, voxel) : top,
                         DIRT, trees, 0, 0, 380, 390, false, Tree.ACACIA);
             }
             // Junipers on the cold steppes.
@@ -10141,8 +10141,9 @@ public class EarthGenerator extends SurfaceGenerator {
     private Surface sagebrush(BlockState top, int trees, ModdedBiomes modded) { return new Surface(modded.scrubland, top, DIRT, 2 * trees, 10, 0, 300, 310, false); }
 
     /** Bare ground between the shrubs of a dry plain: red sand on the Colorado Plateau, else tan and grey dirt. */
-    private BlockState scrubGround(int x, int z) {
-        if (redRock(x, z)) return dryMaps() == null ? RED_SAND : DryGround.sandOf(patches::getValue, false, x, z, redness(x, z), 1);
+    private BlockState scrubGround(int x, int z, int voxel) {
+        if (redRock(x, z)) return dryMaps() == null ? RED_SAND : DryGround.sandOf(patches::getValue, false, x, z, redness(x, z), 0, voxel);
+        if (dryMaps() != null) return DryGround.soil(patches::getValue, x, z, voxel);
         // Pale alkaline soil among the dirt, so from afar the ground reads the tan grey it is.
         return Math.floorMod(mix(x, 0x53414745L, z), 100) < 40 ? LIGHT_GRAY_TERRACOTTA : COARSE_DIRT;
     }
@@ -10158,17 +10159,19 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /**
      * {@link #dressed} where the rock is known: the beds show on hillsides and cliffs, and gentler ground keeps its own sand, grit and plants, where the
-     * engine laid Monument Valley's red sand over every dry floor in the world. Grass gives way to grit there, as it does in the engine's canyons.
+     * engine laid Monument Valley's red sand over every dry floor in the world. Grass gives way to grit there, as it does in the engine's canyons, but
+     * the scrub and grass the engine leaves on a canyon's benches and slopes stay.
      */
     private Surface dressedOwn(Strata.Layers rock, Surface ground, BlockState salt, int kind, int x, int z, int y, double steep, int voxel) {
         if (ground.under() == salt) return ground;
         Surface bare = dressed(rock, ground, salt, y, Double.MAX_VALUE, voxel);
         // The plateau tops, and woods anywhere on gentle ground.
         if (bare == ground) return ground;
+        if (kind == DryMaps.RED && (ground.trees() > 0 || ground.top() == GRASS) && dressed(rock, ground, salt, y, stepped(steep, voxel), voxel) == ground) return ground;
         double slope = dryFall(x, z, voxel).slope();
         if (steep > 0.9 && voxel <= 2 && slope > DryGround.ROCKY || DryGround.rocky(patches::getValue, x, z, slope, voxel)) return bare;
         if (ground.trees() > 0 || ground.top() != GRASS || kind != DryMaps.RED) return ground;
-        BlockState top = DryGround.stony(patches::getValue, kind, x, z, brightness(x, z), voxel);
+        BlockState top = redCountry(x, z) ? DryGround.sandOf(patches::getValue, true, x, z, redness(x, z), slope, voxel) : DryGround.stony(patches::getValue, kind, x, z, brightness(x, z), slope, voxel);
         return new Surface(ground.biome(), top, DryGround.side(top), 0, 0, 0, 25, 25, false);
     }
 

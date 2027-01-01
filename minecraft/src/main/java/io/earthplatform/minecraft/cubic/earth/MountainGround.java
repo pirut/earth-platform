@@ -192,7 +192,7 @@ final class MountainGround {
     }
 
     /** How much of a mark so many blocks wide a voxel still shows: all of it at five voxels, nothing at two. */
-    private static double kept(double wide, int voxel) { return Mth.clamp((wide / voxel - 2) / 3, 0, 1); }
+    static double kept(double wide, int voxel) { return Mth.clamp((wide / voxel - 2) / 3, 0, 1); }
 
     /**
      * Bare lava country: long streams down the slope, black where they are young and grey where they have weathered, on smooth dark
