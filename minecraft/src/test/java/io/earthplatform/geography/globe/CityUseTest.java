@@ -321,7 +321,7 @@ class CityUseTest {
         // One footprint in the west; the east has it as two of the same height, one partly on the other.
         byte[] west = CityFixture.building(9, box(4030, 100, 4120, 160));
         for (int height : new int[]{9, 10}) {
-            byte[] east = CityFixture.join(CityFixture.building(height, box(-66, 100, 24, 140)), CityFixture.building(height, box(-66, 120, 24, 160)));
+            byte[] choir = CityFixture.join(CityFixture.building(height, box(-66, 100, 24, 140)), CityFixture.building(height, box(-66, 120, 24, 160)));
             if (height == 9) assertEquals(1, along(world(west, east), true).size());
             for (int newer : new int[]{8191, 8192}) assertEquals(1, along(mixed(west, east, newer), true).size(), height + ", newer " + newer);
         }
@@ -467,7 +467,7 @@ class CityUseTest {
         for (boolean first : new boolean[]{true, false}) {
             // The point is in one tile only, beside all parts, and further from the other than it reaches.
             byte[] point = tagged("place_of_worship", "christian", first ? 4020 : 75, 105);
-            Path world = first ? world(CityFixture.join(nave, point), east) : world(nave, CityFixture.join(east, point));
+            Path world = first ? world(CityFixture.join(nave, point), choir) : world(nave, CityFixture.join(choir, point));
             Set<Long> places = new HashSet<>();
             for (int[] order : new int[][]{{-40, 30}, {30, -40}}) {
                 CitySource source = source(world, true);
@@ -477,7 +477,11 @@ class CityUseTest {
                     assertEquals(CityKind.CHURCH, part.kind());
                     assertNotNull(part.place(), "from " + x);
                     places.add(part.place().id());
-                    assertEquals(96, part.place().rings().getFirst()[2] - part.place().rings().getFirst()[0], 8, "all of the outline");
+                    // Joined outlines can begin at any corner.
+                    double[] ring = part.place().rings().getFirst();
+                    double west = ring[0], east = west;
+                    for (int i = 2; i < ring.length; i += 2) { west = Math.min(west, ring[i]); east = Math.max(east, ring[i]); }
+                    assertEquals(96, east - west, 8, "all of the outline");
                 }
                 // The chapel is another part of the same place. The house next door is none, and the outline itself is no building.
                 var all = source.query(-60, 50, 160).buildings();
@@ -489,7 +493,7 @@ class CityUseTest {
         }
         // Only places of worship, and only by a point that names them.
         for (byte[] other : new byte[][]{tagged("hospital", "hospital", 75, 105), landuse("cemetery", 0, 0, 400, 400), new byte[0]})
-            assertTrue(source(world(nave, CityFixture.join(east, other)), true).query(-60, 50, 160).buildings().stream().allMatch(b -> b.place() == null));
+            assertTrue(source(world(nave, CityFixture.join(choir, other)), true).query(-60, 50, 160).buildings().stream().allMatch(b -> b.place() == null));
     }
 
     @Test void partsInheritTheirParentsUse() {
