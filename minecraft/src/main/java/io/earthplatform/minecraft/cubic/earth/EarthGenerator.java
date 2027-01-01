@@ -1233,6 +1233,35 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Level 0 stands for cubes: one-block voxels, read like far level 1. */
     @Override protected void farGround(int level, int x, int z, int[] out) {
         farGround(elevation(zoom(Math.max(1, level)), 1 << level), level, x, z, out);
+        if (level == 0 && fields != null) sampledGrounds.get().keep(x, z, out[0]);
+    }
+
+    /**
+     * The one-block grounds this thread sampled last, in worlds with fields: a column's step faces are told by the ground
+     * beside it, which was sampled just before it, for near cubes and for far columns alike.
+     */
+    private static final class Sampled {
+        // Room for the 18 by 18 columns a cube column or a far column samples, each in a place of its own.
+        private final int[] xs = new int[2048], zs = new int[2048], ys = new int[2048];
+        private final boolean[] held = new boolean[2048];
+
+        private static int slot(int x, int z) { return x & 63 | (z & 31) << 6; }
+
+        void keep(int x, int z, int y) {
+            int at = slot(x, z);
+            xs[at] = x;
+            zs[at] = z;
+            ys[at] = y;
+            held[at] = true;
+        }
+    }
+
+    private final ThreadLocal<Sampled> sampledGrounds = ThreadLocal.withInitial(Sampled::new);
+
+    private int groundBeside(int x, int z) {
+        Sampled sampled = sampledGrounds.get();
+        int at = Sampled.slot(x, z);
+        return sampled.held[at] && sampled.xs[at] == x && sampled.zs[at] == z ? sampled.ys[at] : surfaceY(x, z);
     }
 
     private void farGround(GlobalElevation dem, int level, int x, int z, int[] out) {
@@ -7474,8 +7503,8 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Whether a column beside this one has lower ground, so that a side of this one's ground is seen. */
     private boolean stepsDown(int x, int z) {
-        int y = surfaceY(x, z);
-        return surfaceY(x - 1, z) < y || surfaceY(x + 1, z) < y || surfaceY(x, z - 1) < y || surfaceY(x, z + 1) < y;
+        int y = groundBeside(x, z);
+        return groundBeside(x - 1, z) < y || groundBeside(x + 1, z) < y || groundBeside(x, z - 1) < y || groundBeside(x, z + 1) < y;
     }
 
     /**
