@@ -82,6 +82,24 @@ class CityInteriorTest {
     }
 
     /** All that is inside the walls of a home, by place. */
+    /** What the game itself makes of steps when something beside them changes. */
+    private static final java.lang.reflect.Method SHAPE;
+    static {
+        try { SHAPE = net.minecraft.world.level.block.StairBlock.class.getDeclaredMethod("getStairsShape", BlockState.class, net.minecraft.world.level.BlockGetter.class, BlockPos.class); }
+        catch (NoSuchMethodException e) { throw new AssertionError(e); }
+        SHAPE.setAccessible(true);
+    }
+
+    private static net.minecraft.world.level.BlockGetter view(Map<BlockPos, BlockState> blocks) {
+        return new net.minecraft.world.level.BlockGetter() {
+            @Override public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos at) { return null; }
+            @Override public BlockState getBlockState(BlockPos at) { return blocks.getOrDefault(at, Blocks.STONE.defaultBlockState()); }
+            @Override public net.minecraft.world.level.material.FluidState getFluidState(BlockPos at) { return getBlockState(at).getFluidState(); }
+            @Override public int getHeight() { return 384; }
+            @Override public int getMinBuildHeight() { return -64; }
+        };
+    }
+
     private record Inside(CityFront.Kit kit, CityBuilding home, HomePlan plan, Map<BlockPos, BlockState> blocks) {
         static Inside of(CityFront.Kit kit, CityBuilding home) {
             HomePlan plan = home.rooms().plan;
@@ -382,10 +400,10 @@ class CityInteriorTest {
         assertTrue(curtains > .8 * n && pictures > .8 * n && plants > .8 * n && beds > .97 * n, found);
     }
 
-    /** One colour and two arms to a sofa, a coloured bed, curtains of plain wood at one window of a room, and lanterns out in the country only. */
-    @Test void homesOfTodayAreCalm() {
+    /** One colour and arms to a sofa that stay when a block beside it changes, a coloured bed, curtains of plain wood at one window of a room, and lanterns out in the country only. */
+    @Test void homesOfTodayAreCalm() throws Exception {
         Set<Block> plain = Set.of(Blocks.BIRCH_TRAPDOOR, Blocks.SPRUCE_TRAPDOOR, Blocks.DARK_OAK_TRAPDOOR);
-        int sofas = 0, rugs = 0, sunk = 0, beds = 0, doubles = 0;
+        int arms = 0, sofas = 0, rugs = 0, sunk = 0, beds = 0, doubles = 0;
         for (Inside in : all()) {
             // There are no other houses in these streets.
             assertEquals(in.kit != CityFront.JAPANESE, in.kinds().contains(Blocks.LANTERN) || in.kinds().contains(Blocks.WALL_TORCH), "an old house by itself, in " + in.kit);
@@ -408,8 +426,8 @@ class CityInteriorTest {
                     case "SOFA", "WIDE_SOFA" -> {
                         int part = HomeCell.part(cell), last = HomeCell.furniture(cell).parts() - 1;
                         if (part == 0) sofas++;
-                        var shape = state.getValue(net.minecraft.world.level.block.StairBlock.SHAPE).getSerializedName();
-                        assertEquals(part == 0 ? "inner_right" : part == last ? "inner_left" : "straight", shape);
+                        if (state.getValue(net.minecraft.world.level.block.StairBlock.SHAPE) != net.minecraft.world.level.block.state.properties.StairsShape.STRAIGHT) arms++;
+                        assertEquals(state.getValue(net.minecraft.world.level.block.StairBlock.SHAPE), SHAPE.invoke(null, state, view(in.blocks), at), kind + " part " + part);
                     }
                     case "BED" -> {
                         assertFalse(Set.of(Blocks.WHITE_BED, Blocks.LIGHT_GRAY_BED, Blocks.GRAY_BED).contains(state.getBlock()));
@@ -425,7 +443,7 @@ class CityInteriorTest {
             }
         }
         System.out.println(all().size() + " homes: " + sofas + " sofas, " + doubles + " double beds of " + (beds - doubles) + ", " + sunk + " lamps in ceilings");
-        assertTrue(sofas > all().size() * 3 / 4 && doubles * 2 > beds - doubles && rugs > 0 && sunk > 0, sofas + " sofas, " + doubles + " of " + (beds - doubles) + " beds, " + sunk + " lamps");
+        assertTrue(arms > sofas && sofas > all().size() * 3 / 4 && doubles * 2 > beds - doubles && rugs > 0 && sunk > 0, sofas + " sofas with " + arms + " arms, " + doubles + " of " + (beds - doubles) + " beds, " + sunk + " lamps");
         // With neighbours a house is one of today.
         Street street = new Street(CityFront.DUTCH);
         for (int i = 1; i < 6; i++) street.add(100 + i, i * 14, 10, 11, 9);

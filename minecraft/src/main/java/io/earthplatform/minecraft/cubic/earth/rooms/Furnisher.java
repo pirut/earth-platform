@@ -291,6 +291,7 @@ final class Furnisher {
             int c = cell + right * w + ahead * d;
             if (!free(c) || tall && byWindow(c) || site.clear(floor, c) < size) return Float.NEGATIVE_INFINITY;
         }
+        if (tall && byDoor(cell, f, width, depth)) return Float.NEGATIVE_INFINITY;
         int clear = 0;
         if ((flags & DEEP) != 0) for (int w = 0; w < width; w++) {
             int back = cell + right * w + ahead * (depth + 1);
@@ -308,12 +309,14 @@ final class Furnisher {
         for (int beside = cell - right, k = 0; k < 2; beside = cell + right * width, k++)
             if ((flags & OPEN) == 0 ? wall(beside) : room[beside] == here && !solid[beside]) value += 1.5f;
         if ((flags & VIEW) != 0 && view > 0) value += 2.5f;
-        // Whoever comes in should see the room, and not the side of a cupboard.
-        if (tall) for (int w = -1; w <= width; w++) for (int d = -1; d <= depth; d++) if (layout.gap[cell + right * w + ahead * d] || cell + right * w + ahead * d == entrance) {
-            if (width * depth == 1 && !needed) return Float.NEGATIVE_INFINITY;
-            value -= 3;
-        }
         return value;
+    }
+
+    /** Whether something would stand beside a door, if only across a corner: whoever comes in should see the room, and not the side of a cupboard. */
+    private boolean byDoor(int cell, int f, int width, int depth) {
+        int ahead = site.step[f], right = site.step[f + 1 & 3];
+        for (int w = -1; w <= width; w++) for (int d = -1; d <= depth; d++) if (layout.gap[cell + right * w + ahead * d] || cell + right * w + ahead * d == entrance) return true;
+        return false;
     }
 
     /** Whether one can walk up to a piece from some side. */
@@ -463,6 +466,7 @@ final class Furnisher {
                 if (area >= 18) place(Furniture.BIG_PLANT, 0);
                 if (area >= 22 && place(Furniture.SOFA, FRONT | FLUSH)) place(Furniture.BOOKSHELF, FRONT | FLUSH);
                 if (area >= 30) place(Furniture.ARMCHAIR, VIEW);
+                corners(area - 34, false);
                 if (area >= 14) rug(area >= 26 ? Furniture.LARGE_RUG : Furniture.RUG);
             }
         }
@@ -517,6 +521,7 @@ final class Furnisher {
         if (area >= 22) place(Furniture.BIG_PLANT, 0);
         if (area >= 24) place(Furniture.FLOOR_LAMP, 0);
         if (area >= 32 && place(Furniture.SOFA, FRONT | FLUSH)) corner(false);
+        corners(area - 36, false);
         rug(area >= 26 ? Furniture.LARGE_RUG : area >= 14 ? Furniture.BIG_RUG : Furniture.RUG);
     }
 
@@ -570,7 +575,7 @@ final class Furnisher {
     }
 
     private boolean unitAt(Furniture kind, int cell, Side side) {
-        if (!free(cell) || !occupy(cell, side.ordinal(), 1, 1, kind.tall(), 2)) return false;
+        if (!free(cell) || kind.tall() && byDoor(cell, side.ordinal(), 1, 1) || !occupy(cell, side.ordinal(), 1, 1, kind.tall(), 2)) return false;
         write(kind, cell, side);
         return true;
     }
@@ -601,8 +606,14 @@ final class Furnisher {
         if (area >= 20) place(Furniture.PLANT, VIEW);
         if (area >= 24) place(Furniture.BIG_PLANT, 0);
         if (area >= 30 || !hearth && area >= 18) sideboard();
-        // A large room has a corner for each thing people do in it.
-        for (int left = area - 46, corner = dice.below(4); left > 0; left -= 26, corner++) switch (corner & 3) {
+        corners(area - 46, true);
+        Furniture rug = area >= 20 ? Furniture.LARGE_RUG : area >= 14 ? Furniture.BIG_RUG : Furniture.RUG;
+        if (low < 0 || !round(low, along, Furniture.LARGE_RUG) && !round(low, along, Furniture.BIG_RUG)) rug(rug);
+    }
+
+    /** A large room has a corner for each thing people do in it. */
+    private void corners(int area, boolean table) {
+        for (int left = area, corner = dice.below(4); left > 0; left -= 26, corner++) switch (corner & 3) {
             case 0 -> {
                 if (!place(Furniture.WIDE_SOFA, FRONT | FLUSH)) break;
                 Side side = facing;
@@ -621,11 +632,9 @@ final class Furnisher {
             default -> {
                 sideboard();
                 place(Furniture.BIG_PLANT, 0);
-                if (left > 26) dine(Furniture.SMALL_TABLE, Furniture.CHAIR);
+                if (table && left > 26) dine(Furniture.SMALL_TABLE, Furniture.CHAIR);
             }
         }
-        Furniture rug = area >= 20 ? Furniture.LARGE_RUG : area >= 14 ? Furniture.BIG_RUG : Furniture.RUG;
-        if (low < 0 || !round(low, along, Furniture.LARGE_RUG) && !round(low, along, Furniture.BIG_RUG)) rug(rug);
     }
 
     /** A low table before the sofa just placed, with a way between them. Gives the block it stands in, or -1. */

@@ -671,6 +671,33 @@ class CityIndoorsShapesTest {
         assertEquals(whole.bytes(), read.bytes(), "bytes of what was only read");
     }
 
+    /** A step leads up to the door of a part whose floor is a block higher. Who climbs it needs 1.8 blocks over the step, and over what is behind them. */
+    @Test void nobodyHitsTheirHeadOnAStepUpToADoor() {
+        int steps = 0;
+        for (int seed = 0; seed < 60; seed++) {
+            Town town = new Town();
+            town.edge = 8 + seed % 20;
+            town.rise = 1;
+            CityUse use = new CityUse[]{CityUse.OFFICE, CityUse.RETAIL, CityUse.HEALTH}[seed % 3];
+            // The one in the middle has no wall on the street.
+            for (int k = 0; k < 9; k++) town.add(60 + k, use, 5 + seed % 2, box(k % 3 * 12, k / 3 * 12, 12, 12));
+            for (Building each : List.copyOf(town.buildings)) {
+            CityBuilding front = town.building(each, 1234);
+            if (front.rooms().storeys == null) continue;
+            for (var way : CityIndoors.of(front).premises().ways()) {
+                if (!way.up()) continue;
+                steps++;
+                for (int k = 0; k < 2; k++) {
+                    CityBuilding.Slice s = front.sample(way.x() - k * way.out().dx + .5, way.z() - k * way.out().dz + .5, 1);
+                    for (int h = 2; h <= 3; h++) assertTrue(s.state(front.bottom() + h, 1, CitySampling.NEAR).getCollisionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO).isEmpty(),
+                            use + ", " + k + " before the door at height " + h + ": " + s.state(front.bottom() + h, 1, CitySampling.NEAR));
+                }
+            }
+        }
+        }
+        assertTrue(steps > 5, steps + " steps");
+    }
+
     /** A neighbor that starts higher on a slope stands on a foundation, and that goes down through what this one would have for rooms. */
     @Test void aFoundationUpTheSlopeTakesTheRoomsItGoesThrough() {
         for (int rise : new int[]{3, 6, 11, 30}) {
@@ -720,6 +747,32 @@ class CityIndoorsShapesTest {
             sum += held(field.get(o), known);
         }
         return sum;
+    }
+
+    /** Over where a stairwell ends there are rooms like all others, with a whole floor and the lamps of the storey below in it. */
+    @Test void nothingIsLeftOfAStairwellOverItsEnd() {
+        Town town = new Town();
+        CityBuilding b = town.add(22, CityUse.OFFICE, 40, box(0, 0, 60, 40));
+        var all = CityIndoors.of(b).premises();
+        int lamps = 0;
+        // Eight blocks up, which is two storeys.
+        for (int from = 6; from < 50; from += 4) for (int row = 6; row < 30; row += 3) {
+        var shaft = new io.earthplatform.minecraft.cubic.earth.rooms.Shaft(from, row, Side.EAST, false);
+        if (!shaft.apart(all.shafts().getFirst())) continue;
+        Storeys storeys = new Storeys(new Premises(all.minX(), all.minZ(), all.width(), all.depth(), all.seed(), all.tiers(), all.tier(), all.glass(), all.heights(), all.uses(), all.frame(),
+                List.of(all.shafts().getFirst(), shaft), new int[]{0, 8}, 0, all.ways(), all.lifts()));
+        for (int f = 0; f < storeys.floors(); f++) for (int c = 0; c < 8; c++) {
+            int x = shaft.cellX(c), z = shaft.cellZ(c);
+            assertEquals(f < 2, storeys.stairwell(x, f, z), "storey " + f);
+            assertTrue(storeys.stairwell(all.shafts().getFirst().cellX(c), f, all.shafts().getFirst().cellZ(c)));
+            if (f < 2) continue;
+            int lamp = storeys.at(x, storeys.base(f + 1) - 1, z);
+            if (lamp == HomeCell.AIR || HomeCell.element(lamp) != Element.LIGHT || f + 1 == storeys.floors()) continue;
+            lamps++;
+            assertEquals(Mount.INSET, HomeCell.mount(lamp), "a lamp over the stairs on storey " + f);
+        }
+        }
+        assertTrue(lamps > 0, lamps + " lamps over the end of the stairs");
     }
 
     /** A flight that ends half way up does not keep the storeys over it from sharing their plans. */

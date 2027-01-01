@@ -94,7 +94,7 @@ public record Premises(int minX, int minZ, int width, int depth, long seed, byte
     /** Whether the ceiling over a column is the floor of a room, where a lamp can lie in it. */
     boolean roomOver(int floor, int i) {
         if (floor + 1 >= heights.length || cells(floor + 1)[i] != HomeShape.INSIDE || cells(floor)[i] != HomeShape.INSIDE) return false;
-        for (Shaft shaft : shafts) for (int k = 0; k < Shaft.CELLS; k++) if (index(shaft.cellX(k), shaft.cellZ(k)) == i) return false;
+        for (int s = 0; s < shafts.size(); s++) if (last(s) > floor) for (int k = 0; k < Shaft.CELLS; k++) if (index(shafts.get(s).cellX(k), shafts.get(s).cellZ(k)) == i) return false;
         return true;
     }
 

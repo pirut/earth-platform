@@ -133,7 +133,7 @@ class CityKindsTest {
 
     /** Under white or light grey ceilings with the lamps in them, and no lantern: a hospital, a school, offices and a shop below others. */
     @Test void brightRoomsHaveLightCeilingsAndNoLanterns() {
-        int hung = 0;
+        int hung = 0, windows = 0;
         Set<Block> light = Set.of(Blocks.WHITE_CONCRETE, Blocks.WHITE_WOOL, Blocks.PEARLESCENT_FROGLIGHT);
         for (CityUse use : new CityUse[]{CityUse.HEALTH, CityUse.EDUCATION, CityUse.OFFICE, CityUse.RETAIL, CityUse.LODGING}) for (int id = 0; id < 4; id++) {
             CityBuilding b = building(new Town(), 20 + id, use, CityKind.NONE, 18, CityIndoorsTest.turned(CityIndoorsTest.box(0, 0, 46, 20), 20));
@@ -142,10 +142,12 @@ class CityKindsTest {
             for (int z = (int) b.minZ; z <= b.maxZ; z++) for (int x = (int) b.minX; x <= b.maxX; x++) {
                 CityBuilding.Slice column = b.sample(x + .5, z + .5, 1);
                 // Stairs have a tone of their own.
-                if (column == null || column.edge() || s.stairwell(x, z)) continue;
+                if (column == null || column.edge() || s.stairwell(x, 0, z)) continue;
                 int last = s.floors() - 1, high = s.base(last + 1) - 1;
                 if (high - s.base(last) > 2 && !s.use(last).name().equals("FLATS") && s.at(x, high, z) == HomeCell.AIR) {
-                    assertEquals(Blocks.SMOOTH_QUARTZ_SLAB, column.state(b.bottom() + high, 1, CitySampling.NEAR).getBlock(), use + ": under the roof");
+                    boolean window = column.state(b.bottom() + high + 1, 1, CitySampling.NEAR).getBlock() instanceof net.minecraft.world.level.block.StainedGlassBlock;
+                    assertEquals(window ? Blocks.AIR : Blocks.SMOOTH_QUARTZ_SLAB, column.state(b.bottom() + high, 1, CitySampling.NEAR).getBlock(), use + ": under the roof");
+                    if (window) windows++;
                     hung++;
                 }
                 for (int f = 0; f + 1 < s.floors(); f++) {
@@ -165,7 +167,50 @@ class CityKindsTest {
             }
             assertTrue(lamps >= 5 * (s.floors() - 1) && mats > lamps / 3, use + ": " + lamps + " lamps, " + mats + " mats in " + s.floors() + " storeys");
         }
-        assertTrue(hung > 3000, hung + " blocks of ceiling under roofs");
+        assertTrue(hung > 3000 && windows > 100, hung + " blocks of ceiling under roofs, " + windows + " below windows");
+    }
+
+    /** A tower that steps back has a roof over the rooms that end there, and a ceiling under it. */
+    @Test void terracesHaveCeilingsToo() {
+        CityBuilding b = building(new Town(), 23, CityUse.OFFICE, CityKind.NONE, 150, CityIndoorsTest.box(0, 0, 60, 52));
+        var s = b.rooms().storeys;
+        int hung = 0;
+        for (int f = 0; f + 1 < s.floors(); f++) for (int z = (int) b.minZ; z <= b.maxZ; z++) for (int x = (int) b.minX; x <= b.maxX; x++) {
+            int high = s.base(f + 1) - 1;
+            if (!s.inside(x, f, z) || s.inside(x, f + 1, z) || s.stairwell(x, f, z) || s.at(x, high, z) != HomeCell.AIR || high - s.base(f) < 3) continue;
+            assertEquals(Blocks.SMOOTH_QUARTZ_SLAB, b.sample(x + .5, z + .5, 1).state(b.bottom() + high, 1, CitySampling.NEAR).getBlock(), "over storey " + f + " at " + x + ", " + z);
+            hung++;
+        }
+        assertTrue(hung > 100, hung + " blocks of ceiling under terraces");
+    }
+
+    /** Candles, pots and cakes stand on something flat, and a crate gives nothing away. */
+    @Test void goodsStandOnShelves() {
+        int goods = 0;
+        for (Look look : LOOKS) for (int id = 6; id < 10; id++) {
+            Walk walk = walk(id, look.use, look.kind, 5, CityIndoorsTest.box(0, 0, 30, 22));
+            for (int i = walk.w * walk.d; i < walk.blocks.length; i++) {
+                BlockState state = walk.blocks[i], below = walk.blocks[i - walk.w * walk.d];
+                if (state.is(Blocks.COMPOSTER)) assertTrue(state.getValue(net.minecraft.world.level.block.ComposterBlock.LEVEL) < 7, look.kind + ": a full crate");
+                if (!(state.getBlock() instanceof net.minecraft.world.level.block.CandleBlock || state.getBlock() instanceof net.minecraft.world.level.block.FlowerPotBlock || state.is(Blocks.CAKE))) continue;
+                goods++;
+                assertTrue(below.isFaceSturdy(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO, net.minecraft.core.Direction.UP, net.minecraft.world.level.block.SupportType.CENTER), look.kind + ": " + state + " on " + below);
+            }
+        }
+        assertTrue(goods > 300, goods + " small things");
+    }
+
+    /** In high bright halls the lamps hang on chains, and the light hangs on down from there. */
+    @Test void tubesOnChainsHangDown() {
+        int hung = 0;
+        for (Look look : LOOKS) for (int id = 6; id < 9; id++) for (int height : new int[]{5, 9, 12}) {
+            Walk walk = walk(id, look.use, look.kind, height, CityIndoorsTest.box(0, 0, 34, 24));
+            for (int i = 0; i < walk.blocks.length - walk.w * walk.d; i++) if (walk.blocks[i].is(Blocks.END_ROD) && walk.blocks[i + walk.w * walk.d].is(Blocks.CHAIN)) {
+                hung++;
+                assertEquals(net.minecraft.core.Direction.DOWN, walk.blocks[i].getValue(net.minecraft.world.level.block.EndRodBlock.FACING), look.kind + " " + height);
+            }
+        }
+        assertTrue(hung > 10, hung + " lamps on chains");
     }
 
     /** Nobody lives or works by the light of a torch today, and there is a mat inside the front door. */
