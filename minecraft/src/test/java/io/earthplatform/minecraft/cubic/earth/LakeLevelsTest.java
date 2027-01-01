@@ -1545,11 +1545,11 @@ class LakeLevelsTest {
             LakeLevels.Ground ground = (x, z) -> lagoon.at(x, z) ? -1.5 : of.shore;
             assertEquals(of.level, only(beside(of.sea, lagoon, ground), columns(lagoon, -400, -400, 400, 400, 9)).surface(), 1e-6, of.toString());
         }
-        // An arm that opens on it, read two metres over the sea, is one with it; behind a strip of land it is a lake of its own.
-        for (int gap : new int[] {0, 24}) {
-            Wet arm = box(390 + gap, -60, 900, 60), whole = (x, z) -> lagoon.at(x, z) && x < 390 || arm.at(x, z);
-            LakeLevels levels = beside(true, whole, (x, z) -> arm.at(x, z) ? 2 : lagoon.at(x, z) ? -1.5 : 3);
-            for (int[] at : columns(arm, 480, -60, 900, 60, 9)) assertEquals(gap == 0 ? 0 : 2, levels.at(at[0], at[1]).surface(), 1e-6, "gap " + gap);
+        // A basin that opens on it, read two metres over the sea, is one with it. One behind a strip of land, or well over the sea, is a lake of its own.
+        for (double[] of : new double[][] {{0, 2, 0}, {24, 2, 2}, {0, 9, 9}}) {
+            Wet basin = circle(700 + (int) of[0], 0, 390), whole = (x, z) -> lagoon.at(x, z) && x < 390 || basin.at(x, z) && x >= 390 + of[0];
+            LakeLevels levels = beside(true, whole, (x, z) -> !whole.at(x, z) ? 10 : x >= 390 ? of[1] : -1.5);
+            for (int[] at : columns(basin, 600, -300, 1000, 300, 19)) assertEquals(of[2], levels.at(at[0], at[1]).surface(), 1e-6, Arrays.toString(of));
         }
         // Over the sea it was measured there, and stays: Slapton Ley stands 3 m over the beach before it.
         assertEquals(1.5, only(beside(true, lagoon, (x, z) -> lagoon.at(x, z) ? 1.5 : 3), columns(lagoon, -400, -400, 400, 400, 9)).surface(), 1e-6);
