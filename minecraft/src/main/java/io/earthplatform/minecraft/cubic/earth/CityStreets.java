@@ -121,7 +121,9 @@ final class CityStreets {
     private final RotatingCache<Long, Door[]> doors = new RotatingCache<>(1024);
     private final RotatingCache<Long, End[]> ends = new RotatingCache<>(1024);
     private final RotatingCache<Long, Pass[]> passes = new RotatingCache<>(1024);
-    private final RotatingCache<Road, CityRoads> designs = new RotatingCache<>(8192);
+    /** Profiles, which go by the houses beside a street, and how those were laid then. */
+    private record Designs(int laid, RotatingCache<Road, CityRoads> kept) {}
+    private volatile Designs designs = new Designs(0, new RotatingCache<>(8192));
 
     /** {@code houses} gives the buildings as they are built, where tall ones can be in parts, and {@code resolve} makes one. */
     CityStreets(CityPlan.Terrain terrain, Query query, Query houses, Function<CitySource.Building, CityBuilding> resolve) {
@@ -131,6 +133,9 @@ final class CityStreets {
         this.resolve = resolve;
     }
 
+    /** The key of a square for what goes by the houses in it. */
+    private long town(int cx, int cz) { return ((long) cx << 32) ^ (cz & 0xffffffffL) ^ terrain.housesLaid() * 0x9E3779B97F4A7C15L; }
+
     void shed() {
         nodes.shed();
         lots.shed();
@@ -138,7 +143,7 @@ final class CityStreets {
         doors.shed();
         ends.shed();
         passes.shed();
-        designs.shed();
+        designs.kept.shed();
     }
 
     // Height --------------------------------------------------------------------------------------
@@ -310,7 +315,7 @@ final class CityStreets {
      * by what is missing, but not below the ground. If that is too much they stay as they are, and end at the deck.
      */
     private Pass[] passes(int cx, int cz) {
-        long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+        long key = town(cx, cz);
         Pass[] known = passes.get(key);
         if (known != null) return known;
         List<Pass> found = new ArrayList<>();
@@ -601,7 +606,7 @@ final class CityStreets {
     // Doors ---------------------------------------------------------------------------------------
 
     private Door[] doors(int cx, int cz) {
-        long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+        long key = town(cx, cz);
         Door[] known = doors.get(key);
         if (known != null) return known;
         List<Door> found = new ArrayList<>();
@@ -669,7 +674,7 @@ final class CityStreets {
 
     private Lots lots(int x, int z) {
         int cx = Math.floorDiv(x, LOT), cz = Math.floorDiv(z, LOT);
-        long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+        long key = town(cx, cz);
         Lots known = lots.get(key);
         if (known != null) return known;
         int x0 = cx * LOT, z0 = cz * LOT, count = 0;
@@ -730,7 +735,7 @@ final class CityStreets {
      * tall ones. A farm with large sheds has neither.
      */
     private double core(int cx, int cz) {
-        long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+        long key = town(cx, cz);
         Double known = cores.get(key);
         if (known != null) return known;
         Lots here = lots(cx * LOT, cz * LOT);
@@ -819,12 +824,15 @@ final class CityStreets {
 
     /** The profile of a street that is not a bridge, at the scale of its middle so that every chunk it runs through makes the same one. */
     CityRoads design(Road road, int rank) {
-        CityRoads design = designs.get(road);
+        Designs now = designs;
+        int laid = terrain.housesLaid();
+        if (now.laid != laid) designs = now = new Designs(laid, new RotatingCache<>(8192));
+        CityRoads design = now.kept.get(road);
         if (design != null) return design;
         RoadInfo info = road.info();
         double scale = scale(road);
         design = CityRoads.design(road, rank, scale, info == null || road.dirt() || fast(road) ? null : section(road, info, rank, scale));
-        designs.put(road, design);
+        now.kept.put(road, design);
         return design;
     }
 

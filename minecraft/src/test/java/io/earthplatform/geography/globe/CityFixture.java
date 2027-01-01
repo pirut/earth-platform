@@ -146,6 +146,12 @@ public final class CityFixture {
         try (var all = Files.walk(folder)) { for (Path file : all.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(file); }
     }
 
+    /** Has houses laid at once with what data there is, and looks for the rest whenever asked. */
+    public static void hurry(CityInfill infill) {
+        infill.patience = -1_000_000_000L;
+        infill.every = 0;
+    }
+
     /** A tile of {@link RoadMap}, at its zoom, for worlds that have their roads taken out of the ground. */
     public static void writeRoads(Path world, int x, int y, byte[] bytes) throws IOException {
         write(world.resolve("roads"), x, y, "20260101_000000_pt", bytes);

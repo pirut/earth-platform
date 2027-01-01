@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * missing ones on threads of its own, so no caller waits long and no lookup reads a file.
  *
  * <p>One thread reads sheets saved on disk, which takes a few milliseconds each. Only what is not saved goes on to the
- * other, which downloads: one transfer at a time, and none during a {@link #hold}. A sheet that could not be had is left
+ * other, which downloads: one transfer at a time, and none but urgent ones during a {@link #hold}. A sheet that could not be had is left
  * alone for a while, however often it is asked for; in a game without a network, for good.
  *
  * <p>A caller asks for the {@link Cells} round some places, gets what memory has, and the rest is asked for. Cells
@@ -103,6 +103,8 @@ public final class BuildingHeightMap implements AutoCloseable {
         volatile long asked;
         /** Whether it must be downloaded, and whether that has begun. */
         volatile boolean unsaved, started;
+        /** Whether someone who asked does not wait for the end of a {@link #hold}. */
+        volatile boolean urgent;
         Load(long key, long turn) {
             this.key = key;
             this.turn = turn;
@@ -211,11 +213,14 @@ public final class BuildingHeightMap implements AutoCloseable {
      *                       does, and waits for sheets saved on disk, though never past this long after a sheet was
      *                       first asked for. It never waits for a download
      */
-    public Cells cells(List<double[]> places, int margin, long patienceMillis) {
+    public Cells cells(List<double[]> places, int margin, long patienceMillis) { return cells(places, margin, patienceMillis, false); }
+
+    /** @param urgent whether the sheets are downloaded before others, and during a {@link #hold} too */
+    public Cells cells(List<double[]> places, int margin, long patienceMillis, boolean urgent) {
         Cells found = cells(places, margin);
         while (patienceMillis > 0 && !found.whole() && !found.tooMany()) {
             boolean layout = found.grid == null, came = false;
-            request(found.missing);
+            request(found.missing, urgent);
             for (long key : found.missing) {
                 Load load = loads.get(key);
                 came |= load == null || await(load, patienceMillis);
@@ -315,7 +320,9 @@ public final class BuildingHeightMap implements AutoCloseable {
     private static final long FIRST = Long.MIN_VALUE;
 
     /** Asks for sheets. All are looked for on disk before the first is downloaded, so that neighbours come together. */
-    private void request(long[] keys) {
+    private void request(long[] keys) { request(keys, false); }
+
+    private void request(long[] keys, boolean urgent) {
         List<Load> mine = new ArrayList<>();
         for (long key : keys) {
             if (closed || waiting(key)) continue;
@@ -323,7 +330,9 @@ public final class BuildingHeightMap implements AutoCloseable {
             if (theirs == null) theirs = loads.putIfAbsent(key, load = new Load(key, order.getAndIncrement()));
             if (theirs != null) theirs.ask();
             else mine.add(load);
+            if (urgent) (theirs != null ? theirs : load).urgent = true;
         }
+        if (urgent) synchronized (holding) { holding.notifyAll(); }
         if (!mine.isEmpty()) run(reader, mine, () -> {
             for (Load load : mine) look(load);
             for (Load load : mine) if (load.unsaved) run(downloader, List.of(load), this::next);
@@ -396,6 +405,7 @@ public final class BuildingHeightMap implements AutoCloseable {
         if (read || noRoom || closed) finish(load, read);
         else if (source.online()) {
             load.unsaved = true;
+            if (load.urgent) synchronized (holding) { holding.notifyAll(); }
             load.looked.complete(null);
         } else {
             if (unsaved.compareAndSet(false, true)) System.getLogger("earthplatform").log(System.Logger.Level.INFO,
@@ -412,12 +422,12 @@ public final class BuildingHeightMap implements AutoCloseable {
         return true;
     }
 
-    /** Downloads what was asked for most recently. */
+    /** Downloads what is urgent, or else what was asked for most recently. */
     private void next() {
         try { awaitTurn(); }
         catch (InterruptedException interrupted) { return; }
         loads.values().stream().filter(load -> load.unsaved && !load.started)
-                .min(Comparator.comparingLong((Load load) -> -load.asked).thenComparingLong(load -> load.turn)).ifPresent(this::download);
+                .min(Comparator.comparing((Load load) -> !load.urgent).thenComparingLong(load -> -load.asked).thenComparingLong(load -> load.turn)).ifPresent(this::download);
     }
 
     private void download(Load load) {
@@ -488,7 +498,7 @@ public final class BuildingHeightMap implements AutoCloseable {
 
     /**
      * Keeps new transfers back while something more urgent uses the connection, until {@link #release}. One already
-     * on its way goes on. Saved sheets are read all the same.
+     * on its way goes on, and so does one that is urgent itself. Saved sheets are read all the same.
      */
     public void hold() {
         synchronized (holding) {
@@ -506,9 +516,14 @@ public final class BuildingHeightMap implements AutoCloseable {
 
     private void awaitTurn() throws InterruptedException {
         synchronized (holding) {
-            for (long left; !closed && holds > 0 && (left = heldUntil - System.nanoTime()) > 0; )
+            for (long left; !closed && holds > 0 && !urgent() && (left = heldUntil - System.nanoTime()) > 0; )
                 TimeUnit.NANOSECONDS.timedWait(holding, left);
         }
+    }
+
+    private boolean urgent() {
+        for (Load load : loads.values()) if (load.urgent && load.unsaved) return true;
+        return false;
     }
 
     /** Sheets in memory, for tests and reports. */

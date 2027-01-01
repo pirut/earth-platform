@@ -6,17 +6,25 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.DoubleBinaryOperator;
+import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -34,7 +42,9 @@ import static io.earthplatform.geography.globe.CityTiles.SIDE;
  * mapped building always wins: no plot touches one, and where the map has most of a neighbourhood none is laid at all.
  *
  * <p>What was read of the land cover and the heights is saved with the world, beside the map tile, as a street must not
- * change when it is made again years later or when a server does not answer.
+ * change when it is made again years later. Only whole answers are saved. Where a server does not answer for some time a
+ * tile is laid with what there is, so that the world goes on, but only in memory: whoever makes something of it is told
+ * ({@link #told}), and {@link #arrivals} moves once the rest is there, so that it is all made again.
  */
 public final class CityInfill {
     /** Names what this builds, for the stamp of far columns and the folder in the save. Change it with the rules. */
@@ -46,8 +56,14 @@ public final class CityInfill {
         boolean builtUp(double latitude, double longitude);
         /** Metres from the ground to the roofs in a box, by latitude and longitude, NaN where nothing is known to stand. Null if there is no such map. */
         DoubleBinaryOperator heights(double south, double west, double north, double east);
-        /** Whether something that is no house has the ground, as a landmark. */
-        default boolean kept(double latitude, double longitude) { return false; }
+        /** Whether something that is no house has ground, as a landmark, within so many metres of a place. */
+        default boolean kept(double latitude, double longitude, double metres) { return false; }
+        /** Moves when land cover comes that was refused before. */
+        default int arrivals() { return 0; }
+        /** Asks again, without waiting, for land cover that was refused. */
+        default void askRefused() {}
+        /** Whether {@link #heights} would have a box now. Never waits, and asks for what is not there. */
+        default boolean ready(double south, double west, double north, double east) { return true; }
     }
 
     /** How a country builds: wall to wall, in very narrow houses, each house in a small yard, in a garden, or long blocks of flats. */
@@ -81,13 +97,38 @@ public final class CityInfill {
     private static final double MAPPED = .4, TOWN = .5;
     /** Metres from a wall within which ground counts as that building's. */
     private static final int BESIDE = 8;
-    /** How long the height map is waited for before a tile is settled without it, for good. */
+    /** How long data is waited for before a tile is laid without it for now. */
     long patience = 20_000_000_000L;
+    /** Most tiles laid without all their data that are remembered. Past that the oldest is laid again. */
+    private static final int MOST_LACKING = 512;
+    /** How often it is looked whether that data has come. */
+    long every = 1_000_000_000L;
 
     private final Path save;
     private final Town town;
     private final CitySource.RegionLookup regions;
     private final Map<Long, Long> asked = new ConcurrentHashMap<>();
+    private final AtomicLong next = new AtomicLong(System.nanoTime());
+    /** Read by tests of what was made, which may outlive this. Only moves with {@link #lacking}, and before it. */
+    private final AtomicInteger arrivals = new AtomicInteger();
+    /** The tiles laid without all their data. Never changed in place: one reading holds together. */
+    private volatile State lacking = new State(0, Map.of());
+    private volatile IntConsumer told = asOf -> {};
+
+    /** A tile laid for now: what it lacks, and how many refused files had come before it was read. */
+    static final class Lack {
+        final int tx, ty, seen;
+        final boolean cover;
+        Lack(int tx, int ty, boolean cover, int seen) {
+            this.tx = tx;
+            this.ty = ty;
+            this.cover = cover;
+            this.seen = seen;
+        }
+    }
+    private record State(int asOf, Map<Long, Lack> tiles) {}
+    /** The houses to add to a tile, and what they were laid without, or null. */
+    record Filled(List<CityTile.Building> houses, Lack lack) {}
 
     /** @param world the save, in which the surveys are kept */
     public CityInfill(Path world, Town town, CitySource.RegionLookup regions) {
@@ -99,7 +140,8 @@ public final class CityInfill {
     /** What a tile's ground is used for where no house can stand: polygons, and lines with their half width in metres. */
     record Closed(List<List<int[]>> areas, List<int[]> lines, List<Double> halves) {
         private static final java.util.Set<String> LANDUSE = java.util.Set.of("railway", "cemetery", "military", "industrial", "bus_station", "school", "university", "kindergarten",
-                "college", "education", "hospital", "stadium", "pitch", "playground", "theme_park", "track", "zoo", "dam", "quarry", "recreation_ground", "park", "garden");
+                "college", "education", "library", "hospital", "stadium", "pitch", "playground", "theme_park", "track", "zoo", "dam", "quarry", "recreation_ground", "park", "garden",
+                "garages", "grass", "village_green", "meadow", "golf_course", "beach", "sand");
 
         /** Unreadable layers close nothing: the tile itself was read already, and a house too many is no harm. */
         static Closed read(byte[] data) {
@@ -152,13 +194,15 @@ public final class CityInfill {
                 double half = type == 3 ? 0 : switch (name) {
                     case "transportation" -> kind.equals("rail") ? 8 : kind.equals("transit") ? 5 : -1;
                     case "waterway" -> kind.equals("river") ? 14 : kind.equals("canal") ? 9 : 2.5;
+                    case "aeroway" -> kind.equals("runway") ? 30 : kind.equals("taxiway") ? 12 : -1;
                     default -> -1;
                 };
                 boolean shut = type == 2 ? half > 0 : switch (name) {
                     case "landuse" -> LANDUSE.contains(kind);
                     // A whole old town can be a protected area.
                     case "park" -> !kind.equals("protected_area");
-                    case "transportation" -> kind.equals("parking") || kind.equals("pier");
+                    // All of it that has an area is open: squares and forecourts, platforms, bridges, piers and car parks. So is all
+                    // ground that the map gives a cover of its own, as grass or sand, and every ruin and historic site.
                     default -> true;
                 };
                 if (shut) geometry(geometry, type == 3, half);
@@ -196,10 +240,17 @@ public final class CityInfill {
     /** What was read of a tile's ground: where it is built up, and how high the roofs are in tenths of a metre, or -1. {@code tall} is null without a height map. */
     private record Survey(BitSet built, short[] tall) {}
 
-    /** The houses to add to a tile, in its own units. */
-    List<CityTile.Building> of(int tx, int ty, CityTile tile) {
-        if (tile.roads.stream().noneMatch(r -> rank(r) >= 0)) return List.of();
-        return new Plan(tx, ty, tile, survey(tx, ty)).houses;
+    /**
+     * The houses to add to a tile, in its own units.
+     *
+     * @param map the tile's own bytes, read again only where houses are laid, as nobody else needs its closed ground
+     */
+    Filled of(int tx, int ty, CityTile tile, Supplier<byte[]> map) {
+        if (tile.roads.stream().noneMatch(r -> rank(r) >= 0)) return new Filled(List.of(), null);
+        // East and west of the date line a tile is the same one.
+        int x = Math.floorMod(tx, SIDE);
+        Surveyed ground = survey(x, ty);
+        return new Filled(new Plan(x, ty, tile, ground.survey, map).houses, ground.lack);
     }
 
     // The ground ------------------------------------------------------------------------------------
@@ -207,10 +258,17 @@ public final class CityInfill {
     private static double latitude(int ty, double v) { return Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * (ty + v / EXTENT) / SIDE)))); }
     private static double longitude(int tx, double u) { return (tx + u / EXTENT) / SIDE * 360 - 180; }
 
-    private Survey survey(int tx, int ty) {
+    private record Surveyed(Survey survey, Lack lack) {}
+
+    private Surveyed survey(int tx, int ty) {
         Path file = save.resolve(Integer.toString(tx)).resolve(ty + ".bin.gz");
         Survey saved = load(file);
-        if (saved != null) return saved;
+        if (saved != null) {
+            settle(tx, ty);
+            return new Surveyed(saved, null);
+        }
+        int seen = town.arrivals();
+        boolean uncovered = false, unmeasured = false;
         BitSet built = new BitSet(COVER * COVER);
         try {
             for (int j = 0; j < COVER; j++) {
@@ -218,12 +276,14 @@ public final class CityInfill {
                 for (int i = 0; i < COVER; i++) if (town.builtUp(latitude, longitude(tx, (i + .5) * UNITS))) built.set(j * COVER + i);
             }
         } catch (RefusedDataException filtered) {
-            // A network that lets no land cover through has its streets, and no houses but the mapped ones.
+            // A network that lets no land cover through has its streets, and no houses but the mapped ones, until it does.
             if (patient(tx, ty)) throw filtered;
+            uncovered = true;
             built.clear();
         }
         short[] tall = null;
         if (!built.isEmpty()) try {
+            // None at all, or a place that map has nothing of, is an answer too.
             DoubleBinaryOperator heights = town.heights(latitude(ty, EXTENT), longitude(tx, 0), latitude(ty, 0), longitude(tx, EXTENT));
             if (heights != null) {
                 tall = new short[HEIGHTS * HEIGHTS];
@@ -234,28 +294,137 @@ public final class CityInfill {
                 }
             }
         } catch (MissingTerrainException pending) {
-            // A town must not wait for ever for one server. Once it is laid without its heights it stays so, as that is saved.
+            // A town must not wait for ever for one server. It is laid again once the heights are there.
             if (patient(tx, ty)) throw pending;
+            unmeasured = true;
             tall = null;
         }
         Survey read = new Survey(built, tall);
-        keep(file, read);
-        return read;
+        if (uncovered || unmeasured) return new Surveyed(read, lack(tx, ty, uncovered, seen));
+        read = keep(file, read);
+        settle(tx, ty);
+        return new Surveyed(read, null);
     }
 
-    private boolean patient(int tx, int ty) { return System.nanoTime() - asked.computeIfAbsent(((long) tx << 32) | ty, k -> System.nanoTime()) < patience; }
+    private static long key(int tx, int ty) { return ((long) tx << 32) | ty; }
+    private boolean patient(int tx, int ty) { return System.nanoTime() - asked.computeIfAbsent(key(tx, ty), k -> System.nanoTime()) < patience; }
 
+    // What was laid without all its data ---------------------------------------------------------------
+
+    /** Who is told each time the calling thread is given a tile laid without all its data, with the {@link #arrivals} it stands for. */
+    public void told(IntConsumer lacks) { told = lacks; }
+
+    /** Counts up each time what such tiles lacked has come. Holds the counter alone, for whoever keeps it longer than this. */
+    public IntSupplier arrivals() { return arrivals::get; }
+
+    /** {@link #arrivals} as the tiles are laid now. What is kept of a town goes by this, read before the town is. */
+    public int laid() { return lacking.asOf; }
+
+    /** Whether no tile anywhere lacks anything, and none has been laid again since: {@link #lacking} is no then. */
+    public boolean whole(int asOf) {
+        State now = lacking;
+        return now.asOf == asOf && now.tiles.isEmpty();
+    }
+
+    /** Whether a tile laid so may still be used. Tells of it if so. */
+    boolean stands(Lack lack) {
+        if (lack == null) return true;
+        State now = lacking;
+        if (now.tiles.get(key(lack.tx, lack.ty)) != lack) return false;
+        told.accept(now.asOf);
+        return true;
+    }
+
+    /**
+     * Whether houses within some metres of a place were laid without all their data, or have been laid again since the
+     * {@link #arrivals} given. For what is kept of a town: to be asked after it was taken from where it is kept.
+     */
+    public boolean lacking(int asOf, double latitude, double longitude, double metres) {
+        State now = lacking;
+        if (now.asOf != asOf) return true;
+        if (now.tiles.isEmpty()) return false;
+        double middle = Math.toRadians(Math.clamp(latitude, -MercatorGrid.MAX_LATITUDE, MercatorGrid.MAX_LATITUDE));
+        double x = (longitude + 180) / 360 * SIDE, y = (.5 - Math.log(Math.tan(Math.PI / 4 + middle / 2)) / (2 * Math.PI)) * SIDE;
+        double reach = metres / (2 * Math.PI * MercatorGrid.RADIUS * Math.cos(middle) / SIDE);
+        int x0 = (int) Math.floor(x - reach), x1 = (int) Math.floor(x + reach), y0 = (int) Math.floor(y - reach), y1 = (int) Math.floor(y + reach);
+        if (((long) x1 - x0 + 1) * ((long) y1 - y0 + 1) <= now.tiles.size()) {
+            for (int j = y0; j <= y1; j++) for (int i = x0; i <= x1; i++) if (now.tiles.containsKey(key(Math.floorMod(i, SIDE), j))) return true;
+            return false;
+        }
+        for (Lack lack : now.tiles.values()) if (lack.ty >= y0 && lack.ty <= y1 && Math.floorMod(lack.tx - x0, SIDE) <= x1 - x0) return true;
+        return false;
+    }
+
+    /** Looks, at most once a second and without waiting, whether what some tiles lack has come, and asks for it again if not. */
+    public void ask() {
+        State now = lacking;
+        if (now.tiles.isEmpty()) return;
+        long at = System.nanoTime(), due = next.get();
+        if (at - due < 0 || !next.compareAndSet(due, at + every)) return;
+        int covers = town.arrivals();
+        if (now.tiles.values().stream().anyMatch(lack -> lack.cover)) town.askRefused();
+        List<Lack> come = new ArrayList<>();
+        for (Lack lack : now.tiles.values())
+            if (lack.cover ? covers != lack.seen : town.ready(latitude(lack.ty, EXTENT), longitude(lack.tx, 0), latitude(lack.ty, 0), longitude(lack.tx, EXTENT))) come.add(lack);
+        end(come);
+    }
+
+    private synchronized Lack lack(int tx, int ty, boolean cover, int seen) {
+        long key = key(tx, ty);
+        Lack known = lacking.tiles.get(key);
+        // The same again, as its index left the memory: what was made of the first goes on fitting.
+        if (known != null && known.cover == cover && known.seen == seen) return known;
+        if (known != null) end(List.of(known));
+        if (lacking.tiles.size() >= MOST_LACKING) end(List.of(lacking.tiles.values().iterator().next()));
+        Map<Long, Lack> more = new LinkedHashMap<>(lacking.tiles);
+        Lack lack = new Lack(tx, ty, cover, seen);
+        more.put(key, lack);
+        lacking = new State(lacking.asOf, more);
+        return lack;
+    }
+
+    /** A tile has all its data. */
+    private void settle(int tx, int ty) {
+        asked.remove(key(tx, ty));
+        Lack known = lacking.tiles.get(key(tx, ty));
+        if (known != null) end(List.of(known));
+    }
+
+    private synchronized void end(List<Lack> come) {
+        Map<Long, Lack> left = new LinkedHashMap<>(lacking.tiles);
+        boolean any = false;
+        for (Lack lack : come) any |= left.remove(key(lack.tx, lack.ty), lack);
+        // In one step for who reads the tiles. The counter is for the tests of what was made, which may only say no too soon.
+        if (any) lacking = new State(arrivals.incrementAndGet(), left);
+    }
+
+    // The save ------------------------------------------------------------------------------------------
+
+    private static final Object SAVING = new Object();
+
+    /** The survey in a file; null without one, or where it is damaged and has to be made again. */
     private static Survey load(Path file) {
-        if (!Files.exists(file)) return null;
-        try (var in = new DataInputStream(new GZIPInputStream(Files.newInputStream(file)))) {
-            byte[] bits = in.readNBytes(COVER * COVER / 8);
+        byte[] bytes;
+        try { bytes = Files.readAllBytes(file); }
+        catch (NoSuchFileException none) { return null; }
+        // A file that another program holds is no missing one. It is asked for again.
+        catch (IOException held) { throw new MissingTerrainException("Could not read the survey of city tile " + file + ": " + held); }
+        try (var in = new DataInputStream(new GZIPInputStream(new java.io.ByteArrayInputStream(bytes)))) {
+            byte[] bits = new byte[COVER * COVER / 8];
+            in.readFully(bits);
             short[] tall = in.readBoolean() ? new short[HEIGHTS * HEIGHTS] : null;
             if (tall != null) for (int i = 0; i < tall.length; i++) tall[i] = in.readShort();
-            return bits.length == COVER * COVER / 8 ? new Survey(BitSet.valueOf(bits), tall) : null;
-        } catch (IOException damaged) { return null; }
+            // Only at the end is the checksum read.
+            if (in.read() != -1) throw new IOException("It goes on past its end");
+            return new Survey(BitSet.valueOf(bits), tall);
+        } catch (IOException damaged) {
+            System.getLogger("earthplatform").log(System.Logger.Level.WARNING, "The survey of houses in " + file + " is damaged and is made again from its sources: " + damaged);
+            return null;
+        }
     }
 
-    private void keep(Path file, Survey survey) {
+    /** Saves a whole survey and gives the one that is saved then: the first to be there stays, so that all lay the same houses. */
+    private Survey keep(Path file, Survey survey) {
         try {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (var out = new DataOutputStream(new GZIPOutputStream(bytes))) {
@@ -263,18 +432,33 @@ public final class CityInfill {
                 out.writeBoolean(survey.tall != null);
                 if (survey.tall != null) for (short height : survey.tall) out.writeShort(height);
             }
-            Files.createDirectories(file.getParent());
-            // The terms of both maps go with what is kept of them.
-            Path notice = save.resolve("NOTICE.txt");
-            if (!Files.exists(notice)) Files.writeString(notice, "Where the ground is built up, and how high, for houses that are not mapped. Made from:\n" + WorldCoverSource.ATTRIBUTION + "\n" + BuildingHeightSource.ATTRIBUTION + "\n");
-            Path temp = Files.createTempFile(file.getParent(), "infill-", ".part");
-            try {
-                Files.write(temp, bytes.toByteArray());
-                DiskCache.moveReplacing(temp, file);
-            } finally { Files.deleteIfExists(temp); }
+            synchronized (SAVING) {
+                Files.createDirectories(file.getParent());
+                // The terms of both maps go with what is kept of them.
+                Path notice = save.resolve("NOTICE.txt");
+                if (!Files.exists(notice)) place(notice, ("Where the ground is built up, and how high, for houses that are not mapped. Made from:\n" + WorldCoverSource.ATTRIBUTION + "\n" + BuildingHeightSource.ATTRIBUTION + "\n")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8), false);
+                Survey first = load(file);
+                if (first != null) return first;
+                // One that is there all the same is damaged.
+                place(file, bytes.toByteArray(), Files.exists(file));
+                Survey won = load(file);
+                if (won == null) throw new IOException("It does not read back");
+                return won;
+            }
         } catch (IOException full) {
-            throw new MissingTerrainException("Could not save the survey of city tile " + file.getFileName() + ": " + full.getMessage());
+            throw new MissingTerrainException("Could not save the survey of city tile " + file + ": " + full);
         }
+    }
+
+    private static void place(Path file, byte[] bytes, boolean over) throws IOException {
+        Path temp = Files.createTempFile(file.getParent(), "infill-", ".part");
+        try {
+            Files.write(temp, bytes);
+            if (over) DiskCache.moveReplacing(temp, file);
+            else DiskCache.moveNew(temp, file);
+        } catch (FileAlreadyExistsException another) { /* Whoever was first has it. */ }
+        finally { Files.deleteIfExists(temp); }
     }
 
     // The plots -------------------------------------------------------------------------------------
@@ -295,9 +479,12 @@ public final class CityInfill {
         };
     }
 
-    /** Metres from the middle of a street to the fronts beside it. */
-    private static double front(CityTile.Road road) {
-        return switch (road.kind()) {
+    /** Metres of the widest lane a street is drawn with where the map gives only their number, of a pavement or hard shoulder, and to the fronts of the widest street. */
+    private static final double LANE = 3.66, PAVEMENT = 2, WIDEST = 30;
+
+    /** Metres from the middle of a street to the fronts beside it: what is usual, and never less than is drawn of one whose width or lanes are mapped. */
+    public static double front(String kind, double width, int lanes) {
+        double usual = switch (kind) {
             case "motorway" -> 18;
             case "trunk" -> 14;
             case "primary" -> 11.5;
@@ -308,7 +495,11 @@ public final class CityInfill {
             case "pedestrian" -> 4;
             default -> 4.8;
         };
+        double wide = width > 0 ? width : lanes * LANE;
+        return wide > 0 ? Math.max(usual, Math.min(WIDEST, wide / 2 + PAVEMENT)) : usual;
     }
+
+    private static double front(CityTile.Road road) { return front(road.kind(), road.tags().width(), road.tags().lanes()); }
 
     private final class Plan {
         final int tx, ty;
@@ -321,7 +512,7 @@ public final class CityInfill {
         final double usual;
         final List<CityTile.Building> houses = new ArrayList<>();
 
-        Plan(int tx, int ty, CityTile tile, Survey survey) {
+        Plan(int tx, int ty, CityTile tile, Survey survey, Supplier<byte[]> map) {
             this.tx = tx;
             this.ty = ty;
             this.survey = survey;
@@ -330,18 +521,22 @@ public final class CityInfill {
             fabric = COUNTRIES.getOrDefault(regions.at(middle, longitude(tx, EXTENT / 2.0)), Fabric.YARDS);
             int[] known = tile.buildings.stream().filter(b -> b.base() == 0 && b.height() != 5).mapToInt(CityTile.Building::height).sorted().toArray();
             usual = known.length >= 20 ? known[known.length / 2] : fabric == Fabric.SLABS ? 15 : fabric == Fabric.ROWS || fabric == Fabric.TUBES ? 9 : 5;
-            BitSet walls = new BitSet(WIDE * WIDE), streets = new BitSet(WIDE * WIDE);
+            if (survey.built.isEmpty()) return;
+            BitSet walls = new BitSet(WIDE * WIDE), streets = new BitSet(WIDE * WIDE), shut = new BitSet(WIDE * WIDE);
             // Its courtyards are its own.
             for (var b : tile.buildings) fill(walls, List.of(b.rings().getFirst()), true);
             for (var r : tile.roads) line(streets, r.line(), front(r));
-            if (!judge(walls, streets)) return;
+            for (int j = 0; j < COVER; j += RING) for (int i = 0; i < COVER; i += RING) ring(shut, i, j, RING);
+            if (!judge(walls, streets, shut)) return;
+            // Most tiles have their houses on the map and end above, so only the others read their closed ground, and nobody keeps it.
+            Closed closed = Closed.read(map.get());
+            for (var area : closed.areas) fill(shut, area, true);
+            for (int i = 0; i < closed.lines.size(); i++) line(shut, closed.lines.get(i), closed.halves.get(i));
+            if (!(closed.areas.isEmpty() && closed.lines.isEmpty()) && !judge(walls, streets, shut)) return;
             // A cell more, as a plot may touch what is taken by a part of one, and a mapped wall is not to be touched.
             taken.or(round(walls, 1));
             taken.or(streets);
-            if (tile.closed != null) {
-                for (var area : tile.closed.areas) fill(taken, area, true);
-                for (int i = 0; i < tile.closed.lines.size(); i++) line(taken, tile.closed.lines.get(i), tile.closed.halves.get(i));
-            }
+            taken.or(shut);
             List<CityTile.Road> order = tile.roads.stream().filter(r -> rank(r) >= 0 && (rank(r) < 7 || fabric == Fabric.ROWS || fabric == Fabric.TUBES))
                     .sorted(Comparator.comparingInt(CityInfill::rank).thenComparing(CityTile.Road::line, Arrays::compare)).toList();
             for (var road : order) for (int side = -1; side <= 1; side += 2) along(road, side, 0);
@@ -351,14 +546,30 @@ public final class CityInfill {
             if (fabric == Fabric.ROWS) for (var road : order) for (int side = -1; side <= 1; side += 2) along(road, side, SMALL);
         }
 
+        /** Cells of the survey along a side of the squares in which landmarks are looked for first. */
+        private static final int RING = 16;
+
+        /** Closes the ground a landmark has, by ever smaller squares of the survey. */
+        private void ring(BitSet shut, int i, int j, int wide) {
+            double half = wide / 2.0;
+            if (!town.kept(latitude(ty, (j + half) * UNITS), longitude(tx, (i + half) * UNITS), Math.sqrt(2) * half * UNITS * metre)) return;
+            if (wide > 1) {
+                for (int k = 0; k < 4; k++) ring(shut, i + (k & 1) * wide / 2, j + (k >> 1) * wide / 2, wide / 2);
+                return;
+            }
+            int cells = UNITS / STEP;
+            for (int z = 0; z < cells; z++) shut.set((j * cells + z + BORDER) * WIDE + i * cells + BORDER, (j * cells + z + BORDER) * WIDE + (i + 1) * cells + BORDER);
+        }
+
         // Ground is free where it is built up as in a town, and the map lacks most of the buildings round it. False if none is.
-        private boolean judge(BitSet walls, BitSet streets) {
+        // What is closed has no buildings to lack.
+        private boolean judge(BitSet walls, BitSet streets, BitSet shut) {
             int n = COVER + 1;
             int[] built = new int[n * n], yards = new int[n * n], mapped = new int[n * n];
             BitSet beside = round(walls, (int) Math.round(BESIDE / metre / STEP));
             for (int j = 0; j < COVER; j++) for (int i = 0; i < COVER; i++) {
                 int at = (j + 1) * n + i + 1, here = cell((i + .5) * UNITS, (j + .5) * UNITS);
-                boolean up = survey.built.get(j * COVER + i), yard = up && !streets.get(here);
+                boolean up = survey.built.get(j * COVER + i), yard = up && !streets.get(here) && !shut.get(here);
                 built[at] = built[at - 1] + built[at - n] - built[at - n - 1] + (up ? 1 : 0);
                 yards[at] = yards[at - 1] + yards[at - n] - yards[at - n - 1] + (yard ? 1 : 0);
                 mapped[at] = mapped[at - 1] + mapped[at - n] - mapped[at - n - 1] + (yard && beside.get(here) ? 1 : 0);
@@ -366,10 +577,11 @@ public final class CityInfill {
             int wide = (int) Math.round(AROUND / metre / UNITS), close = (int) Math.round(NEAR / metre / UNITS);
             boolean any = false;
             for (int j = 0; j < COVER; j++) for (int i = 0; i < COVER; i++) {
+                free[j * COVER + i] = false;
                 if (!survey.built.get(j * COVER + i) || survey.tall != null && !(metres(i * UNITS, j * UNITS) >= 0)) continue;
                 int all = sum(yards, i, j, wide);
                 if (all == 0 || sum(mapped, i, j, wide) > MAPPED * all || sum(built, i, j, close) < TOWN * area(i, j, close)) continue;
-                any |= free[j * COVER + i] = !town.kept(latitude(ty, (j + .5) * UNITS), longitude(tx, (i + .5) * UNITS));
+                any |= free[j * COVER + i] = !shut.get(cell((i + .5) * UNITS, (j + .5) * UNITS));
             }
             return any;
         }

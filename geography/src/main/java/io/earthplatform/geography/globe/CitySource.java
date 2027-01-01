@@ -231,16 +231,20 @@ public final class CitySource {
         return ty < 0 || ty >= SIDE ? NOWHERE : key(tx, ty);
     }
 
+    /** Waits for the tile. One whose houses were laid without all their data is made again once that has come, and told of until then. */
     private Index index(long key) {
-        Index index = indices.get(key);
-        return index != null ? index : RotatingCache.singleFlight(inflight, key, () -> {
-            Index result = indices.get(key);
-            if (result == null) {
-                result = new Index((int) (key >> 32), (int) key);
-                indices.put(key, result);
-            }
-            return result;
-        });
+        while (true) {
+            Index index = indices.get(key);
+            if (index == null || !index.stands()) index = RotatingCache.singleFlight(inflight, key, () -> {
+                Index result = indices.get(key);
+                if (result == null || !result.stands()) {
+                    result = new Index((int) (key >> 32), (int) key);
+                    indices.put(key, result);
+                }
+                return result;
+            });
+            if (index.stands()) return index;
+        }
     }
 
     /**
@@ -305,7 +309,7 @@ public final class CitySource {
         List<Index> found = new ArrayList<>(seen.size());
         for (long key : seen) {
             Index index = waits ? index(key) : indices.get(key);
-            if (index == null) throw new MissingTerrainException("City tile " + (key >> 32) + "/" + (int) key + " is not in memory");
+            if (index == null || !index.stands()) throw new MissingTerrainException("City tile " + (key >> 32) + "/" + (int) key + " is not in memory");
             found.add(index);
         }
         return found;
@@ -459,6 +463,8 @@ public final class CitySource {
     private final class Index {
         final int tx, ty;
         final String edition;
+        /** What its houses were laid without, or null. */
+        private CityInfill.Lack lack;
         final CityUses evidence;
         final Map<Long, Bin> bins = new HashMap<>();
         // Building centres by 64-block cell, for a bounded 3×3 neighbourhood count per road segment.
@@ -478,8 +484,10 @@ public final class CitySource {
             else waterfrontData = CityWaterfront.TileData.EMPTY;
             List<CityTile.Building> footprints = tile.buildings;
             if (infill != null) {
+                CityInfill.Filled filled = infill.of(tx, ty, tile, () -> tiles.saved(tx, ty));
+                lack = filled.lack();
                 footprints = new ArrayList<>(footprints);
-                footprints.addAll(infill.of(tx, ty, tile));
+                footprints.addAll(filled.houses());
             }
             for (var b : footprints) {
                 Lot lot = lot(tx, ty, b);
@@ -519,6 +527,8 @@ public final class CitySource {
                 }
             }
         }
+
+        boolean stands() { return lack == null || infill.stands(lack); }
 
         private void centre(double x, double z) {
             long k = key(cell(x), cell(z));

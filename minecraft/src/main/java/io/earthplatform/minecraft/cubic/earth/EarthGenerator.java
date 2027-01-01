@@ -11037,7 +11037,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private final Long2ObjectLinkedOpenHashMap<java.util.function.BooleanSupplier> farLacking = new Long2ObjectLinkedOpenHashMap<>();
 
     /** Keeps the test of a far column made since {@code mark}; whether it lacked anything. */
-    private boolean noteLacking(int level, int columnX, int columnZ, long mark) {
+    final boolean noteLacking(int level, int columnX, int columnZ, long mark) {
         long key = Far.key(level, columnX, columnZ);
         var passing = lackedSince(mark);
         synchronized (farLacking) {
@@ -11257,7 +11257,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Holds the counter and no generator. */
-    private static java.util.function.BooleanSupplier until(java.util.function.IntSupplier arrivals, int asOf) {
+    static java.util.function.BooleanSupplier until(java.util.function.IntSupplier arrivals, int asOf) {
         return () -> arrivals.getAsInt() == asOf;
     }
 

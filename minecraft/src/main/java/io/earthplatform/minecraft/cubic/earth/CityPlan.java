@@ -50,6 +50,8 @@ final class CityPlan {
         }
         double scale(int x, int z);
         default CityBridges bridges() { return null; }
+        /** Moves when houses that were laid without all their data are laid again. What is kept of them goes by this, read before they are. */
+        default int housesLaid() { return 0; }
         /** Landmarks in one column of cells, or null if none is near it, or this world has none. */
         @Nullable default Landmarks.Stamp landmarks(int x0, int z0, int step) { return null; }
         default boolean detailedCities() { return false; }

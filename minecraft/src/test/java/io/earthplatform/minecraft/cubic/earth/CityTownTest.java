@@ -72,12 +72,123 @@ class CityTownTest {
             Landmarks marks = new Landmarks(city.grid(), EarthGenerator.SEA, List.of(tower));
             List<CitySource.Building> houses = city.nearby((int) drawn.x - 250, (int) drawn.z - 250, 500).buildings();
             assertTrue(houses.size() > 60, houses.size() + "");
+            double least = Double.MAX_VALUE;
             for (var b : houses) {
                 var box = new java.awt.geom.Rectangle2D.Double(b.rings().getFirst()[0], b.rings().getFirst()[1], 0, 0);
                 for (int i = 2; i < 8; i += 2) box.add(b.rings().getFirst()[i], b.rings().getFirst()[i + 1]);
-                assertTrue(marks.distance(box) > 0, "a house on the tower's ground");
+                least = Math.min(least, marks.distance(box) * city.grid().groundMetresPerBlock(box.getCenterX(), box.getCenterY()));
             }
+            assertTrue(least >= 29.5 && least < 60, "a house " + least + " m from the tower's ground");
         }
+    }
+
+    /** What is drawn of a town whose heights a server did not send is never kept: all of it is made again as if they had been there at once. */
+    @Test void aTownWithoutItsHeightsIsMadeAgainOnceTheyCome() throws Exception {
+        GeoPoint home = new GeoPoint(49.5, 10.5);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, home.latitude(), home.longitude(), (dx, dz) -> 30, (dx, dz) -> WorldCoverSource.BUILT_UP);
+             var server = io.earthplatform.geography.globe.HeightMapFixture.town((x, y) -> 320); var map = server.map(save.resolve("cache"), true)) {
+            server.down = true;
+            CityEarthGenerator city = measured(world, home, save, map);
+            StructureSitesTest.Drawn drawn = streets(city, home).save(save);
+            CityFixture.fillIn(save);
+            int x = (int) drawn.x, z = (int) drawn.z, cx = x >> 4, cz = z >> 4;
+            long mark = city.lackMark();
+            double low = height(city, x, z);
+            assertTrue(city.lackMark() > mark, "whoever asks for its houses lacks something");
+            // Plans and streets from memory are for now too.
+            city.skyTopY(x, z);
+            mark = city.lackMark();
+            city.skyTopY(x, z);
+            var made = city.lackedSince(mark);
+            assertTrue(made != null && made.getAsBoolean());
+            new StructureSitesTest.Drawn(city.grid(), city.grid().tryGeographic(x + 20000, z), 600).street("minor", -50, 0, 50, 0).save(save);
+            List<Path> surveys = surveys();
+            mark = city.lackMark();
+            city.skyTopY(x + 20000, z);
+            assertNull(city.lackedSince(mark), "far from it nothing is lacking");
+            List<Long> before = new ArrayList<>();
+            for (int level = 0; level < 4; level++) for (boolean compact : new boolean[] {false, true}) {
+                var column = far(city, level, x, z, compact);
+                assertTrue(column.provisional, "to be stored with guessed houses at level " + level);
+                assertFalse(city.farDataReady(level, x >> 4 + level, z >> 4 + level));
+                before.add(digest(column));
+            }
+            List<Long> cubes = cubes(city, cx, cz);
+            assertEquals(surveys, surveys(), "a guess in the save");
+            server.up();
+            for (long end = System.nanoTime() + 20_000_000_000L; !city.farDataReady(0, cx, cz); Thread.sleep(5)) assertTrue(System.nanoTime() < end, "the heights never came");
+            assertFalse(made.getAsBoolean());
+            Path other = save.resolve("other");
+            streets(city, home).save(other);
+            CityFixture.fillIn(other);
+            CityEarthGenerator fresh = measured(world, home, other, map);
+            assertTrue(height(city, x, z) > 1.5 * low, low + " to " + height(city, x, z));
+            assertEquals(height(fresh, x, z), height(city, x, z));
+            mark = city.lackMark();
+            city.skyTopY(x, z);
+            assertNull(city.lackedSince(mark));
+            int k = 0;
+            for (int level = 0; level < 4; level++) for (boolean compact : new boolean[] {false, true}) {
+                assertTrue(city.farDataReady(level, x >> 4 + level, z >> 4 + level));
+                var column = far(city, level, x, z, compact);
+                assertFalse(column.provisional, "level " + level);
+                assertEquals(digest(far(fresh, level, x, z, compact)), digest(column), "level " + level);
+                assertNotEquals(before.get(k++), digest(column), "level " + level);
+            }
+            assertTrue(surveys().size() > surveys.size());
+            assertEquals(cubes(fresh, cx, cz), cubes(city, cx, cz));
+            assertNotEquals(cubes, cubes(city, cx, cz));
+        }
+    }
+
+    private CityEarthGenerator measured(EarthShorelineTest.SyntheticWorld world, GeoPoint home, Path save, io.earthplatform.geography.globe.BuildingHeightMap map) throws Exception {
+        CityEarthGenerator city = new CityEarthGenerator(1234, EarthShorelineTest.biomes, EarthSettings.at(home.latitude(), home.longitude()), world.tiles, world.cover, null, null, null, null, save, false,
+                CityEarthGenerator.Style.STREETS_V4, map, true);
+        var infill = CityEarthGenerator.class.getDeclaredField("infill");
+        infill.setAccessible(true);
+        CityFixture.hurry((CityInfill) infill.get(city));
+        return city;
+    }
+    private List<Path> surveys() throws Exception {
+        try (var files = Files.walk(save.resolve("cities").resolve("infill-" + CityInfill.ID))) { return files.filter(f -> f.toString().endsWith(".gz")).sorted().toList(); }
+    }
+    private static double height(CityEarthGenerator city, int x, int z) { return city.nearby(x - 128, z - 128, 256).buildings().stream().mapToInt(CitySource.Building::height).average().orElseThrow(); }
+    private static io.earthplatform.minecraft.cubic.gen.FarColumn far(CityEarthGenerator city, int level, int x, int z, boolean compact) {
+        var out = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+        if (compact) city.farColumnCompact(level, x >> 4 + level, z >> 4 + level, out);
+        else city.farColumn(level, x >> 4 + level, z >> 4 + level, out);
+        return out;
+    }
+    private static long digest(io.earthplatform.minecraft.cubic.gen.FarColumn column) {
+        long hash = column.bottom * 31L + java.util.Arrays.hashCode(column.drops);
+        for (var section : column.packet != null && column.sections.isEmpty() ? column.packet.materialize(EarthShorelineTest.biomes.asHolderIdMap()) : column.sections) hash = hash * 31 + digest(section);
+        return hash;
+    }
+    private static long digest(net.minecraft.world.level.chunk.LevelChunkSection section) {
+        long hash = 7;
+        for (int i = 0; i < 4096; i++) hash = hash * 1_000_003 + (section == null ? 0 : net.minecraft.world.level.block.Block.getId(section.getBlockState(i & 15, i >> 8, i >> 4 & 15)));
+        return hash;
+    }
+    private static List<Long> cubes(CityEarthGenerator city, int cx, int cz) {
+        List<Long> out = new ArrayList<>();
+        int low = city.surfaceY(cx << 4, cz << 4) >> 4;
+        for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) for (int cy = low; cy < low + 3; cy++)
+            out.add(digest(city.generate(cx + i, cy, cz + j, new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>())));
+        return out;
+    }
+
+    /** Houses leave every street the width it is drawn with, whatever the map says of its size. */
+    @Test void noStreetIsDrawnWiderThanTheHousesLeaveIt() {
+        for (String country : List.of("United States of America", "United Kingdom", "Japan", "Australia", "Egypt"))
+            for (String kind : List.of("motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service", "path"))
+                for (double width : new double[] {0, 3, 7, 16, 32}) for (int lanes : new int[] {0, 1, 2, 3, 4, 6, 8}) for (int speed : new int[] {0, 30, 60, 100}) for (boolean urban : new boolean[] {false, true}) for (double scale : new double[] {1, .87}) {
+                    // Where the map says nothing, the houses themselves tell how wide a street is.
+                    if (width == 0 && lanes == 0) continue;
+                    var info = new CitySource.RoadInfo(0, false, false, lanes, width, speed, "", "", country, urban);
+                    var road = new CitySource.Road(0, 0, 50, 0, kind, false, false, false, 0, 0, 0, info);
+                    CityRoads drawn = CityRoads.design(road, CityPlan.rank(kind), scale);
+                    assertTrue(drawn.extent * scale <= CityInfill.front(kind, width, lanes) + .01, country + " " + kind + " " + width + " m, " + lanes + " lanes: " + drawn.extent * scale + " m");
+                }
     }
 
     @Test void theBordersKnowEveryCountryNamed() {

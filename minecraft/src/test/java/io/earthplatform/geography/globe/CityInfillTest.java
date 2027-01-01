@@ -8,11 +8,14 @@ import java.awt.geom.Area;
 import java.awt.geom.Line2D;
 import java.awt.geom.Path2D;
 import java.awt.geom.Rectangle2D;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.function.DoubleBinaryOperator;
@@ -28,7 +31,7 @@ class CityInfillTest {
     private static class Place implements CityInfill.Town {
         double high = 15;
         boolean built = true, sent = true, refused, kept;
-        int asked;
+        int asked, arrivals;
         @Override public boolean builtUp(double latitude, double longitude) {
             asked++;
             if (refused) throw new RefusedDataException("land cover was refused", null);
@@ -38,7 +41,9 @@ class CityInfillTest {
             if (!sent) throw new MissingTerrainException("on its way");
             return (latitude, longitude) -> high;
         }
-        @Override public boolean kept(double latitude, double longitude) { return kept; }
+        @Override public boolean kept(double latitude, double longitude, double metres) { return kept; }
+        @Override public int arrivals() { return arrivals; }
+        @Override public boolean ready(double south, double west, double north, double east) { return sent; }
     }
 
     /** Streets every 120 units one way and 400 the other, as the small blocks of Giza lie. */
@@ -48,7 +53,13 @@ class CityInfillTest {
         for (int i = 200; i < 4096; i += 400) layers.add(CityFixture.road("", "tertiary", i, from, i, to));
         return layers;
     }
-    private static CityTile tile(List<byte[]> layers) throws Exception { return CityTile.read(CityFixture.join(layers.toArray(byte[][]::new)), true, true); }
+    private record Tile(byte[] bytes, CityTile read) {}
+    private static Tile tile(List<byte[]> layers) throws Exception {
+        byte[] bytes = CityFixture.join(layers.toArray(byte[][]::new));
+        return new Tile(bytes, CityTile.read(bytes, true, true));
+    }
+    private static List<CityTile.Building> of(CityInfill infill, int tx, int ty, Tile tile) { return infill.of(tx, ty, tile.read, () -> tile.bytes).houses(); }
+    private Path survey(int tx, int ty) { return save.resolve("cities").resolve("infill-" + CityInfill.ID).resolve(Integer.toString(tx)).resolve(ty + ".bin.gz"); }
     private CityInfill infill(CityInfill.Town town, String country) { return new CityInfill(save, town, (latitude, longitude) -> country); }
 
     private static Path2D path(CityTile.Building b) {
@@ -81,17 +92,17 @@ class CityInfillTest {
         layers.add(CityFixture.layer("transportation", 2, new String[] {"class", "rail"}, new int[] {0, 2500, 4096, 2900}));
         layers.add(CityFixture.building(12, new int[] {2230, 2050, 2270, 2050, 2270, 2090, 2230, 2090}));
         layers.add(CityFixture.building(12, new int[] {3000, 3260, 3030, 3260, 3030, 3290, 3000, 3290}));
-        CityTile tile = tile(layers);
+        Tile tile = tile(layers);
         for (String country : List.of("Egypt", "Vietnam", "Kenya", "Germany", "People's Republic of China")) {
-            List<CityTile.Building> houses = infill(new Place(), country).of(TX, TY, tile);
+            List<CityTile.Building> houses = of(infill(new Place(), country), TX, TY, tile);
             assertTrue(houses.size() > 500, country + ": " + houses.size());
             for (var house : houses) {
                 Path2D path = path(house);
                 Rectangle2D box = path.getBounds2D();
                 assertTrue(box.getMinX() >= 0 && box.getMinY() >= 0 && box.getMaxX() <= 4096 && box.getMaxY() <= 4096, "over the edge of the tile");
                 assertFalse(path.intersects(1003, 1003, 594, 494), "in the cemetery");
-                for (var mapped : tile.buildings) if (path(mapped).getBounds2D().intersects(box)) assertTrue(overlap(path, path(mapped)) < 3, "on a mapped house");
-                for (var road : tile.roads) assertFalse(near(path, road.line(), 5), country + ": on a street");
+                for (var mapped : tile.read.buildings) if (path(mapped).getBounds2D().intersects(box)) assertTrue(overlap(path, path(mapped)) < 3, "on a mapped house");
+                for (var road : tile.read.roads) assertFalse(near(path, road.line(), 5), country + ": on a street");
                 assertFalse(near(path, new int[] {0, 2500, 4096, 2900}, 8), "on the railway");
                 int height = house.height();
                 assertTrue(height >= 4 && height <= 100 && height != 5, "5 would say that it is unknown");
@@ -131,95 +142,350 @@ class CityInfillTest {
             layers.add(CityFixture.building(9, new int[] {x, z, x + 24, z, x + 24, z + 30, x, z + 30}));
             layers.add(CityFixture.building(9, new int[] {x, z + 50, x + 24, z + 50, x + 24, z + 80, x, z + 80}));
         }
-        assertEquals(List.of(), infill(new Place(), "Egypt").of(TX, TY, tile(layers)));
+        assertEquals(List.of(), of(infill(new Place(), "Egypt"), TX, TY, tile(layers)));
         // Half a town on the map keeps that half and gets the other.
         for (int z = 20; z < 2000; z += 120) for (int x = 20; x < 4060; x += 60) {
             bare.add(CityFixture.building(9, new int[] {x, z, x + 24, z, x + 24, z + 30, x, z + 30}));
             bare.add(CityFixture.building(9, new int[] {x, z + 50, x + 24, z + 50, x + 24, z + 80, x, z + 80}));
         }
-        List<CityTile.Building> houses = infill(new Place(), "Egypt").of(TX, TY, tile(bare));
+        List<CityTile.Building> houses = of(infill(new Place(), "Egypt"), TX, TY, tile(bare));
         assertTrue(houses.size() > 300, houses.size() + "");
         assertTrue(houses.stream().allMatch(b -> path(b).getBounds2D().getMinY() > 1900));
     }
 
     @Test void openCountryAndAScatteredVillageStayOpen() throws Exception {
-        CityTile tile = tile(streets(0, 4096));
+        Tile tile = tile(streets(0, 4096));
         Place fields = new Place();
         fields.built = false;
-        assertEquals(List.of(), infill(fields, "Egypt").of(TX, TY, tile));
+        assertEquals(List.of(), of(infill(fields, "Egypt"), TX, TY, tile));
         // One pixel in six: farms with yards.
         CityInfill.Town farms = new Place() {
             @Override public boolean builtUp(double latitude, double longitude) { return (Math.floorMod((int) (longitude * 9000), 5) == 0) && Math.floorMod((int) (latitude * 9000), 2) == 0; }
         };
-        assertEquals(List.of(), infill(farms, "Egypt").of(TX + 1, TY, tile));
+        assertEquals(List.of(), of(infill(farms, "Egypt"), TX + 1, TY, tile));
         // Built up, but the height map knows of no building there: a quarry, a yard of containers.
         Place yard = new Place();
         yard.high = Double.NaN;
-        assertEquals(List.of(), infill(yard, "Egypt").of(TX + 2, TY, tile));
+        assertEquals(List.of(), of(infill(yard, "Egypt"), TX + 2, TY, tile));
         Place landmark = new Place();
         landmark.kept = true;
-        assertEquals(List.of(), infill(landmark, "Egypt").of(TX + 3, TY, tile));
-        assertEquals(List.of(), infill(new Place(), "Egypt").of(TX + 4, TY, tile(List.of(CityFixture.road("bridge", "minor", 0, 500, 4096, 500), CityFixture.road("", "motorway", 0, 900, 4096, 900)))));
+        assertEquals(List.of(), of(infill(landmark, "Egypt"), TX + 3, TY, tile));
+        assertEquals(List.of(), of(infill(new Place(), "Egypt"), TX + 4, TY, tile(List.of(CityFixture.road("bridge", "minor", 0, 500, 4096, 500), CityFixture.road("", "motorway", 0, 900, 4096, 900)))));
     }
 
     /** A street is the same again from any thread, in any order, and when all it was made from is gone. */
     @Test void theSameHousesEveryTimeAndFromTheSaveAlone() throws Exception {
-        CityTile tile = tile(streets(0, 4096));
-        List<String> first = text(infill(new Place(), "Egypt").of(TX, TY, tile));
+        Tile tile = tile(streets(0, 4096));
+        List<String> first = text(of(infill(new Place(), "Egypt"), TX, TY, tile));
         Place gone = new Place() {
             @Override public boolean builtUp(double latitude, double longitude) { throw new AssertionError("read again"); }
         };
         gone.sent = false;
-        assertEquals(first, text(infill(gone, "Egypt").of(TX, TY, tile)));
+        assertEquals(first, text(of(infill(gone, "Egypt"), TX, TY, tile)));
         List<byte[]> turned = streets(0, 4096);
         java.util.Collections.reverse(turned);
-        assertEquals(new HashSet<>(first), new HashSet<>(text(infill(gone, "Egypt").of(TX, TY, tile(turned)))), "whatever order the map has its streets in");
+        assertEquals(new HashSet<>(first), new HashSet<>(text(of(infill(gone, "Egypt"), TX, TY, tile(turned)))), "whatever order the map has its streets in");
         CityInfill shared = infill(gone, "Egypt");
         var workers = Executors.newFixedThreadPool(4);
         try {
-            List<java.util.concurrent.Callable<List<String>>> work = java.util.Collections.nCopies(6, () -> text(shared.of(TX, TY, tile)));
+            List<java.util.concurrent.Callable<List<String>>> work = java.util.Collections.nCopies(6, () -> text(of(shared, TX, TY, tile)));
             for (var done : workers.invokeAll(work)) assertEquals(first, done.get());
         } finally { workers.shutdownNow(); }
-        assertNotEquals(first, text(infill(new Place(), "Egypt").of(TX + 1, TY, tile)), "another tile with the same streets has houses of its own");
+        assertNotEquals(first, text(of(infill(new Place(), "Egypt"), TX + 1, TY, tile)), "another tile with the same streets has houses of its own");
     }
 
-    /** One server must not keep a town from being built, and a town that is built must not change when it answers after all. */
-    @Test void heightsAreWaitedForAWhileAndThenDoneWithoutForGood() throws Exception {
-        CityTile tile = tile(streets(0, 4096));
+    /** One server must not keep a town from being built, but what is built without it is only for now, here and for everyone else. */
+    @Test void withoutHeightsATownIsLaidForNowAndAgainOnceTheyCame() throws Exception {
+        Tile tile = tile(streets(0, 4096));
         Place late = new Place();
         late.sent = false;
-        CityInfill infill = infill(late, "Egypt");
-        for (int i = 0; i < 3; i++) assertThrows(MissingTerrainException.class, () -> infill.of(TX, TY, tile));
-        infill.patience = 0;
-        List<String> without = text(infill.of(TX, TY, tile));
-        assertTrue(without.size() > 500);
-        late.sent = true;
         late.high = 40;
-        assertEquals(without, text(infill.of(TX, TY, tile)));
-        assertEquals(without, text(infill(late, "Egypt").of(TX, TY, tile)));
-        // Refused land cover, as behind a filter: streets, and only the houses that are mapped.
+        CityInfill infill = infill(late, "Egypt");
+        List<Integer> told = new ArrayList<>();
+        infill.told(told::add);
+        for (int i = 0; i < 3; i++) assertThrows(MissingTerrainException.class, () -> of(infill, TX, TY, tile));
+        CityFixture.hurry(infill);
+        CityInfill.Filled now = infill.of(TX, TY, tile.read, () -> tile.bytes);
+        assertTrue(now.houses().size() > 500);
+        assertNotNull(now.lack());
+        assertFalse(Files.exists(survey(TX, TY)), "a guess in the save");
+        // Whoever uses it is told, and so is whoever kept something of a place near it, until the heights are there.
+        assertTrue(infill.stands(now.lack()));
+        assertEquals(List.of(0), told);
+        GeoPointOf middle = new GeoPointOf(TX, TY);
+        assertTrue(infill.lacking(0, middle.latitude, middle.longitude, 100));
+        assertFalse(infill.lacking(0, middle.latitude, middle.longitude + 3 * 360.0 / CityTiles.SIDE, 100), "far from it nothing is lacking");
+        assertTrue(infill.lacking(0, middle.latitude, middle.longitude + 3 * 360.0 / CityTiles.SIDE, 6000), "unless it reaches as far");
+        infill.ask();
+        assertTrue(infill.stands(now.lack()));
+        assertSame(now.lack(), infill.of(TX, TY, tile.read, () -> tile.bytes).lack(), "as good as before when it has left the memory");
+        late.sent = true;
+        infill.ask();
+        assertFalse(infill.stands(now.lack()));
+        assertEquals(1, infill.arrivals().getAsInt());
+        assertEquals(1, infill.laid());
+        assertTrue(infill.lacking(0, middle.latitude, middle.longitude, 100), "what was kept before is to be made again");
+        assertFalse(infill.lacking(1, middle.latitude, middle.longitude, 100));
+        CityInfill.Filled whole = infill.of(TX, TY, tile.read, () -> tile.bytes);
+        assertNull(whole.lack());
+        assertTrue(mean(whole.houses()) > 1.8 * mean(now.houses()), mean(now.houses()) + " to " + mean(whole.houses()));
+        // And from then on for good.
+        late.high = 10;
+        assertEquals(text(whole.houses()), text(of(infill(late, "Egypt"), TX, TY, tile)));
+    }
+    private record GeoPointOf(double latitude, double longitude) {
+        GeoPointOf(int tx, int ty) { this(Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * (ty + .5) / CityTiles.SIDE)))), (tx + .5) / CityTiles.SIDE * 360 - 180); }
+    }
+    private static double mean(List<CityTile.Building> houses) { return houses.stream().mapToInt(CityTile.Building::height).average().orElse(0); }
+
+    /** Refused land cover, as behind a filter: streets, and only the houses that are mapped. Open country looks the same but is an answer. */
+    @Test void refusedLandCoverIsNoOpenCountry() throws Exception {
+        Tile tile = tile(streets(0, 4096));
         Place filtered = new Place();
         filtered.refused = true;
-        CityInfill other = infill(filtered, "Egypt");
-        assertThrows(RefusedDataException.class, () -> other.of(TX + 1, TY, tile));
-        other.patience = 0;
-        assertEquals(List.of(), other.of(TX + 1, TY, tile));
+        CityInfill infill = infill(filtered, "Egypt");
+        assertThrows(RefusedDataException.class, () -> of(infill, TX, TY, tile));
+        CityFixture.hurry(infill);
+        CityInfill.Filled now = infill.of(TX, TY, tile.read, () -> tile.bytes);
+        assertEquals(List.of(), now.houses());
+        assertNotNull(now.lack());
+        assertFalse(Files.exists(survey(TX, TY)));
+        infill.ask();
+        assertTrue(infill.stands(now.lack()));
         filtered.refused = false;
-        assertEquals(List.of(), other.of(TX + 1, TY, tile));
+        filtered.arrivals++;
+        infill.ask();
+        assertFalse(infill.stands(now.lack()));
+        assertTrue(of(infill, TX, TY, tile).size() > 500);
+        Place country = new Place();
+        country.built = false;
+        CityInfill.Filled open = infill(country, "Egypt").of(TX + 1, TY, tile.read, () -> tile.bytes);
+        assertEquals(List.of(), open.houses());
+        assertNull(open.lack());
+        assertTrue(Files.exists(survey(TX + 1, TY)));
+    }
+
+    /** A place no height map covers has no heights for anyone to send: that is the whole answer, and is kept. */
+    @Test void aPlaceWithoutAnyHeightMapIsComplete() throws Exception {
+        Tile tile = tile(streets(0, 4096));
+        Place outside = new Place() {
+            @Override public DoubleBinaryOperator heights(double south, double west, double north, double east) { return null; }
+        };
+        CityInfill.Filled done = infill(outside, "Egypt").of(TX, TY, tile.read, () -> tile.bytes);
+        assertNull(done.lack());
+        assertTrue(done.houses().size() > 500 && Files.exists(survey(TX, TY)));
+    }
+
+    /** The world asks for a tile whose houses were laid for now again once it can have them, and tells each thread that uses it until then. */
+    @Test void aSourceLaysItsTileAgain() throws Exception {
+        CityFixture.write(save, TX, TY, CityFixture.join(streets(0, 4096).toArray(byte[][]::new)));
+        CityFixture.fillIn(save);
+        MercatorGrid grid = new MercatorGrid(1);
+        double units = grid.worldWidthBlocks() / CityTiles.SIDE;
+        int x = (int) ((TX + .5) * units - grid.worldWidthBlocks() / 2), z = (int) ((TY + .5) * units - grid.worldWidthBlocks() / 2);
+        Place late = new Place();
+        late.sent = false;
+        late.high = 40;
+        CityInfill infill = infill(late, "Egypt");
+        CityFixture.hurry(infill);
+        List<Integer> told = new ArrayList<>();
+        infill.told(told::add);
+        CitySource source = new CitySource(save, grid, false, (latitude, longitude) -> "Egypt", true, true, infill);
+        double before = source.query(x, z, 256).buildings().stream().mapToInt(CitySource.Building::height).average().orElseThrow();
+        assertTrue(told.size() >= 1);
+        told.clear();
+        source.buildings(x, z, 16);
+        assertTrue(told.size() >= 1 && told.stream().allMatch(asOf -> asOf == 0), "a tile from memory is for now as well");
+        late.sent = true;
+        infill.ask();
+        told.clear();
+        double after = source.query(x, z, 256).buildings().stream().mapToInt(CitySource.Building::height).average().orElseThrow();
+        assertEquals(List.of(), told);
+        assertTrue(after > 1.8 * before, before + " to " + after);
+    }
+
+    /** Two that read the sources at once: whoever is first lays the houses, for the other too. */
+    @Test void theFirstSurveySavedIsEveryonesSurvey() throws Exception {
+        Tile tile = tile(streets(0, 4096));
+        List<List<String>> first = new ArrayList<>();
+        Place slow = new Place() {
+            @Override public DoubleBinaryOperator heights(double south, double west, double north, double east) {
+                Place quick = new Place();
+                quick.high = 30;
+                if (first.isEmpty()) first.add(text(of(infill(quick, "Egypt"), TX, TY, tile)));
+                return super.heights(south, west, north, east);
+            }
+        };
+        slow.high = 6;
+        List<String> second = text(of(infill(slow, "Egypt"), TX, TY, tile));
+        assertEquals(first.getFirst(), second);
+        assertEquals(second, text(of(infill(slow, "Egypt"), TX, TY, tile)));
+        try (var files = Files.list(survey(TX, TY).getParent())) { assertEquals(List.of(survey(TX, TY)), files.toList(), "nothing half written stays"); }
+        assertTrue(Files.readString(save.resolve("cities").resolve("infill-" + CityInfill.ID).resolve("NOTICE.txt")).contains("WorldCover"));
+    }
+
+    @Test void aDamagedSurveyIsMadeAgainAndOneThatCannotBeReadIsNot() throws Exception {
+        Tile tile = tile(streets(0, 4096));
+        List<String> houses = text(of(infill(new Place(), "Egypt"), TX, TY, tile));
+        byte[] good = Files.readAllBytes(survey(TX, TY));
+        byte[] checksum = good.clone(), longer = Arrays.copyOf(good, good.length);
+        checksum[good.length - 6] ^= 1;
+        try (var out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(survey(TX, TY)))) {
+            out.write(new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(good)).readAllBytes());
+            out.write(7);
+        }
+        longer = Files.readAllBytes(survey(TX, TY));
+        Map<String, byte[]> bad = new HashMap<>(Map.of("cut off", Arrays.copyOf(good, good.length / 2), "without its checksum", Arrays.copyOf(good, good.length - 8),
+                "with another checksum", checksum, "with more than belongs there", longer, "empty", new byte[0]));
+        for (var damaged : bad.entrySet()) {
+            Files.write(survey(TX, TY), damaged.getValue());
+            Place again = new Place();
+            assertEquals(houses, text(of(infill(again, "Egypt"), TX, TY, tile)), damaged.getKey());
+            assertTrue(again.asked > 0, damaged.getKey() + " was taken for a good one");
+            Place third = new Place();
+            of(infill(third, "Egypt"), TX, TY, tile);
+            assertEquals(0, third.asked, "not mended: " + damaged.getKey());
+        }
+        // While its sources do not answer the damaged file stays where it is.
+        Files.write(survey(TX, TY), bad.get("cut off"));
+        Place silent = new Place();
+        silent.sent = false;
+        CityInfill waiting = infill(silent, "Egypt");
+        CityFixture.hurry(waiting);
+        assertNotNull(waiting.of(TX, TY, tile.read, () -> tile.bytes).lack());
+        assertArrayEquals(bad.get("cut off"), Files.readAllBytes(survey(TX, TY)));
+        // What is there and cannot be read, as a file another program holds, is waited for and never written over.
+        Files.delete(survey(TX, TY));
+        Files.createDirectory(survey(TX, TY));
+        Place held = new Place();
+        assertThrows(MissingTerrainException.class, () -> of(infill(held, "Egypt"), TX, TY, tile));
+        assertEquals(0, held.asked);
+        assertTrue(Files.isDirectory(survey(TX, TY)));
+    }
+
+    @Test void aTileIsTheSameOneFromBothSidesOfTheDateLine() throws Exception {
+        Tile tile = tile(streets(0, 4096));
+        CityInfill infill = infill(new Place(), "Egypt");
+        List<String> west = text(of(infill, CityTiles.SIDE - 1, TY, tile));
+        assertEquals(west, text(of(infill, -1, TY, tile)));
+        Place none = new Place();
+        assertEquals(west, text(of(infill(none, "Egypt"), 2 * CityTiles.SIDE - 1, TY, tile)));
+        assertEquals(0, none.asked);
+        try (var files = Files.list(survey(0, 0).getParent().getParent())) { assertEquals(2, files.count(), "one folder and the notice"); }
     }
 
     @Test void housesAreAsHighAndAsWideAsTheyAreThere() throws Exception {
-        CityTile tile = tile(streets(0, 4096));
+        Tile tile = tile(streets(0, 4096));
         double[] middle = new double[3];
         for (int i = 0; i < 3; i++) {
             Place place = new Place();
             place.high = new double[] {4, 12, 25}[i];
-            middle[i] = infill(place, "Egypt").of(TX + i, TY, tile).stream().mapToInt(CityTile.Building::height).average().orElseThrow();
+            middle[i] = of(infill(place, "Egypt"), TX + i, TY, tile).stream().mapToInt(CityTile.Building::height).average().orElseThrow();
         }
         assertTrue(middle[0] < 6 && middle[1] > 11 && middle[1] < 19 && middle[2] > 22, Arrays.toString(middle));
         double[] wide = new double[2];
-        for (int i = 0; i < 2; i++) wide[i] = infill(new Place(), List.of("Egypt", "Vietnam").get(i)).of(TX + 5 + i, TY, tile).stream().mapToDouble(b -> size(new Area(path(b)))).average().orElseThrow();
+        for (int i = 0; i < 2; i++) wide[i] = of(infill(new Place(), List.of("Egypt", "Vietnam").get(i)), TX + 5 + i, TY, tile).stream().mapToDouble(b -> size(new Area(path(b)))).average().orElseThrow();
         assertTrue(wide[1] < .7 * wide[0], Arrays.toString(wide));
+    }
+
+    /** Whatever the map draws as an area of its own where people walk, drive, play, land or dig stays open. */
+    @Test void squaresAndOtherOpenGroundStayOpen() throws Exception {
+        int[] ring = {1000, 1000, 1600, 1000, 1600, 1500, 1000, 1500};
+        List<String[]> kinds = new ArrayList<>();
+        for (String kind : List.of("path", "pedestrian", "bridge", "pier", "parking", "service", "minor")) kinds.add(new String[] {"transportation", kind});
+        for (String kind : List.of("garages", "library", "school", "industrial", "village_green", "meadow", "beach")) kinds.add(new String[] {"landuse", kind});
+        for (String kind : List.of("grass", "sand", "wood", "farmland", "wetland", "rock")) kinds.add(new String[] {"landcover", kind});
+        for (String kind : List.of("runway", "apron", "helipad")) kinds.add(new String[] {"aeroway", kind});
+        for (String kind : List.of("historic", "national_park")) kinds.add(new String[] {"park", kind});
+        kinds.add(new String[] {"water", "lake"});
+        int n = 0;
+        Place place = new Place();
+        for (String[] kind : kinds) {
+            List<byte[]> layers = streets(0, 4096);
+            layers.add(CityFixture.layer(kind[0], 3, new String[] {"class", kind[1]}, ring));
+            List<CityTile.Building> houses = of(infill(place, "Egypt"), TX, TY, tile(layers));
+            assertTrue(houses.size() > 500);
+            for (var house : houses) assertFalse(path(house).intersects(1003, 1003, 594, 494), "a house on " + String.join(" ", kind));
+            n++;
+        }
+        assertEquals(26, n);
+        // A whole quarter is no square.
+        for (String[] kind : List.of(new String[] {"landuse", "residential"}, new String[] {"landuse", "neighbourhood"}, new String[] {"park", "protected_area"})) {
+            List<byte[]> layers = streets(0, 4096);
+            layers.add(CityFixture.layer(kind[0], 3, new String[] {"class", kind[1]}, ring));
+            assertTrue(of(infill(place, "Egypt"), TX, TY, tile(layers)).stream().anyMatch(b -> path(b).intersects(1003, 1003, 594, 494)), String.join(" ", kind));
+        }
+        double metre = 40075017 * Math.cos(Math.toRadians(new GeoPointOf(TX, TY).latitude)) / CityTiles.SIDE / 4096;
+        for (Object[] lane : List.of(new Object[] {"runway", 30.}, new Object[] {"taxiway", 12.})) {
+            List<byte[]> layers = streets(0, 4096);
+            int[] line = {0, 2510, 4096, 2530};
+            layers.add(CityFixture.layer("aeroway", 2, new String[] {"class", (String) lane[0]}, line));
+            for (var house : of(infill(place, "Egypt"), TX, TY, tile(layers))) assertFalse(near(path(house), line, (double) lane[1] / metre - 4), "on a " + lane[0]);
+        }
+    }
+
+    /** A road that the map gives a width or lanes is as wide as that. */
+    @Test void housesStandBesideAWideRoadAndNotOnIt() throws Exception {
+        double metre = 40075017 * Math.cos(Math.toRadians(new GeoPointOf(TX, TY).latitude)) / CityTiles.SIDE / 4096;
+        Place place = new Place();
+        for (Object[] road : List.of(new Object[] {"width", "16", 8.}, new Object[] {"lanes", "6", 10.98}, new Object[] {"width", "40", 20.}, new Object[] {"width", "3", 0.})) {
+            List<byte[]> layers = new ArrayList<>();
+            List<int[]> lines = new ArrayList<>();
+            for (int i = 100; i < 4096; i += 300) {
+                int[] line = {-64, i, 4160, i};
+                lines.add(line);
+                layers.add(CityFixture.layer("transportation", 2, new String[] {"class", "minor", (String) road[0], (String) road[1]}, line));
+            }
+            Tile tile = tile(layers);
+            List<CityTile.Building> houses = of(infill(place, "Egypt"), TX, TY, tile);
+            assertTrue(houses.size() > 300, houses.size() + " along roads with " + road[0] + " " + road[1]);
+            double half = Math.max((double) road[2] + 2, 4.8) / metre;
+            double least = Double.MAX_VALUE;
+            for (var house : houses) for (int[] line : lines) least = Math.min(least, away(path(house), line));
+            // An outline lies on whole units.
+            assertTrue(least >= half - 1, road[0] + " " + road[1] + ": a house " + least * metre + " m from the middle");
+            assertTrue(least <= half + 2, "and no further than that: " + least * metre);
+        }
+    }
+    private static double away(Path2D path, int[] line) {
+        double least = Double.MAX_VALUE;
+        double[] at = new double[6];
+        for (var it = path.getPathIterator(null); !it.isDone(); it.next())
+            if (it.currentSegment(at) != java.awt.geom.PathIterator.SEG_CLOSE) least = Math.min(least, Line2D.ptSegDist(line[0], line[1], line[2], line[3], at[0], at[1]));
+        return least;
+    }
+
+    /** Not a corner of a house, either. */
+    @Test void aLandmarksGroundIsTakenToItsEdge() throws Exception {
+        GeoPointOf middle = new GeoPointOf(TX, TY);
+        double metre = 40075017 * Math.cos(Math.toRadians(middle.latitude)) / CityTiles.SIDE / 4096, metres = 60;
+        Place place = new Place() {
+            @Override public boolean kept(double latitude, double longitude, double reach) {
+                double east = (longitude - middle.longitude) / 360 * CityTiles.SIDE * 4096 * metre, north = (latitude - middle.latitude) * 111320;
+                return Math.hypot(east, north) <= metres + reach;
+            }
+        };
+        List<CityTile.Building> houses = of(infill(place, "Egypt"), TX, TY, tile(streets(0, 4096)));
+        assertTrue(houses.size() > 500);
+        double least = Double.MAX_VALUE;
+        for (var house : houses) {
+            int[] r = house.rings().getFirst();
+            for (int i = 0, j = r.length - 2; i < r.length; j = i, i += 2) least = Math.min(least, Line2D.ptSegDist(r[j], r[j + 1], r[i], r[i + 1], 2048, 2048) * metre);
+        }
+        assertTrue(least >= metres - 1, "a house " + least + " m from the middle of a ring of " + metres);
+        assertTrue(least < metres + 25, "the rest of the block has its houses: " + least);
+    }
+
+    /** The open side of a street along a campus lacks no house, so it says nothing about how well the town is mapped. */
+    @Test void aCampusDoesNotMakeAMappedTownLookUnmapped() throws Exception {
+        List<byte[]> layers = new ArrayList<>();
+        for (int i = 60; i <= 4096; i += 120) layers.add(CityFixture.road("", "minor", -64, i, 4160, i));
+        // Every second block is mapped on a good half of its ground, and the blocks between are rail yards and schools.
+        for (int i = 60; i < 4000; i += 240) {
+            layers.add(CityFixture.layer("landuse", 3, new String[] {"class", i % 480 == 60 ? "railway" : "school"}, new int[] {0, i + 130, 4096, i + 130, 4096, i + 230, 0, i + 230}));
+            for (int x = 20; x < 4060; x += 84) layers.add(CityFixture.building(9, new int[] {x, i + 20, x + 24, i + 20, x + 24, i + 100, x, i + 100}));
+        }
+        assertEquals(0, of(infill(new Place(), "Egypt"), TX, TY, tile(layers)).size());
     }
 
     /** Through the source, as chunks ask for them: every chunk that a house reaches into gets the whole of it, and a source without infill none. */
