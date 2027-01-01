@@ -215,11 +215,12 @@ public final class CubeLight {
     private static void lightWalls(Field field, @Nullable PalettedContainer<BlockState>[] containers, @Nullable byte[][] reduced, int cy) {
         int baseY = (cy - 1) << 4;
         for (int axis = 0; axis < 3; axis++) for (int toward = -1; toward <= 1; toward += 2) {
-            if (there(containers, reduced, 13 + toward * (axis == 0 ? 1 : axis == 1 ? 3 : 9))) continue;
+            // What looks down has no daylight to lose: under it there is ground, or a cave.
+            if (axis == 2 && toward < 0 || there(containers, reduced, 13 + toward * (axis == 0 ? 1 : axis == 1 ? 3 : 9))) continue;
             // From the place outside to the one in the middle cube, and along the face.
             int in = -toward * (axis == 0 ? 1 : axis == 1 ? STRIDE : AREA), side = axis == 0 ? STRIDE : 1, up = axis == 2 ? STRIDE : AREA;
             int out = toward < 0 ? 15 : 32;
-            byte[] over = axis == 2 && toward > 0 ? overGround(field, containers, reduced, baseY) : null;
+            byte[] over = axis == 2 ? overGround(field, containers, reduced, baseY) : null;
             for (int a = 16; a < 32; a++) for (int b = 16; b < 32; b++) {
                 int x = axis == 0 ? out : a, z = axis == 1 ? out : axis == 0 ? a : b, y = axis == 2 ? out : b;
                 int top = field.tops[z * SIZE + x];

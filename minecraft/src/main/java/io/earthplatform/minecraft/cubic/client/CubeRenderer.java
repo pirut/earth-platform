@@ -91,7 +91,7 @@ public final class CubeRenderer {
      */
     private final LongOpenHashSet staleBuilds = new LongOpenHashSet();
     final LateNeighbours late = new LateNeighbours();
-    /** Dirty cubes that only {@link #late} asks for: they have a mesh, and wait for those that have none or show old blocks. */
+    /** Dirty cubes that only {@link #late} asks for: they have a mesh, and wait a while for those that have none or show old blocks. */
     private final LongOpenHashSet relight = new LongOpenHashSet();
     /** Cubes whose current contents have a mesh (or need none), so far terrain can leave them out. */
     private final LongOpenHashSet compiled = new LongOpenHashSet();
@@ -433,7 +433,7 @@ public final class CubeRenderer {
                     long key = it.nextLong();
                     if (building.contains(key)) continue;
                     Cube cube = world.cube(key);
-                    if (cube == null) { it.remove(); dirtySince.remove(key); continue; }
+                    if (cube == null) { it.remove(); dirtySince.remove(key); relight.remove(key); continue; }
                     // Air needs no worker, so it never waits its turn: high in the sky every cube is air,
                     // and a per-frame cap on them all held back the ground cubes behind thousands of them.
                     if (cube.isEmpty()) { it.remove(); dirtySince.remove(key); compileEmpty(key); continue; }
@@ -445,7 +445,7 @@ public final class CubeRenderer {
                         double later = ViewOrder.later(dx, dz, lookX, lookZ, 1.5);
                         distance = (long) (distance * later * later);
                     }
-                    if (relight.contains(key)) distance = afterFirst(distance);
+                    if (relight.contains(key)) distance = afterFirst(distance, ticks - dirtySince.get(key));
                     if (readyCount == scheduleReadyScratch.length) {
                         int grown = readyCount * 2;
                         scheduleReadyScratch = Arrays.copyOf(scheduleReadyScratch, grown);
@@ -479,7 +479,7 @@ public final class CubeRenderer {
             long key = cachedDirtyKeys[cachedDirtyCursor++];
             if (!dirty.contains(key) || building.contains(key)) continue;
             Cube cube = world.cube(key);
-            if (cube == null) { dirty.remove(key); dirtySince.remove(key); continue; }
+            if (cube == null) { dirty.remove(key); dirtySince.remove(key); relight.remove(key); continue; }
             if (cube.isEmpty()) { dirty.remove(key); dirtySince.remove(key); compileEmpty(key); continue; }
             if (!budget.take(System.nanoTime())) {
                 cachedDirtyCursor--;
@@ -489,8 +489,11 @@ public final class CubeRenderer {
         }
     }
 
-    /** Further off than any cube in reach is. */
-    static long afterFirst(long distance) { return distance + (1L << 39); }
+    /** Ticks a cube that only wants new light lets all others go first. In steady flight there are always others: it waited until it was unloaded. */
+    static final int RELIGHT_YIELD_TICKS = 80;
+
+    /** Where a cube that only wants new light, and has waited this long, stands in line: further off than any in reach, and after a while by its own distance. */
+    static long afterFirst(long distance, int waited) { return waited < RELIGHT_YIELD_TICKS ? distance + (1L << 39) : distance; }
 
     /** Distance in the high bits and the index below, so one primitive sort orders them. */
     static long orderEntry(long distance, int index) { return Math.min(distance, 1L << 40) << 22 | index; }

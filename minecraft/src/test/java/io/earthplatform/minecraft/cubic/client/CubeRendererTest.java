@@ -116,7 +116,7 @@ class CubeRendererTest {
 
     /** Cubes meshed again only for their light have something to show, and wait for those that have nothing yet. */
     @Test void cubesThatOnlyWantNewLightComeAfterAllOthers() {
-        long[] order = {CubeRenderer.orderEntry(CubeRenderer.afterFirst(0), 0), CubeRenderer.orderEntry(CubeRenderer.afterFirst(9), 1), CubeRenderer.orderEntry(1L << 30, 2)};
+        long[] order = {CubeRenderer.orderEntry(CubeRenderer.afterFirst(0, 0), 0), CubeRenderer.orderEntry(CubeRenderer.afterFirst(9, CubeRenderer.RELIGHT_YIELD_TICKS - 1), 1), CubeRenderer.orderEntry(1L << 30, 2)};
         List<Integer> submitted = new ArrayList<>();
         CubeRenderer.submitNearest(order, new CubeWorkBudget(0, 1_000_000L, 3), () -> 0, submitted::add);
         assertEquals(List.of(2, 0, 1), submitted);

@@ -97,6 +97,15 @@ class CubeLightEdgeTest {
         for (int x = 6; x < 12; x++) assertEquals(0, field.sky[CubeLight.index(16 + x, 16 + 14, 24)]);
     }
 
+    /** A closed cave four blocks under the ground, whose roof is the bottom row of its cube: no daylight on the roof before the cave's own cube is there. */
+    @Test void theRoofOfAClosedCaveIsDarkBeforeTheCubeUnderItIsThere() {
+        CubeEdgeScene.Ground cave = (x, y, z) -> y > 4 || y >= -6 && y < 0 && x >= 3 && x < 13 && z >= 3 && z < 13 ? CubeEdgeScene.AIR : CubeEdgeScene.STONE;
+        for (int way = 0; way < 3; way++) for (IntPredicate loaded : List.<IntPredicate>of(c -> true, c -> c != 4, c -> c >= 9)) {
+            CubeLight.Field field = CubeEdgeScene.of(cave, loaded).light(way);
+            for (int i = 0; i < 256; i++) assertEquals(0, field.sky[CubeLight.index(16 + (i & 15), 15, 16 + (i >> 4))], "way " + way + ", under " + (i & 15) + ", " + (i >> 4));
+        }
+    }
+
     /** The water goes on past a lamp that stands in it, and the lamp does not. */
     @Test void waterGoesOnPastALampInIt() {
         BlockState pickles = Blocks.SEA_PICKLE.defaultBlockState().setValue(SeaPickleBlock.PICKLES, 4);
