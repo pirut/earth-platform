@@ -9,12 +9,14 @@ import java.util.Arrays;
  * after it. The floor above is open over all but the last of them, and in low storeys over the block before them too, which leaves
  * three clear blocks over every step but the last.
  *
+ * The highest of several flights may climb a storey a block lower, as nothing is over it.
+ *
  * <p>A house too narrow for that has winding stairs: four steps round a square of two by two blocks, right over each other in every storey.
  */
 final class Stairs {
-    /** What a floor has in a block. TOP is the last step, level with the floor. */
     private static final int WINDING = 4;
-    static final byte NONE = 0, FLIGHT = 1, HOLE = 2, TOP = 3;
+    /** What a floor has in a block. TOP is the last step, level with the floor. LOW is no part of the stairs: there the roof leaves no room to stand. */
+    static final byte NONE = 0, FLIGHT = 1, HOLE = 2, TOP = 3, LOW = 4;
 
     final byte[][] use;
     /** Blocks on each floor that must stay clear and reachable: before a flight and after one. */
@@ -28,9 +30,11 @@ final class Stairs {
     private final boolean stacked;
     float score;
 
-    private Stairs(int floors, int size, boolean stacked) {
+    private Stairs(Site site, boolean stacked) {
+        int floors = site.shape.floors();
         this.stacked = stacked;
-        use = new byte[floors][size];
+        use = new byte[floors][site.size];
+        for (int f = 0; f < floors; f++) for (int i : site.blocks) if (site.low(f, i)) use[f][i] = LOW;
         ends = new int[floors][];
         Arrays.fill(ends, new int[0]);
         steps = new int[floors][];
@@ -38,13 +42,22 @@ final class Stairs {
         foot = new int[floors];
     }
 
-    static Stairs none(int floors, int size) { return new Stairs(floors, size, true); }
+    static Stairs none(Site site) { return new Stairs(site, true); }
+
+    /** Whether a use is that of stairs. */
+    static boolean taken(byte use) { return use != NONE && use != LOW; }
 
     /** Three clear blocks over a floor are enough to go up from it, so nothing has to be open over the block before the first step. */
     static boolean opensEarly(int height) { return height < 4; }
 
     private static boolean stacks(HomeShape shape) {
-        for (int f = 0; f < shape.floors() - 1; f++) if (opensEarly(shape.floorHeight(f)) || shape.floorHeight(f) != shape.floorHeight(0)) return false;
+        int last = shape.floors() - 2;
+        for (int f = 0; f <= last; f++) {
+            int height = shape.floorHeight(f);
+            // Nothing is over the last flight, so that storey can be a block lower.
+            if (f == last && f > 0 && height == shape.floorHeight(0) - 1) continue;
+            if (opensEarly(height) || height != shape.floorHeight(0)) return false;
+        }
         return true;
     }
 
@@ -57,7 +70,7 @@ final class Stairs {
     /** Lays the flights, starting from a corner of the strip. */
     static Stairs lay(Site site, int start, Side side, int across, int length) {
         int floors = site.shape.floors();
-        Stairs stairs = new Stairs(floors, site.size, stacks(site.shape));
+        Stairs stairs = new Stairs(site, stacks(site.shape));
         int along = site.step[side.ordinal()];
         for (int f = 0; f < floors - 1; f++) {
             boolean back = !stairs.stacked && (f & 1) != 0;
@@ -84,15 +97,18 @@ final class Stairs {
     /** Lays stairs that wind up round a square. People come to a corner of it, and go up past it to the side. */
     private static Stairs wind(Site site, int corner, Side side, Side on) {
         int floors = site.shape.floors(), u = site.step[side.ordinal()], v = site.step[on.ordinal()];
-        Stairs stairs = new Stairs(floors, site.size, true);
+        Stairs stairs = new Stairs(site, true);
         stairs.end(0, corner);
         for (int f = 0; f < floors - 1; f++) {
-            int[] steps = stairs.steps[f] = new int[]{corner + u, corner + u + v, corner + v, corner};
-            stairs.climb[f] = new Side[]{side, on, side.opposite(), on.opposite()};
+            int height = site.shape.floorHeight(f);
+            int[] steps = stairs.steps[f] = Arrays.copyOf(new int[]{corner + u, corner + u + v, corner + v, corner}, height);
+            stairs.climb[f] = Arrays.copyOf(new Side[]{side, on, side.opposite(), on.opposite()}, height);
             stairs.foot[f] = corner;
-            stairs.end(f + 1, corner - v);
-            for (int k = 0; k < WINDING; k++) {
-                boolean top = k == WINDING - 1;
+            // A storey a block lower has one step less, and people leave the stairs a corner earlier.
+            stairs.end(f + 1, height == WINDING ? corner - v : corner + v - u);
+            if (opensEarly(height)) stairs.use[f + 1][corner] = HOLE;
+            for (int k = 0; k < height; k++) {
+                boolean top = k == height - 1;
                 if (!top) stairs.use[f][steps[k]] = FLIGHT;
                 stairs.use[f + 1][steps[k]] = top ? TOP : HOLE;
             }
@@ -103,12 +119,14 @@ final class Stairs {
     /** The best places for winding stairs, best first. */
     static Stairs[] findWinding(Site site, int entrance, Dice dice, int keep) {
         if (!winds(site.shape)) return new Stairs[0];
+        boolean shorter = site.shape.floorHeight(site.shape.floors() - 2) < WINDING, straight = site.shape.floors() > 2 || !shorter;
         int[] places = new int[keep];
         float[] scores = new float[keep];
         Arrays.fill(scores, Float.NEGATIVE_INFINITY);
         for (int corner : site.blocks) for (int s = 0; s < 4; s++) for (int turn = 1; turn <= 3; turn += 2) {
             int u = site.step[s], v = site.step[s + turn & 3];
-            if (!site.inside[corner + u] || !site.inside[corner + v] || !site.inside[corner + u + v] || !site.inside[corner - v]) continue;
+            if (!clear(site, corner) || !clear(site, corner + u) || !clear(site, corner + v) || !clear(site, corner + u + v)
+                    || straight && !clear(site, corner - v) || shorter && !clear(site, corner + v - u)) continue;
             if (corner + u == entrance || corner + v == entrance || corner + u + v == entrance) continue;
             float score = dice.unit() * 4 - Math.abs(site.x(corner) - site.x(entrance)) * .2f - Math.abs(site.z(corner) - site.z(entrance)) * .2f;
             for (int cell : new int[]{corner + u, corner + u + v, corner + v}) for (int step : site.step) {
@@ -151,7 +169,7 @@ final class Stairs {
             int along = site.step[s];
             int[] run = new int[site.size];
             for (int n = 0, i = along > 0 ? site.size - 1 : 0; n < site.size; n++, i += along > 0 ? -1 : 1)
-                if (site.inside[i]) run[i] = run[i + along] + 1;
+                if (clear(site, i)) run[i] = run[i + along] + 1;
             for (int turn = 1; turn <= 3; turn += 2) {
                 int across = site.step[s + turn & 3];
                 for (int start : site.blocks) {
@@ -186,6 +204,9 @@ final class Stairs {
         }
         return result;
     }
+
+    /** Whether stairs can run through a block: it is inside, and no floor is too low there. */
+    private static boolean clear(Site site, int cell) { return site.inside[cell] && site.low[cell] == 0; }
 
     private static int line(Site site, int cell, int side) { return (side & 1) == 0 ? site.x(cell) : site.z(cell); }
 

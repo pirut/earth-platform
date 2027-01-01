@@ -102,7 +102,7 @@ final class Layout {
             x0 = Math.min(x0, site.x(c)); x1 = Math.max(x1, site.x(c));
             z0 = Math.min(z0, site.z(c)); z1 = Math.max(z1, site.z(c));
         }
-        if (floor > 0) for (int i : site.blocks) if (use[i] != Stairs.NONE) {
+        if (floor > 0) for (int i : site.blocks) if (Stairs.taken(use[i])) {
             x0 = Math.min(x0, site.x(i)); x1 = Math.max(x1, site.x(i));
             z0 = Math.min(z0, site.z(i)); z1 = Math.max(z1, site.z(i));
         }
@@ -128,12 +128,12 @@ final class Layout {
             cut(x0, z1 + 1, x1, site.maxZ, target, dice);
         }
         paint(x0, z0, x1, z1, 0);
-        for (int i : site.blocks) if (use[i] != Stairs.NONE) label[i] = 0;
+        for (int i : site.blocks) if (Stairs.taken(use[i])) label[i] = 0;
     }
 
     private void paint(int x0, int z0, int x1, int z1, int value) {
         for (int z = z0; z <= z1; z++) for (int i = z * site.stride + x0, end = i + x1 - x0; i <= end; i++)
-            if (site.inside[i]) label[i] = (byte) value;
+            if (site.inside[i] && !site.low(floor, i)) label[i] = (byte) value;
     }
 
     private static int grow(int most, Dice dice) { return dice.chance(.5f) ? 0 : dice.below(most + 1); }
@@ -165,7 +165,7 @@ final class Layout {
         boolean changed = false;
         Arrays.fill(seen, false);
         for (int i : site.blocks) {
-            if (seen[i]) continue;
+            if (seen[i] || label[i] < 0) continue;
             byte own = label[i];
             int count = 0, head = 0, x0 = site.maxX, x1 = 0, z0 = site.maxZ, z1 = 0;
             boolean fixed = false;
@@ -177,7 +177,7 @@ final class Layout {
                 x0 = Math.min(x0, x); x1 = Math.max(x1, x);
                 z0 = Math.min(z0, z); z1 = Math.max(z1, z);
                 if (own == 0 && !fixed) {
-                    fixed = use[at] != Stairs.NONE || at == entrance;
+                    fixed = Stairs.taken(use[at]) || at == entrance;
                     for (int end : ends) fixed |= at == end;
                 }
                 for (int s = 0; s < 4; s++) {
@@ -279,7 +279,7 @@ final class Layout {
                     s += Math.min(squares[i - 1], Math.min(squares[i - site.stride], squares[i - site.stride - 1]));
                 squares[i] = (byte) Math.min(s, 100);
                 if (s > square[r]) square[r] = s;
-            } else {
+            } else if (!site.low(floor, i)) {
                 boolean wall = !stairs(i);
                 if (wall && (site.beside[i] >> floor & 1) != 0) blinded++;
                 for (int s = 1; s <= 2; s++) {
@@ -318,6 +318,7 @@ final class Layout {
 
     /** True if a door in this wall block, passed along the given side, would have solid wall to its left and right. */
     boolean doorway(int cell, int side) {
+        if (site.low(floor, cell)) return false;
         int across = site.step[side + 1 & 3];
         return jamb(cell + across) && jamb(cell - across);
     }
@@ -325,13 +326,13 @@ final class Layout {
     /** True if this wall block could at least be left out, for a way through with no door in it. */
     boolean opening(int cell, int side) {
         int across = site.step[side + 1 & 3];
-        return !stairs(cell) && !stairs(cell + across) && !stairs(cell - across);
+        return !site.low(floor, cell) && !stairs(cell) && !stairs(cell + across) && !stairs(cell - across);
     }
 
     // Stairs have no room either, but nobody can hang a door on them.
     private boolean jamb(int cell) { return room[cell] < 0 && (site.inside[cell] ? !stairs(cell) : site.outerWall[cell]); }
 
-    private boolean stairs(int cell) { return owner.use[floor][cell] != Stairs.NONE; }
+    private boolean stairs(int cell) { return Stairs.taken(owner.use[floor][cell]); }
 
     /** The unassigned room that suits a purpose best, or -1. */
     private int pick(float ideal, int minSquare, int least, float windowWorth, float closeWorth, int closeTo) {
@@ -398,7 +399,8 @@ final class Layout {
             if (kitchen >= 0 && (area[living] < 40 || rooms > 4)) type[kitchen] = Room.KITCHEN;
             else if (living >= 0) type[living] = Room.GREAT_ROOM;
             if (living < 0 && core) type[0] = Room.GREAT_ROOM;
-            if (bed < 0) type[Math.max(living, 0)] = area[Math.max(living, 0)] >= 12 ? Room.STUDIO : type[Math.max(living, 0)];
+            int only = Math.max(living, 0);
+            if (bed < 0 && area[only] >= 12 && square[only] >= WIDE) type[only] = Room.STUDIO;
             for (int r = pick(400, WIDE, 9, 0, 0, -1), n = 0; r >= 0; r = pick(400, WIDE, 9, 0, 0, -1), n++)
                 type[r] = n < 2 ? Room.BEDROOM : Room.STUDY;
         } else {
@@ -432,7 +434,7 @@ final class Layout {
         for (int r = 0; r < rooms; r++) {
             Room t = type[r];
             floorSpace += area[r];
-            if (t == Room.BEDROOM || t == Room.STUDIO) beds++;
+            if (sleeps(t)) beds++;
             if (t == Room.BATHROOM || t == Room.TOILET) baths++;
             if (t == Room.KITCHEN || t == Room.GREAT_ROOM || t == Room.STUDIO) kitchens++;
             if (t.lounge()) lounges++;
@@ -542,7 +544,7 @@ final class Layout {
         }
         if (floor > 0 || site.shape.floors() == 1) {
             boolean bed = false;
-            for (int k = 0; k < reached; k++) bed |= type[order[k]] == Room.BEDROOM || type[order[k]] == Room.STUDIO || type[order[k]] == Room.BATHROOM && washes();
+            for (int k = 0; k < reached; k++) bed |= sleeps(type[order[k]]) || type[order[k]] == Room.BATHROOM && washes();
             if (!bed) {
                 flawed = true;
                 score -= 30;
@@ -562,11 +564,14 @@ final class Layout {
         return Math.max(resort > 0 && site.area < 45 ? 5 : 3, site.area * (resort > 1 ? .22f : MOST_LOST));
     }
 
+    /** Whether people have their beds there. All in one room is for small homes: any other has a bedroom with a door. */
+    private boolean sleeps(Room room) { return room == Room.BEDROOM || room == Room.STUDIO && site.area <= SMALL; }
+
     /** Counts wall blocks that part no two rooms, such as the middle of a thick wall. */
     private int idle() {
         int count = 0, down = site.stride;
         for (int i : site.blocks) {
-            if (room[i] >= 0 || stairs(i)) continue;
+            if (room[i] >= 0 || stairs(i) || site.low(floor, i)) continue;
             int one = -1;
             boolean needed = false;
             for (int row = i - down; row <= i + down && !needed; row += down) for (int c = row - 1; c <= row + 1; c++) {

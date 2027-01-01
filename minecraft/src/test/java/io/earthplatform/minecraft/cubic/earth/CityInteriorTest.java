@@ -6,8 +6,12 @@ import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CityUse;
+import io.earthplatform.minecraft.cubic.earth.rooms.Element;
+import io.earthplatform.minecraft.cubic.earth.rooms.Furniture;
+import io.earthplatform.minecraft.cubic.earth.rooms.HomeCell;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomePlan;
 import io.earthplatform.minecraft.cubic.earth.rooms.Room;
+import io.earthplatform.minecraft.cubic.earth.rooms.Side;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -49,8 +53,13 @@ class CityInteriorTest {
 
     private static final class Street implements CityPlan.Terrain {
         final CityFront.Kit kit;
+        final CityRoofKit roofs;
         final List<Building> buildings = new ArrayList<>();
-        Street(CityFront.Kit kit) { this.kit = kit; }
+        Street(CityFront.Kit kit) { this(kit, KITS.get(kit)); }
+        Street(CityFront.Kit kit, CityRoofKit roofs) {
+            this.kit = kit;
+            this.roofs = roofs;
+        }
         @Override public int land(int x, int z) { return 64; }
         @Override public int water(int x, int z) { return -100; }
         @Override public double latitude(int x, int z) { return 52; }
@@ -58,7 +67,7 @@ class CityInteriorTest {
         @Override public boolean detailedCities() { return true; }
         @Override public boolean horizonCities() { return true; }
         @Override public boolean streetCities() { return true; }
-        @Override public CityRoofKit roofs(int x, int z) { return KITS.get(kit); }
+        @Override public CityRoofKit roofs(int x, int z) { return roofs; }
         @Override public CityFront.Kit fronts(int x, int z, CityRoofKit roofs) { return kit; }
         @Override public CitySource.Features nearby(int x0, int z0, int width) {
             return new CitySource.Features(buildings, List.of(new Road(-60, -10, 90, -10, "residential", false, false, false, 0, 0, 0)));
@@ -108,23 +117,38 @@ class CityInteriorTest {
     private static synchronized List<Inside> all() { return all == null ? all = homes() : all; }
 
     @Test void roomsAreThreeBlocksHigh() {
-        int high = 0, storeys = 0;
+        int high = 0, storeys = 0, lofts = 0, slopes = 0, middle = 0, empty = 0;
         for (Inside in : all()) for (int f = 0; f < in.plan.floors(); f++) {
             storeys++;
             int clear = in.plan.floorHeight(f) - 1;
             assertTrue(clear >= 2);
-            // Only the highest one can be lower, and both in a house of seven metres, where two storeys do not fit otherwise.
-            assertTrue(clear >= 3 || f == in.plan.floors() - 1 || in.home.height == 7, "floor " + f + " of " + in.plan.floors() + " in " + in.home.height + " m");
-            if (clear >= 3) high++;
-            // What is planned is what is there: but for a lamp, a shelf or a chimney the block under the ceiling is free.
-            int y = in.level(f), free = 0, floor = 0;
+            // Only the highest one can be lower, both in a house of seven metres, where two storeys do not fit otherwise, and the middle one of three in eleven.
+            assertTrue(clear >= 3 || f == in.plan.floors() - 1 || in.home.height == 7 || in.home.height == 11 && f == 1 && in.plan.floors() == 3,
+                    "floor " + f + " of " + in.plan.floors() + " in " + in.home.height + " m");
+            // What is planned is what is there: but for a lamp, a shelf or a chimney the block under the ceiling is free, unless the roof comes down there.
+            int y = in.level(f), free = 0, floor = 0, all = 0;
             for (var e : in.blocks.entrySet()) if (e.getKey().getY() == y + clear && in.plan.room(e.getKey().getX(), f, e.getKey().getZ()) != null) {
+                all++;
+                if (e.getKey().getY() >= in.home.sample(e.getKey().getX() + .5, e.getKey().getZ() + .5, 1).roof()) continue;
                 floor++;
                 if (e.getValue().isAir()) free++;
             }
-            if (clear >= 3) assertTrue(free >= .6 * floor, free + " of " + floor);
+            if (clear < 3) continue;
+            if (floor == all) {
+                high++;
+                assertTrue(free >= .6 * floor, free + " of " + floor);
+            } else {
+                // Under a slope nobody stoops in the middle of the home.
+                assertEquals(in.plan.floors() - 1, f);
+                lofts++;
+                middle += floor;
+                empty += free;
+                slopes += all;
+            }
         }
-        assertTrue(high >= .7 * storeys, high + " of " + storeys + " storeys have three clear blocks");
+        assertTrue(high >= .55 * storeys && high + lofts >= .8 * storeys, high + " of " + storeys + " storeys have three clear blocks, and " + lofts + " in the middle");
+        assertTrue(lofts > 20 && middle > .4 * slopes, middle + " of " + slopes + " blocks under slopes have three clear");
+        assertTrue(empty >= .6 * middle, empty + " of " + middle + " are free");
     }
 
     @Test void onlyBathsHallsAndClosetsAreNarrow() {
@@ -165,7 +189,84 @@ class CityInteriorTest {
         }
     }
 
+    /** What a planner counts is what the game has to make. */
+    @Test void everyBlockEntityIsCounted() {
+        int found = 0;
+        for (Inside in : all()) {
+            int made = 0;
+            for (BlockState state : in.blocks.values()) if (state.getBlock() instanceof EntityBlock) made++;
+            assertEquals(in.plan.blockEntities(), made, in.home.height + " m, " + in.kit);
+            found += made;
+        }
+        assertTrue(found > 500, found + " block entities");
+    }
+
+    /** Copper that turns green and the like cost time for ever, in every home there is. */
+    @Test void nothingInAHomeTicksAtRandom() {
+        Set<Block> ticking = new HashSet<>();
+        for (Inside in : all()) for (BlockState state : in.blocks.values()) if (state.isRandomlyTicking()) ticking.add(state.getBlock());
+        // The parts of the world this town does not have.
+        for (CityFront.Kit kit : CityFrontTest.KITS.keySet()) for (int id = 1; id <= 30; id++) {
+            CityBuilding home = new Street(kit, CityFrontTest.KITS.get(kit)).add(id * 31L, 0, 9, 11, 9);
+            if (home.home && home.rooms().plan != null) for (BlockState state : Inside.of(kit, home).blocks.values()) if (state.isRandomlyTicking()) ticking.add(state.getBlock());
+        }
+        assertEquals(Set.of(), ticking);
+    }
+
+    /** A curtain in the block at the foot or the head of the stairs hangs in the face of whoever takes them. */
+    @Test void noCurtainHangsWhereStairsBeginOrEnd() {
+        int flights = 0, curtains = 0;
+        for (Inside in : all()) for (int f = 0; f < in.plan.floors(); f++) for (BlockPos pos : in.blocks.keySet()) {
+            if (pos.getY() != in.home.bottom()) continue;
+            int x = pos.getX(), z = pos.getZ();
+            for (int h = 1; h < in.plan.floorHeight(f); h++) if (curtain(in.plan, x, f, h, z)) curtains++;
+            int first = in.plan.at(x, f, 1, z), last = in.plan.at(x, f, 0, z);
+            for (int h = 1; h < in.plan.floorHeight(f); h++) {
+                if (HomeCell.element(first) == Element.STAIR) {
+                    Side up = HomeCell.facing(first);
+                    assertFalse(curtain(in.plan, x - up.dx, f, h, z - up.dz), "at the foot of the stairs");
+                }
+                if (HomeCell.element(last) == Element.STAIR) {
+                    Side up = HomeCell.facing(last);
+                    assertFalse(curtain(in.plan, x + up.dx, f, h, z + up.dz), "at the head of the stairs");
+                }
+            }
+            if (HomeCell.element(first) == Element.STAIR) flights++;
+        }
+        assertTrue(flights > 100 && curtains > 500, flights + " flights, " + curtains + " curtains");
+    }
+    private static boolean curtain(HomePlan plan, int x, int f, int h, int z) {
+        int cell = plan.at(x, f, h, z);
+        return HomeCell.element(cell) == Element.FURNITURE && HomeCell.furniture(cell) == Furniture.CURTAIN;
+    }
+
+    /** An American house of 100 to 150 square metres is no single room: people sleep behind a door. */
+    @Test void wideLowHousesHaveABedroomWithADoor() {
+        int homes = 0;
+        for (int height = 6; height <= 7; height++) for (int[] size : new int[][]{{8, 14}, {9, 13}, {10, 12}, {11, 13}, {10, 15}}) for (int id = 1; id <= 20; id++) {
+            CityBuilding home = new Street(CityFront.AMERICAN).add(id * 131L, 0, size[0], size[1], height);
+            if (!home.home || !home.rooms().plan.furnished()) continue;
+            homes++;
+            HomePlan plan = home.rooms().plan;
+            int beds = 0, doors = 0;
+            for (int f = 0; f < plan.floors(); f++) for (int z = -1; z <= size[1]; z++) for (int x = -1; x <= size[0]; x++) {
+                Room room = plan.room(x, f, z);
+                assertNotSame(Room.STUDIO, room, size[0] + " by " + size[1] + ", " + height + " m");
+                if (room != Room.BEDROOM) continue;
+                beds++;
+                for (Side side : Side.values()) {
+                    Room next = plan.room(x + side.dx, f, z + side.dz);
+                    assertTrue(next == null || next == Room.BEDROOM, "a bedroom open to a " + next);
+                    if (HomeCell.element(plan.at(x + side.dx, f, 1, z + side.dz)) == Element.DOOR) doors++;
+                }
+            }
+            assertTrue(beds >= 9 && doors >= 1, beds + " blocks of bedroom, " + doors + " doors in " + size[0] + " by " + size[1] + ", " + height + " m");
+        }
+        assertTrue(homes > 180, homes + " homes");
+    }
+
     @Test void homesHaveCurtainsPicturesPlantsAndBeds() {
+
         int curtains = 0, pictures = 0, plants = 0, beds = 0;
         for (Inside in : all()) {
             var blocks = in.blocks.values();

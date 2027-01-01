@@ -111,6 +111,7 @@ public final class HomePlanner {
         if (site.scraps * 5 > site.area) return HomePlan.Reason.BROKEN;
         if (site.area < MIN_AREA) return HomePlan.Reason.TOO_SMALL;
         if (site.area > MAX_AREA) return HomePlan.Reason.TOO_LARGE;
+        if (!site.roomy) return HomePlan.Reason.NO_ROOMS;
         return site.largestSquare(site.inside, new byte[site.size]) < 3 ? HomePlan.Reason.TOO_THIN : HomePlan.Reason.NONE;
     }
 
@@ -121,6 +122,8 @@ public final class HomePlanner {
     private void findEntrance() {
         float best = Float.NEGATIVE_INFINITY;
         for (int i : site.blocks) for (int s = 0; s < 4; s++) {
+            // Right under a slope nobody gets through a door.
+            if (site.low(0, i)) break;
             int step = site.step[s], thick = 0, at = i + step;
             boolean street = false, barred = false;
             while (thick < MAX_WALL && site.outerWall[at]) {
@@ -242,7 +245,7 @@ public final class HomePlanner {
         Furnisher[] kept = null;
         int least = Integer.MAX_VALUE;
         for (int round = 0; round < (kept == null ? 5 : 3); round++) {
-            Stairs[] places = floors == 1 ? new Stairs[]{Stairs.none(1, site.size)} : round == 2 || round == 3 ? Stairs.findWinding(site, entrance, dice, MORE_PLACES)
+            Stairs[] places = floors == 1 ? new Stairs[]{Stairs.none(site)} : round == 2 || round == 3 ? Stairs.findWinding(site, entrance, dice, MORE_PLACES)
                     : Stairs.find(site, entrance, dice, round == 0 ? PLACES : MORE_PLACES, round == 0);
             if (places.length == 0) continue;
             reason = HomePlan.Reason.NO_ROOMS;
@@ -398,8 +401,10 @@ public final class HomePlanner {
             int cell = (i / shape.width + 1) * site.stride + i % shape.width + 1;
             int room = layout.room[cell];
             if (room >= 0) rooms[floor * plane + i] = (byte) (layout.type[room].ordinal() + 1);
-            boolean wall = room < 0 && (!site.inside[cell] || stairs.use[floor][cell] == Stairs.NONE);
-            for (int h = 1; h < height; h++) put(floor, h, cell, wall && (h >= 3 || !layout.gap[cell]) ? HomeCell.WALL : HomeCell.AIR);
+            // Under a slope the shell stays over the ceiling, and what is too low to stand in is wall but for the niche of a window.
+            int top = site.clear(floor, cell);
+            boolean wall = room < 0 && (!site.inside[cell] || !Stairs.taken(stairs.use[floor][cell])) && !(site.low(floor, cell) && layout.window(cell));
+            for (int h = 1; h < height; h++) put(floor, h, cell, h > top ? HomeCell.EMPTY : wall && (h >= 3 || !layout.gap[cell]) ? HomeCell.WALL : HomeCell.AIR);
         }
     }
 

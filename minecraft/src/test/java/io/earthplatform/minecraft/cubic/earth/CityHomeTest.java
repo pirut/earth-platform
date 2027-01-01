@@ -187,7 +187,25 @@ class CityHomeTest {
         assertEquals(0, filled);
     }
 
+    /** Without a kit for its walls, as on a warm coast, a flat-roofed home had a row of glass right under its roof. */
+    @Test void noWindowIsCutOffByAFlatRoof() {
+        int homes = 0, glass = 0;
+        for (int height : new int[]{5, 8, 9, 12, 13}) for (int id = 0; id < 120; id++) {
+            CityBuilding home = new Town().add(id * 7L, height, box(0, 0, 11, 12));
+            if (!home.home || home.rise > 0 || home.facade != null) continue;
+            homes++;
+            for (int z = 0; z < 12; z++) for (int x = 0; x < 11; x++) {
+                var slice = home.sample(x + .5, z + .5, 1);
+                if (slice == null || !slice.edge()) continue;
+                assertFalse(slice.shell(slice.roof() - 1).is(home.glazing()), "glass right under the roof of " + height + " m");
+                for (int y = home.bottom() + 1; y < slice.roof(); y++) if (slice.shell(y).is(home.glazing())) glass++;
+            }
+        }
+        assertTrue(homes > 20 && glass > 1000, homes + " flat homes with " + glass + " panes");
+    }
+
     @Test void aBugInThePlannerLeavesAPlainBuilding() {
+
         int[] asked = new int[1];
         Town broken = new Town() {
             @Override public CityRooms planRooms(CityBuilding building) {
@@ -1017,7 +1035,32 @@ class CityHomeTest {
         return y;
     }
 
+    /**
+     * Every storey but the highest ends under the eaves. That one can reach up under the slopes, where nobody finds less than two clear
+     * blocks over any block of a room, and the roof itself is the same with rooms under it.
+     *
+     * @return whether it does reach up into the roof
+     */
+    static boolean staysUnderTheRoof(CityBuilding home) {
+        var plan = home.rooms().plan;
+        int ceiling = level(home, plan.floors()), below = level(home, plan.floors() - 1);
+        boolean up = false;
+        for (int z = (int) Math.floor(home.minZ); z <= home.maxZ; z++) for (int x = (int) Math.floor(home.minX); x <= home.maxX; x++) {
+            var slice = home.sample(x + .5, z + .5, 1);
+            if (slice == null || !plan.inside(x, z)) continue;
+            int roof = slice.chimney() ? slice.eave() : Math.min(slice.roof(), home.sloped() ? slice.roof() : slice.eave());
+            String where = home.height + " m at " + x + ", " + z;
+            assertTrue(below <= Math.min(roof, slice.eave() + 1), "a storey under the highest one reaches into the roof, " + where);
+            if (plan.room(x, plan.floors() - 1, z) != null) assertTrue(roof - below > 2, "no room to stand under the slope, " + where);
+            up |= ceiling > Math.min(roof, slice.eave());
+            for (int y = roof; y <= slice.roof(); y++) assertEquals(slice.shell(y), slice.state(y, 1, CitySampling.NEAR), "the roof over rooms, " + where);
+        }
+        assertTrue(!up || home.sloped(), "rooms over a flat roof");
+        return up;
+    }
+
     private static Building home(Town town, int angle) {
+
         town.add(1, 8, turned(box(0, 0, 11, 13), angle));
         town.road(-40, -14, 60, -14, "residential");
         return town.buildings.getFirst();

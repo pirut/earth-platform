@@ -11,8 +11,8 @@ package io.earthplatform.minecraft.cubic.earth.rooms;
 public enum Furniture {
     /** Part 0 is the pillow, part 1 the foot. A double bed is two of these side by side. */
     BED(1, 2, 1, true),
-    /** A low cabinet beside a bed. It needs a block entity. */
-    NIGHTSTAND(1, 1, 1, true),
+    /** A low cabinet beside a bed. */
+    NIGHTSTAND(1, 1, 1),
     /** Doors between two sides as high as they are. */
     WARDROBE(3, 1, 2),
     WIDE_WARDROBE(4, 1, 2),
@@ -56,8 +56,8 @@ public enum Furniture {
     TAP(1, 1, 1),
     /** One of the two halves beside a window, a block high. */
     CURTAIN(1, 1, 1),
-    /** Hangs down into the block under it. */
-    PICTURE(1, 1, 1),
+    /** A banner in the game, so it needs a block entity. Hangs down into the block under it. */
+    PICTURE(1, 1, 1, true),
     /** On the wall over a worktop, a stove and a desk, above people's heads. */
     CUPBOARD(1, 1, 1),
     HOOD(1, 1, 1),

@@ -37,6 +37,8 @@ final class Furnisher {
     private final float[] values = new float[TRIES];
     /** Whether the piece being placed goes in however full the room is, and whether it is a rail, which nobody has to walk up to. */
     private boolean needed, rail;
+    /** How high the piece being placed is. */
+    private int size;
     /** Where the last piece went. */
     private int at;
     private Side facing;
@@ -87,7 +89,7 @@ final class Furnisher {
                 int one = -1;
                 boolean needed = false;
                 for (int row = i - site.stride; row <= i + site.stride; row += site.stride) for (int c = row - 1; c <= row + 1; c++) {
-                    needed |= layout.gap[c] || stairs.use[floor][c] != Stairs.NONE || room[c] >= 0 && one >= 0 && room[c] != one;
+                    needed |= layout.gap[c] || Stairs.taken(stairs.use[floor][c]) || room[c] >= 0 && one >= 0 && room[c] != one;
                     if (room[c] >= 0) one = room[c];
                 }
                 boolean touches = false;
@@ -147,6 +149,10 @@ final class Furnisher {
         }
         if (best < 0) return false;
         int step = site.step[way], across = site.step[way + 1 & 3];
+        if (kind == 3 && !(from.open() && to.open())) {
+            if (moved(best, -step, across, a, b) || moved(best, step, across, b, a)) return true;
+            if (framed(best, step, across, b) || framed(best, -step, across, a)) kind = 2;
+        }
         boolean beside = layout.gap[best + across] || layout.gap[best - across];
         boolean byArch = layout.gap[best + across] && !door[best + across] || layout.gap[best - across] && !door[best - across];
         open(best, step);
@@ -166,6 +172,51 @@ final class Furnisher {
         return true;
     }
 
+    /**
+     * At the end of a passage there is often no wall beside the way through, but there is one block further back in the passage: the door goes
+     * there, and what was to be the way through belongs to the room behind it.
+     *
+     * @param back the way from the opening into the passage
+     */
+    private boolean moved(int opening, int back, int across, int passage, int behind) {
+        int cell = opening + back;
+        if (room[cell + back] != passage || keep[cell] || layout.gap[cell + back] || !wall(cell + across) || !wall(cell - across)) return false;
+        // The stairs begin or end there.
+        for (int end : stairs.ends[floor]) if (end == cell) return false;
+        for (int side = -across, k = 0; k < 2; side = across, k++) if (room[opening + side] != behind && !wall(opening + side)) return false;
+        room[opening] = (byte) behind;
+        room[cell] = -1;
+        layout.area[behind]++;
+        layout.area[passage]--;
+        open(cell, back);
+        door[cell] = true;
+        int way = 0;
+        while (site.step[way] != -back) way++;
+        doors[hung++] = cell << 3 | (wall(opening + across) ? 4 : 0) | way;
+        return true;
+    }
+
+    /**
+     * Puts a block of wall on either side of a way through that has none, so that a door can hang there. It is taken from a corner of the room
+     * the way leads to, which has to be as easy to walk about in as before.
+     */
+    private boolean framed(int opening, int on, int across, int into) {
+        if (layout.area[into] < 16) return false;
+        boolean[] left = new boolean[site.size];
+        for (int i : site.blocks) left[i] = room[i] == into && i != opening - across && i != opening + across;
+        if (site.largestSquare(left, new byte[site.size]) < 3) return false;
+        for (int turn = 0; turn < 2; turn++) for (int side = -across, k = 0; k < 2; side = across, k++) {
+            int cell = opening + side;
+            if (turn == 1) {
+                if (wall(cell)) continue;
+                room[cell] = -1;
+                layout.area[into]--;
+            } else if (!wall(cell) && (room[cell] != into || keep[cell] || (site.beside[cell] >> floor & 1) != 0 || room[cell + on] != into || room[cell + 2 * on] != into
+                    || room[cell + side] == into && room[cell + side + on] != into || room[cell - on] >= 0)) return false;
+        }
+        return true;
+    }
+
     private void open(int cell, int step) {
         layout.gap[cell] = true;
         keep[cell - step] = true;
@@ -175,8 +226,11 @@ final class Furnisher {
     /** Solid from floor to ceiling: an outer wall or an inner one, but no doorway and nothing of the stairs. */
     private boolean wall(int cell) {
         return room[cell] < 0 && !layout.gap[cell]
-                && (site.inside[cell] ? stairs.use[floor][cell] == Stairs.NONE : site.outerWall[cell] && (floor > 0 || !plan.leadsOut(cell)));
+                && (site.inside[cell] ? !Stairs.taken(stairs.use[floor][cell]) : site.outerWall[cell] && (floor > 0 || !plan.leadsOut(cell)));
     }
+
+    /** Whether something can hang on a wall at a height: it has to go up that far, and have no window. */
+    private boolean holds(int h, int cell) { return wall(cell) && !layout.window(cell) && h <= site.clear(floor, cell); }
 
     /** Nothing goes before glass that reaches the floor, where people outside would see its back, unless the room is no use without it. */
     private boolean free(int cell) {
@@ -232,7 +286,7 @@ final class Furnisher {
         int ahead = site.step[f], right = site.step[f + 1 & 3], backed = 0, view = 0;
         for (int w = 0; w < width; w++) for (int d = 0; d < depth; d++) {
             int c = cell + right * w + ahead * d;
-            if (!free(c) || tall && byWindow(c)) return Float.NEGATIVE_INFINITY;
+            if (!free(c) || tall && byWindow(c) || site.clear(floor, c) < size) return Float.NEGATIVE_INFINITY;
         }
         int clear = 0;
         if ((flags & DEEP) != 0) for (int w = 0; w < width; w++) {
@@ -300,7 +354,10 @@ final class Furnisher {
     }
 
     private boolean place(Furniture kind, int flags) {
-        if (!take(kind.width, kind.depth, kind.tall(), flags)) return false;
+        size = kind.height;
+        boolean taken = take(kind.width, kind.depth, kind.tall(), flags);
+        size = 0;
+        if (!taken) return false;
         write(kind, at, facing);
         return true;
     }
@@ -657,19 +714,20 @@ final class Furnisher {
     private void lights() {
         int wanted = 1 + count / 26, placed = 0;
         int[] lit = new int[wanted];
+        // Lamps hang where three blocks are clear. In a room with no such place, or none left there, they go on a wall.
+        boolean hanging = false;
+        for (int k = 0; k < count && !hanging; k++) hanging = hangs(list[k]);
         while (placed < wanted) {
             int best = -1, way = 0;
             float most = Float.NEGATIVE_INFINITY;
             for (int k = 0; k < count; k++) {
                 int c = list[k], side = -1;
-                if (height > 3) {
-                    // Nobody bumps into a lamp on the stairs.
-                    if (plan.get(floor, height - 1, c) != HomeCell.AIR) continue;
-                    if (stairs.steps[floor] != null && c == stairs.foot[floor]) continue;
+                if (hanging) {
+                    if (!hangs(c)) continue;
                     side = 0;
                 } else {
-                    if (high[c]) continue;
-                    for (int s = 0; s < 4; s++) if (wall(c + site.step[s]) && !layout.window(c + site.step[s])) side = s;
+                    if (high[c] || height > 3 && !clear(2, c)) continue;
+                    for (int s = 0; s < 4; s++) if (holds(2, c + site.step[s])) side = s;
                     if (side < 0) continue;
                 }
                 float apart = 0;
@@ -689,10 +747,16 @@ final class Furnisher {
                 if (placed == 0) standIn();
                 return;
             }
-            if (height > 3) plan.put(floor, height - 1, best, HomeCell.light(Mount.CEILING, Side.NORTH));
+            if (hanging) plan.put(floor, site.clear(floor, best), best, HomeCell.light(Mount.CEILING, Side.NORTH));
             else plan.put(floor, 2, best, HomeCell.light(Mount.WALL, Side.of(way).opposite()));
             lit[placed++] = best;
         }
+    }
+
+    /** Whether a lamp can hang over a block: nobody bumps into it there, nor on the way to the stairs. */
+    private boolean hangs(int cell) {
+        int top = site.clear(floor, cell);
+        return top >= 3 && plan.get(floor, top, cell) == HomeCell.AIR && (stairs.steps[floor] == null || cell != stairs.foot[floor]);
     }
 
     private boolean clear(int h, int cell) { return h < height && plan.get(floor, h, cell) == HomeCell.AIR; }
@@ -704,7 +768,7 @@ final class Furnisher {
         for (int k = 0, left = 2; k < count && left > 0; k++) for (int s = 0; s < 4; s++) {
             int back = list[k] + site.step[s];
             // Two blocks stay free for the lamp, which hangs in one of them.
-            if (left == 0 || count < 3 && k > 0 || !wall(back) || byWindow(list[k]) || !clear(3, list[k]) || height > 3 && count == 1) continue;
+            if (left == 0 || count < 3 && k > 0 || !holds(3, back) || byWindow(list[k]) || !clear(3, list[k]) || height > 3 && count == 1) continue;
             hang(Furniture.WALL_SHELF, 3, list[k], s + 2 & 3);
             left--;
         }
@@ -722,12 +786,12 @@ final class Furnisher {
             if (HomeCell.element(cell) == Element.FURNITURE) {
                 Furniture piece = HomeCell.furniture(cell);
                 int out = HomeCell.facing(cell).ordinal(), back = c - site.step[out];
-                boolean held = wall(back) && !layout.window(back);
+                boolean held = holds(2, back), over = holds(3, back) && !byWindow(c) && clear(3, c);
                 switch (piece) {
                     case SINK, BASIN -> { if (held && clear(2, c)) hang(Furniture.TAP, 2, c, out); }
                     case BATH -> { if (held && HomeCell.part(cell) == 0 && clear(2, c)) hang(Furniture.TAP, 2, c, out); }
-                    case STOVE -> { if (held && !byWindow(c) && clear(3, c)) hang(Furniture.HOOD, 3, c, out); }
-                    case COUNTER, DESK -> { if (held && !byWindow(c) && clear(3, c)) hang(piece == Furniture.DESK ? Furniture.WALL_SHELF : Furniture.CUPBOARD, 3, c, out); }
+                    case STOVE -> { if (over) hang(Furniture.HOOD, 3, c, out); }
+                    case COUNTER, DESK -> { if (over) hang(piece == Furniture.DESK ? Furniture.WALL_SHELF : Furniture.CUPBOARD, 3, c, out); }
                     case TABLE, BIG_TABLE, DRESSER, SMALL_TABLE -> {
                         if (HomeCell.part(cell) == piece.parts() - 1 && vases > 0 && clear(2, c) && dice.chance(.7f)) {
                             hang(Furniture.VASE, 2, c, out);
@@ -741,12 +805,18 @@ final class Furnisher {
                 int pane = c + site.step[s], across = site.step[s + 1 & 3];
                 if (layout.window(pane)) for (int turn = -1; turn <= 1; turn += 2) {
                     int side = c + across * turn;
-                    if (room[side] != here || !wall(side + site.step[s]) || layout.window(side + site.step[s])) continue;
+                    if (room[side] != here || !wall(side + site.step[s]) || layout.window(side + site.step[s]) || byStairs(side)) continue;
                     for (int h = 2; h <= 3; h++) if (clear(h, side)) hang(Furniture.CURTAIN, h, side, s + 2 & 3);
                 }
             }
         }
         if (type != Room.BATHROOM && type != Room.TOILET && type != Room.STORE && type != Room.KITCHEN) picture();
+    }
+
+    /** Whether people get on or off the stairs there. They need all of the block. */
+    private boolean byStairs(int cell) {
+        for (int end : stairs.ends[floor]) if (end == cell) return true;
+        return false;
     }
 
     /** Hangs a picture over something low, or else on a bare wall. */
@@ -759,7 +829,7 @@ final class Furnisher {
             if (!clear(3, c) || !clear(2, c)) continue;
             for (int s = 0; s < 4; s++) {
                 int back = c + site.step[s];
-                if (!wall(back) || layout.window(back)) continue;
+                if (!holds(3, back)) continue;
                 float value = (solid[c] ? 4 : 0) + dice.unit() * 3;
                 if (value > best) {
                     best = value;
