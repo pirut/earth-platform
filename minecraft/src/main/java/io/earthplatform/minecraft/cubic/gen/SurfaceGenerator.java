@@ -1688,7 +1688,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         }
 
         @Nullable @Override public LevelChunkSection cube(int cx, int cy, int cz) {
-            long mark = lackMark();
+            // The generator's own marks: those of this host are for what is laid out, and off in most worlds.
+            long mark = SurfaceGenerator.this.lackMark();
             Column col = column(cx, cz);
             int y0 = cy << 4;
             if (y0 > Math.max(col.max + 16, col.maxWater) && !vegetation.hasTreesReaching(cx, cz, y0, col.max)) return null;
@@ -1697,7 +1698,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             if (cached != null) return cached;
             LevelChunkSection made = terrain(cx, cy, cz, new ArrayList<>(), new ArrayList<>());
             // One made while data was lacking is not kept: with the data there it is made again.
-            if (lackedSince(mark) != null) return made;
+            if (SurfaceGenerator.this.lackedSince(mark) != null) return made;
             if (bases.size() > MemoryPressure.scaled(4096)) bases.clear();
             bases.putIfAbsent(key, made);
             return made;
