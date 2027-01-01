@@ -417,8 +417,15 @@ final class ReefWaters {
 
     private static long key(int cx, int cz) { return it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL); }
 
-    /** How many ways the round is cut in half. */
+    /** How many ways the round is cut in half, and which way each half looks. */
     private static final int HALVES = 16;
+    private static final float[] EAST = new float[HALVES], SOUTH = new float[HALVES];
+    static {
+        for (int k = 0; k < HALVES; k++) {
+            EAST[k] = Mth.cos(k * Mth.TWO_PI / HALVES);
+            SOUTH[k] = Mth.sin(k * Mth.TWO_PI / HALVES);
+        }
+    }
 
     private Round round(int cx, int cz) {
         double x = (cx + 0.5) * side, z = (cz + 0.5) * side, reach = REACH / scale.metresPerBlock(x, z) / side;
@@ -441,11 +448,12 @@ final class ReefWaters {
             double wet = weight * (square >> 8 & 15);
             sea += wet;
             high += weight * (square >> 12 & 15);
-            all += weight * POINTS * POINTS;
+            double points = weight * POINTS * POINTS;
+            all += points;
             for (int k = 0; k < HALVES; k++) {
-                if (dx * Mth.cos(k * Mth.TWO_PI / HALVES) + dz * Mth.sin(k * Mth.TWO_PI / HALVES) < 1e-3) continue;
+                if (dx * EAST[k] + dz * SOUTH[k] < 1e-3) continue;
                 half[k] += wet;
-                halfAll[k] += weight * POINTS * POINTS;
+                halfAll[k] += points;
             }
             weight = 1 - (dx * dx + dz * dz) / (by * by);
             if (weight <= 0) continue;
