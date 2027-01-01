@@ -23,6 +23,7 @@ import net.minecraft.world.level.block.state.properties.DoorHingeSide;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.block.state.properties.SlabType;
+import net.minecraft.world.level.block.state.properties.StairsShape;
 
 import static net.minecraft.world.level.block.Blocks.*;
 
@@ -59,7 +60,15 @@ class CityRooms {
     /** The looks its flats take turns with. */
     private final CityDecor[] flats;
     private final CityDecor decor;
+    /** Fewer houses than this within sight of a home, and it is a farm. */
+    private static final int NEIGHBOURS = 3;
+    /** The way tubes of light run on a ceiling: along the building. */
+    private final Direction tubes;
+    /** The block inside the front door of a building that is no home, or null. */
+    @Nullable private final Premises.Way entry;
     private final Block steps;
+    /** What lies between the steps of a stairwell. */
+    private final Block landing;
     /** For {@link RoomPlans}, which guards both: whether it is kept, and what it counted as when last looked at. */
     boolean kept;
     long counted;
@@ -73,11 +82,17 @@ class CityRooms {
         Premises premises = building.entered ? CityIndoors.of(building).premises() : null;
         storeys = premises == null ? null : new Storeys(premises, building::logOnce);
         long look = CityBuilding.mix(building.id ^ building.seed ^ 0x486f6d65L);
-        decor = this.plan == null && !building.entered ? null : CityDecor.of(building.whole().region, this.plan == null ? 0 : building.area() * this.plan.floors(), look);
+        decor = this.plan == null && !building.entered ? null : CityDecor.of(building.whole().region, this.plan == null ? 0 : building.area() * this.plan.floors(), look,
+                this.plan != null && building.nearby(CityHome.STREET).buildings().size() < NEIGHBOURS);
+        entry = premises == null || premises.ways().isEmpty() ? null : premises.ways().getFirst();
+        tubes = premises != null && Math.abs(premises.frame().ax()) > .7 ? Direction.EAST : Direction.SOUTH;
         flats = new CityDecor[storeys == null ? 0 : 16];
-        for (int k = 0; k < flats.length; k++) flats[k] = CityDecor.of(building.whole().region, k % 4 == 0 ? 1000 : 0, CityBuilding.mix(look + k + 1));
-        Block floor = building.floor();
-        steps = floor == POLISHED_ANDESITE ? POLISHED_ANDESITE_STAIRS : floor == SMOOTH_STONE ? STONE_BRICK_STAIRS
+        for (int k = 0; k < flats.length; k++) flats[k] = CityDecor.of(building.whole().region, k % 4 == 0 ? 1000 : 0, CityBuilding.mix(look + k + 1), false);
+        Block floor = building.floor(), wall = building.entered ? decor.wall() : null;
+        // A stairwell has steps in the tone of its walls.
+        landing = wall == null ? floor : wall == SMOOTH_SANDSTONE || wall == WHITE_TERRACOTTA || wall == YELLOW_TERRACOTTA || wall == PACKED_MUD ? SMOOTH_SANDSTONE
+                : wall == BIRCH_PLANKS ? BIRCH_PLANKS : wall == WHITE_CONCRETE ? POLISHED_DIORITE : POLISHED_ANDESITE;
+        steps = wall != null ? landing == SMOOTH_SANDSTONE ? SMOOTH_SANDSTONE_STAIRS : landing == BIRCH_PLANKS ? BIRCH_STAIRS : landing == POLISHED_DIORITE ? POLISHED_DIORITE_STAIRS : POLISHED_ANDESITE_STAIRS : floor == POLISHED_ANDESITE ? POLISHED_ANDESITE_STAIRS : floor == SMOOTH_STONE ? STONE_BRICK_STAIRS
                 : floor == BIRCH_PLANKS ? BIRCH_STAIRS : floor == SPRUCE_PLANKS ? SPRUCE_STAIRS : floor == DARK_OAK_PLANKS ? DARK_OAK_STAIRS : OAK_STAIRS;
     }
 
@@ -121,6 +136,10 @@ class CityRooms {
             BlockState shell = s.shell(y);
             return !shellWall && above > 0 && shell.isAir() ? decor.wall().defaultBlockState() : shell;
         }
+        if (height == 0 && floor > 0 && plan.at(s.x(), floor, 0, s.z()) == 0) {
+            int under = plan.at(s.x(), floor - 1, plan.floorHeight(floor - 1) - 1, s.z());
+            if (HomeCell.element(under) == Element.LIGHT && HomeCell.mount(under) == Mount.INSET) return PEARLESCENT_FROGLIGHT.defaultBlockState();
+        }
         return state(s, y, plan.at(s.x(), floor, height, s.z()), height, tiled(s, floor), decor);
     }
 
@@ -133,20 +152,58 @@ class CityRooms {
             return above > 0 && s.inset() >= 1.05 && shell.isAir() && s.door() == 0 ? decor.wall().defaultBlockState() : shell;
         }
         // Most of a building is air, and needs no second look.
-        if (cell == HomeCell.AIR) return AIR.defaultBlockState();
-        int floor = storeys.floor(above), flat = storeys.flat(s.x(), floor, s.z());
-        int height = above - storeys.base(Math.min(floor, storeys.floors() - 1));
-        // Flats have boards on the floor, the same all over a building, as they are the ceiling below too.
-        if (height == 0 && cell == 0) {
-            Block own = flat > 0 ? decor.wood().planks() : ground(storeys.use(floor));
-            if (own != null) return own.defaultBlockState();
+        int floor = storeys.floor(above), height = above - storeys.base(Math.min(floor, storeys.floors() - 1));
+        if (cell == HomeCell.AIR) return (height != 1 ? AIR : storeys.lampUnder(s.x(), floor, s.z()) ? mat(s, floor) : floor == 0 && doormat(s) ? GRAY_CARPET : AIR).defaultBlockState();
+        int flat = storeys.flat(s.x(), floor, s.z());
+        if (height == 0 && cell == 0) return (storeys.lampUnder(s.x(), floor, s.z()) ? PEARLESCENT_FROGLIGHT : boards(s, floor)).defaultBlockState();
+        if (HomeCell.element(cell) == Element.LIGHT && flat == 0 && HomeCell.mount(cell) != Mount.INSET) {
+            Premises.Use use = storeys.use(Math.min(floor, storeys.floors() - 1));
+            if (HomeCell.mount(cell) == Mount.CEILING) return use.cosy() ? LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true) : rod(ceiling(use) == null ? Direction.DOWN : tubes);
+            // On the stairs it hangs over people's heads.
+            if (HomeCell.mount(cell) == Mount.WALL && storeys.stairwell(s.x(), s.z())) return rod(CityHome.compass(cell));
+            if (use.cosy()) return HomeCell.mount(cell) == Mount.WALL ? facing(WALL_TORCH, CityHome.compass(cell)) : LANTERN.defaultBlockState();
         }
+        if (HomeCell.element(cell) == Element.FLOOR) return landing.defaultBlockState();
         if (HomeCell.element(cell) == Element.FURNITURE && flat == 0) {
             BlockState own = fitting(s, cell, storeys.use(Math.min(floor, storeys.floors() - 1)));
             if (own != null) return own;
         }
         return state(s, y, cell, height, false, flat == 0 ? decor : flats[flat * 7 & 15]);
     }
+
+    /** A floor is the ceiling below it too. Where that one has to be white or light grey, both are. Flats have boards, the same all over a building. */
+    private Block boards(CityBuilding.Slice s, int floor) {
+        if (storeys.stairwell(s.x(), s.z())) return landing;
+        Block under = floor > 0 && storeys.inside(s.x(), floor - 1, s.z()) ? ceiling(storeys.use(floor - 1)) : null;
+        if (under != null) return under;
+        Block own = storeys.flat(s.x(), floor, s.z()) > 0 ? decor.wood().planks() : ground(storeys.use(floor));
+        return own == null ? building.floor() : own;
+    }
+
+    /** Whether a column is the one inside the front door of flats, offices or a hotel. */
+    private boolean doormat(CityBuilding.Slice s) {
+        Premises.Use use = storeys.use(0);
+        return entry != null && entry.x() == s.x() && entry.z() == s.z() && (use == Premises.Use.FLATS || use == Premises.Use.LOBBY || use == Premises.Use.OFFICES || use == Premises.Use.ROOMS);
+    }
+
+    /** What lies on a lamp of the storey below, so that the floor does not shine. */
+    private Block mat(CityBuilding.Slice s, int floor) {
+        Block boards = boards(s, floor);
+        return boards == WHITE_CONCRETE || boards == WHITE_TERRACOTTA || boards == POLISHED_DIORITE ? WHITE_CARPET : boards == SMOOTH_STONE || boards == POLISHED_ANDESITE || boards == STONE_BRICKS ? LIGHT_GRAY_CARPET
+                : boards == RED_TERRACOTTA ? RED_CARPET : boards == SMOOTH_SANDSTONE ? WHITE_CARPET : BROWN_CARPET;
+    }
+
+    /** The ceiling of rooms with bright light, or null where it is whatever the floor over it is made of. */
+    @Nullable private static Block ceiling(Premises.Use use) {
+        return switch (use) {
+            case WARDS, SURGERY, CHEMIST, SALON, GROCER, BAKERY, FAST_FOOD, CLOTHES, SHOP, BANK -> WHITE_CONCRETE;
+            case OFFICES, CLASSROOMS, LOBBY, BOOKS, HARDWARE, LIBRARY, MUSEUM, STAGE, GYM, STORE, COMMON -> POLISHED_DIORITE;
+            case ROOMS -> WHITE_TERRACOTTA;
+            default -> null;
+        };
+    }
+
+    private static BlockState rod(Direction way) { return END_ROD.defaultBlockState().setValue(BlockStateProperties.FACING, way); }
 
     /** The floor of what one should know at a glance, or null for the building's own. */
     @Nullable private Block ground(Premises.Use use) {
@@ -167,16 +224,21 @@ class CityRooms {
         CityDecor.Wood wood = decor.wood();
         int part = HomeCell.part(cell);
         return switch (HomeCell.furniture(cell)) {
-            case GOODS -> goods(switch (use) {
-                case GROCER -> FOOD;
-                case BAKERY -> BREAD;
-                case CHEMIST -> MEDICINE;
-                default -> GOODS;
-            }, s, part);
+            case GOODS -> {
+                Shelf shelf = switch (use) {
+                    case GROCER -> FOOD;
+                    case BAKERY -> BREAD;
+                    case CHEMIST -> MEDICINE;
+                    default -> GOODS;
+                };
+                BlockState found = goods(part == 0 ? shelf.under : shelf.on, s, part);
+                yield found.isAir() ? worktop(wood.stairs(), back) : found;
+            }
             case RACK -> goods(use == Premises.Use.HARDWARE ? TOOLS : BOXES, s, part);
             case BOTTLES -> goods(BOTTLES, s, part);
-            case BOARD -> facing(use == Premises.Use.MUSEUM ? pick(PICTURES, s, 1) : WARPED_TRAPDOOR, out).setValue(BlockStateProperties.OPEN, true);
-            case COT -> part == 0 ? SMOOTH_STONE_SLAB.defaultBlockState() : WARPED_SLAB.defaultBlockState();
+            case BOARD -> facing(use == Premises.Use.MUSEUM ? pick(PICTURES, s, 1) : use == Premises.Use.CLASSROOMS ? WARPED_TRAPDOOR : BIRCH_TRAPDOOR, out).setValue(BlockStateProperties.OPEN, true);
+            case COT -> part < 2 ? SMOOTH_STONE_SLAB.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.TOP) : (part == 2 ? WHITE_CARPET : LIGHT_BLUE_CARPET).defaultBlockState();
+            case COUNTER -> use.cosy() ? null : worktop(SMOOTH_QUARTZ_STAIRS, back);
             case PANE -> pane(LIGHT_BLUE_STAINED_GLASS_PANE, out);
             case CHILLER -> (part == 0 ? WHITE_CONCRETE : LIGHT_BLUE_STAINED_GLASS).defaultBlockState();
             case CLOTH -> pick(CARPETS, s, 0).defaultBlockState();
@@ -212,8 +274,14 @@ class CityRooms {
             case GLASS -> building.pane(height).defaultBlockState();
             case DOOR -> CityHome.doorState(decor.wood().door(), cell);
             case STAIR -> facing(steps, CityHome.compass(cell));
-            case LIGHT -> HomeCell.mount(cell) == Mount.WALL ? facing(WALL_TORCH, CityHome.compass(cell))
-                    : LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, HomeCell.mount(cell) == Mount.CEILING);
+            // A slim lamp at home, and lanterns only where the house is an old one.
+            case LIGHT -> switch (HomeCell.mount(cell)) {
+                // Under a low roof there is no room for a lamp, so there is only its light.
+                case WALL -> decor.modern() ? LIGHT.defaultBlockState().setValue(BlockStateProperties.LEVEL, 14) : facing(WALL_TORCH, CityHome.compass(cell));
+                case CEILING -> decor.modern() ? rod(Direction.DOWN) : LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true);
+                case TABLE -> decor.modern() ? rod(Direction.UP) : LANTERN.defaultBlockState();
+                case INSET -> AIR.defaultBlockState();
+            };
             case FURNITURE -> furniture(s, cell, height, decor);
         };
     }
@@ -254,7 +322,10 @@ class CityRooms {
             case SMALL_TABLE, BIG_TABLE -> wood.slab().defaultBlockState().setValue(SlabBlock.TYPE, SlabType.TOP);
             case COFFEE_TABLE -> wood.slab().defaultBlockState();
             case CHAIR -> facing(wood.stairs(), back);
-            case SOFA, WIDE_SOFA, ARMCHAIR -> facing(decor.seat(), back);
+            // The ends turn the corner, as arms.
+            case SOFA, WIDE_SOFA -> facing(decor.seat(), back).setValue(BlockStateProperties.STAIRS_SHAPE, part == 0 ? StairsShape.INNER_RIGHT
+                    : part == HomeCell.furniture(cell).parts() - 1 ? StairsShape.INNER_LEFT : StairsShape.STRAIGHT);
+            case ARMCHAIR -> facing(decor.seat(), back);
             case SINK, BASIN, BATH -> WATER_CAULDRON.defaultBlockState().setValue(LayeredCauldronBlock.LEVEL, 3);
             case TAP -> facing(TRIPWIRE_HOOK, out);
             case STOVE -> facing(SMOKER, out);
@@ -285,26 +356,38 @@ class CityRooms {
         };
     }
 
-    private static final Block[] GOODS = {BOOKSHELF, HAY_BLOCK, MELON, PUMPKIN, WHITE_WOOL, RED_WOOL, LIGHT_BLUE_WOOL, YELLOW_WOOL, HONEYCOMB_BLOCK, DRIED_KELP_BLOCK, GREEN_WOOL, BOOKSHELF};
+    /** What shelves hold, below and on top: small things, so that they look like goods and not like a wall of cubes. Air is a board of the shelf itself. */
+    private record Shelf(BlockState[] under, BlockState[] on) { }
+    private static final BlockState BOARD = AIR.defaultBlockState();
+    private static BlockState crate(int full) { return COMPOSTER.defaultBlockState().setValue(BlockStateProperties.LEVEL_COMPOSTER, full); }
+    /** Jars, tins and bottles: candles nobody lit. */
+    private static BlockState jars(Block candle) { return candle.defaultBlockState().setValue(BlockStateProperties.CANDLES, 4); }
+    private static BlockState[] all(Object... from) {
+        return java.util.Arrays.stream(from).map(b -> b instanceof Block block ? block.defaultBlockState() : (BlockState) b).toArray(BlockState[]::new);
+    }
+    private static final Shelf GOODS = new Shelf(all(BOARD, BOOKSHELF, BOARD, crate(3), BOARD),
+            all(jars(RED_CANDLE), WHITE_CARPET, BOOKSHELF, jars(LIGHT_BLUE_CANDLE), POTTED_AZALEA, YELLOW_CARPET, jars(GREEN_CANDLE), OAK_SLAB, LIGHT_BLUE_CARPET, POTTED_RED_TULIP, jars(CANDLE), BOOKSHELF));
+    private static final Shelf FOOD = new Shelf(all(crate(8), BOARD, crate(6), BOARD, crate(7)),
+            all(jars(RED_CANDLE), crate(6), jars(ORANGE_CANDLE), CAKE, jars(LIME_CANDLE), SMOOTH_SANDSTONE_SLAB, jars(YELLOW_CANDLE), MOSS_CARPET, jars(GREEN_CANDLE), jars(WHITE_CANDLE)));
+    private static final Shelf BREAD = new Shelf(all(BOARD, BOARD, crate(5)), all(SMOOTH_SANDSTONE_SLAB, CAKE, MUD_BRICK_SLAB, SMOOTH_SANDSTONE_SLAB, GRANITE_SLAB));
+    private static final Shelf MEDICINE = new Shelf(all(WHITE_CONCRETE, LIME_CONCRETE, WHITE_CONCRETE),
+            all(jars(WHITE_CANDLE), jars(LIME_CANDLE), jars(LIGHT_BLUE_CANDLE), WHITE_CARPET, jars(GREEN_CANDLE), jars(WHITE_CANDLE), LIME_CARPET));
     private static final Block[] BOXES = {SPRUCE_PLANKS, OAK_PLANKS, STRIPPED_OAK_WOOD, HAY_BLOCK, BIRCH_PLANKS, BROWN_WOOL, LIGHT_GRAY_WOOL};
 
-    private static final Block[] FOOD = {MELON, PUMPKIN, HAY_BLOCK, RED_MUSHROOM_BLOCK, BROWN_MUSHROOM_BLOCK, DRIED_KELP_BLOCK, MOSS_BLOCK, HONEYCOMB_BLOCK, MELON, ORANGE_WOOL, LIME_WOOL};
-    private static final Block[] BREAD = {HAY_BLOCK, BROWN_MUSHROOM_BLOCK, HAY_BLOCK, STRIPPED_OAK_WOOD};
-    private static final Block[] MEDICINE = {WHITE_CONCRETE, WHITE_CONCRETE, LIME_CONCRETE, WHITE_WOOL, GREEN_CONCRETE, LIGHT_BLUE_CONCRETE};
     private static final Block[] TOOLS = {BRICKS, CRAFTING_TABLE, STRIPPED_SPRUCE_WOOD, OAK_PLANKS, TERRACOTTA, RED_CONCRETE, YELLOW_CONCRETE, STONE_BRICKS, BIRCH_PLANKS, LIGHT_GRAY_CONCRETE};
     private static final Block[] BOTTLES = {GREEN_STAINED_GLASS, BROWN_STAINED_GLASS, ORANGE_STAINED_GLASS, RED_STAINED_GLASS, YELLOW_STAINED_GLASS};
     private static final Block[] CLOTHES = {WHITE_WOOL, RED_WOOL, LIGHT_BLUE_WOOL, YELLOW_WOOL, PINK_WOOL, BLACK_WOOL, GREEN_WOOL, PURPLE_WOOL, BLUE_WOOL, LIGHT_GRAY_WOOL};
     private static final Block[] CARPETS = {WHITE_CARPET, RED_CARPET, LIGHT_BLUE_CARPET, YELLOW_CARPET, PINK_CARPET, GRAY_CARPET, GREEN_CARPET, PURPLE_CARPET, CYAN_CARPET, ORANGE_CARPET};
     private static final Block[] EXHIBITS = {GLASS, GLASS, CHISELED_STONE_BRICKS, POTTED_CACTUS, CHISELED_SANDSTONE, GLASS, CHISELED_DEEPSLATE, POTTED_BAMBOO, CHISELED_TUFF};
-    private static final Block[] PICTURES = {CRIMSON_TRAPDOOR, MANGROVE_TRAPDOOR, CHERRY_TRAPDOOR, BAMBOO_TRAPDOOR, WARPED_TRAPDOOR, ACACIA_TRAPDOOR};
+    private static final Block[] PICTURES = {CRIMSON_TRAPDOOR, MANGROVE_TRAPDOOR, BAMBOO_TRAPDOOR, DARK_OAK_TRAPDOOR, ACACIA_TRAPDOOR};
 
     /** One of some blocks, another one in each column. */
     private Block pick(Block[] from, CityBuilding.Slice s, int salt) { return from[(int) Math.floorMod(CityBuilding.mix(building.id + s.x() * 31L + s.z() * 1009L + salt), (long) from.length)]; }
 
     /** A shelf has one kind of goods for two blocks, and another one over it. */
-    private BlockState goods(Block[] from, CityBuilding.Slice s, int part) {
-        return from[(int) Math.floorMod(CityBuilding.mix(building.id + (s.x() >> 1) * 31L + (s.z() >> 1) * 1009L + part * 7L), (long) from.length)].defaultBlockState();
-    }
+    private BlockState goods(Block[] from, CityBuilding.Slice s, int part) { return from[kind(from.length, s, part)].defaultBlockState(); }
+    private BlockState goods(BlockState[] from, CityBuilding.Slice s, int part) { return from[kind(from.length, s, part)]; }
+    private int kind(int of, CityBuilding.Slice s, int part) { return (int) Math.floorMod(CityBuilding.mix(building.id + (s.x() >> 1) * 31L + (s.z() >> 1) * 1009L + part * 7L), (long) of); }
 
     private static BlockState worktop(Block stairs, Direction high) { return facing(stairs, high).setValue(BlockStateProperties.HALF, Half.TOP); }
 

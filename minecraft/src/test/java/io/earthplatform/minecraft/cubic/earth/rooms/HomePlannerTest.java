@@ -156,6 +156,19 @@ class HomePlannerTest {
             for (var piece : parts.entrySet()) {
                 boolean door = piece.getKey().getFirst().equals("door");
                 if (door) doors++; else pieces++;
+                if (!door && ((Furniture) piece.getKey().getFirst()).walkable()) {
+                    // A low table and what stands round it stand on the rug, which is all there otherwise.
+                    Furniture rug = (Furniture) piece.getKey().getFirst();
+                    Side way = (Side) piece.getKey().get(1);
+                    int rx = (int) piece.getKey().get(2), rz = (int) piece.getKey().get(4), on = 0;
+                    while (base[on] + 1 != (int) piece.getKey().get(3)) on++;
+                    for (int part = 0; part < rug.parts(); part++) if (!piece.getValue().contains(part)) {
+                        int over = plan.at(rx + rug.partX(way, part), on, 1, rz + rug.partZ(way, part));
+                        assertTrue(HomeCell.element(over) == Element.FURNITURE && !HomeCell.furniture(over).walkable(), home.name() + " tore " + piece.getKey());
+                    }
+                    assertTrue(piece.getValue().size() * 3 >= rug.parts() * 2, home.name() + " hid " + piece.getKey());
+                    continue;
+                }
                 assertEquals(door ? 2 : ((Furniture) piece.getKey().getFirst()).parts(), piece.getValue().size(), home.name() + " split " + piece.getKey());
                 if (door && ground == 14 && (int) piece.getKey().get(5) == 15) across++;
             }
@@ -226,6 +239,10 @@ class HomePlannerTest {
                         assertTrue(beside == null || beside == Room.LANDING || beside == Room.BEDROOM, where + " leaves the " + beside + " open to the stairs");
                     }
                 } else if (e == Element.FURNITURE && HomeCell.furniture(cell).tall()) {
+                    // Nor is a plant or a shelf in the way of somebody who comes in.
+                    if (h == 1 && (HomeCell.furniture(cell) == Furniture.BIG_PLANT || HomeCell.furniture(cell) == Furniture.BOOKSHELF))
+                        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
+                            assertFalse(HomeCell.element(plan.at(x + dx, f, 1, z + dz)) == Element.DOOR, where + " stands beside a door");
                     for (Side side : Side.values()) assertFalse(s.window(x + side.dx, f, z + side.dz), where + " covers a window");
                 } else if (e == Element.LIGHT && HomeCell.mount(cell) == Mount.TABLE) {
                     int below = plan.at(x, f, h - 1, z);

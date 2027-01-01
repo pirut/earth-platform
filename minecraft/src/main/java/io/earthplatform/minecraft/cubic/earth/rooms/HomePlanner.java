@@ -333,7 +333,8 @@ public final class HomePlanner {
         rooms = new byte[plane * floors];
         for (Furnisher furnisher : divided) writeWalls(furnisher.layout, furnisher.stairs, furnisher.floor);
         writeStairs(divided[0].stairs);
-        for (Furnisher furnisher : divided) furnisher.run();
+        // From the top, as a lamp can lie in the ceiling where something stands on it upstairs.
+        for (int f = floors - 1; f >= 0; f--) divided[f].run();
         for (int at = 0; at < site.size; at++) if (site.outerWall[at] && !passage[at])
             for (int f = 0, lined = shape.lined(site.shapeIndex(at)) & ~site.windows[at]; f < floors; f++)
                 if ((lined >> f & 1) != 0) for (int h = 1; h < shape.floorHeight(f); h++) put(f, h, at, HomeCell.WALL);

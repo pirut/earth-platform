@@ -54,15 +54,15 @@ class CityKindsTest {
             new Look(CityUse.FOOD, CityKind.FAST_FOOD, 200, b -> b == Blocks.WHITE_TERRACOTTA),
             new Look(CityUse.FOOD, CityKind.CAFE, 1, b -> b == Blocks.CAKE),
             new Look(CityUse.FOOD, CityKind.BAR, 6, b -> b == Blocks.GREEN_STAINED_GLASS || b == Blocks.BROWN_STAINED_GLASS || b == Blocks.ORANGE_STAINED_GLASS || b == Blocks.RED_STAINED_GLASS || b == Blocks.YELLOW_STAINED_GLASS),
-            new Look(CityUse.FOOD, CityKind.BAKERY, 8, b -> b == Blocks.HAY_BLOCK || b == Blocks.CAKE),
+            new Look(CityUse.FOOD, CityKind.BAKERY, 8, b -> b == Blocks.SMOOTH_SANDSTONE_SLAB || b == Blocks.CAKE),
             new Look(CityUse.RETAIL, CityKind.CLOTHES, 20, b -> b instanceof CarpetBlock),
-            new Look(CityUse.RETAIL, CityKind.GROCER, 20, b -> b == Blocks.MELON || b == Blocks.PUMPKIN || b == Blocks.HAY_BLOCK),
+            new Look(CityUse.RETAIL, CityKind.GROCER, 20, b -> b == Blocks.COMPOSTER),
             new Look(CityUse.RETAIL, CityKind.SALON, 8, b -> b == Blocks.LIGHT_BLUE_STAINED_GLASS_PANE),
             new Look(CityUse.RETAIL, CityKind.BANK, 3, b -> b == Blocks.LIGHT_BLUE_STAINED_GLASS_PANE),
-            new Look(CityUse.RETAIL, CityKind.CHEMIST, 10, b -> b == Blocks.LIME_CONCRETE || b == Blocks.GREEN_CONCRETE),
+            new Look(CityUse.RETAIL, CityKind.CHEMIST, 10, b -> b == Blocks.LIME_CONCRETE || b == Blocks.LIME_CANDLE || b == Blocks.GREEN_CANDLE),
             new Look(CityUse.RETAIL, CityKind.BOOKS, 60, b -> b == Blocks.BOOKSHELF),
             new Look(CityUse.RETAIL, CityKind.HARDWARE, 6, b -> b == Blocks.CRAFTING_TABLE),
-            new Look(CityUse.HEALTH, CityKind.SURGERY, 4, b -> b == Blocks.WARPED_SLAB),
+            new Look(CityUse.HEALTH, CityKind.SURGERY, 4, b -> b == Blocks.LIGHT_BLUE_CARPET),
             new Look(CityUse.CIVIC, CityKind.LIBRARY, 80, b -> b == Blocks.BOOKSHELF),
             new Look(CityUse.CULTURE, CityKind.MUSEUM, 12, b -> b == Blocks.POLISHED_DIORITE),
             new Look(CityUse.CULTURE, CityKind.STAGE, 40, b -> b == Blocks.CRIMSON_STAIRS));
@@ -125,8 +125,62 @@ class CityKindsTest {
         for (int angle : new int[]{0, 25, 45}) {
             Walk wing = walk(8, CityUse.HEALTH, CityKind.NONE, 9, CityIndoorsTest.turned(CityIndoorsTest.box(0, 0, 60, 8), angle));
             assertEquals(2, wing.floors("wing").size());
-            int beds = wing.count(b -> b == Blocks.WARPED_SLAB);
+            int beds = wing.count(b -> b == Blocks.LIGHT_BLUE_CARPET);
             assertTrue(beds >= 16, "beds at " + angle + ": " + beds);
+        }
+    }
+
+    /** Under white or light grey ceilings with the lamps in them, and no lantern: a hospital, a school, offices and a shop below others. */
+    @Test void brightRoomsHaveLightCeilingsAndNoLanterns() {
+        Set<Block> light = Set.of(Blocks.WHITE_CONCRETE, Blocks.WHITE_TERRACOTTA, Blocks.POLISHED_DIORITE, Blocks.PEARLESCENT_FROGLIGHT);
+        for (CityUse use : new CityUse[]{CityUse.HEALTH, CityUse.EDUCATION, CityUse.OFFICE, CityUse.RETAIL, CityUse.LODGING}) for (int id = 0; id < 4; id++) {
+            CityBuilding b = building(new Town(), 20 + id, use, CityKind.NONE, 18, CityIndoorsTest.turned(CityIndoorsTest.box(0, 0, 46, 20), 20));
+            var s = b.rooms().storeys;
+            int lamps = 0, mats = 0;
+            for (int z = (int) b.minZ; z <= b.maxZ; z++) for (int x = (int) b.minX; x <= b.maxX; x++) {
+                CityBuilding.Slice column = b.sample(x + .5, z + .5, 1);
+                if (column == null || column.edge()) continue;
+                for (int f = 0; f + 1 < s.floors(); f++) {
+                    String where = use + " " + id + " floor " + f + ", a " + s.use(f) + " under a " + s.use(f + 1);
+                    int top = s.base(f + 1), cell = s.at(x, top - 1, z);
+                    for (int h = s.base(f) + 1; h < top; h++) assertFalse(column.state(b.bottom() + h, 1, CitySampling.NEAR).is(Blocks.LANTERN) && !s.use(f).cosy(), where);
+                    if (s.use(f).cosy() || s.use(f).name().equals("FLATS") || cell == -1 || s.at(x, top, z) != 0) continue;
+                    BlockState over = column.state(b.bottom() + top, 1, CitySampling.NEAR);
+                    assertTrue(light.contains(over.getBlock()), where + " " + over);
+                    if (!over.is(Blocks.PEARLESCENT_FROGLIGHT)) continue;
+                    lamps++;
+                    BlockState mat = column.state(b.bottom() + top + 1, 1, CitySampling.NEAR);
+                    assertFalse(mat.isAir(), where + ": the floor shines");
+                    if (mat.getBlock() instanceof CarpetBlock) mats++;
+                }
+            }
+            assertTrue(lamps >= 12 * (s.floors() - 1) && mats > lamps / 2, use + ": " + lamps + " lamps, " + mats + " mats in " + s.floors() + " storeys");
+        }
+    }
+
+    /** Nobody lives or works by the light of a torch today, and there is a mat inside the front door. */
+    @Test void noTorchesInFlatsOfficesAndShops() {
+        for (CityUse use : new CityUse[]{CityUse.HOME, CityUse.OFFICE, CityUse.RETAIL, CityUse.LODGING}) for (int height : new int[]{3, 7, 14, 22}) {
+            CityBuilding b = building(new Town(), 30 + height, use, CityKind.NONE, height, CityIndoorsTest.box(0, 0, 44, 20));
+            if (b.home || b.rooms().storeys == null) continue;
+            Walk walk = new Walk(b);
+            walk.floors(use + " " + height);
+            assertEquals(0, walk.count(s -> s == Blocks.WALL_TORCH || s == Blocks.TORCH), use + " " + height);
+            if (use != CityUse.RETAIL) assertEquals(1, walk.count(s -> s == Blocks.GRAY_CARPET), use + " " + height + ": a mat");
+        }
+    }
+
+    /** What is planned for a cube is all that it reads, the lamps of the storey below too. */
+    @Test void aCubeIsPlannedWithTheLampsUnderIt() {
+        CityBuilding b = building(new Town(), 21, CityUse.OFFICE, CityKind.NONE, 40, CityIndoorsTest.box(0, 0, 46, 20));
+        var s = b.rooms().storeys;
+        for (int f = 2; f < 6; f++) for (int from = 0; from < 2; from++) {
+            var fresh = building(new Town(), 21, CityUse.OFFICE, CityKind.NONE, 40, CityIndoorsTest.box(0, 0, 46, 20)).rooms().storeys;
+            int low = s.base(f) + from;
+            assertTrue(fresh.plan(0, 0, 15, 15, low, low + 1, true));
+            long planned = fresh.bytes();
+            for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) assertEquals(s.lampUnder(x, f, z), fresh.lampUnder(x, f, z));
+            assertEquals(planned, fresh.bytes(), "planned while it was read");
         }
     }
 

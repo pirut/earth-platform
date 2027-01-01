@@ -76,8 +76,8 @@ public enum Furniture {
     CANDLES(1, 1, 1),
     /** A board or a picture, flat on a wall. */
     BOARD(1, 1, 1),
-    /** A bed on wheels in a hospital. Nobody sleeps in it, and it needs no block entity. */
-    COT(1, 2, 1),
+    /** A bed on wheels in a hospital, with its covers on top. Nobody sleeps in it, and it needs no block entity. */
+    COT(1, 2, 2),
     /** Glass on a counter: a mirror, or what a teller sits behind. */
     PANE(1, 1, 1),
     /** A cold shelf with a glass door. */

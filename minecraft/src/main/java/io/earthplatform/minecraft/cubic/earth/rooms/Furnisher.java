@@ -10,6 +10,8 @@ final class Furnisher {
     private static final int VIEW = 4;
     /** With {@link #FRONT}, leaves a second block free in front, to stand back from a worktop. */
     private static final int DEEP = 8;
+    /** Rather not in a corner: with room on both sides one sees what it is. */
+    private static final int OPEN = 16;
     private static final int TRIES = 6;
 
     final HomePlanner plan;
@@ -303,9 +305,14 @@ final class Furnisher {
         if (backed == 0 || (flags & FLUSH) != 0 && backed < width || clear == 0 || (flags & FRONT) != 0 && clear < width)
             return Float.NEGATIVE_INFINITY;
         float value = backed * 2f / width + clear * 1f / width + dice.unit() * 2.5f;
-        if (wall(cell - right)) value += 1.5f;
-        if (wall(cell + right * width)) value += 1.5f;
+        for (int beside = cell - right, k = 0; k < 2; beside = cell + right * width, k++)
+            if ((flags & OPEN) == 0 ? wall(beside) : room[beside] == here && !solid[beside]) value += 1.5f;
         if ((flags & VIEW) != 0 && view > 0) value += 2.5f;
+        // Whoever comes in should see the room, and not the side of a cupboard.
+        if (tall) for (int w = -1; w <= width; w++) for (int d = -1; d <= depth; d++) if (layout.gap[cell + right * w + ahead * d] || cell + right * w + ahead * d == entrance) {
+            if (width * depth == 1 && !needed) return Float.NEGATIVE_INFINITY;
+            value -= 3;
+        }
         return value;
     }
 
@@ -328,8 +335,8 @@ final class Furnisher {
     private boolean occupy(int cell, int f, int width, int depth, boolean tall, int front) {
         int ahead = site.step[f], right = site.step[f + 1 & 3], more = width * depth;
         // A small living room is also the way through the house.
-        boolean narrow = count < 20 && layout.type[here].lounge();
-        if (used > 0 && !needed && (used + more) * (narrow ? 5 : 4) > count * 2) return false;
+        int most = !layout.type[here].lounge() || count >= 40 ? 50 : count < 20 ? 36 : 42;
+        if (used > 0 && !needed && (used + more) * 100 > count * most) return false;
         for (int w = 0; w < width; w++) for (int d = 0; d < depth; d++) solid[cell + right * w + ahead * d] = true;
         if (!whole() || !rail && !within(cell, f, width, depth) || shutsOff()) {
             for (int w = 0; w < width; w++) for (int d = 0; d < depth; d++) solid[cell + right * w + ahead * d] = false;
@@ -439,14 +446,14 @@ final class Furnisher {
             case STORE -> {
                 boolean dressing = here > 0 && layout.type[layout.from[here]] == Room.BEDROOM;
                 if (area > 2 && !(dressing && area > 5 && place(Furniture.WARDROBE, FRONT | FLUSH))) place(Furniture.CABINET, 0);
-                if (area > 5 && place(Furniture.DRESSER, FRONT | FLUSH)) lamp(at);
+                if (area > 5) place(Furniture.DRESSER, FRONT | FLUSH);
                 if (area > 8) place(Furniture.CABINET, 0);
                 if (area > 12) place(Furniture.WARDROBE, FRONT | FLUSH);
                 if (area <= 5) shelves();
             }
             case HALL, LANDING -> {
                 if (area >= 10 && dice.chance(.6f)) sideboard();
-                else if (area >= 6 && place(Furniture.SMALL_TABLE, 0)) lamp(at);
+                else if (area >= 6) place(Furniture.SMALL_TABLE, 0);
                 if (area >= 9) place(dice.chance(.5f) ? Furniture.PLANT : Furniture.CHAIR, 0);
                 if (area >= 12) place(Furniture.BOOKSHELF, FRONT);
                 if (area >= 18) place(Furniture.BIG_PLANT, 0);
@@ -477,13 +484,13 @@ final class Furnisher {
     }
 
     private void bed(boolean twin) {
-        boolean placed = twin && take(2, 2, false, FLUSH);
+        boolean placed = twin && take(2, 2, false, FLUSH | OPEN);
         if (placed) {
             write(Furniture.BED, at, facing);
             write(Furniture.BED, at + site.step[facing.right().ordinal()], facing);
         } else {
             twin = false;
-            placed = place(Furniture.BED, 0) || must(Furniture.BED, 0);
+            placed = place(Furniture.BED, FLUSH | OPEN) || place(Furniture.BED, 0) || must(Furniture.BED, 0);
         }
         if (!placed) return;
         int pillow = at, right = site.step[facing.right().ordinal()];
@@ -491,19 +498,20 @@ final class Furnisher {
         boolean first = set(Furniture.NIGHTSTAND, pillow - right, side);
         if (first) lamp(pillow - right);
         int other = pillow + right * (twin ? 2 : 1);
-        if ((twin || !first) && set(Furniture.NIGHTSTAND, other, side)) lamp(other);
+        if ((twin || !first) && set(Furniture.NIGHTSTAND, other, side) && !first) lamp(other);
     }
 
     private void bedroom(int area) {
-        bed(area >= 13 && dice.chance(.8f));
-        if (area < 16 || !place(Furniture.WIDE_WARDROBE, FRONT | FLUSH)) if (!place(Furniture.WARDROBE, FRONT | FLUSH)) place(Furniture.CABINET, FRONT);
+        bed(area >= 10);
+        // In a small room one wardrobe is enough, and a shelf would hide the bed.
+        if ((area < 16 || !place(Furniture.WIDE_WARDROBE, FRONT | FLUSH)) && !place(Furniture.WARDROBE, FRONT | FLUSH) && area >= 14) place(Furniture.CABINET, FRONT);
         if (area >= 14 && dice.chance(.6f) && place(Furniture.DESK, FLUSH | VIEW)) seat();
-        else if (area >= 12) sideboard();
-        if (area >= 15 && dice.chance(.6f)) place(Furniture.BOOKSHELF, FRONT);
+        else if (area >= 16) sideboard();
+        if (area >= 18 && dice.chance(.6f)) place(Furniture.BOOKSHELF, FRONT);
         if (area >= 18) place(dice.chance(.5f) ? Furniture.ARMCHAIR : Furniture.PLANT, VIEW);
         if (area >= 22) place(Furniture.BIG_PLANT, 0);
         if (area >= 24) place(Furniture.FLOOR_LAMP, 0);
-        if (area >= 32) group();
+        if (area >= 32 && place(Furniture.SOFA, FRONT | FLUSH)) corner(false);
         rug(area >= 26 ? Furniture.LARGE_RUG : area >= 14 ? Furniture.BIG_RUG : Furniture.RUG);
     }
 
@@ -572,26 +580,27 @@ final class Furnisher {
     private void living(int area) {
         // The table needs the most open floor, so it goes first.
         if (here == layout.dining) table();
-        boolean sofa = area >= 18 && place(Furniture.WIDE_SOFA, FRONT | FLUSH) || place(Furniture.SOFA, FRONT);
+        boolean wide = area >= 15 && place(Furniture.WIDE_SOFA, FRONT | FLUSH), sofa = wide || place(Furniture.SOFA, FRONT | FLUSH) || place(Furniture.SOFA, FRONT);
+        int low = -1;
+        Side along = facing;
         if (sofa) {
-            int ahead = site.step[facing.ordinal()], right = site.step[facing.right().ordinal()], seat = at;
-            Side side = facing;
-            if (!set(Furniture.COFFEE_TABLE, seat + ahead * 2, side)) set(Furniture.COFFEE_TABLE, seat + ahead * 2 + right, side);
-            if (set(Furniture.SMALL_TABLE, seat - right, side)) lamp(seat - right);
+            int right = site.step[facing.right().ordinal()], seat = at;
+            low = corner(wide);
+            if (area >= 14) armchair(low, along);
+            if (set(Furniture.SMALL_TABLE, seat - right, along)) lamp(seat - right);
         }
         boolean hearth = area >= 20 && height > 3 && place(Furniture.FIREPLACE, FRONT | FLUSH);
         for (int n = 0, shelves = area >= 22 ? 2 : 1; n < shelves; n++) place(Furniture.BOOKSHELF, FRONT | FLUSH);
-        if (area >= 14) place(Furniture.ARMCHAIR, 0);
-        if (area >= 16) place(Furniture.FLOOR_LAMP, 0);
+        if (area >= 20) place(Furniture.FLOOR_LAMP, 0);
         if (area >= 20) place(Furniture.PLANT, VIEW);
         if (area >= 24) place(Furniture.BIG_PLANT, 0);
-        if (area >= 34) group();
         if (area >= 30 || !hearth && area >= 18) sideboard();
         // A large room has a corner for each thing people do in it.
         for (int left = area - 46, corner = dice.below(4); left > 0; left -= 26, corner++) switch (corner & 3) {
             case 0 -> {
                 if (!place(Furniture.WIDE_SOFA, FRONT | FLUSH)) break;
-                set(Furniture.COFFEE_TABLE, at + site.step[facing.ordinal()] * 2 + site.step[facing.right().ordinal()], facing);
+                Side side = facing;
+                armchair(corner(true), side);
                 place(Furniture.FLOOR_LAMP, 0);
             }
             case 1 -> {
@@ -609,14 +618,47 @@ final class Furnisher {
                 if (left > 26) dine(Furniture.SMALL_TABLE, Furniture.CHAIR);
             }
         }
-        rug(area >= 26 ? Furniture.LARGE_RUG : area >= 16 ? Furniture.BIG_RUG : Furniture.RUG);
+        Furniture rug = area >= 20 ? Furniture.LARGE_RUG : area >= 14 ? Furniture.BIG_RUG : Furniture.RUG;
+        if (low < 0 || !round(low, along, Furniture.LARGE_RUG) && !round(low, along, Furniture.BIG_RUG)) rug(rug);
     }
 
-    /** A low cabinet with a lamp at one end. */
-    private void sideboard() { if (place(Furniture.DRESSER, FRONT | FLUSH)) lamp(at); }
+    /** A low table before the sofa just placed, with a way between them. Gives the block it stands in, or -1. */
+    private int corner(boolean wide) {
+        int right = site.step[facing.right().ordinal()], low = at + site.step[facing.ordinal()] * 2;
+        Side side = facing;
+        if (set(Furniture.COFFEE_TABLE, low + right, side)) return low + right;
+        return set(Furniture.COFFEE_TABLE, low, side) ? low : wide && set(Furniture.COFFEE_TABLE, low + 2 * right, side) ? low + 2 * right : -1;
+    }
 
-    /** Armchairs round a low table, away from the walls. */
-    private void group() { dine(Furniture.COFFEE_TABLE, Furniture.ARMCHAIR); }
+    /** An armchair at one end of a low table, which it looks at. */
+    private void armchair(int table, Side sofa) {
+        if (table < 0) return;
+        int right = site.step[sofa.right().ordinal()];
+        if (!set(Furniture.ARMCHAIR, table + right, sofa.right().opposite())) set(Furniture.ARMCHAIR, table - right, sofa.right());
+    }
+
+    /** Lays a rug under a low table and what stands round it. False if it would not lie flat within the room, or hardly be seen. */
+    private boolean round(int table, Side side, Furniture kind) {
+        for (int shift = 1; shift <= kind.width - 2; shift++) {
+            int corner = table - site.step[side.right().ordinal()] * shift - site.step[side.ordinal()], seen = 0;
+            boolean fits = true;
+            for (int part = 0; part < kind.parts() && fits; part++) {
+                int c = corner + kind.partX(side, part) + kind.partZ(side, part) * site.stride;
+                fits = room[c] == here;
+                if (fits && !solid[c]) seen++;
+            }
+            if (!fits || seen * 3 < kind.parts() * 2) continue;
+            for (int part = 0; part < kind.parts(); part++) {
+                int c = corner + kind.partX(side, part) + kind.partZ(side, part) * site.stride;
+                if (plan.get(floor, 1, c) == HomeCell.AIR) plan.put(floor, 1, c, HomeCell.piece(kind, side, part));
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** A low cabinet. */
+    private void sideboard() { place(Furniture.DRESSER, FRONT | FLUSH); }
 
     private boolean table() {
         int area = layout.area[here];
@@ -746,6 +788,8 @@ final class Furnisher {
                     for (int j = 0; j < placed; j++) apart = Math.min(apart, gap(c, lit[j]));
                     if (apart < 3) continue;
                 }
+                // Best of all it lies in the ceiling, where nobody sees it from upstairs.
+                if (hanging && sinks(c)) apart += 2;
                 if (apart > most) {
                     most = apart;
                     best = c;
@@ -765,7 +809,21 @@ final class Furnisher {
     /** How high over the floor a lamp hangs at most. In a higher room it hangs from a chain. */
     private static final int HANGS = 4;
 
+    /** Whether a wall or a large piece of furniture stands on the ceiling over a block. That floor is furnished already. */
+    private boolean sinks(int cell) {
+        if (floor + 1 >= site.shape.floors() || site.clear(floor, cell) != height - 1 || height - 1 > HANGS || plan.get(floor + 1, 0, cell) != HomeCell.EMPTY) return false;
+        int over = plan.get(floor + 1, 1, cell);
+        return HomeCell.element(over) == Element.WALL || HomeCell.element(over) == Element.FURNITURE && switch (HomeCell.furniture(over)) {
+            case BOOKSHELF, WARDROBE, WIDE_WARDROBE, BED -> true;
+            default -> false;
+        };
+    }
+
     private void lantern(int cell) {
+        if (sinks(cell)) {
+            plan.put(floor, height - 1, cell, HomeCell.light(Mount.INSET, Side.NORTH));
+            return;
+        }
         int top = site.clear(floor, cell), at = Math.min(top, HANGS);
         plan.put(floor, at, cell, HomeCell.light(Mount.CEILING, Side.NORTH));
         for (int h = at + 1; h <= top; h++) plan.put(floor, h, cell, HomeCell.piece(Furniture.CHAIN, Side.NORTH, 0));
@@ -903,12 +961,35 @@ final class Furnisher {
         }
     }
 
+    /** Hangs curtains on both sides of the widest window, and leaves the others free. */
+    private void curtains() {
+        int from = -1, to = -1, way = 0;
+        float best = 0;
+        for (int k = 0; k < count; k++) for (int s = 0; s < 4; s++) {
+            int pane = site.step[s], across = site.step[s + 1 & 3], end = list[k], wide = 1;
+            if (!layout.window(end + pane) || room[end - across] == here && layout.window(end - across + pane)) continue;
+            for (; room[end + across] == here && layout.window(end + across + pane); end += across) wide++;
+            int sides = (drapes(list[k] - across, pane) ? 1 : 0) + (drapes(end + across, pane) ? 1 : 0);
+            float value = sides == 0 ? 0 : sides * 10 + wide;
+            if (value <= best) continue;
+            best = value;
+            from = list[k] - across;
+            to = end + across;
+            way = s;
+        }
+        for (int side = from, k = 0; k < 2 && from >= 0; side = to, k++) if (drapes(side, site.step[way]))
+            for (int h = 2; h <= 3; h++) hang(Furniture.CURTAIN, h, side, way + 2 & 3);
+    }
+
+    /** Whether a curtain can hang in a block, on the wall one step on. */
+    private boolean drapes(int cell, int wall) {
+        // Under a slope the wall beside a window can end below it.
+        return room[cell] == here && !byStairs(cell) && clear(2, cell) && clear(3, cell) && holds(2, cell + wall) && holds(3, cell + wall);
+    }
+
     /** Curtains, pictures, and what hangs over sinks, worktops and desks. Nothing here takes any floor. */
     private void dress(Room type) {
-        boolean curtains = switch (type) {
-            case LIVING, GREAT_ROOM, STUDIO, DINING, BEDROOM, STUDY -> true;
-            default -> false;
-        };
+        if (height > 3 && (type.lounge() || type == Room.BEDROOM)) curtains();
         int vases = 2;
         for (int k = 0; k < count; k++) {
             int c = list[k], cell = plan.get(floor, 1, c);
@@ -928,15 +1009,6 @@ final class Furnisher {
                         }
                     }
                     default -> {}
-                }
-            }
-            if (curtains && height > 3) for (int s = 0; s < 4; s++) {
-                int pane = c + site.step[s], across = site.step[s + 1 & 3];
-                if (layout.window(pane)) for (int turn = -1; turn <= 1; turn += 2) {
-                    int side = c + across * turn;
-                    if (room[side] != here || byStairs(side)) continue;
-                    // Under a slope the wall beside a window can end below it.
-                    for (int h = 2; h <= 3; h++) if (clear(h, side) && holds(h, side + site.step[s])) hang(Furniture.CURTAIN, h, side, s + 2 & 3);
                 }
             }
         }

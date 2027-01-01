@@ -352,6 +352,56 @@ class CityInteriorTest {
         assertTrue(curtains > .8 * n && pictures > .8 * n && plants > .8 * n && beds > .97 * n, found);
     }
 
+    /** One colour and two arms to a sofa, a coloured bed, curtains of plain wood at one window of a room, and lanterns out in the country only. */
+    @Test void homesOfTodayAreCalm() {
+        Set<Block> plain = Set.of(Blocks.BIRCH_TRAPDOOR, Blocks.SPRUCE_TRAPDOOR, Blocks.DARK_OAK_TRAPDOOR);
+        int sofas = 0, rugs = 0, sunk = 0, beds = 0, doubles = 0;
+        for (Inside in : all()) {
+            // There are no other houses in these streets.
+            assertTrue(in.kinds().contains(Blocks.LANTERN), "an old house by itself");
+            Map<List<Object>, Integer> curtains = new HashMap<>();
+            for (var e : in.blocks.entrySet()) {
+                BlockPos at = e.getKey();
+                BlockState state = e.getValue();
+                int over = at.getY() - in.home.bottom(), floor = in.plan.floorAt(over), cell = in.plan.at(at.getX(), floor, over - in.plan.level(floor), at.getZ());
+                if (state.is(Blocks.PEARLESCENT_FROGLIGHT)) {
+                    sunk++;
+                    assertFalse(in.blocks.get(at.above()).isAir(), "a lamp in the floor of a room");
+                }
+                if (HomeCell.element(cell) != Element.FURNITURE) continue;
+                var kind = HomeCell.furniture(cell).name();
+                switch (kind) {
+                    case "CURTAIN" -> {
+                        assertTrue(plain.contains(state.getBlock()), state.toString());
+                        curtains.merge(List.of(floor, state.getValue(TrapDoorBlock.FACING)), 1, Integer::sum);
+                    }
+                    case "SOFA", "WIDE_SOFA" -> {
+                        int part = HomeCell.part(cell), last = HomeCell.furniture(cell).parts() - 1;
+                        if (part == 0) sofas++;
+                        var shape = state.getValue(net.minecraft.world.level.block.StairBlock.SHAPE).getSerializedName();
+                        assertEquals(part == 0 ? "inner_right" : part == last ? "inner_left" : "straight", shape);
+                    }
+                    case "BED" -> {
+                        assertFalse(Set.of(Blocks.WHITE_BED, Blocks.LIGHT_GRAY_BED, Blocks.GRAY_BED).contains(state.getBlock()));
+                        if (HomeCell.part(cell) != 0) continue;
+                        beds++;
+                        var side = HomeCell.facing(cell).right();
+                        int beside = in.plan.at(at.getX() + side.dx, floor, 1, at.getZ() + side.dz);
+                        if (HomeCell.element(beside) == Element.FURNITURE && HomeCell.furniture(beside) == HomeCell.furniture(cell)) doubles++;
+                    }
+                    case "RUG", "BIG_RUG", "LARGE_RUG" -> rugs++;
+                    default -> { }
+                }
+            }
+        }
+        System.out.println(all().size() + " homes: " + sofas + " sofas, " + doubles + " double beds of " + (beds - doubles) + ", " + sunk + " lamps in ceilings");
+        assertTrue(sofas > all().size() * 3 / 4 && doubles * 2 > beds - doubles && rugs > 0 && sunk > 0, sofas + " sofas, " + doubles + " of " + (beds - doubles) + " beds, " + sunk + " lamps");
+        // With neighbours a house is one of today.
+        Street street = new Street(CityFront.DUTCH);
+        for (int i = 1; i < 6; i++) street.add(100 + i, i * 14, 10, 11, 9);
+        assertFalse(Inside.of(street.kit, street.add(100, 0, 10, 11, 9)).blocks.values().stream().anyMatch(s -> s.is(Blocks.LANTERN) && s.getValue(net.minecraft.world.level.block.LanternBlock.HANGING)));
+    }
+
     @Test void everyStoreyHasAWindow() {
         List<String> blind = new ArrayList<>();
         int storeys = 0;

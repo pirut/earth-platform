@@ -77,6 +77,7 @@ class CityIndoorsTest {
         return s.getBlock() instanceof DoorBlock && !s.is(Blocks.IRON_DOOR) || s.getBlock() instanceof CarpetBlock
                 // Thin things on a wall, and a lamp over one's head.
                 || s.getBlock() instanceof TrapDoorBlock && s.getValue(TrapDoorBlock.OPEN) || s.getBlock() instanceof LanternBlock && s.getValue(LanternBlock.HANGING)
+                || s.is(Blocks.END_ROD) && s.getValue(net.minecraft.world.level.block.EndRodBlock.FACING) != net.minecraft.core.Direction.UP
                 || s.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty() && s.getFluidState().isEmpty();
     }
 
@@ -274,8 +275,8 @@ class CityIndoorsTest {
         Town town = new Town();
         Walk shop = new Walk(town.add(1, CityUse.RETAIL, 5, box(0, 0, 30, 24)));
         assertFalse(shop.floors("shop").isEmpty());
-        assertTrue(shop.count(b -> b == Blocks.BOOKSHELF || b == Blocks.MELON || b == Blocks.PUMPKIN || b == Blocks.HAY_BLOCK || b == Blocks.DRIED_KELP_BLOCK
-                || b == Blocks.HONEYCOMB_BLOCK || b.defaultBlockState().is(net.minecraft.tags.BlockTags.WOOL)) > 60, "shelves");
+        assertTrue(shop.count(b -> b == Blocks.BOOKSHELF || b == Blocks.COMPOSTER || b instanceof CarpetBlock
+                || b instanceof net.minecraft.world.level.block.CandleBlock || b instanceof net.minecraft.world.level.block.FlowerPotBlock) > 60, "shelves");
         town = new Town();
         Walk cafe = new Walk(town.add(2, CityUse.FOOD, 5, box(0, 0, 20, 14)));
         assertFalse(cafe.floors("cafe").isEmpty());
