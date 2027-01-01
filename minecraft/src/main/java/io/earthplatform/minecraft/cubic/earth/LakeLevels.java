@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.RefusedDataException;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator.HydroCache;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
@@ -46,7 +47,10 @@ import javax.annotation.Nullable;
  * bank ({@link Answer#bank}): the height that all but a twentieth of its shore stands at or above.
  * The rest of the shore, an outlet or a gap in the survey, does not drain the lake; the caller
  * raises its ground to the surface. A lake under {@value #TIDE} metres that joins the open sea at its widest point
- * lies at the sea's level, all of it. Where most of the readings under the water agree to half a
+ * lies at the sea's level, all of it. So does one read under the sea whose shore stands over it, with the sea near, for the
+ * map may miss the way between. Where the readings agree on nothing and lie round the sea's level, as under a lagoon in a
+ * town among mountains, water near the sea is a lagoon at its level, and so are the coves that open on it; its ground tells
+ * nothing of its bed ({@link Answer#unmeasured}). Where most of the readings under the water agree to half a
  * metre, the survey measured the surface itself, and the lowest quarter of those that agree is the
  * level whatever the others and the shore read.
  *
@@ -68,7 +72,9 @@ import javax.annotation.Nullable;
  */
 final class LakeLevels {
     /** What the map has at a block. Rivers from another map than the lakes' belong under {@link #NONE}: they part lakes; {@link WaterMap#river} tells of them. */
-    enum Water { NONE, LAKE, SEA, GLACIER }
+    enum Water { NONE, LAKE, SEA, GLACIER,
+        /** What a refused file would tell, counted as water. The water that runs on into it has no answer before the file has come. */
+        REFUSED }
 
     /** The mapped water at a block, by the very rule the world's columns are made by. */
     @FunctionalInterface interface WaterMap {
@@ -76,6 +82,12 @@ final class LakeLevels {
 
         /** Whether water at a block runs on to the open sea. Asked once for each lake that lies about the sea's level. */
         default boolean joinsSea(int x, int z) { return false; }
+
+        /** Whether the open sea lies near a block, water or land between. Asked only about pools whose ground tells nothing, or that it is under the sea. */
+        default boolean nearSea(int x, int z) { return false; }
+
+        /** A number that moves when data that was refused has come. What throws {@link RefusedDataException} is not asked again before. */
+        default int arrivals() { return 0; }
 
         /** Whether there is water of any kind at a block, where that is quicker told than which. */
         default boolean wet(int x, int z) { return at(x, z) != Water.NONE; }
@@ -133,6 +145,9 @@ final class LakeLevels {
 
         /** Whether the water lies level here; if not, keep today's rule. */
         boolean level() { return why == Why.LEVEL; }
+
+        /** Whether it is a lagoon at the sea's level whose ground, beside it too, told nothing: no reading there is a bed. */
+        boolean unmeasured() { return level() && metres == 0 && lowest == 0; }
 
         /** The surface at every column with this answer. It holds whatever the column's own ground reads. */
         double surface() {
@@ -254,7 +269,7 @@ final class LakeLevels {
         int at(int i, int j) { return part[j * SIDE + i]; }
     }
     private static final Tile DRY = new Tile(new short[SIDE * SIDE], new byte[SIDE * SIDE]);
-    private static final int SEA = -1, ICE = -2;
+    private static final int SEA = -1, ICE = -2, REFUSED = -3;
 
     /** Greater water a scrap lies beside: the cell its water leads to, or else the nearest; the middle and the lowest of the scrap's ground, that cell's ground, whether the two touch, and whether the land {@link #fallsOn} beyond the scrap. */
     private record Beside(int cx, int cz, float middle, float lowest, float ground, boolean touches, boolean falls) {}
@@ -266,6 +281,8 @@ final class LakeLevels {
         Answer at(int cell) { return cells == null ? all : cells[cell]; }
     }
 
+    /** Nothing is known of the water for now. */
+    static final Answer UNKNOWN = new Answer(Why.UNREAD);
     private static final Answer NOT_WATER = new Answer(Why.NOT_WATER), SLOPES = new Answer(Why.SLOPES), ROUGH = new Answer(Why.ROUGH),
             DROWNED = new Answer(Why.DROWNED), UNREAD = new Answer(Why.UNREAD);
     private static final Found SCRAP = new Found(new Answer(Why.SCRAP), null);
@@ -276,6 +293,9 @@ final class LakeLevels {
     private final Ground ground;
     private final HydroCache<Tile> tiles;
     private final HydroCache<Found> known;
+    /** Parts of water a refused file left unjudged, by {@link WaterMap#arrivals} then: to follow and judge all of it for each column would take as long each time. */
+    private final HydroCache<Refusal> refused = new HydroCache<>(1 << 12);
+    private record Refusal(int asOf, RefusedDataException what) {}
     /** The points {@link #scout} went by in water it found too big. */
     private final HydroCache<Boolean> vast = new HydroCache<>(VAST);
     private final ConcurrentHashMap<Long, CompletableFuture<Tile>> tilesInFlight = new ConcurrentHashMap<>();
@@ -302,10 +322,11 @@ final class LakeLevels {
         tiles.shed();
         known.shed();
         vast.shed();
+        refused.shed();
     }
 
     /** Entries held in memory. */
-    int cached() { return tiles.size() + known() + held() + vast.size(); }
+    int cached() { return tiles.size() + known() + held() + vast.size() + refused.size(); }
 
     /** Parts whose answers are known. */
     int known() { return known.size(); }
@@ -329,6 +350,7 @@ final class LakeLevels {
             case NONE: return NOT_WATER;
             case SEA: return JOINS_SEA.all;
             case GLACIER: return JOINS_ICE.all;
+            case REFUSED: throw refusal();
             case LAKE:
         }
         int cx = Math.floorDiv(x, CELL), cz = Math.floorDiv(z, CELL);
@@ -354,7 +376,7 @@ final class LakeLevels {
     /**
      * The answer for a voxel of water, {@code size} blocks across with this column in its middle: the column's own; or
      * that of the water it touches round a bend ({@link #reach}), unless its ground lies more than {@value #NEAR} metres
-     * under that water's level or more than {@value #DROP} over both the level and the ground there; or that of the
+     * under that water's level or more than {@value #DROP} over both the level and the ground there, which a lagoon's ground does not tell; or that of the
      * nearest water cell whose middle lies in the voxel, of two as near the first in reading order, if the column's
      * ground lies at its level ({@link #fits}), or for a dry one at the bed there. A voxel no wider than a cell looks no farther than the cell it is in.
      */
@@ -368,7 +390,7 @@ final class LakeLevels {
             if (cell != NOWHERE) {
                 int tx = tileX(cell), tz = tileZ(cell);
                 Answer touched = answer(tx, tz, partAt(tx, tz));
-                if (!touched.level()) return touched;
+                if (!touched.level() || touched.unmeasured()) return touched;
                 double metres = ground.metres(x, z);
                 if (metres >= touched.metres - NEAR && metres <= highest(touched.metres, ground.metres(middle(tx), middle(tz)))) return touched;
             }
@@ -386,6 +408,7 @@ final class LakeLevels {
         } else if (partAt(cx, cz) == 0) return own;
         Answer found = answer(cx, cz, partAt(cx, cz));
         if (!found.level()) return size > CELL ? found : own;
+        if (found.unmeasured() && (size > CELL || map.wet(x, z))) return found;
         double metres = ground.metres(x, z), over = found.metres;
         // A wide voxel with a dry middle lies on the shore, and where the survey tilts a lake the shore climbs with its bed.
         if (size > CELL && !map.wet(x, z)) over = highest(over, ground.metres(middle(cx), middle(cz))) - DROP;
@@ -448,6 +471,7 @@ final class LakeLevels {
     private Answer answer(int cx, int cz, int part) {
         if (part == SEA) return JOINS_SEA.all;
         if (part == ICE) return JOINS_ICE.all;
+        if (part == REFUSED) throw refusal();
         long key = partKey(Math.floorDiv(cx, SIDE), Math.floorDiv(cz, SIDE), part);
         Found found = known.get(key);
         if (found == null) found = find(key);
@@ -458,7 +482,7 @@ final class LakeLevels {
             // Only what the map shows right there counts as sea: water that joins both sea and ice is one or the other by where a walk began.
             double level = beside.level() ? beside.metres : partAt(by.cx, by.cz) == SEA ? 0 : by.ground;
             boolean low = by.middle < level - NEAR && !(by.falls && by.middle >= level - STRIP_OFF);
-            if (by.touches ? !(low || by.lowest > highest(level, by.ground)) : fits(by.middle, level)) return beside;
+            if (by.touches ? beside.unmeasured() || !(low || by.lowest > highest(level, by.ground)) : fits(by.middle, level)) return beside;
         }
         return found.at(Math.floorMod(cz, SIDE) * SIDE + Math.floorMod(cx, SIDE));
     }
@@ -505,6 +529,7 @@ final class LakeLevels {
                 case LAKE -> water;
                 case SEA -> SEA;
                 case GLACIER -> ICE;
+                case REFUSED -> REFUSED;
             };
             dry &= part[k] == 0;
         }
@@ -665,6 +690,7 @@ final class LakeLevels {
         Found follow(int most) {
             while (!ended() && parts.size() <= most) {
                 int joins = beside(poll(), beside);
+                if (joins == REFUSED) throw refusal();
                 if (joins != 0) return joins == SEA ? JOINS_SEA : JOINS_ICE;
                 for (int k = 0; k < beside.size(); k++) {
                     long next = beside.getLong(k);
@@ -720,6 +746,7 @@ final class LakeLevels {
                     if (seen.contains(tileKey(nx, nz))) continue;
                     Water line = line(cx, cz, e);
                     if (line == Water.NONE) continue;
+                    if (line == Water.REFUSED) throw refusal();
                     if (line != Water.LAKE) return line == Water.SEA ? JOINS_SEA : JOINS_ICE;
                     scoutOn(nx, nz, seen, far);
                     least = Math.min(least, Math.floorDiv(nx, SIDE));
@@ -752,9 +779,22 @@ final class LakeLevels {
         }
     }
 
-    /** Finds and judges the whole body a part belongs to, and answers for all its parts at once. */
+    /** Finds and judges the whole body a part belongs to, and answers for all its parts at once; or throws while a refused file could change the answer, which is not kept. */
     private Found find(long start) {
+        Refusal before = refused.get(start);
+        int asOf = map.arrivals();
+        if (before != null && before.asOf == asOf) throw new RefusedDataException(before.what.getMessage(), before.what.trouble());
         Body body = new Body(start);
+        try { return find(start, body); }
+        catch (RefusedDataException what) {
+            if (!Thread.currentThread().isInterrupted()) for (long part : body.parts) refused.putOrReplace(part, new Refusal(asOf, what));
+            throw what;
+        }
+    }
+
+    private static RefusedDataException refusal() { return new RefusedDataException("Land cover to tell a lake from the sea by was refused"); }
+
+    private Found find(long start, Body body) {
         Found whole = body.follow(LARGE);
         if (whole != null || body.ended()) return settle(start, body, whole).get(start);
         // Large water is worth waiting for: one thread at a time follows any in this stretch of country, and the
@@ -944,6 +984,8 @@ final class LakeLevels {
         private static final double LONG = 4, CUT_LONG = 2, STEADY = 0.6;
         /** The deepest a strip along a lake may be on average, in cells, and how far one may read over the lake it is given to through another, in metres. */
         private static final int STRIP_DEEP = 10, CHAIN = 60;
+        /** Places of a pool asked whether the sea is near. */
+        private static final int ASKED = 32;
         /** Most cells of an inlet. */
         private static final int INLET = 1 << 12;
         /** An island is large if a pool is less than this many times its size. */
@@ -1091,6 +1133,7 @@ final class LakeLevels {
             }
             // Again, for a speck between a lake and a strip of it, which are one then. Each time that anything changes there are fewer pieces.
             while (strips()) { }
+            coves();
             seaLevels();
             inlets();
             Long2ObjectOpenHashMap<Found> found = new Long2ObjectOpenHashMap<>();
@@ -1167,6 +1210,43 @@ final class LakeLevels {
             return given;
         }
 
+        /**
+         * Gives a lagoon the water that opens on it alone and goes back no farther than its mouth is wide: nothing parts the two, and
+         * where the survey tells nothing of the one it tells nothing of the other. A river goes back farther.
+         */
+        private void coves() {
+            java.util.BitSet own = new java.util.BitSet(n), seen = new java.util.BitSet(n);
+            for (int k = 0; k < n; k++) if (settled[k].answer.unmeasured()) own.set(k);
+            if (own.isEmpty()) return;
+            IntArrayList cells = new IntArrayList(), front = new IntArrayList();
+            for (int start = own.nextClearBit(0); start < n; start = own.nextClearBit(start + 1)) {
+                if (seen.get(start)) continue;
+                cells.clear();
+                front.clear();
+                cells.add(start);
+                seen.set(start);
+                Pool lagoon = null;
+                for (int head = 0; head < cells.size(); head++) {
+                    int k = cells.getInt(head);
+                    boolean mouth = false;
+                    for (int d = 0; d < 4; d++) {
+                        int other = next[4 * k + d];
+                        if (other < 0 || other >= n) continue;
+                        if (own.get(other)) {
+                            // Of two, the one settled first.
+                            if (lagoon == null || settled[other].turn < lagoon.turn) lagoon = settled[other];
+                            mouth = true;
+                        } else if (!seen.get(other)) {
+                            seen.set(other);
+                            cells.add(other);
+                        }
+                    }
+                    if (mouth) front.add(k);
+                }
+                if (lagoon != null && back(front, cells.size(), k -> !own.get(k)) != 0) for (int k : cells) settled[k] = lagoon;
+            }
+        }
+
         /** Tells of each stretch of water without a level which lake it may be an {@link Inlet} of. */
         private void inlets() {
             boolean[] seen = new boolean[n];
@@ -1201,7 +1281,7 @@ final class LakeLevels {
                 double span = span(xs[start], zs[start]);
                 float middle = middleUnder(cells.toIntArray());
                 if (!(front.size() * span >= MOUTH && middle >= lake.answer.metres && middle <= lake.answer.metres + STRIP_OFF)) continue;
-                int back = back(front, size);
+                int back = back(front, size, this::unlevel);
                 if (back == 0 || !(middle - middleUnder(front.toIntArray()) >= STEEP * span * back / 2) || leadsOn(cells, lake, span)) continue;
                 int step = Inlet.step(size);
                 long[] columns = new long[(size + step - 1) / step];
@@ -1214,13 +1294,13 @@ final class LakeLevels {
         }
 
         /** How many cells water goes back from its mouth, or 0 where that is more than the mouth is wide, as in a river. */
-        private int back(IntArrayList front, int size) {
+        private int back(IntArrayList front, int size, java.util.function.IntPredicate within) {
             it.unimi.dsi.fastutil.ints.IntOpenHashSet reached = new it.unimi.dsi.fastutil.ints.IntOpenHashSet(front);
             IntArrayList cells = new IntArrayList(front);
             int from = 0, back = 1;
             for (; back < front.size() && cells.size() < size; back++) for (int to = cells.size(); from < to; from++) for (int d = 0; d < 4; d++) {
                 int other = next[4 * cells.getInt(from) + d];
-                if (other >= 0 && other < n && unlevel(other) && reached.add(other)) cells.add(other);
+                if (other >= 0 && other < n && within.test(other) && reached.add(other)) cells.add(other);
             }
             return cells.size() == size ? back : 0;
         }
@@ -1344,18 +1424,40 @@ final class LakeLevels {
                 widest.merge(settled[k], k, (a, b) -> depth[b] > depth[a] ? b : a);
             // A harbour has low spots on its quays, so where the bank lies low the middle of all the shore must too.
             java.util.Map<Pool, FloatArrayList> shores = new java.util.IdentityHashMap<>();
-            for (Pool pool : widest.keySet()) if (!(pool.answer.bank > -TIDE)) shores.put(pool, new FloatArrayList());
+            for (Pool pool : widest.keySet()) if (!(pool.answer.bank > -TIDE) || pool.answer.metres < 0) shores.put(pool, new FloatArrayList());
             // Each has seen its own: a quay between two is a shore of both.
             java.util.Map<Pool, LongOpenHashSet> seen = new java.util.IdentityHashMap<>();
             if (!shores.isEmpty()) for (int k = 0; k < n; k++) if (shores.containsKey(settled[k])) banks(k, seen.computeIfAbsent(settled[k], pool -> new LongOpenHashSet()), shores.get(settled[k]));
-            shores.forEach((pool, banks) -> { if (banks.isEmpty() || quantile(banks, 0.5) <= -TIDE) widest.remove(pool); });
+            // Read a tide's height under the sea at most though its shore stands over it, water by the sea has the sea's level too, even if the map shows no way between.
+            java.util.Map<Pool, IntArrayList> under = new java.util.IdentityHashMap<>();
+            shores.forEach((pool, banks) -> {
+                if (!(pool.answer.bank > -TIDE) && (banks.isEmpty() || quantile(banks, 0.5) <= -TIDE)) widest.remove(pool);
+                else if (pool.answer.metres < 0 && pool.answer.metres >= -TIDE && !banks.isEmpty() && quantile(banks, 0.5) > 0) under.put(pool, new IntArrayList());
+            });
+            if (!under.isEmpty()) for (int k = 0; k < n; k++) if (under.containsKey(settled[k])) under.get(settled[k]).add(k);
             java.util.Map<Pool, Pool> joined = new java.util.IdentityHashMap<>();
             widest.forEach((pool, k) -> {
-                if (!map.joinsSea(middle(xs[k]), middle(zs[k]))) return;
-                Answer own = pool.answer;
-                joined.put(pool, new Pool(new Answer(Why.LEVEL, 0, Math.max(0, own.bank), own.lowest), pool.middle, pool.turn, pool.wide));
+                if (map.joinsSea(middle(xs[k]), middle(zs[k])) || under.containsKey(pool) && nearSea(under.get(pool))) joined.put(pool, atSea(pool));
             });
+            // An arm of such water, or of a lagoon whose ground tells nothing, that lies about the sea's level is one with it, and so is the arm beyond.
+            under.keySet().retainAll(joined.keySet());
+            for (Pool pool : widest.keySet()) if (pool.answer.unmeasured()) under.put(pool, null);
+            for (boolean more = !under.isEmpty(); more; ) {
+                more = false;
+                for (int k = 0; k < n; k++) if (under.containsKey(settled[k])) for (int d = 0; d < 4; d++) {
+                    int other = next[4 * k + d];
+                    if (other < 0 || other >= n || !widest.containsKey(settled[other]) || joined.containsKey(settled[other]) || settled[other].answer.unmeasured() || settled[other].answer.metres < -TIDE) continue;
+                    joined.put(settled[other], atSea(settled[other]));
+                    under.put(settled[other], null);
+                    more = true;
+                }
+            }
             if (!joined.isEmpty()) for (int k = 0; k < n; k++) settled[k] = joined.getOrDefault(settled[k], settled[k]);
+        }
+
+        private static Pool atSea(Pool pool) {
+            Answer own = pool.answer;
+            return new Pool(new Answer(Why.LEVEL, 0, Math.max(0, own.bank), own.lowest), pool.middle, pool.turn, pool.wide);
         }
 
         private int cellOf(int k) { return Math.floorMod(zs[k], SIDE) * SIDE + Math.floorMod(xs[k], SIDE); }
@@ -1752,11 +1854,39 @@ final class LakeLevels {
             float bank = banks.isEmpty() ? middle : quantile(banks, GAP_SHARE);
             if (water.size() >= FLAT_READINGS && flat.size() * 2 >= water.size())
                 return new Pool(new Answer(Why.LEVEL, quantile(flat, LOW_QUARTER), bank, lowest), middle, turn, wide);
-            if (kept.size() < KEPT * water.size()) return new Pool(ROUGH, middle, turn, wide);
+            if (kept.size() < KEPT * water.size()) return rough(pool, water, banks, bank, turn);
             if (bank - middle > DROP) return new Pool(DROWNED, middle, turn, wide);
             for (float read : banks) if (read >= lowest && read <= highest) kept.add(read);
             float level = Math.min(quantile(kept, LOW_QUARTER), bank);
-            return new Pool(middle - level > DROP ? ROUGH : new Answer(Why.LEVEL, level, bank, lowest), middle, turn, wide);
+            return middle - level > DROP ? rough(pool, water, banks, bank, turn) : new Pool(new Answer(Why.LEVEL, level, bank, lowest), middle, turn, wide);
+        }
+
+        /** A pool whose readings agree on no level: the sea's, all of it over a bed nobody measured, if it is a {@link #lagoon}. */
+        private Pool rough(IntArrayList pool, FloatArrayList water, FloatArrayList banks, float bank, int turn) {
+            return new Pool(lagoon(pool, water, banks) ? new Answer(Why.LEVEL, 0, Math.max(0, bank), 0) : ROUGH, quantile(water, 0.5), turn, widest(pool));
+        }
+
+        /**
+         * Whether a pool whose readings agree on no level is a lagoon at the sea's: a quarter of them at least lie at or under it
+         * and their middle about it, no more than {@value #DROP} metres over and {@value #TIDE} under; its shore is no polder's, and somewhere
+         * as low as its water, which that of a reservoir is not; and the open sea is near. A mountainside in shadow lies over the sea, all but its foot.
+         */
+        private boolean lagoon(IntArrayList pool, FloatArrayList water, FloatArrayList banks) {
+            float middle = quantile(water, 0.5);
+            if (quantile(water, LOW_QUARTER) > 0 || middle > DROP || middle < -TIDE || banks.isEmpty() || quantile(banks, 0.5) <= -TIDE || quantile(banks, LOW_QUARTER) > DROP) return false;
+            return nearSea(pool);
+        }
+
+        /** Whether the open sea lies near some cells, asked at places spread evenly over them, for the middle of broad water may lie far from every coast. */
+        private boolean nearSea(IntArrayList cells) {
+            int step = Math.max(1, cells.size() / ASKED);
+            RefusedDataException refused = null;
+            for (int at = 0; at < cells.size(); at += step) {
+                try { if (map.nearSea(middle(xs[cells.getInt(at)]), middle(zs[cells.getInt(at)]))) return true; }
+                catch (RefusedDataException unknown) { refused = unknown; }
+            }
+            if (refused != null) throw refused;
+            return false;
         }
 
         /**

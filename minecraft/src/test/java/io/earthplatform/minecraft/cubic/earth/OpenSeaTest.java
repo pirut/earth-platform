@@ -142,4 +142,35 @@ class OpenSeaTest {
         assertTrue(sea.joins(120, 5));
         assertEquals(64, read.get());
     }
+
+    /** What a server refused counts as the sea for now, but nobody may keep that; what the map has settles it wherever it can. */
+    @Test
+    void waterThatOnlyARefusedFileCouldTellOfIsNeverAnsweredForCertain() {
+        // Cells from x = 320 to 480 and z < 128 are refused. One lake touches them, one is shut in, one river runs past them to the sea, and one only ends there.
+        Drawn drawn = (x, z) -> x >= 600 ? 2 : x >= 320 && x < 480 && z >= 0 && z < 128 ? 3
+                : x >= 200 && x < 320 && z >= 10 && z < 20 || x >= 20 && x < 40 && z >= 10 && z < 20 || z == 128 && x >= 100 || z == 60 && x >= 60 && x < 320 || z == 60 && x >= 480 ? 1 : 0;
+        for (int turn = 0; turn < 2; turn++) {
+            OpenSea sea = new OpenSea((cx, cz) -> {
+                boolean refused = false;
+                long[] mask = new long[8];
+                for (int k = 0; k < 256; k++) {
+                    int kind = drawn.at(cx * 16 + k % 16, cz * 16 + k / 16);
+                    refused |= kind == 3;
+                    if (kind != 0) mask[(kind >= 2 ? 4 : 0) + (k >> 6)] |= 1L << (k & 63);
+                }
+                return refused ? java.util.Arrays.copyOf(mask, 9) : mask;
+            });
+            int[][] places = {{205, 15}, {400, 50}, {25, 15}, {110, 128}, {70, 60}, {490, 60}, {610, 0}};
+            Boolean[] certain = {null, null, false, true, null, true, true};
+            for (int at = 0; at < places.length; at++) {
+                int k = turn == 0 ? at : places.length - 1 - at, x = places[k][0], z = places[k][1];
+                // Asked twice: what is unknown stays so.
+                for (int again = 0; again < 2; again++) {
+                    if (certain[k] == null) org.junit.jupiter.api.Assertions.assertThrows(io.earthplatform.geography.RefusedDataException.class, () -> sea.certainlyJoins(x, z), x + ", " + z);
+                    else assertEquals(certain[k], sea.certainlyJoins(x, z), x + ", " + z);
+                    assertEquals(certain[k] == null || certain[k], sea.joins(x, z), x + ", " + z);
+                }
+            }
+        }
+    }
 }
