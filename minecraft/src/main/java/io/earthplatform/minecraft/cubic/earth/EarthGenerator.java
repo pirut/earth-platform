@@ -1346,6 +1346,13 @@ public class EarthGenerator extends SurfaceGenerator {
     @Override protected void farGround(int level, int x, int z, int[] out) {
         long mark = lackMark();
         farGround(elevation(zoom(Math.max(1, level)), 1 << level), level, x, z, out);
+        FarMiddles column = farMiddles.get();
+        int place = column == null ? -1 : column.at(level, x, z);
+        if (place >= 0) {
+            column.ground[place] = out[0];
+            column.water[place] = out[1];
+            column.sampled[place] = true;
+        }
         // A height made while data was missing is made again, not kept for the columns beside it.
         if (level == 0 && fields != null && lackMark() == mark) sampled().keep(x, z, out[0]);
     }
@@ -7909,16 +7916,10 @@ public class EarthGenerator extends SurfaceGenerator {
     @Override protected Surface farSurface(int level, int x, int z, int ground, int water, int slope) {
         int voxel = 1 << level;
         FieldRules rules = fields;
-        Surface made;
-        FieldRules.Plot plot = null;
-        if (rules == null) {
-            made = surface(x, z, ground, water, slope, voxel);
-        } else {
-            Surface[] as = new Surface[1];
-            plot = rules.decided(x, z, () -> as[0] = surface(x, z, ground, water, slope, voxel)).plot();
-            made = as[0];
-        }
-        if (reliefV3 && voxel >= VOTED_VOXEL && water == DRY && !quick()) made = mostly(made, x, z, ground, slope, voxel);
+        boolean wide = reliefV3 && voxel >= LONE_VOXEL && water == DRY && cover != null && !quick();
+        FarMiddle own = wide ? ownMiddle(level, x, z, ground, slope) : middle(level, x, z, ground, water, slope);
+        Surface made = wide ? unstrewn(own, level, x, z, ground, slope) : own.made();
+        FieldRules.Plot plot = own.plot();
         if (forestV2 && voxel >= 8 && !quick()) {
             // Which country is gum country the ecoregion alone says, but for wet Tasmania, whose birch tenths are none:
             // rain, which would mean working out the climate again, is not asked.
@@ -7930,47 +7931,152 @@ public class EarthGenerator extends SurfaceGenerator {
         return rules == null ? made : rules.far(made, plot, level);
     }
 
-    /**
-     * The smallest voxel, in blocks, that shows what most of its ground is ({@link #mostly}). Smaller ones are few pixels of the maps
-     * across, and near enough for a stone in the grass to be one.
-     */
-    private static final int VOTED_VOXEL = 64;
-    /** Where a wide voxel's ground is asked about beside its middle, in voxels from it. */
-    private static final double[] VOTE_X = {-0.3, 0.3, 0.3, -0.3}, VOTE_Z = {-0.3, 0.3, -0.3, 0.3};
+    /** The smallest voxel, in blocks, that is not left unlike everything beside it ({@link #unstrewn}). */
+    private static final int LONE_VOXEL = 64;
 
     /** What a far voxel of wild ground is to the eye. */
     private enum Look { SNOW, ROCK, TURF, WOOD }
 
-    /**
-     * Relief v3's wide far voxel: what most of its ground is, of five places in it, rather than what lies at its middle. Snow
-     * beside rock and trees beside meadow lie in patches narrower than a voxel, so the middle alone threw a die for each, and
-     * strewed single white voxels over far rock and grey ones over far snow. Where the places are of two minds the middle is
-     * asked first, so as much of each is left as there is. They read the maps the middle reads, at the same sizes. Towns, fields,
-     * sand and water keep the middle's answer and have no say.
-     *
-     * @param middle the surface of the voxel's middle, at {@code x} and {@code z}
-     */
-    private Surface mostly(Surface middle, int x, int z, int y, int slope, int voxel) {
-        Look own = cover == null || !wild(x, z, voxel) ? null : look(middle);
-        if (own == null) return middle;
-        int[] votes = new int[Look.values().length];
-        Surface[] first = new Surface[votes.length];
-        votes[own.ordinal()] = 1;
-        first[own.ordinal()] = middle;
-        int best = own.ordinal();
-        for (int k = 0; k < VOTE_X.length; k++) {
-            int px = x + (int) Math.round(VOTE_X[k] * voxel), pz = z + (int) Math.round(VOTE_Z[k] * voxel);
-            if (!wild(px, pz, voxel)) continue;
-            Surface there = surface(px, pz, y, DRY, slope, voxel);
-            Look look = look(there);
-            if (look == null) continue;
-            int at = look.ordinal();
-            if (first[at] == null) first[at] = there;
-            if (++votes[at] > votes[best]) best = at;
-            // Three of five: the rest cannot change it.
-            if (votes[best] == 3) break;
+    /** A far voxel as its middle has it. {@code look} is null where it has no say in what its neighbours show. */
+    private record FarMiddle(@Nullable Surface made, @Nullable FieldRules.Plot plot, @Nullable Look look, int ground, int slope) {
+        static final FarMiddle WET = new FarMiddle(null, null, null, 0, 0);
+    }
+
+    /** The middles of the far column a thread is making and of the ring round it, so that none is worked out twice. */
+    private static final class FarMiddles {
+        static final int SIDE = 18;
+        final int level, x0, z0;
+        final int[] ground = new int[SIDE * SIDE], water = new int[SIDE * SIDE];
+        final boolean[] sampled = new boolean[SIDE * SIDE];
+        final FarMiddle[] made = new FarMiddle[SIDE * SIDE];
+
+        FarMiddles(int level, int columnX, int columnZ) {
+            this.level = level;
+            int voxel = 1 << level;
+            x0 = (columnX * 16 - 1) * voxel + voxel / 2;
+            z0 = (columnZ * 16 - 1) * voxel + voxel / 2;
         }
-        return first[best];
+
+        /** A voxel's place by its middle, or -1 for any other column. */
+        int at(int level, int x, int z) {
+            int dx = x - x0, dz = z - z0, i = dx >> level, j = dz >> level;
+            return level != this.level || i < 0 || j < 0 || i >= SIDE || j >= SIDE || i << level != dx || j << level != dz ? -1 : j * SIDE + i;
+        }
+    }
+
+    private final ThreadLocal<FarMiddles> farMiddles = new ThreadLocal<>();
+
+    /** Makes a far column with its middles kept, where they are asked of each other. */
+    private void withMiddles(int level, int columnX, int columnZ, Runnable make) {
+        if (!reliefV3 || 1 << level < LONE_VOXEL) {
+            make.run();
+            return;
+        }
+        FarMiddles was = farMiddles.get();
+        farMiddles.set(new FarMiddles(level, columnX, columnZ));
+        try { make.run(); } finally { farMiddles.set(was); }
+    }
+
+    private FarMiddle middle(int level, int x, int z, int ground, int water, int slope) {
+        FieldRules rules = fields;
+        int voxel = 1 << level;
+        if (rules == null) {
+            Surface made = surface(x, z, ground, water, slope, voxel);
+            return new FarMiddle(made, null, look(made), ground, slope);
+        }
+        Surface[] as = new Surface[1];
+        FieldRules.Plot plot = rules.decided(x, z, () -> as[0] = surface(x, z, ground, water, slope, voxel)).plot();
+        return new FarMiddle(as[0], plot, look(as[0]), ground, slope);
+    }
+
+    /** A dry voxel's middle, as a neighbour may have asked for it already. */
+    private FarMiddle ownMiddle(int level, int x, int z, int ground, int slope) {
+        FarMiddles column = farMiddles.get();
+        int at = column == null ? -1 : column.at(level, x, z);
+        FarMiddle kept = at < 0 ? null : column.made[at];
+        if (kept != null && kept != FarMiddle.WET && kept.ground() == ground && kept.slope() == slope) return kept;
+        FarMiddle made = middle(level, x, z, ground, DRY, slope);
+        if (at >= 0) column.made[at] = made;
+        return made;
+    }
+
+    /** The middle of a voxel beside the one being made, the same whichever column asks. */
+    private FarMiddle middleBeside(int level, int x, int z) {
+        FarMiddles column = farMiddles.get();
+        int at = column == null ? -1 : column.at(level, x, z);
+        if (at >= 0 && column.made[at] != null) return column.made[at];
+        int voxel = 1 << level;
+        int[] out = new int[2];
+        groundOf(column, level, x, z, out);
+        FarMiddle made = FarMiddle.WET;
+        if (out[1] == DRY) {
+            int ground = out[0], slope = 0;
+            groundOf(column, level, x + voxel, z, out);
+            int east = out[0];
+            groundOf(column, level, x - voxel, z, out);
+            slope += Math.abs(east - out[0]);
+            groundOf(column, level, x, z + voxel, out);
+            int south = out[0];
+            groundOf(column, level, x, z - voxel, out);
+            slope += Math.abs(south - out[0]);
+            made = middle(level, x, z, ground, DRY, slope / voxel);
+        }
+        if (at >= 0) column.made[at] = made;
+        return made;
+    }
+
+    /** A voxel's ground and water as its own column has them, deep beds raised as there. */
+    private void groundOf(@Nullable FarMiddles column, int level, int x, int z, int[] out) {
+        int at = column == null ? -1 : column.at(level, x, z);
+        if (at >= 0 && column.sampled[at]) {
+            out[0] = column.ground[at];
+            out[1] = column.water[at];
+        } else {
+            farGround(elevation(zoom(level), 1 << level), level, x, z, out);
+        }
+        if (out[1] != DRY) out[0] = Math.max(out[0], out[1] - Math.max(16 << level, FarColumn.DEEPEST));
+    }
+
+    /** The voxels beside one: west, north, east, south. The first two are mostly made already. */
+    private static final int[] NEXT_X = {-1, 0, 1, 0}, NEXT_Z = {0, -1, 0, 1};
+    /** Where a voxel unlike all beside it is asked about once more, in voxels from its middle. */
+    private static final double ASKED_AGAIN = -0.3;
+
+    /**
+     * Relief v3's wide far voxel. Snow beside rock and trees beside meadow lie in patches narrower than a voxel, so its middle alone
+     * throws a die for each, and strewed single white voxels over far rock and grey ones over far snow. One unlike all four beside
+     * it is asked about at a second place: where that agrees the patch is as wide as the voxel and stays; else it shows what most of
+     * those beside it do. Only their middles are asked, never what became of them, so the order voxels are made in says nothing.
+     * Towns, fields, sand and water are left as they are and have no say.
+     */
+    private Surface unstrewn(FarMiddle own, int level, int x, int z, int ground, int slope) {
+        Look look = own.look();
+        if (look == null) return own.made();
+        int voxel = 1 << level;
+        FarMiddles column = farMiddles.get();
+        FarMiddle[] beside = new FarMiddle[4];
+        // Those at hand first, then the column's own, which are needed anyway: most voxels have their like among them.
+        for (int pass = 0; pass < 3; pass++) for (int k = 0; k < 4; k++) {
+            if (beside[k] != null) continue;
+            int bx = x + NEXT_X[k] * voxel, bz = z + NEXT_Z[k] * voxel, at = column == null ? -1 : column.at(level, bx, bz);
+            if (pass == 0 && (at < 0 || column.made[at] == null)) continue;
+            if (pass == 1 && (at < 0 || at < FarMiddles.SIDE || at >= FarMiddles.SIDE * (FarMiddles.SIDE - 1)
+                    || at % FarMiddles.SIDE == 0 || at % FarMiddles.SIDE == FarMiddles.SIDE - 1)) continue;
+            beside[k] = middleBeside(level, bx, bz);
+            if (beside[k].look() == look) return own.made();
+        }
+        int most = -1, votes = 1;
+        for (int k = 0; k < 4; k++) {
+            int same = 0;
+            for (FarMiddle other : beside) if (beside[k].look() != null && other.look() == beside[k].look()) same++;
+            if (same > votes) {
+                votes = same;
+                most = k;
+            }
+        }
+        if (most < 0 || !wild(x, z, voxel) || !wild(x + NEXT_X[most] * voxel, z + NEXT_Z[most] * voxel, voxel)) return own.made();
+        int again = (int) Math.round(ASKED_AGAIN * voxel);
+        return look(surface(x + again, z + again, ground, DRY, slope, voxel)) == look ? own.made() : beside[most].made();
     }
 
     /** Whether the map has wild ground at a far column: no town, field, water or marsh, and not the open sea. */
@@ -7984,8 +8090,9 @@ public class EarthGenerator extends SurfaceGenerator {
     /** What a surface is to the eye, or null for ground that has no say. */
     @Nullable private static Look look(Surface s) {
         BlockState top = s.top();
-        if (top == SNOW_BLOCK || top == POWDER_SNOW) return Look.SNOW;
-        if (top == GRASS || top == MOSS || top == PODZOL || top == COARSE_DIRT || top == DIRT) return s.trees() > 0 ? Look.WOOD : Look.TURF;
+        // Cold ground is drawn under the snow that lies on it near by.
+        if (top == SNOW_BLOCK || top == POWDER_SNOW || !top.is(Blocks.ICE) && !top.is(Blocks.PACKED_ICE) && s.biome().value().getBaseTemperature() < 0.15f) return Look.SNOW;
+        if (top == GRASS || top == MOSS || top == PODZOL || top == COARSE_DIRT || top == DIRT) return s.trees() > 20 ? Look.WOOD : Look.TURF;
         return top == STONE || top == ANDESITE || top == DIORITE || top == CALCITE || top == TUFF || top == GRAVEL
                 || top == BASALT || top == BLACKSTONE || top.is(Blocks.SMOOTH_BASALT) ? Look.ROCK : null;
     }
@@ -8120,11 +8227,11 @@ public class EarthGenerator extends SurfaceGenerator {
         long mark = lackMark();
         FieldRules rules = fields;
         if (rules == null) {
-            super.farColumn(level, columnX, columnZ, out);
+            withMiddles(level, columnX, columnZ, () -> super.farColumn(level, columnX, columnZ, out));
         } else {
             FieldRules.Scope was = rules.beginFar();
             boolean missed = false;
-            try { super.farColumn(level, columnX, columnZ, out); }
+            try { withMiddles(level, columnX, columnZ, () -> super.farColumn(level, columnX, columnZ, out)); }
             finally { missed = rules.endFar(was); }
             out.provisional |= missed;
         }
@@ -8159,11 +8266,11 @@ public class EarthGenerator extends SurfaceGenerator {
         long mark = lackMark();
         FieldRules rules = fields;
         if (rules == null) {
-            super.farColumnCompact(level, columnX, columnZ, out);
+            withMiddles(level, columnX, columnZ, () -> super.farColumnCompact(level, columnX, columnZ, out));
         } else {
             FieldRules.Scope was = rules.beginFar();
             boolean missed = false;
-            try { super.farColumnCompact(level, columnX, columnZ, out); }
+            try { withMiddles(level, columnX, columnZ, () -> super.farColumnCompact(level, columnX, columnZ, out)); }
             finally { missed = rules.endFar(was); }
             out.provisional |= missed;
         }

@@ -13,7 +13,7 @@ import net.minecraft.world.level.block.Blocks;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/** Relief v3's wide far voxels show what most of their ground is, not what lies at their middle. */
+/** Relief v3's wide far voxels are not left alone of their kind among others, unless their ground is. */
 class FarMostlyTest {
     /** Voxels along a side of the square looked at. */
     private static final int N = 40;
@@ -53,19 +53,67 @@ class FarMostlyTest {
         return 100.0 * IntStream.range(0, N * N).filter(cell -> far(world, level, cell).top().is(Blocks.SNOW_BLOCK)).count() / (N * N);
     }
 
+    /** Percent of the far voxels whose top is unlike all four beside them. */
+    private static double alone(EarthShorelineTest.SyntheticWorld world, int level, boolean asMade) {
+        var tops = IntStream.range(0, N * N).mapToObj(cell -> (asMade ? far(world, level, cell) : middle(world, level, cell)).top().is(Blocks.SNOW_BLOCK)).toList();
+        int alone = 0;
+        for (int z = 1; z < N - 1; z++) for (int x = 1; x < N - 1; x++) {
+            int at = z * N + x;
+            boolean snow = tops.get(at);
+            if (tops.get(at - 1) != snow && tops.get(at + 1) != snow && tops.get(at - N) != snow && tops.get(at + N) != snow) alone++;
+        }
+        return 100.0 * alone / ((N - 2) * (N - 2));
+    }
+
+    /** At least two thirds of the single voxels are gone, and the kinds keep about the shares they had. */
     @Test void aFewRocksDoNotSpeckleFarSnowNorFewSnowPatchesFarRock() throws Exception {
         StringBuilder seen = new StringBuilder();
         boolean held = true;
-        for (int level = 6; level <= 8; level++) {
-            try (var much = world(patches(85, WorldCoverSource.SNOW_AND_ICE, WorldCoverSource.BARE), true);
-                 var little = world(patches(15, WorldCoverSource.SNOW_AND_ICE, WorldCoverSource.BARE), true)) {
-                double most = snow(much, level), few = snow(little, level);
-                seen.append(String.format(java.util.Locale.ROOT, "level %d: of 85 %% snow %.1f %%, of 15 %% snow %.1f %%; ", level, most, few));
-                held &= most > 90 && few < 10;
+        for (int level = 6; level <= 8; level++) for (int percent : new int[] {85, 15}) {
+            try (var world = world(patches(percent, WorldCoverSource.SNOW_AND_ICE, WorldCoverSource.BARE), true)) {
+                double before = alone(world, level, false), after = alone(world, level, true);
+                seen.append(String.format(java.util.Locale.ROOT, "level %d, %d %% snow: alone %.1f %%, were %.1f %%; ", level, percent, after, before));
+                held &= before > 4 && after < before / 3;
             }
         }
         System.out.println(seen);
         assertTrue(held, seen.toString());
+    }
+
+    /** A voxel changes only to what two or more of those beside it show. */
+    @Test void onlyVoxelsAloneOfTheirKindChange() throws Exception {
+        try (var world = world(patches(70, WorldCoverSource.SNOW_AND_ICE, WorldCoverSource.BARE), true)) {
+            int changed = 0;
+            for (int z = 1; z < N - 1; z++) for (int x = 1; x < N - 1; x++) {
+                int at = z * N + x;
+                Surface was = middle(world, 7, at), is = far(world, 7, at);
+                if (was.equals(is)) continue;
+                changed++;
+                boolean snow = was.top().is(Blocks.SNOW_BLOCK);
+                for (int beside : new int[] {at - 1, at + 1, at - N, at + N}) assertEquals(!snow, middle(world, 7, beside).top().is(Blocks.SNOW_BLOCK), "voxel " + at);
+                assertEquals(!snow, is.top().is(Blocks.SNOW_BLOCK), "voxel " + at);
+            }
+            assertTrue(changed > 10, "changed " + changed);
+        }
+    }
+
+    /** A whole column, which keeps its middles, says what each voxel says asked by itself, its edges too. */
+    @Test void aColumnSaysWhatItsVoxelsSay() throws Exception {
+        try (var world = world(patches(70, WorldCoverSource.SNOW_AND_ICE, WorldCoverSource.BARE), true)) {
+            int level = 7, voxel = 1 << level, width = 16 * voxel;
+            for (int k = 0; k < 4; k++) {
+                int cx = Math.floorDiv(world.homeX, width) + k % 2, cz = Math.floorDiv(world.homeZ, width) + k / 2;
+                var out = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+                world.generator.farColumnCompact(level, cx, cz, out);
+                for (int cell = 0; cell < 256; cell++) {
+                    int x = cx * width + (cell & 15) * voxel + voxel / 2, z = cz * width + (cell >> 4) * voxel + voxel / 2;
+                    boolean snow = world.generator.farSurface(level, x, z, EarthGenerator.SEA + HEIGHT, EarthGenerator.DRY, 0).top().is(Blocks.SNOW_BLOCK);
+                    int y = out.packet.height() - 1;
+                    while (out.packet.block(cell & 15, y, cell >> 4).isAir()) y--;
+                    assertEquals(snow, out.packet.block(cell & 15, y, cell >> 4).is(Blocks.SNOW_BLOCK), "column " + k + ", cell " + cell);
+                }
+            }
+        }
     }
 
     @Test void halfSnowStaysHalfSnow() throws Exception {
@@ -90,7 +138,7 @@ class FarMostlyTest {
         }
     }
 
-    /** The other places of a voxel lie in tiles its middle and its neighbours' read already. */
+    /** Any other place asked lies in tiles its middle and its neighbours' read already. */
     @Test void noMoreElevationIsFetched() throws Exception {
         for (int level = 6; level <= 8; level++) try (var world = world(patches(50, WorldCoverSource.SNOW_AND_ICE, WorldCoverSource.BARE), true)) {
             for (int cell = 0; cell < N * N; cell++) middle(world, level, cell);
