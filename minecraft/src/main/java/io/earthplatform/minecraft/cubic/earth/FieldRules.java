@@ -1131,7 +1131,8 @@ final class FieldRules {
     private FieldShapes.Border border(int x, int z, GeoPoint point, double width) {
         Lookup lookup = square(point);
         return lookup == null ? FieldShapes.Border.NONE
-                : lookup.border(point.latitude(), point.longitude(), Math.max(FieldEdges.SHARED_METRES, width) + 1);
+                // Far enough that a column in one field's own line sees the other field where they share one.
+                : lookup.border(point.latitude(), point.longitude(), FieldEdges.SHARED_METRES + width + 1);
     }
 
     /** The loaded square a place is in, or null where ground is made without it for now. */

@@ -70,8 +70,11 @@ final class FieldEdges {
 
     /** How wide a line is, in blocks, so that a slanting one still joins up; and a shelter belt. */
     static final double WIDTH = 1.4, BELT_WIDTH = 3;
-    /** The furthest two fields' outlines may lie from the column between them for one line to serve both, in metres. */
-    static final double SHARED_METRES = 12;
+    /**
+     * The widest gap between two fields' outlines that one line serves, in metres. Where they lie further apart,
+     * something is likely between them, such as a lane: a line midway would be lost under it, so each field has its own.
+     */
+    static final double SHARED_METRES = 6;
     /** Blocks from one opening in a line to the next. */
     static final int GATES = 40;
 
@@ -100,7 +103,13 @@ final class FieldEdges {
         return hash ^ hash >>> 31;
     }
 
-    static boolean shared(FieldShapes.Border border) { return border.metres() <= SHARED_METRES && border.otherMetres() <= SHARED_METRES; }
+    /**
+     * Whether one line serves both outlines. Between the two, and inside either, the signed distances add up to the gap
+     * between them, so every column that sees both answers alike.
+     */
+    static boolean shared(FieldShapes.Border border) {
+        return border.otherMetres() != FieldShapes.Border.FAR && border.metres() + border.otherMetres() <= SHARED_METRES;
+    }
 
     /**
      * Whether a column is on the line of an edge: midway between two fields that lie close, so that both share it, and

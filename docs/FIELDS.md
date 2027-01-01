@@ -100,7 +100,7 @@ Where a country has something between its fields, it stands on the mapped outlin
 | Rest of Europe | grass margin, some with a farm track | 1 in 5 has a track | |
 | Anywhere else | the mown strip alone, as before | | |
 
-- Two outlines that both lie within 12 m of a column are one edge: one line, midway, which both fields share. Further apart, each field has its own line just inside its outline.
+- Outlines up to 6 m apart are one edge: one line, midway, which both fields share. Further apart, as across a lane, each field has its own line just inside its outline.
 - A hedge, wall or ditch is open for 2 blocks in every 40. A road or street cuts any line, as its blocks replace it.
 - Posts and rails stand only round pasture (a grass field, or mapped grassland beside a field) on margins and on the plains, with a gate every 40 blocks.
 - A ditch holds water only where the ground stands at least as high on all four sides; elsewhere it is grass.
@@ -112,5 +112,5 @@ Not right yet:
 
 - Openings are at even steps. They are not placed where a track or farm road reaches the field.
 - The boxes are coarse: a country's border or a soil's edge does not end a hedge, and most regions outside Europe, the Plains, Punjab and paddy Asia have only the strip.
-- The outlines are predicted. Where two fields' outlines miss each other by more than 12 m, there are two lines with a gap between, and a missed field has no edge.
+- The outlines are predicted. Where two fields' outlines miss each other by more than 6 m, there are two lines with a gap between, and a missed field has no edge.
 - Walls are one block, so a player or mob can jump them; they do not keep animals in.

@@ -158,7 +158,7 @@ class FieldEdgesTest {
     /** Two fields that meet, or lie a few blocks apart, have one hedge between them, and the same in any order. */
     @Test void twoFieldsShareOneLine() {
         long a = id(FieldRules.Crop.RIPE, true), b = neighbour(NORMANDY, a);
-        for (int gap : new int[] {0, 6}) {
+        for (int gap : new int[] {0, 6, 8}) {
             Fields fields = new Fields(NORMANDY, a, b, gap);
             int z = (int) GRID.blockZ(NORMANDY);
             List<String> first = across(rules(fields), fields, z, false), backwards = across(rules(fields), fields, z, true);
