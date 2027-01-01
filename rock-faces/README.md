@@ -1,0 +1,14 @@
+# Rock faces, lava flows and red specks (PR #510)
+
+Before (integration) and after, at the real places. These are **drawings made by a program from the generated blocks**, with flat block colours and no water, not pictures from the game. Voxels are 2 blocks wide; the two `-close` pairs have 1-block voxels. All of it needs relief v3.
+
+| Drawing | What changed |
+|---|---|
+| [halfdome](halfdome.png), [elcapitan](elcapitan.png) | Flat dark grey walls are pale granite with dark water streaks, ledges and light scars |
+| [hetchhetchy](hetchhetchy.png) | The same on the walls; brown patches of podzol on the forest floor are small tufts |
+| [sugarloaf](sugarloaf.png), [preikestolen](preikestolen.png) | Pale granite walls |
+| [geiranger](geiranger.png) | Pale grey gneiss with dark streaks |
+| [etna](etna.png), [etnatop](etnatop.png), [maunaloa](maunaloa.png), [kilauea](kilauea.png), [fournaise](fournaise.png) | Painted stripes of lava are lobes that wind, fork and end in a rounded front |
+| [moher](moher.png) | A small change: less grass on the slope of the cliff. The height is the survey's and still too low |
+| [giza-close](giza-close.png), [i15-close](i15-close.png) | No single blocks of red sand |
+| [rushmore](rushmore.png), [civetta](civetta.png), [glarus](glarus.png) | For comparison: no granite where the map shows other rock |
