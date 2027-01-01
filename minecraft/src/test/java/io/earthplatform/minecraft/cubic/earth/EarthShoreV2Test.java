@@ -487,6 +487,24 @@ class EarthShoreV2Test {
         }
     }
 
+    /** Copacabana's beach lies five or six blocks above the sea, and ended 50 blocks from the water as a wild one does at its dunes. */
+    @Test
+    void highBeachRunsOnToThePromenade() throws Exception {
+        for (int behind : new int[] {WorldCoverSource.BUILT_UP, WorldCoverSource.GRASSLAND}) for (int level : new int[] {0, 2}) {
+            try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, -22.97, -43.18, (x, z) -> x < 0 ? -3 : Math.min(6.5, 0.5 + x / 6),
+                    (x, z) -> x < 0 ? WorldCoverSource.WATER : x < 110 ? WorldCoverSource.BARE : behind)) {
+                pin(world.generator, true);
+                Square s = square(world, -64, -128, 256, level);
+                int all = 0, sand = 0;
+                for (int k = 0; k < s.n * s.n; k++) {
+                    int dx = s.x(k) - world.homeX;
+                    if (dx > 86 && dx < 100) { all++; if (s.sand(k)) sand++; }
+                }
+                assertTrue(all > 1000 >> 2 * level && (behind == WorldCoverSource.BUILT_UP ? sand > 0.9 * all : sand < 0.5 * all), "cover behind " + behind + ", level " + level + ": " + sand + " of " + all);
+            }
+        }
+    }
+
     /** Lake Michigan's beaches went back to grass, as cleared land does. A pond's bare bank still does. */
     @Test
     void wideLakeHasABeachAndAPondHasNone() throws Exception {
