@@ -216,6 +216,8 @@ final class EarthShoreV2 {
     private static final double[] UNIT = {1 / 64.0, 1 / 16384.0, 1 / 16384.0, 1 / 64.0, 1 / 64.0};
     /** Metres from the water within which bare ground is beach. */
     static final double WIDEST = 250;
+    /** Metres from the water within which bare ground among buildings is beach, and the share of water round it that takes. */
+    private static final double TOWN_BEACH = 60, TOWN_OPEN = 0.3;
     private static final short[] NO_SHORE = new short[0];
 
     private record Tile(int x, int z, int voxel, int asOf) {}
@@ -400,7 +402,7 @@ final class EarthShoreV2 {
         double[] f = last.get().planes;
         double steep = slope / 2.4;
         Kind kind = at(x, z, voxel, f) ? kind(x, z, y, voxel, steep, f) : wide(x, z, y, voxel, steep) ? Kind.DUNE : Kind.NONE;
-        return kind == Kind.NONE || kind == Kind.DUNE && earth.sandless(x, z) ? null : earth.shoreSurface(x, z, y, steep, kind == Kind.STONE, kind == Kind.DUNE);
+        return kind == Kind.NONE || kind != Kind.STONE && earth.sandless(x, z) ? null : earth.shoreSurface(x, z, y, steep, kind == Kind.STONE, kind == Kind.DUNE);
     }
 
     private double wander(int x, int z) { return earth.shoreNoise(x / 97.0 + 7.7, z / 97.0 - 41.3); }
@@ -425,10 +427,12 @@ final class EarthShoreV2 {
         double broad = voxel < 12 ? earth.broadSteep(x, z) : steep;
         boolean edge = y <= EarthGenerator.SEA + 2 && f[D] < 4;
         if (edge && (steep > 1 || broad > 0.6) && !EarthGenerator.marshy(code)) return Kind.STONE;
-        // Quays, promenades and lots beside a beach stay what they are, and so does marsh.
-        if (code == WorldCoverSource.BUILT_UP || EarthGenerator.marshy(code) || code == WorldCoverSource.BARE && earth.inTown(x, z, voxel)) return Kind.NONE;
+        if (EarthGenerator.marshy(code)) return Kind.NONE;
+        // Quays, promenades and lots stay what they are, but for a town's own beach: bare ground by the open sea, as at Waikiki.
+        boolean built = code == WorldCoverSource.BUILT_UP, lot = code == WorldCoverSource.BARE && earth.inTown(x, z, voxel);
+        if ((built || lot) && (d > TOWN_BEACH + 8 * wander || open(x, z) < TOWN_OPEN || lot && d > 8 && !runsToTheWater(x, z, voxel, f[D]))) return Kind.NONE;
         // The survey steps at the edge of its sea mask, where the lifted beach does not: either may be level.
-        if (mapped) return Math.min(broad, steep) < 0.6 ? d < 6 ? Kind.BEACH : Kind.DUNE : Kind.NONE;
+        if (mapped && !built) return Math.min(broad, steep) < 0.6 ? d < 6 ? Kind.BEACH : Kind.DUNE : Kind.NONE;
         // A beach narrower than a land cover pixel: wider on open, gentle coasts, none in marsh or by sheltered water.
         double width = 8 * Mth.clamp((open(x, z) - 0.12) / 0.25, 0, 1) * Mth.clamp((0.45 - broad) / 0.35, 0, 1) * Mth.clamp(1 - 2.5 * f[MARSH], 0, 1);
         // Under high ground the low edge is a rock platform or boulders, as below the Cliffs of Moher, unless a beach is mapped.
@@ -436,6 +440,21 @@ final class EarthShoreV2 {
         if (cliffs > 0.5 && edge && width >= 1) return Kind.STONE;
         width *= 1 - cliffs;
         return y <= EarthGenerator.SEA + 4 && width >= 1 && d < width * (1 + 0.35 * wander) + 1.2 * fine && !quayside(x, z, voxel) ? Kind.BEACH : Kind.NONE;
+    }
+
+    /** Whether nothing but bare ground lies between a column and water about as near as the nearest: a beach, not a lot behind houses. */
+    private boolean runsToTheWater(int x, int z, int voxel, double blocks) {
+        double reach = 1.15 * blocks + 8;
+        next: for (int k = 0; k < 16; k++) {
+            double dx = Math.cos(Math.PI * k / 8), dz = Math.sin(Math.PI * k / 8);
+            if (!water(earth.cover(Mth.floor(x + dx * reach), Mth.floor(z + dz * reach), voxel))) continue;
+            for (int q = 1; q < 4; q++) {
+                int code = earth.cover(Mth.floor(x + dx * reach * q / 4), Mth.floor(z + dz * reach * q / 4), voxel);
+                if (code != WorldCoverSource.BARE && !water(code)) continue next;
+            }
+            return true;
+        }
+        return false;
     }
 
     /** Whether a town stands by a column, and no bare ground: its shore is a quay or an embankment rather than a beach's narrow end. */
