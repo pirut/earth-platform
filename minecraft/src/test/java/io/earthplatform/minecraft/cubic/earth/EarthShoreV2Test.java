@@ -525,6 +525,67 @@ class EarthShoreV2Test {
         }
     }
 
+    /** How much of some columns is sand, by level, in a world with shore v2. */
+    private static double sandShare(SyntheticWorld world, int level, int x0, int z0, int size, java.util.function.BiPredicate<Integer, Integer> where) {
+        Square s = square(world, x0, z0, size, level);
+        int all = 0, sand = 0;
+        for (int k = 0; k < s.n * s.n; k++) {
+            if (s.wet(k) || !where.test(s.x(k) - world.homeX, s.z(k) - world.homeZ)) continue;
+            all++;
+            if (s.sand(k)) sand++;
+        }
+        assertTrue(all > 0, "no such columns");
+        return (double) sand / all;
+    }
+
+    private static SyntheticWorld byLake(DoubleBinaryOperator metres, IntBinaryOperator cover) throws Exception {
+        SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, 43.05, -86.25, metres, cover);
+        pin(world.generator, true);
+        return world;
+    }
+
+    /** The sea lies 370 blocks behind half of a lake's beach: in the margin of the coast's tiles there, but too far to be the beach's own. */
+    @Test
+    void lakeBeachDoesNotEndWhereATileSeesTheSea() throws Exception {
+        try (SyntheticWorld world = byLake((x, z) -> x < 0 ? 30 : x > 420 && z > 0 ? -3 : 31.5,
+                (x, z) -> x < 0 && x > -6000 || x > 420 && z > 0 ? WorldCoverSource.WATER : x >= 0 && x < 50 ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND)) {
+            for (int level = 0; level <= 4; level++) for (int part = -2; part < 2; part++) {
+                int from = part * 256;
+                double share = sandShare(world, level, -128, from - 128, 512, (x, z) -> x > 14 && x < 36 && z >= from && z < from + 256);
+                assertTrue(share > 0.9, "level " + level + ", from " + from + ": " + share);
+            }
+        }
+    }
+
+    /** A pit behind a wood, and bare fields on a bluff, lie as near a wide lake as its beach does. */
+    @Test
+    void bareGroundThatIsNotDownByTheLakeIsNoBeach() throws Exception {
+        IntBinaryOperator pit = (x, z) -> x < 0 && x > -6000 ? WorldCoverSource.WATER : x >= 70 && x < 200 ? WorldCoverSource.BARE : WorldCoverSource.TREE_COVER;
+        IntBinaryOperator bluff = (x, z) -> x < 0 && x > -6000 ? WorldCoverSource.WATER : x >= 0 && x < 200 ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND;
+        try (SyntheticWorld behind = byLake((x, z) -> x < 0 ? 176 : 178, pit); SyntheticWorld high = byLake((x, z) -> x < 0 ? 176 : Math.min(206, 176 + 2 + Math.max(0, x - 30)), bluff)) {
+            for (int level = 0; level <= 4; level++) {
+                assertEquals(0, sandShare(behind, level, -128, -128, 512, (x, z) -> x > 80 && x < 190), "a pit, level " + level);
+                assertEquals(0, sandShare(high, level, -128, -128, 512, (x, z) -> x > 70 && x < 190), "a bluff, level " + level);
+            }
+            assertTrue(sandShare(high, 0, -128, -128, 512, (x, z) -> x > 2 && x < 24) > 0.8, "the beach below it");
+        }
+    }
+
+    /** By its width alone a river has beaches, whichever way it runs. */
+    @Test
+    void riversHaveBeachesByTheirWidthAlone() throws Exception {
+        for (int wide : new int[] {800, 1300, 1700, 2400}) for (double turn : new double[] {0, 11, 22.5, 37, 45, 90}) {
+            double c = Math.cos(Math.toRadians(turn)), s = Math.sin(Math.toRadians(turn));
+            try (SyntheticWorld world = byLake((x, z) -> x * c + z * s < 0 && x * c + z * s > -wide ? 30 : 32, (x, z) -> {
+                double in = x * c + z * s;
+                return in < 0 && in > -wide ? WorldCoverSource.WATER : in >= 0 && in < 50 ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND;
+            })) {
+                double share = sandShare(world, 1, -256, -256, 512, (x, z) -> x * c + z * s > 14 && x * c + z * s < 36);
+                assertTrue(wide > 2000 ? share > 0.9 : share == 0, wide + " blocks wide, turned by " + turn + ": " + share);
+            }
+        }
+    }
+
     /** Reynisfjara is black down to the water: a strip of pale sand ran along it. */
     @Test
     void lavaCoastHasNoPaleSand() throws Exception {
@@ -694,14 +755,18 @@ class EarthShoreV2Test {
     private interface Refused { void test(WorldCoverSource cover, java.util.concurrent.Callable<Void> arrive) throws Exception; }
 
     /** A world's land cover from a server that refuses it, until told that it does so no more. */
-    private static void refused(SyntheticWorld world, Refused test) throws Exception {
+    private static void refused(SyntheticWorld world, Refused test) throws Exception { refused(world, null, "", test); }
+
+    /** As above, but of two worlds' files side by side {@code next}'s alone are refused: those with {@code file} in their names. */
+    private static void refused(SyntheticWorld world, SyntheticWorld next, String file, Refused test) throws Exception {
         AtomicBoolean refused = new AtomicBoolean(true);
         var gate = LocalServers.create();
         try (var client = java.net.http.HttpClient.newHttpClient()) {
             gate.createContext("/", exchange -> {
                 try (exchange) {
-                    if (refused.get()) { exchange.sendResponseHeaders(403, -1); return; }
-                    var ask = java.net.http.HttpRequest.newBuilder(world.coverBase.resolve(exchange.getRequestURI().getPath().substring(1)));
+                    boolean there = exchange.getRequestURI().getPath().contains(file);
+                    if (there && refused.get()) { exchange.sendResponseHeaders(403, -1); return; }
+                    var ask = java.net.http.HttpRequest.newBuilder((there && next != null ? next : world).coverBase.resolve(exchange.getRequestURI().getPath().substring(1)));
                     String range = exchange.getRequestHeaders().getFirst("Range");
                     if (range != null) ask.header("Range", range);
                     var answer = client.send(ask.build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray());
@@ -728,6 +793,53 @@ class EarthShoreV2Test {
                 });
             }
         } finally { gate.stop(0); }
+    }
+
+    /** A quay looks over 1300 blocks of water at a bank in the next file. While that is refused the water seems open, and the quay a beach. */
+    @Test
+    void whatLooksOpenForWantOfAFileIsNotedAndMadeAgain() throws Exception {
+        double away = 0.0145;
+        IntBinaryOperator harbour = (x, z) -> x >= 0 && Math.abs(z) < 700 ? WorldCoverSource.WATER : x < 0 && x > -36 && Math.abs(z) < 34 ? WorldCoverSource.BARE : WorldCoverSource.BUILT_UP;
+        try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, 37.5, -75 - away, (x, z) -> x >= 0 && x < 1300 && Math.abs(z) < 700 ? -3 : 1.5, harbour);
+             SyntheticWorld next = new SyntheticWorld(EarthShorelineTest.biomes, 37.5, -75 + away, (x, z) -> 1.5, (x, z) -> WorldCoverSource.BUILT_UP)) {
+            refused(world, next, "W075", (cover, arrive) -> {
+                for (boolean floor : new boolean[] {false, true}) {
+                    EarthGenerator late = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(), world.tiles, cover, null, null);
+                    pin(late, true);
+                    late.enableHydrologyV4();
+                    if (floor) late.enableSeaFloor();
+                    lateQuay(late, world, floor ? null : arrive);
+                }
+            });
+        }
+    }
+
+    /** @param arrive lets the file come; null where it has come before */
+    private static void lateQuay(EarthGenerator late, SyntheticWorld world, java.util.concurrent.Callable<Void> arrive) throws Exception {
+        int x = world.homeX - 4, z = world.homeZ;
+        if (arrive != null) {
+            assertTrue(late.seaward(x, z, 2048) >= 3, "open while the far bank is refused");
+            for (int ask = 0; ask < 2; ask++) {
+                long mark = late.lackMark();
+                assertTrue(sandyQuay(late, world) > 20, "it passes for a beach");
+                assertTrue(late.lackedSince(mark) != null, "asked " + ask + " times before, it is known to lack the file");
+                mark = late.lackMark();
+                late.openWater(x, z);
+                assertTrue(late.lackedSince(mark) != null);
+            }
+            arrive.call();
+        }
+        whenThere(() -> sandyQuay(late, world));
+        assertEquals(0, late.seaward(x, z, 2048));
+        long mark = late.lackMark();
+        assertEquals(0, sandyQuay(late, world), "a quay once the file is there");
+        assertEquals(null, late.lackedSince(mark));
+    }
+
+    private static int sandyQuay(EarthGenerator earth, SyntheticWorld world) {
+        int sand = 0;
+        for (int dz = -24; dz < 24; dz++) if (earth.surface(world.homeX - 10, world.homeZ + dz, SEA + 1, DRY, 0).top().is(Blocks.SAND)) sand++;
+        return sand;
     }
 
     /** Low dry land told as the sea while its map was refused is land to the very first that asks once the map is there, on the same thread. */

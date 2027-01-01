@@ -8405,8 +8405,16 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     boolean mapsNoWater(double x0, double z0, double x1, double z1, int voxel) {
         double beside = 2.0 * WATER_CELL / WATER_SAMPLES;
+        int asOf = mapArrivals.getAsInt();
+        boolean none = true;
         for (int cz = Mth.floor((z0 - beside) / WATER_CELL); cz <= Mth.floor((z1 + beside) / WATER_CELL); cz++)
-            for (int cx = Mth.floor((x0 - beside) / WATER_CELL); cx <= Mth.floor((x1 + beside) / WATER_CELL); cx++) for (long word : coverWater(cx, cz)) if (word != 0) return false;
+            for (int cx = Mth.floor((x0 - beside) / WATER_CELL); cx <= Mth.floor((x1 + beside) / WATER_CELL); cx++) {
+                long[] mask = coverWater(cx, cz);
+                // Whatever is made of the box lacks what was refused, and notes it.
+                if (mask.length > 2 * NO_SEA.length) lacksMap(asOf);
+                for (long word : mask) if (word != 0) none = false;
+            }
+        if (!none) return false;
         double south = 90, north = -90, west = 180, east = -180;
         int low = WorldCoverSource.MAX_OVERVIEW, high = 0;
         for (int j = 0; j <= 2; j++) for (int i = 0; i <= 2; i++) {
@@ -8429,16 +8437,36 @@ public class EarthGenerator extends SurfaceGenerator {
         return true;
     }
 
+    /**
+     * The land cover's water samples as one look at the water round a place reads them, with unmapped places as water. Where that
+     * is for want of a refused file, whatever is made of them is noted to lack it, until it comes.
+     */
+    private final class WaterSamples {
+        private static final double SPACING = (double) WATER_CELL / WATER_SAMPLES;
+        /** Taken before the first sample is read. */
+        private final int asOf = mapArrivals.getAsInt();
+        private int cellX, cellZ;
+        private long[] mask;
+
+        boolean wet(double x, double z) {
+            int sx = Mth.floor(x / SPACING), sz = Mth.floor(z / SPACING), cx = Math.floorDiv(sx, WATER_SAMPLES), cz = Math.floorDiv(sz, WATER_SAMPLES);
+            if (mask == null || cx != cellX || cz != cellZ) {
+                mask = coverWater(cx, cz);
+                cellX = cx;
+                cellZ = cz;
+                if (mask.length > 2 * NO_SEA.length) lacksMap(asOf);
+            }
+            int bit = Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES), word = bit >> 6;
+            return ((mask[NO_SEA.length + word] | mask[word]) >>> (bit & 63) & 1) != 0;
+        }
+    }
+
     /** Share of water among the land cover's water samples on sixteen lines out to 2048 blocks: about half on an open straight coast. */
     double openWater(double x, double z) {
-        double spacing = (double) WATER_CELL / WATER_SAMPLES;
+        WaterSamples water = new WaterSamples();
         int wet = 0;
-        for (int k = 0; k < 16; k++) for (int r = 256; r <= 2048; r += 256) {
-            int sx = Mth.floor((x + Math.cos(k * Math.PI / 8) * r) / spacing), sz = Mth.floor((z + Math.sin(k * Math.PI / 8) * r) / spacing);
-            long[] mask = coverWater(Math.floorDiv(sx, WATER_SAMPLES), Math.floorDiv(sz, WATER_SAMPLES));
-            int bit = Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES), word = bit >> 6;
-            if (((mask[NO_SEA.length + word] | mask[word]) >>> (bit & 63) & 1) != 0) wet++;
-        }
+        for (int k = 0; k < 16; k++) for (int r = 256; r <= 2048; r += 256)
+            if (water.wet(x + Math.cos(k * Math.PI / 8) * r, z + Math.sin(k * Math.PI / 8) * r)) wet++;
         return wet / 128.0;
     }
 
@@ -8447,22 +8475,47 @@ public class EarthGenerator extends SurfaceGenerator {
      * as {@code reach} blocks: none to two in a harbour, half or so on a beach.
      */
     int seaward(double x, double z, int reach) {
-        double spacing = (double) WATER_CELL / WATER_SAMPLES;
+        WaterSamples water = new WaterSamples();
         int clear = 0;
         for (int k = 0; k < 16; k++) {
             double dx = Math.cos(k * Math.PI / 8), dz = Math.sin(k * Math.PI / 8);
             boolean afloat = false, land = false;
             for (int r = 0; r <= reach && !land; r += 32) {
-                int sx = Mth.floor((x + dx * r) / spacing), sz = Mth.floor((z + dz * r) / spacing);
-                long[] mask = coverWater(Math.floorDiv(sx, WATER_SAMPLES), Math.floorDiv(sz, WATER_SAMPLES));
-                int bit = Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES), word = bit >> 6;
-                if (((mask[NO_SEA.length + word] | mask[word]) >>> (bit & 63) & 1) != 0) afloat = true;
+                if (water.wet(x + dx * r, z + dz * r)) afloat = true;
                 else land = afloat || r >= 160;
             }
             if (!land) clear++;
         }
         return clear;
     }
+
+    /** Blocks from the shore to the middle of the round of open water that {@link #wideWater} looks for, and the rings it is looked at on. */
+    private static final int WIDE_WATER = 1024;
+    private static final int[] WIDE_RINGS = {960, 640, 320};
+
+    /**
+     * Whether water about 2000 blocks wide begins within 224 blocks of a place: a line leads over water alone to the middle of a
+     * round of it, {@value #WIDE_WATER} blocks out. Asked of a round, not of lines along the shore, as a river is open for miles up
+     * and down and not across: it counts by its width, whichever way it runs.
+     */
+    boolean wideWater(double x, double z) {
+        WaterSamples water = new WaterSamples();
+        next: for (int k = 0; k < 16; k++) {
+            double dx = Math.cos(k * Math.PI / 8), dz = Math.sin(k * Math.PI / 8);
+            int shore = 0;
+            while (shore <= 224 && !water.wet(x + dx * shore, z + dz * shore)) shore += 32;
+            if (shore > 224) continue;
+            int middle = shore + WIDE_WATER;
+            for (int r = shore + 32; r <= middle; r += 32) if (!water.wet(x + dx * r, z + dz * r)) continue next;
+            for (int ring : WIDE_RINGS) for (int a = 0; a < 16; a++)
+                if (!water.wet(x + dx * middle + Math.cos(a * Math.PI / 8) * ring, z + dz * middle + Math.sin(a * Math.PI / 8) * ring)) continue next;
+            return true;
+        }
+        return false;
+    }
+
+    /** Height of the water at a place on it, from the tiles every voxel reads for water. */
+    int mappedLevel(double x, double z) { return Mth.floor(SEA + 0.5 + levels.metres(x, z)); }
 
     @Nullable WorldCoverSource landCover() { return cover; }
     /** The survey the tide is held out by: one zoom for every voxel, so all see the same ground. */
@@ -9634,7 +9687,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 // A wide lake has beaches as the sea has, as Lake Michigan: bare ground there is no cleared land.
                 if (!arid && !cliff && steep < 0.7 && t > 0 && y > SEA && y < SEA + 300 && local.rain() > 700) {
                     EarthShoreV2 shore = shoreV2(voxel);
-                    if (shore != null && shore.lakeBeach(x, z, voxel) && !sandless(x, z)) return beachSurface(x, z, t, steep, true, 0, modded);
+                    if (shore != null && shore.lakeBeach(x, z, y, voxel) && !sandless(x, z)) return beachSurface(x, z, t, steep, true, 0, modded);
                 }
                 // Bare ground in wet lowlands is cleared land (quarries, airfields, building sites): it goes back to grass.
                 if (!arid && !cliff && steep < 0.7 && local.rain() > 700 && y < SEA + 300 && t > 0)
