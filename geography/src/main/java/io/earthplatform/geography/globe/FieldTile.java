@@ -26,8 +26,6 @@ final class FieldTile {
     /** How far off a line, in tile units, a cut ring must reach; less is rounding, in the cut points, of one on it. */
     private static final double ROUNDING = 1e-9;
 
-    static final int WEST = 1, EAST = 2, NORTH = 4, SOUTH = 8;
-
     /** x, y pairs, and for each point whether the line to the next one was drawn by the cut. */
     record Ring(double[] points, boolean[] cut) {}
 
@@ -38,8 +36,8 @@ final class FieldTile {
         private final double[][] rings;
         /** Four numbers to a segment: the field's own edges, without the cut's. */
         private final double[] edges;
-        /** The tile's sides the cut drew a line along, where the field goes on: {@link #WEST} and the others. */
-        final int cutSides;
+        /** Whether the cut drew a line along one of the tile's sides, where the field goes on. */
+        final boolean cut;
         /** By cell, where each segment that reaches it starts in {@link #edges}, or null to look at every edge. */
         final int[][] cells;
 
@@ -49,22 +47,20 @@ final class FieldTile {
             int points = 0;
             for (Ring ring : parts) points += ring.cut().length;
             double[] own = new double[points * 4];
-            int n = 0, sides = 0;
+            int n = 0;
+            boolean onASide = false;
             rings = new double[parts.size()][];
             for (int r = 0; r < rings.length; r++) {
                 double[] p = rings[r] = parts.get(r).points();
-                boolean[] cut = parts.get(r).cut();
+                boolean[] drawn = parts.get(r).cut();
                 for (int i = 0; i < p.length; i += 2) {
                     x0 = Math.min(x0, p[i]);
                     y0 = Math.min(y0, p[i + 1]);
                     x1 = Math.max(x1, p[i]);
                     y1 = Math.max(y1, p[i + 1]);
                     int next = i + 2 == p.length ? 0 : i + 2;
-                    if (cut[i / 2]) {
-                        if (p[i] == 0 && p[next] == 0) sides |= WEST;
-                        if (p[i] == EXTENT && p[next] == EXTENT) sides |= EAST;
-                        if (p[i + 1] == 0 && p[next + 1] == 0) sides |= NORTH;
-                        if (p[i + 1] == EXTENT && p[next + 1] == EXTENT) sides |= SOUTH;
+                    if (drawn[i / 2]) {
+                        onASide |= onASide(p[i], p[next]) || onASide(p[i + 1], p[next + 1]);
                         continue;
                     }
                     own[n++] = p[i];
@@ -77,10 +73,12 @@ final class FieldTile {
             minY = y0;
             maxX = x1;
             maxY = y1;
-            cutSides = sides;
+            cut = onASide;
             edges = Arrays.copyOf(own, n);
             cells = n / 4 < SORTED_FROM ? null : sort(edges);
         }
+
+        private static boolean onASide(double from, double to) { return from == to && (from == 0 || from == EXTENT); }
 
         /** Null when the edges are so long that listing each in every cell it spans would take too much memory. */
         private static int[][] sort(double[] edges) {

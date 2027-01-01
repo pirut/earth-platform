@@ -226,12 +226,12 @@ public final class FieldShapes implements AutoCloseable {
         }
 
         /**
-         * A field no side of its tile cuts is all there, and its own box tells. A cut one goes by its number: every tile
-         * it is in reports a cut side, so they all give that same answer, whatever else has been read.
+         * A field its tile does not cut is all there, and its own box tells. A cut one goes by its number: every tile
+         * it is in reports it as cut, so they all give that same answer, whatever else has been read.
          */
         private boolean eastWest(Piece piece) {
             FieldTile.Field field = piece.field;
-            if (field.cutSides == 0) return field.maxX - field.minX >= field.maxY - field.minY;
+            if (!field.cut) return field.maxX - field.minX >= field.maxY - field.minY;
             return (piece.shape.id >>> 33 & 1) == 0;
         }
 

@@ -669,10 +669,10 @@ final class FieldRules {
     /**
      * The block of a column in one of a field's lines, or null between them: wheel tracks through wheat, rape and the
      * root crops, a ring of them where the machines turn at the field's edge, swaths of straw on stubble, furrows on
-     * ploughed land and mown stripes on grass. They run along the field's long side, as drivers do, on x or z.
+     * ploughed land and mown stripes on grass. They run in the field's line direction ({@link FieldShapes.Hit#eastWest}), on x or z.
      *
      * @param blocks how far the column is from the field's edge
-     * @param alongX whether the field's long side runs along x
+     * @param alongX whether the field's line direction ({@link FieldShapes.Hit#eastWest}) runs along x
      */
     @Nullable private static BlockState line(Crop crop, long id, int x, int z, double blocks, boolean alongX) {
         int across = (alongX ? z : x) + (int) (id >>> 50);
@@ -759,7 +759,7 @@ final class FieldRules {
         }
     }
 
-    /** Whether the long side of a column's field runs along the blocks' x axis. */
+    /** Whether the line direction of a column's field ({@link FieldShapes.Hit#eastWest}) runs along the blocks' x axis. */
     private boolean alongX(int x, int z, FieldShapes.Hit hit) {
         // On a turned cube face east lies nearer the z axis than the x axis.
         double[] east = grid.eastUnit(x + 0.5, z + 0.5);
