@@ -216,7 +216,9 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window, 
             case OFFICE -> 2;
             case HALL -> 3;
         };
-        return new CityFront(look, kind, shop, bay, window, PANES[(int) Math.floorMod(roll >>> 2, 3L)],
+        return new CityFront(look, kind, shop, bay, window,
+                // People look out of the windows of their homes, and the dark panes of an office are like dirty ones there.
+                home || kind == Kind.ROW || kind == Kind.HOUSE ? LIGHT_GRAY_STAINED_GLASS : PANES[(int) Math.floorMod(roll >>> 2, 3L)],
                 home || kind == Kind.HOUSE ? BOARDS[(int) Math.floorMod(roll >>> 4, 5L)] : SMOOTH_STONE,
                 kind == Kind.ROW ? LIGHT_GRAY_TERRACOTTA : kit.plinth);
     }
