@@ -71,7 +71,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private final CityBridges bridges;
     @Nullable private final ClimateSource cityClimate;
     @Nullable private final WorldCoverSource cityCover;
-    @Nullable private final CityStreets streets;
+    @Nullable private volatile CityStreets streets;
     @Nullable private final CityCanals canals;
     @Nullable private final Landmarks landmarks;
     /** Streets-v4 only. */
@@ -94,7 +94,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     /** Whether a bridge can reach a chunk. Homes ask it of every block, and most need no streets laid for the answer. */
     private final RotatingCache<Long, Boolean> bridged = new RotatingCache<>(1024);
     private final RoomPlans roomPlans = new RoomPlans(RoomPlans.LIMIT);
-    private final ConcurrentHashMap<Long, CompletableFuture<CityPlan>> loading = new ConcurrentHashMap<>();
+    private volatile ConcurrentHashMap<Long, CompletableFuture<CityPlan>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
         roomPlans.shed();
         plans.shed();
@@ -161,9 +161,9 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         this.heights = this.skyline == null ? CityHeightSource.INFERRED : new CitySkyline(grid(), skyline, this::onTick);
         this.detailed = style.atLeast(Style.WATERFRONT_V2);
         this.bridges = this.detailed ? new CityBridges(source) : null;
-        this.streets = style.atLeast(Style.STREETS_V4) ? new CityStreets(this, source::query, (x, z, width) -> refine(source.query(x, z, width)), this::building) : null;
+        this.streets = style.atLeast(Style.STREETS_V4) ? layStreets() : null;
         this.canals = style.atLeast(Style.STREETS_V4) ? new CityCanals(source::canals, source::waterfront, source::buildings,
-                this::naturalGround, this::scale, (x, z) -> streets.coverage(x, z)) : null;
+                this::naturalGround, this::scale, (x, z) -> streets.coverage(x, z), this) : null;
         this.cityClimate = climate;
         this.cityCover = cover;
         lawn = biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.SPARSE_JUNGLE);
@@ -271,6 +271,34 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Override public CityBridges bridges() { return bridges; }
     @Override public CityStreets streets() { return streets; }
     @Override public CityCanals canals() { return canals; }
+    private CityStreets layStreets() { return new CityStreets(this, source::query, (x, z, width) -> refine(source.query(x, z, width)), this::building); }
+
+    /** How often a town was begun anew. What was made before is not kept after. */
+    private volatile int townAge;
+    private final Object townLock = new Object();
+
+    /** Canals go by the land cover, and streets, plots and quays by canals. */
+    @Override void coverArrived() {
+        if (canals == null) return;
+        synchronized (townLock) {
+            townAge++;
+            canals.forget();
+            if (streets != null) streets = layStreets();
+            loading = new ConcurrentHashMap<>();
+            plans.clear();
+            grounds.clear();
+            buildings.clear();
+            shoreEvidence.clear();
+            warmCoasts.clear();
+        }
+    }
+    /** Keeps what was made at some age of the town, unless another thread's is there or the town was begun anew. Gives what to use. */
+    private <V> V keep(RotatingCache<Long, V> in, long key, V made, int age) {
+        synchronized (townLock) {
+            V raced = age == townAge ? in.putIfAbsent(key, made) : null;
+            return raced == null ? made : raced;
+        }
+    }
     private void shedStreets() {
         if (streets != null) streets.shed();
         if (canals != null) canals.shed();
@@ -319,6 +347,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
         Boolean cached = warmCoasts.get(key);
         if (cached != null) return cached;
+        int age = townAge;
         boolean warm = false;
         var point = grid().tryBlockCentre(cx, cz);
         if (point != null && Math.abs(point.latitude()) <= 35) {
@@ -342,8 +371,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
                 }
             }
         }
-        warmCoasts.put(key, warm);
-        return warm;
+        return keep(warmCoasts, key, warm, age);
     }
 
     /** Under 350 mm a year, or without a climate map the ecoregions of deserts and of the rivers that run through them. */
@@ -422,9 +450,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         long key=((long)x << 32) ^ (z & 0xffffffffL);
         var cached=shoreEvidence.get(key);
         if (cached != null) return cached;
-        var made=new CityShore.WaterEvidence(this,x,z,central);
-        var raced=shoreEvidence.putIfAbsent(key,made);
-        return raced == null ? made : raced;
+        int age=townAge;
+        return keep(shoreEvidence,key,new CityShore.WaterEvidence(this,x,z,central),age);
     }
 
     /** Only shoreline sampling uses the matching far level. Building/road/bridge grades retain
@@ -585,8 +612,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
         CityPlan.Ground cached = grounds.get(key);
         if (cached != null) return cached;
-        CityPlan.Ground made = CityPlan.ground(cx * 16, cz * 16, this, features(cx * 16, cz * 16, 16)), raced = grounds.putIfAbsent(key, made);
-        return raced == null ? made : raced;
+        int age = townAge;
+        return keep(grounds, key, CityPlan.ground(cx * 16, cz * 16, this, features(cx * 16, cz * 16, 16)), age);
     }
     @Override public RoomPlans roomPlans() { return roomPlans; }
     /** Nobody walks through a landmark, or the tower of a turbine, so no way in leads there. */
@@ -610,6 +637,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     }
 
     private CityPlan plan(int cx, int cz) {
+        if (canals != null) freshCover();
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
         CityPlan cached = plans.get(key);
         if (cached != null) return cached;
@@ -619,9 +647,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         return RotatingCache.singleFlight(loading, key, () -> {
             CityPlan again = plans.get(key);
             if (again != null) return again;
-            CityPlan made = make(cx, cz, 0);
-            plans.put(key, made);
-            return made;
+            int age = townAge;
+            return keep(plans, key, make(cx, cz, 0), age);
         });
     }
 
@@ -1015,8 +1042,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         try {
             super.farGround(level, x, z, out);
             if (canals != null && level <= LAST_CITY_LEVEL) {
-                // A tick never waits for a map tile.
-                if (onTick() && !canals.ready(x, z)) await(x, z);
+                readyOnTick(1 << level, x, z);
                 canals.lay(1 << level, x, z, out);
             }
             if (lattice) job.sampled(x, z, out);
@@ -1031,12 +1057,19 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         finally { if (job != null) job.depth--; }
     }
 
+    @Override int naturalWater(int x, int z) {
+        if (canals == null) return super.naturalWater(x, z);
+        int[] at = new int[2];
+        naturalGround(0, x, z, at);
+        return at[1];
+    }
+
     /** A canal is not the sea, and levels without canals never look for one. */
     @Override boolean sea(int x, int z, int voxel) {
         if (canals == null) return super.sea(x, z, voxel);
         if (voxel <= 1 << LAST_CITY_LEVEL) {
             if (!super.sea(x, z, voxel)) return false;
-            if (onTick() && !canals.ready(x, z)) await(x, z);
+            readyOnTick(1, x, z);
             return !canals.wet(x, z);
         }
         int[] at = new int[2];
@@ -1045,11 +1078,12 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     }
 
     private final Set<Long> canalRequests = ConcurrentHashMap.newKeySet();
-    /** Has a worker look for canals, for the next attempt. */
-    private void await(int x, int z) {
+    /** A tick never waits for a map tile. Where a canal isn't known yet it has a worker look, for the next attempt. */
+    private void readyOnTick(int step, int x, int z) {
+        if (!onTick() || canals.ready(step, x, z)) return;
         long key = ((long) (x >> 6) << 32) ^ (z >> 6 & 0xffffffffL);
         if (canalRequests.size() < 64 && canalRequests.add(key)) net.minecraft.Util.ioPool().execute(() -> {
-            try { canals.wet(x, z); }
+            try { canals.prepare(step, x, z); }
             catch (MissingTerrainException pending) { /* The next attempt asks again. */ }
             finally { canalRequests.remove(key); }
         });
@@ -1059,16 +1093,17 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     /** The walls and beds of canals, with nothing growing on them. */
     private Surface canalSurface(int level, int x, int z, Surface s) {
         if (canals == null || level > LAST_CITY_LEVEL) return s;
+        readyOnTick(1 << level, x, z);
         net.minecraft.world.level.block.Block[] made = canals.blocks(1 << level, x, z, () -> CityStreets.bricks(country(x, z), latitude(x, z)));
         return made == null ? s : new Surface(s.biome(), made[0].defaultBlockState(), made[1].defaultBlockState(), 0, 0, 0, 0, 0, false);
     }
 
-    @Override protected Surface nearSurface(int x, int z, int ground, int water, int slope) {
-        return canalSurface(0, x, z, super.nearSurface(x, z, ground, water, slope));
-    }
-
     @Override protected boolean underwaterPlants(Surface surface, int x, int z) {
-        return (canals == null || !canals.wet(x, z)) && super.underwaterPlants(surface, x, z);
+        if (canals != null) {
+            readyOnTick(1, x, z);
+            if (canals.wet(x, z)) return false;
+        }
+        return super.underwaterPlants(surface, x, z);
     }
 
     @Override protected void previewGround(int level, int x, int z, int[] out) {

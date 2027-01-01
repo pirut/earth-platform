@@ -55,7 +55,7 @@ class CityCanalsTest {
         }, (x, z, width) -> List.of(houses), (level, x, z, out) -> {
             out[0] = land.applyAsInt(x, z);
             out[1] = water.applyAsInt(x, z);
-        }, (x, z) -> 1, (x, z) -> .5);
+        }, (x, z) -> 1, (x, z) -> .5, null);
     }
 
     private static final IntBinaryOperator NO_WATER = (x, z) -> DRY;
@@ -174,6 +174,236 @@ class CityCanalsTest {
         assertTrue(canals.level(200, 30) >= 63);
         for (int x = 200; x < 299; x++) assertTrue(canals.level(x, 30) - canals.level(x + 1, 30) <= 1 && canals.level(x, 30) >= canals.level(x + 1, 30));
         for (int x = 230; x < 299 - 8; x++) assertTrue(canals.level(x, 30) - canals.level(x + 7, 30) <= 1, "one block in eight at most");
+    }
+
+    // Where a canal meets other water -----------------------------------------------------------------
+
+    private static final int BOTH = CityWaterfront.LAKE;
+
+    /** What a piece of country is made into, and what it was. */
+    private static final class Made {
+        final int x0, z0, wide, deep;
+        final int[] was, water, ground, level;
+        final byte[] kind;
+        final CityCanals canals;
+        Made(CityCanals canals, int x0, int z0, int wide, int deep, IntBinaryOperator land, IntBinaryOperator water, Random order) {
+            this.canals = canals;
+            this.x0 = x0;
+            this.z0 = z0;
+            this.wide = wide;
+            this.deep = deep;
+            was = new int[wide * deep];
+            this.water = new int[was.length];
+            ground = new int[was.length];
+            level = new int[was.length];
+            kind = new byte[was.length];
+            List<Integer> squares = new ArrayList<>(IntStream.range(0, ((wide >> 6) + 2) * ((deep >> 6) + 2)).boxed().toList());
+            if (order != null) Collections.shuffle(squares, order);
+            for (int k : squares) canals.kind(x0 + k % ((wide >> 6) + 2) * 64, z0 + k / ((wide >> 6) + 2) * 64);
+            for (int i = 0; i < was.length; i++) {
+                int x = x0 + i % wide, z = z0 + i / wide;
+                int[] at = laid(canals, x, z, land, water);
+                was[i] = land.applyAsInt(x, z);
+                level[i] = water.applyAsInt(x, z);
+                ground[i] = at[0];
+                this.water[i] = at[1];
+                kind[i] = canals.kind(x, z);
+            }
+        }
+        boolean wet(int i) { return water[i] > ground[i]; }
+        boolean wasWet(int i) { return level[i] > was[i]; }
+        String place(int i) { return (x0 + i % wide) + ", " + (z0 + i / wide); }
+
+        /**
+         * No two columns of water side by side differ by more than one, and none runs out over its bank, but where the water and the bank
+         * are both as they were. Gives how many steps there are, and how many of the walls that end a canal.
+         */
+        int[] holds() {
+            int steps = 0, walls = 0;
+            for (int i = 0; i < was.length; i++) {
+                if (kind[i] == CityCanals.WALL && canals.mask(Math.floorDiv(x0 + i % wide, 64), Math.floorDiv(z0 + i / wide, 64))
+                        [Math.floorMod(z0 + i / wide, 64) * 64 + Math.floorMod(x0 + i % wide, 64)] == CityCanals.CANAL) walls++;
+                if (!wet(i)) continue;
+                for (int d : new int[] {1, -1, wide, -wide}) {
+                    int j = i + d;
+                    if (j < 0 || j >= was.length || Math.abs(j % wide - i % wide) > 1) continue;
+                    boolean same = water[i] == level[i] && wasWet(i);
+                    if (wet(j)) {
+                        if (same && water[j] == level[j] && wasWet(j)) continue;
+                        assertTrue(Math.abs(water[i] - water[j]) <= 1, "water at " + water[i] + " beside " + water[j] + " at " + place(i));
+                        if (water[i] != water[j]) steps++;
+                    } else if (!same || ground[j] < Math.max(was[j], level[j])) assertTrue(ground[j] >= water[i], "water at " + water[i] + " over ground at " + ground[j] + " at " + place(i) + " and " + place(j));
+                }
+            }
+            return new int[] {steps, walls};
+        }
+    }
+
+    @Test void aLakeBesideACanalStaysWhereverItsEdgeLies() {
+        // The edges on and off the lines between squares. Once a square without the canal had no water of its own, and the lake a dam.
+        for (int edge : new int[] {300, 320, 321, 383}) {
+            IntBinaryOperator mapped = (x, z) -> x >= edge && x < edge + 230 && z >= -100 && z < 200 ? BOTH : x < edge ? BAND.applyAsInt(x, z) : 0;
+            IntBinaryOperator water = (x, z) -> x >= edge && mapped.applyAsInt(x, z) != 0 ? 60 : DRY, land = (x, z) -> water.applyAsInt(x, z) == 60 ? 50 : 64;
+            // The line ends at the lake, or goes 40 blocks out into it.
+            for (int out : new int[] {0, 40}) {
+                Made made = new Made(canals(List.of(new double[] {-3000, 32, edge + out, 32}), mapped, land, water), edge - 100, -140, 360, 380, land, water, null);
+                made.holds();
+                int lake = 0;
+                for (int i = 0; i < made.was.length; i++) {
+                    if (!made.wasWet(i)) continue;
+                    lake++;
+                    assertTrue(made.wet(i) && Math.abs(made.water[i] - 60) <= 1, "the lake at " + made.place(i) + " with its edge at " + edge);
+                    if (out == 0) assertEquals(60, made.water[i]);
+                }
+                assertEquals(230 * 300, lake);
+            }
+        }
+    }
+
+    @Test void onlyTheRimOfACanalBecomesLand() {
+        // The land cover has water 40 blocks beyond a canal to the north, and there is none on the map.
+        IntBinaryOperator water = (x, z) -> z >= -15 && z < 39 ? 62 : DRY, land = (x, z) -> water.applyAsInt(x, z) == 62 ? 55 : 64;
+        // Enough dry canal elsewhere that this isn't a dock.
+        IntBinaryOperator some = (x, z) -> Math.floorMod(x, 256) < 128 ? water.applyAsInt(x, z) : DRY, ground = (x, z) -> some.applyAsInt(x, z) == 62 ? 55 : 64;
+        Made made = new Made(canals(LINE, BAND, ground, some), -200, -60, 400, 160, ground, some, null);
+        made.holds();
+        int rim = 0;
+        for (int i = 0; i < made.was.length; i++) {
+            int z = made.z0 + i / made.wide;
+            if (!made.wasWet(i) || z >= 25) continue;
+            if (z < 25 - 10) assertTrue(made.wet(i) && made.water[i] == 62, "a pond " + (25 - z) + " blocks away at " + made.place(i));
+            else if (!made.wet(i)) rim++;
+        }
+        assertTrue(rim > 1000, "a rim of " + rim);
+    }
+
+    @Test void canalsOnASlopeMeetWithoutAWallOfWater() {
+        // Two lines side by side down a slope, 90 blocks apart, in one piece of water.
+        List<double[]> lines = List.of(new double[] {-900, 0, 900, 0}, new double[] {-900, 90, 900, 90});
+        IntBinaryOperator mapped = (x, z) -> Math.abs(z) < 8 || Math.abs(z - 90) < 8 || Math.abs(x) < 40 && z > 0 && z < 90 ? BOTH : 0;
+        IntBinaryOperator across = (x, z) -> 120 + Math.floorDiv(z, 9), slanted = (x, z) -> 120 + Math.floorDiv(2 * z + x, 24);
+        for (IntBinaryOperator land : List.of(across, slanted)) new Made(canals(lines, mapped, land, NO_WATER), -200, -60, 400, 220, land, NO_WATER, null).holds();
+        // Two canals that run away from each other uphill have one pond between them.
+        List<double[]> apart = List.of(new double[] {-20, 0, -900, 500}, new double[] {20, 0, 900, -500});
+        IntBinaryOperator hill = (x, z) -> 100 + Math.abs(x) / 12;
+        new Made(canals(apart, (x, z) -> Math.abs(x) < 300 && Math.abs(z + x * .55) < 50 ? BOTH : 0, hill, NO_WATER), -320, -260, 640, 520, hill, NO_WATER, null).holds();
+    }
+
+    @Test void howOftenTheBanksWereSeenMovesNoWater() {
+        // One look in one cell of the grid, and two cells further a town full of canals 40 blocks higher. In the middle of a cell
+        // the next one begins to count, and with 480 times the looks it once counted for half of the height at once.
+        List<double[]> lines = new ArrayList<>(List.of(new double[] {250, 250, 262, 250}));
+        for (int k = 0; k < 24; k++) lines.add(new double[] {1030, k * 20, 1530, k * 20});
+        IntBinaryOperator land = (x, z) -> x < 700 ? 101 : 141, mapped = (x, z) -> {
+            if (Math.abs(x - 256) < 50 && Math.abs(z - 250) < 20) return BOTH;
+            for (double[] s : lines) if (x >= s[0] && x < s[2] && Math.abs(z - s[1]) < 6) return BOTH;
+            return 0;
+        };
+        Made made = new Made(canals(lines, mapped, land, NO_WATER), 180, 200, 160, 100, land, NO_WATER, null);
+        assertTrue(made.canals.wet(255, 250) && made.canals.wet(257, 250));
+        assertTrue(made.holds()[0] > 0, "the water rises");
+    }
+
+    @Test void aMuchLowerRiverIsLeftAlone() {
+        // Beside the canal, in reach of its line, 12 blocks lower.
+        IntBinaryOperator beside = (x, z) -> z >= 62 && z < 90 ? 108 : DRY;
+        IntBinaryOperator bank = (x, z) -> z >= 62 && z < 90 ? 104 : z >= 58 ? 109 : 121;
+        Made made = new Made(canals(LINE, (x, z) -> BAND.applyAsInt(x, z) | (beside.applyAsInt(x, z) == 108 ? BOTH : 0), bank, beside), -150, 0, 300, 130, bank, beside, null);
+        made.holds();
+        for (int i = 0; i < made.was.length; i++) if (made.wasWet(i)) {
+            assertEquals(108, made.water[i], "the river at " + made.place(i));
+            assertEquals(104, made.ground[i]);
+        }
+        assertEquals(120, made.canals.level(0, 30));
+        // One that the canal runs into, 24 blocks lower: the canal ends at a closed wall, and comes no further.
+        IntBinaryOperator river = (x, z) -> x >= 200 && x < 290 ? 96 : DRY, valley = (x, z) -> x >= 200 && x < 290 ? 90 : x >= 195 && x < 295 ? 97 : 121;
+        Made ends = new Made(canals(LINE, (x, z) -> x < 200 ? BAND.applyAsInt(x, z) : x < 290 ? BOTH : 0, valley, river), 100, -60, 240, 200, valley, river, null);
+        int[] found = ends.holds();
+        assertEquals(14, found[1], "a wall from bank to bank");
+        for (int i = 0; i < ends.was.length; i++) if (ends.wasWet(i)) assertEquals(96, ends.water[i], "the river at " + ends.place(i));
+        assertEquals(CityCanals.WALL, ends.canals.kind(199, 30));
+        assertTrue(ends.canals.wet(198, 30));
+    }
+
+    @Test void noStreetJumpsAtTheEdgeOfASquare() {
+        // A lake 3 squares to the east, and the canal comes down to it from seven blocks above.
+        for (int edge : new int[] {128, 131, 190, 250}) {
+            IntBinaryOperator mapped = (x, z) -> x >= edge ? BOTH : BAND.applyAsInt(x, z), water = (x, z) -> x >= edge ? 66 : DRY, land = (x, z) -> x >= edge ? 60 : 74;
+            CityCanals canals = canals(List.of(new double[] {-3000, 32, edge, 32}), mapped, land, water);
+            new Made(canals, -20, 0, edge + 60, 64, land, water, null).holds();
+            for (int x = -60; x < edge - 1; x++) for (int z : new int[] {20, 48, 54}) {
+                double here = canals.street(x + .99, z + .5, 74), next = canals.street(x + 1.01, z + .5, 74);
+                assertTrue(Math.abs(here - next) < .5, "a street at " + here + " and " + next + " at " + x);
+            }
+        }
+    }
+
+    private static final int DRAWN = 4096;
+    /** Draws what is within some blocks of a line. */
+    private static void draw(byte[] on, double ax, double az, double bx, double bz, double reach, int what) {
+        double dx = bx - ax, dz = bz - az, square = dx * dx + dz * dz;
+        for (int z = (int) (Math.min(az, bz) - reach); z <= Math.max(az, bz) + reach; z++) for (int x = (int) (Math.min(ax, bx) - reach); x <= Math.max(ax, bx) + reach; x++) {
+            double t = square == 0 ? 0 : Math.clamp(((x - ax) * dx + (z - az) * dz) / square, 0, 1);
+            if (Math.hypot(ax + t * dx - x, az + t * dz - z) < reach) on[(z + DRAWN / 2) * DRAWN + x + DRAWN / 2] = (byte) what;
+        }
+    }
+
+    /** Lines, ground and other water thrown together: the water holds wherever it comes from, and is the same in every order of the squares. */
+    @Test void noWaterStandsAsAWallInAnyTown() {
+        int steps = 0, walls = 0, towns = 0;
+        for (int seed = 0; seed < 40; seed++) {
+            Random random = new Random(seed * 7919L + 5);
+            List<double[]> lines = new ArrayList<>();
+            List<double[]> lakes = new ArrayList<>();
+            for (int k = 1 + random.nextInt(4); k > 0; k--) {
+                double x = random.nextInt(900) - 300, z = random.nextInt(900) - 300, way = random.nextDouble() * 6.3;
+                for (int n = 0; n < 9; n++) {
+                    double length = 40 + random.nextInt(160), a = x + length * Math.cos(way), b = z + length * Math.sin(way);
+                    lines.add(new double[] {x, z, a, b});
+                    x = a;
+                    z = b;
+                    way += random.nextGaussian() * .6;
+                }
+            }
+            double tilt = random.nextDouble() * (seed % 3 == 0 ? 0 : .09), turn = random.nextDouble() * 6.3;
+            int rough = random.nextInt(3), cliff = random.nextInt(4) == 0 ? 12 : 0;
+            IntBinaryOperator hills = (x, z) -> (int) Math.floor(200 + tilt * (x * Math.cos(turn) + z * Math.sin(turn)) + 4 * Math.sin(x / 90. + turn)) + (x > 150 ? cliff : 0)
+                    + (rough == 0 ? 0 : Math.floorMod(x * 31 ^ z * 17, 2 + rough) == 0 ? 2 * rough : 0);
+            // Round water as high as its middle and a little more or much less, on the map or only in the land cover.
+            for (int k = random.nextInt(6); k > 0; k--) {
+                int x = random.nextInt(340) - 20, z = random.nextInt(340) - 20;
+                lakes.add(new double[] {x, z, 12 + random.nextInt(60), hills.applyAsInt(x, z) - 1 + new int[] {0, 0, 1, -2, -4, 3, -9, -20}[random.nextInt(8)], random.nextInt(4)});
+            }
+            int broad = 4 + random.nextInt(random.nextBoolean() ? 8 : 50);
+            // All of it drawn once, for it is asked about very often.
+            byte[] drawn = new byte[DRAWN * DRAWN];
+            for (double[] l : lines) draw(drawn, l[0], l[1], l[2], l[3], broad, 1);
+            for (int k = lakes.size() - 1; k >= 0; k--) draw(drawn, lakes.get(k)[0], lakes.get(k)[1], lakes.get(k)[0], lakes.get(k)[1], lakes.get(k)[2], 2 + k);
+            IntBinaryOperator at = (x, z) -> x < -DRAWN / 2 || z < -DRAWN / 2 || x >= DRAWN / 2 || z >= DRAWN / 2 ? 0 : drawn[(z + DRAWN / 2) * DRAWN + x + DRAWN / 2];
+            IntBinaryOperator water = (x, z) -> at.applyAsInt(x, z) < 2 ? DRY : (int) lakes.get(at.applyAsInt(x, z) - 2)[3];
+            IntBinaryOperator land = (x, z) -> at.applyAsInt(x, z) < 2 ? hills.applyAsInt(x, z) : (int) lakes.get(at.applyAsInt(x, z) - 2)[3] - 4;
+            IntBinaryOperator mapped = (x, z) -> {
+                int k = at.applyAsInt(x, z);
+                return k == 0 || k > 1 && lakes.get(k - 2)[4] == 0 ? 0 : k > 1 && lakes.get(k - 2)[4] == 3 ? CityWaterfront.OCEAN : BOTH;
+            };
+            Made made = new Made(canals(lines, mapped, land, water), 0, 0, 320, 320, land, water, null);
+            try {
+                int[] found = made.holds();
+                steps += found[0];
+                walls += found[1];
+                if (found[0] + found[1] > 0) towns++;
+            } catch (AssertionError e) { fail("town " + seed, e); }
+            // Water on the map that is no canal's is all there.
+            for (int i = 0; i < made.was.length; i++) {
+                int x = i % 320, z = i / 320;
+                if (made.wasWet(i) && mapped.applyAsInt(x, z) != 0 && !made.wet(i)) assertEquals(CityCanals.WALL, made.kind[i], "town " + seed + " lost water at " + x + ", " + z);
+            }
+            if (seed % 8 != 0) continue;
+            Made other = new Made(canals(lines, mapped, land, water), 0, 0, 320, 320, land, water, random);
+            assertArrayEquals(made.water, other.water);
+            assertArrayEquals(made.ground, other.ground);
+        }
+        assertTrue(towns > 12 && steps > 2000 && walls > 100, towns + " towns have " + steps + " steps and " + walls + " columns of walls");
     }
 
     @Test void otherWaterIsNoCanal() {
@@ -408,6 +638,170 @@ class CityCanalsTest {
                 }
             }
             assertTrue(seen > 50);
+        }
+    }
+
+    /** A town whose ground is below the sea, and one whose canal is a dock the land cover has: while their cover is refused one is all sea, and the other dry. */
+    @Test void whatWasMadeWithoutTheLandCoverIsMadeAgain() throws Exception {
+        town(save, line("canal"));
+        for (boolean dock : new boolean[] {false, true}) {
+            IntBinaryOperator cover = (x, z) -> dock && z + 22264 > 108 && z + 22264 < 148 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP;
+            try (var map = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -.2, .2, (x, z) -> dock ? 4 : -3, cover)) {
+                CityEarthGenerator clean = late(map, map.cover);
+                var right = EarthShoreV2Test.whenThere(() -> columns(clean));
+                assertEquals(!dock, EarthShoreV2Test.whenThere(() -> clean.canals().wet(100, 128)));
+                EarthShoreV2Test.refused(map, (refused, arrive) -> {
+                    CityEarthGenerator city = late(map, refused);
+                    var wrong = EarthShoreV2Test.whenThere(() -> columns(city));
+                    assertNotEquals(right, wrong);
+                    // Streets, plots and cubes too.
+                    EarthShoreV2Test.whenThere(() -> stands(city));
+                    assertEquals(dock, EarthShoreV2Test.whenThere(() -> city.canals().wet(100, 128)), "without the cover it is the other way round");
+                    for (int again = 0; again < 3; again++) {
+                        long mark = city.lackMark();
+                        city.canals().kind(100 + again, 128);
+                        assertNotNull(city.lackedSince(mark), "whoever asks hears that the cover is lacking");
+                    }
+                    arrive.call();
+                    // The first column asked about is right, and so is the rest, near and far.
+                    assertEquals(!dock, EarthShoreV2Test.whenThere(() -> city.canals().wet(100, 128)));
+                    long mark = city.lackMark();
+                    assertEquals(right, EarthShoreV2Test.whenThere(() -> columns(city)));
+                    assertNull(city.lackedSince(mark));
+                    var is = EarthShoreV2Test.whenThere(() -> stands(city));
+                    is.entrySet().removeAll(EarthShoreV2Test.whenThere(() -> stands(clean)).entrySet());
+                    // Under a dock the kinds of rock aren't the same any more, which has nothing to do with the town.
+                    if (dock) is.keySet().removeIf(cube -> cube.startsWith("cube"));
+                    assertEquals(Set.of(), is.keySet(), "made without the cover and kept");
+                    for (int z = 84; z < 180; z += 3) for (int x = 24; x < 200; x += 8) {
+                        int a = x, b = z;
+                        assertEquals(EarthShoreV2Test.whenThere(() -> clean.surfaceY(a, b)), EarthShoreV2Test.whenThere(() -> city.surfaceY(a, b)), x + ", " + z);
+                    }
+                });
+            }
+        }
+    }
+
+    /** Ground that was read without some data is used while that is lacking, and whoever asks hears of it, however often and about whichever column. */
+    @Test void whoAsksHearsWhatWasLacking() throws Exception {
+        try (var map = CityStyleFixtureTest.land()) {
+            CityEarthGenerator city = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
+            var lacking = new java.util.concurrent.atomic.AtomicBoolean(true);
+            java.util.function.BooleanSupplier still = lacking::get;
+            CityCanals canals = new CityCanals((x, z, width, margin) -> LINE, (x, z, width) -> {
+                int side = width + 24;
+                int[] flags = new int[side * side];
+                for (int i = 0; i < flags.length; i++) flags[i] = BAND.applyAsInt(x - 12 + i % side, z - 12 + i / side);
+                return CityWaterfront.raster(x - 12, z - 12, side, flags);
+            }, (x, z, width) -> List.of(), (level, x, z, out) -> {
+                out[0] = lacking.get() ? 90 : 64;
+                out[1] = DRY;
+                if (lacking.get()) city.lacks(still);
+            }, (x, z) -> 1, (x, z) -> .5, city);
+            try (var workers = java.util.concurrent.Executors.newFixedThreadPool(4)) {
+                for (int again = 0; again < 200; again++) {
+                    int x = again % 9 * 30;
+                    assertTrue(workers.submit(() -> {
+                        long mark = city.lackMark();
+                        return canals.level(x, 30) == 89 && city.lackedSince(mark) != null;
+                    }).get(), "at " + x);
+                }
+                assertTrue(canals.ready(1, 0, 30));
+                lacking.set(false);
+                assertFalse(canals.ready(1, 0, 30));
+                for (int again = 0; again < 200; again++) {
+                    int x = again % 9 * 30;
+                    assertTrue(workers.submit(() -> {
+                        long mark = city.lackMark();
+                        return canals.level(x, 30) == 63 && city.lackedSince(mark) == null;
+                    }).get(), "at " + x);
+                }
+            }
+        }
+    }
+
+    private CityEarthGenerator late(EarthShorelineTest.SyntheticWorld map, WorldCoverSource cover) {
+        CityEarthGenerator city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(0, 0), map.tiles, cover, null, null, null, null,
+                save, false, CityEarthGenerator.Style.STREETS_V4);
+        EarthShoreV2Test.pin(city, true);
+        city.enableHydrologyV4();
+        return city;
+    }
+
+    /** The ground and the water of columns at every level with houses. */
+    private static List<Integer> columns(CityEarthGenerator city) {
+        List<Integer> out = new ArrayList<>();
+        int[] at = new int[2];
+        for (int level = 0; level <= 3; level++) for (int z = 84; z < 180; z += Math.max(3, 1 << level)) for (int x = 24; x < 240; x += 20) {
+            city.farGround(level, x, z, at);
+            out.add(at[0]);
+            out.add(at[1]);
+        }
+        return out;
+    }
+
+    /** What stands along the canal: cubes, and far columns of every level with houses. */
+    private static Map<String, String> stands(CityEarthGenerator city) {
+        Map<String, String> out = new java.util.TreeMap<>();
+        for (int cx = 1; cx <= 12; cx += 3) for (int cz = 6; cz <= 9; cz++) for (int cy = 3; cy <= 6; cy++) {
+            LevelChunkSection cube = city.generate(cx, cy, cz, new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+            out.put("cube " + cx + " " + cy + " " + cz, blocks(List.of(cube)));
+        }
+        for (int level = 0; level <= 3; level++) for (int cz = 96 >> 4 + level; cz <= 159 >> 4 + level; cz++) for (int cx = 0; cx <= 200 >> 4 + level; cx += 1 + (4 >> level)) {
+            FarColumn far = new FarColumn();
+            city.farColumn(level, cx, cz, far);
+            out.put("far " + level + " " + cx + " " + cz, blocks(far.packet != null && far.sections.isEmpty() ? far.packet.materialize(EarthShorelineTest.biomes.asHolderIdMap()) : far.sections));
+        }
+        return out;
+    }
+
+    private static String blocks(List<LevelChunkSection> sections) {
+        StringBuilder out = new StringBuilder();
+        for (LevelChunkSection s : sections) for (int i = 0; s != null && i < 4096; i++) out.append((char) net.minecraft.world.level.block.Block.getId(s.getBlockState(i & 15, i >> 8, i >> 4 & 15)));
+        return Integer.toHexString(out.toString().hashCode());
+    }
+
+    /** The thread of a server never reads the map or makes a square for a canal. It is told to come again, and a worker looks meanwhile. */
+    @Test void aTickWaitsForNoCanal() throws Exception {
+        town(save, line("canal"));
+        try (var map = CityStyleFixtureTest.land()) {
+            CityEarthGenerator ready = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
+            var open = ready.surface(100, 84, ready.surfaceY(100, 84), DRY, 0);
+            Map<String, java.util.function.Consumer<CityEarthGenerator>> questions = new java.util.TreeMap<>(Map.of(
+                    "placementSurface", city -> city.placementSurface(100, 128, 80, DRY, 0),
+                    "farSurface", city -> city.farSurface(0, 100, 128, 80, DRY, 0),
+                    "underwaterPlants", city -> city.underwaterPlants(open, 100, 128),
+                    "farGround", city -> city.farGround(2, 100, 128, new int[2])));
+            for (var question : questions.entrySet()) {
+                question.getValue().accept(ready);
+                CityEarthGenerator city = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
+                LandmarksTest.tickedHere(city);
+                assertThrows(io.earthplatform.geography.MissingTerrainException.class, () -> question.getValue().accept(city), question.getKey());
+                for (int wait = 0; wait < 1000 && !city.canals().ready(1, 100, 128); wait++) Thread.sleep(10);
+                assertTrue(city.canals().ready(1, 100, 128), "a worker looks for " + question.getKey());
+            }
+            // A voxel at the corner of a square is drawn from four of them.
+            CityEarthGenerator city = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
+            city.canals().kind(128, 128);
+            assertTrue(city.canals().ready(1, 128, 128));
+            for (int step = 2; step <= 8; step *= 2) {
+                assertFalse(city.canals().ready(step, 128, 128));
+                assertFalse(city.canals().ready(step, 128, 192 + 1));
+            }
+            city.canals().prepare(8, 128, 128);
+            assertTrue(city.canals().ready(8, 128, 128) && city.canals().ready(2, 128, 128));
+        }
+    }
+
+    /** A marsh by the sea asks at every level what water is there, and no map is known where there is no town. */
+    @Test void naturalWaterNeedsNoMap() throws Exception {
+        try (var map = CityStyleFixtureTest.land()) {
+            CityEarthGenerator city = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
+            assertThrows(io.earthplatform.geography.MissingTerrainException.class, () -> city.waterY(40, 128));
+            assertEquals(DRY, city.naturalWater(40, 128));
+            assertEquals(EarthGenerator.SEA, city.naturalWater(-120, 128));
+            CityEarthGenerator old = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.HORIZON_V3);
+            assertEquals(old.waterY(-120, 128), old.naturalWater(-120, 128));
         }
     }
 

@@ -3530,10 +3530,14 @@ public class EarthGenerator extends SurfaceGenerator {
             if (lakeLevels != null) findLakes();
             shoreV2 = new EarthShoreV2(this);
             docks = new EarthDocks(dockWorld());
+            coverArrived();
             cachesAsOf = asOf;
             age.now = now + 2;
         }
     }
+
+    /** Drops what else was made of this generator's water, while everybody waits for it to be begun anew. */
+    void coverArrived() {}
 
     /** The land cover overview a voxel's cover is read at: its pixels no bigger than the voxel. */
     private int coverOverview(double x, double z, int voxel) { return overview(grid.groundMetresPerBlock(x, z), voxel); }
@@ -7290,6 +7294,9 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Whether a column has water at the height of the sea, for voxels of a size. */
     boolean sea(int x, int z, int voxel) { return waterY(x, z) == SEA; }
 
+    /** As {@link #waterY}, but without the water a town has dug: for levels that have no town, which may not ask for its map. */
+    int naturalWater(int x, int z) { return waterY(x, z); }
+
     /** The ground and water of a level without those a town has dug, which say nothing about where the sea is. */
     void naturalGround(int level, int x, int z, int[] out) { farGround(level, x, z, out); }
 
@@ -8419,7 +8426,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // Amazon, it alone answers; reading the ring for every warm river voxel of a far column thrashed the tiles.
         if (!seaAround(x, z, Integer.numberOfTrailingZeros(voxel))) return false;
         // A lagoon is wide water: ponds and fish farms on a delta are not. Judged in full detail, as near by.
-        int level = voxel == 1 ? water : waterY(x, z), wide = 0;
+        int level = voxel == 1 ? water : naturalWater(x, z), wide = 0;
         int[] at = new int[2];
         for (int k = 0; k < 8; k++) {
             naturalGround(0, x + (int) (RING_X[k] * 150), z + (int) (RING_Z[k] * 150), at);
@@ -8855,7 +8862,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (biome == Ecoregions.MANGROVE && y <= SEA + 4) return groundCovered(WorldCoverSource.MANGROVES, x, z, y, local, steep, roll, slope, voxel, modded);
             if (biome == Ecoregions.FLOODED_GRASSLAND) {
                 // A frost-free marsh coast, as the Everglades' Florida Bay and Ten Thousand Islands: mangrove islands among the creeks.
-                if (mangroveClimate(local) && y <= SEA + 1 && patch > 0.4 && !horizonPreview() && lagoon(x, z, waterY(x, z), 1))
+                if (mangroveClimate(local) && y <= SEA + 1 && patch > 0.4 && !horizonPreview() && lagoon(x, z, naturalWater(x, z), 1))
                     return new Surface(mangroveSwamp, MUD, MUD, 45, 0, 0, 0, 0, false, Tree.MANGROVE);
                 // Sloughs and ponds: standing water among the sawgrass, the more of it the wetter the climate, so that the
                 // Everglades are a river of grass and water, the Pantanal less so, and the Okavango's dry edges little.
