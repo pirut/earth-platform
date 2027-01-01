@@ -151,8 +151,8 @@ class CityBuildingTest {
         assertArrayEquals(new int[]{-9, -16, 44}, map.asked.getFirst());
         // A slice says what stands there without making or asking rooms.
         var s = middle.sample(10.5, 6.5, 1);
-        assertTrue(s.shell(middle.bottom + 1).isAir());
-        assertFalse(s.shell(middle.bottom).isAir());
+        assertTrue(s.shell(middle.bottom() + 1).isAir());
+        assertFalse(s.shell(middle.bottom()).isAir());
         // A large building is covered in pieces the map accepts, each neighbour once.
         map.asked.clear();
         assertEquals(3, new CityBuilding(new Building(99, box(0, 0, 700, 40), 20, 0, ""), 1234, map).nearby(20).buildings().size());
@@ -264,7 +264,7 @@ class CityBuildingTest {
             var b = new CityBuilding(f, 1234, WARM);
             double x = f.rings().getFirst()[0], z = f.rings().getFirst()[1];
             for (int voxel : new int[]{2, 4, 8}) {
-                for (Face s : facade(b, x, z, 26, voxel)) for (int y = b.bottom + 1; y <= s.s().roof(); y++) {
+                for (Face s : facade(b, x, z, 26, voxel)) for (int y = b.bottom() + 1; y <= s.s().roof(); y++) {
                     BlockState state = s.at(y);
                     assertFalse(dark.stream().anyMatch(state::is), "dark proxy " + state + " at voxel " + voxel);
                 }
@@ -355,16 +355,16 @@ class CityBuildingTest {
                 for (double x = b.minX + .5; x < b.maxX; x++) {
                     var face = b.sample(x, b.minZ + .5, 1);
                     if (face == null) continue;
-                    assertSame(distant, face.state(b.bottom + 2, 8, CitySampling.FAR), "shared distant facade");
+                    assertSame(distant, face.state(b.bottom() + 2, 8, CitySampling.FAR), "shared distant facade");
                     if (colour.equals("#4f81bd")) {
                         Block glass = warm ? Blocks.LIGHT_BLUE_STAINED_GLASS : Blocks.CYAN_STAINED_GLASS;
-                        for (int y = b.bottom + 1; y <= b.bottom + 4; y++) glazing |= face.state(y, 1, CitySampling.NEAR).is(glass);
+                        for (int y = b.bottom() + 1; y <= b.bottom() + 4; y++) glazing |= face.state(y, 1, CitySampling.NEAR).is(glass);
                     }
                     if (part.base() > 0) {
                         var support = podium.sample(x, b.minZ + .5, 1);
                         assertNotNull(support);
-                        assertEquals(podium.top, b.bottom);
-                        for (int y = podium.top - 1; y <= b.bottom + 1; y++) {
+                        assertEquals(podium.top, b.bottom());
+                        for (int y = podium.top - 1; y <= b.bottom() + 1; y++) {
                             var stack = y <= podium.top ? support : face;
                             assertFalse(stack.state(y, 1, CitySampling.NEAR).isAir(), "continuous bearing at " + x + "," + y);
                         }

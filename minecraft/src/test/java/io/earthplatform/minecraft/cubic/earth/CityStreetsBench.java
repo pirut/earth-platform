@@ -138,7 +138,7 @@ class CityStreetsBench {
                         int column = (cz * 16 + (n >> 4)) * SIDE + cx * 16 + (n & 15);
                         built[column] = true;
                         var last = (CityBuilding.Slice) slices.getLast();
-                        if (last.entry() && last.edge() && last.building().bottom == last.building().ground) doorways.put(column, 2 * last.building().ground + 2);
+                        if (last.entry() && last.edge() && last.building().bottom() == last.building().ground) doorways.put(column, 2 * last.building().ground + 2);
                     }
                 }
             }
@@ -356,7 +356,7 @@ class CityStreetsBench {
                     if (plan.room(x, f, z) == null) continue;
                     var own = home.sample(x + .5, z + .5, 1);
                     for (int h = 1; h < home.storey; h++) {
-                        int y = home.bottom + f * home.storey + h;
+                        int y = home.bottom() + f * home.storey + h;
                         BlockState now = town.block(x - town.x0, y, z - town.z0);
                         cells++;
                         if (own != null && own.state(y, 1, CitySampling.NEAR) == now) continue;
@@ -368,8 +368,8 @@ class CityStreetsBench {
             CityHome.Porch porch = home.porch();
             if (!home.door().any()) { without++; continue; }
             switch (porch.way()) { case LEVEL -> level++; case DOWN -> down++; case UP -> up++; }
-            if (walks(town, porch.x(0) - town.x0, home.bottom + 1, porch.z(0) - town.z0)) reached++;
-            else System.out.println("no way from the door at " + porch.x(0) + " " + (home.bottom + 1) + " " + porch.z(0) + ", " + porch.way() + " " + porch.length());
+            if (walks(town, porch.x(0) - town.x0, home.bottom() + 1, porch.z(0) - town.z0)) reached++;
+            else System.out.println("no way from the door at " + porch.x(0) + " " + (home.bottom() + 1) + " " + porch.z(0) + ", " + porch.way() + " " + porch.length());
         }
         System.out.printf(Locale.ROOT, "| %s %s homes | %d, %d furnished, %d without a front door | doors: %d level, %d with steps down, %d with steps up out of a cut, %d reach a street | %d blocks of rooms, %d not the home's own |%n",
                 name, TAG, homes, furnished, without, level, down, up, reached, cells, foreign);

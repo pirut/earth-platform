@@ -306,7 +306,7 @@ class CityStyleFixtureTest {
                 // CityRoofTest has those.
                 streets.regionalRoofs = false;
                 var v4 = digests(streets);
-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,roofs=v1,skyline=") + ",streets=v1", v4.remove("stamp"));
+                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,roofs=v1,fronts=v1,skyline=") + ",streets=v1", v4.remove("stamp"));
                 assertEquals(2 + 3 * 9, v3.size());
                 // Homes change the views that show their doors, with the old streets.
                 CityEarthGenerator homes = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));
@@ -390,7 +390,7 @@ class CityStyleFixtureTest {
         private static boolean here(int x, int y, int z) { return Math.floorMod(x + 3 * y + 5 * z, 7) == 0; }
         @Override BlockState state(CityBuilding.Slice s, int y) {
             asked.incrementAndGet();
-            assertTrue(y >= s.building().bottom && s.inset() >= 0);
+            assertTrue(y >= s.building().bottom() && s.inset() >= 0);
             BlockState shell = s.shell(y);
             return shell.isAir() && here(s.x(), y, s.z())
                     ? Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING, s.wall().getOpposite()) : shell;
