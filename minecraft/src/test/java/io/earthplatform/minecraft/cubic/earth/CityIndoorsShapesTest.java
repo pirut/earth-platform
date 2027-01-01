@@ -727,26 +727,33 @@ class CityIndoorsShapesTest {
     @Test void flatsCountFromWhenTheyAreThere() throws Exception {
         CityBuilding tower = new Town().add(8, CityUse.HOME, 121, box(0, 0, 50, 30));
         Premises p = CityIndoors.of(tower).premises();
-        Storeys whole = new Storeys(p), stopped = new Storeys(p), read = new Storeys(p);
+        Storeys whole = new Storeys(p), stopped, read = new Storeys(p);
         assertTrue(whole.plan(-2, -2, 52, 32, 0, 130, true));
-        long none = stopped.bytes();
+        long none;
         var made = Storeys.class.getDeclaredField("made");
         made.setAccessible(true);
-        var storeys = (java.util.concurrent.atomic.AtomicReferenceArray<?>) made.get(stopped);
         boolean[] done = new boolean[1];
-        Thread worker = new Thread(() -> done[0] = stopped.plan(-2, -2, 52, 32, 4, 7, true));
-        worker.start();
-        // Stopped as soon as there is a flat.
-        for (boolean any = false; !any && worker.isAlive(); ) {
-            Object storey = storeys.get(1);
-            if (storey == null) continue;
-            var field = storey.getClass().getDeclaredField("flats");
-            field.setAccessible(true);
-            var flats = (java.util.concurrent.atomic.AtomicReferenceArray<?>) field.get(storey);
-            for (int k = 0; k < flats.length(); k++) any |= flats.get(k) != null;
-        }
-        worker.interrupt();
-        worker.join();
+        // On a busy computer the worker can be through before this thread looks again. Then there is a new start.
+        int starts = 0;
+        do {
+            Storeys next = stopped = new Storeys(p);
+            none = stopped.bytes();
+            var storeys = (java.util.concurrent.atomic.AtomicReferenceArray<?>) made.get(stopped);
+            done[0] = false;
+            Thread worker = new Thread(() -> done[0] = next.plan(-2, -2, 52, 32, 4, 7, true));
+            worker.start();
+            // Stopped as soon as there is a flat.
+            for (boolean any = false; !any && worker.isAlive(); ) {
+                Object storey = storeys.get(1);
+                if (storey == null) continue;
+                var field = storey.getClass().getDeclaredField("flats");
+                field.setAccessible(true);
+                var flats = (java.util.concurrent.atomic.AtomicReferenceArray<?>) field.get(storey);
+                for (int k = 0; k < flats.length(); k++) any |= flats.get(k) != null;
+            }
+            worker.interrupt();
+            worker.join();
+        } while (done[0] && ++starts < 100);
         assertFalse(done[0], "stopped halfway");
         assertTrue(stopped.bytes() > none);
         assertTrue(stopped.plan(-2, -2, 52, 32, 0, 130, true));
