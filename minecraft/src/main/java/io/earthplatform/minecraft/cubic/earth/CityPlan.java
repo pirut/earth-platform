@@ -699,6 +699,10 @@ final class CityPlan {
             low = Math.min(bare ? mark.low : low, mark.grounded ? Math.min(mark.low, drawn) : mark.low);
         }
         int top() { return landmark == null ? top : bare ? landmark.top : Math.max(top, landmark.top); }
+        /** Whether a landmark takes anything away here. */
+        private boolean marked() { return landmark != null && !landmark.airy; }
+        /** The top a far cell is lowered to, or MIN_VALUE where that is up to the terrain. */
+        int skin() { return landmark == null || !landmark.airy ? top() : bare ? Integer.MIN_VALUE : top; }
         private boolean bare() { return porch == null && road == null && parts == null && bridge == null && suspension == null; }
         /** The highest block that keeps out the sky: the top, or the half block on it that distant columns leave out. */
         int sky() {
@@ -707,14 +711,15 @@ final class CityPlan {
             return slab ? top + 1 : top;
         }
         boolean keepsVegetation() {
-            return landmark == null && shore != null && shore.keepsVegetation() && road == null && bridge == null
+            if (bare && landmark.airy) return true;
+            return !marked() && shore != null && shore.keepsVegetation() && road == null && bridge == null
                     && porch == null && parts == null && suspension == null;
         }
-        int mappedWater() { return shore == null || landmark != null ? Integer.MIN_VALUE : shore.waterLevel(); }
+        int mappedWater() { return shore == null || marked() ? Integer.MIN_VALUE : shore.waterLevel(); }
         /** The ground under {@link #mappedWater}, where there is any. */
         int mappedBed() { return shore.bed(); }
-        boolean overWater() { return landmark == null && (shore != null ? shore.overWater() : wet && (bridge != null || suspension != null)); }
-        boolean open() { return landmark == null && porch == null && (shore == null || road != null || parts != null || shore.open()) && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY && !roadSlab) && (pad == null || !bare() || pad.level()); }
+        boolean overWater() { return !marked() && (shore != null ? shore.overWater() : wet && (bridge != null || suspension != null)); }
+        boolean open() { return !marked() && porch == null && (shore == null || road != null || parts != null || shore.open()) && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY && !roadSlab) && (pad == null || !bare() || pad.level()); }
 
         private void add(CityBuilding.Slice slice) {
             if (parts == null) parts = new ArrayList<>(1);
@@ -898,7 +903,7 @@ final class CityPlan {
                 if (bare && !under && !landmark.cuts && Math.floorDiv(y, voxel) <= Math.floorDiv(landmarkGround, voxel)) return null;
                 if (bare) return !under ? AIR.defaultBlockState() : landmark.grounded
                         && Math.floorDiv(y, voxel) > Math.floorDiv(landmarkGround, voxel) ? landmark.fill(purpose) : null;
-                y = landmark.shown(y);
+                if (!landmark.airy) y = landmark.shown(y);
                 if (!under && y > top) return AIR.defaultBlockState();
             }
             if (parkEdge && y > Math.max(top,ground)+4) return null;
