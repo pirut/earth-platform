@@ -622,6 +622,7 @@ class MemoryPressureTest {
             assertNotSame(caller, shrinkThread.get(), "cache shrink must not run on caller/GC notification thread");
             assertTrue(shrinkThread.get().isDaemon(), "shrink thread must be a daemon");
             assertEquals(MemoryPressure.SHRINK_THREAD_NAME, shrinkThread.get().getName());
+            assertEquals(Thread.NORM_PRIORITY, shrinkThread.get().getPriority(), "it must get its turn on a busy machine");
 
             // Fire many concurrent triggers while the first shrink is still running; they must coalesce
             // into exactly one follow-up run (2 callbacks total: initial + 1 coalesced follow-up).

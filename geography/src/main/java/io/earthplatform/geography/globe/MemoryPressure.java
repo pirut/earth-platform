@@ -126,7 +126,8 @@ public final class MemoryPressure {
         ThreadPoolExecutor executor = new ThreadPoolExecutor(
                 1, 1, 0L, TimeUnit.MILLISECONDS,
                 new LinkedBlockingQueue<>(),
-                NamedThreads.daemon(SHRINK_THREAD_NAME, Thread.MIN_PRIORITY));
+                // Not the lowest: with every processor busy, as when a new place is made, it got no turn for seconds.
+                NamedThreads.daemon(SHRINK_THREAD_NAME, Thread.NORM_PRIORITY));
         // Pre-start the single daemon thread before memory is ever exhausted.
         executor.prestartCoreThread();
         return executor;
