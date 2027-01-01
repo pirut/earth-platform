@@ -3526,9 +3526,11 @@ public class EarthGenerator extends SurfaceGenerator {
             int now = age.now;
             age.now = now + 1;
             for (HydroCache<?> cache : new HydroCache<?>[] {reaches, waterCells, strayCells, coverWater, riverNodes, townClimbs, crests, mayDrown,
-                    openSea, slopeTiles, slopes, icyCells, glacierFed, levelCells, saltPans, surveys, wildCells, marshCells}) cache.clear();
-            townCellsLacking.clear();
+                    openSea, slopeTiles, slopes, icyCells, glacierFed, levelCells, saltPans, surveys}) cache.clear();
             dryCells.clear();
+            wildCells.clear();
+            marshCells.clear();
+            townCellsLacking.clear();
             seaAround.clear();
             horizonSeaAround.clear();
             seaFinder = new SeaFinder(floorArrivals(), new OpenSea(this::coverWater));
