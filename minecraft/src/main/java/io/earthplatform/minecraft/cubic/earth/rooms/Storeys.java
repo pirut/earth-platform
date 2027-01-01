@@ -160,9 +160,9 @@ public final class Storeys {
         return i >= 0 && well[i] != 0 && floor <= premises.last(well[i] - 1);
     }
 
-    /** Whether a block is a step up to the door of another part of the building, or the one before it. */
+    /** Whether a block is a step up to the door of another part of the building, or the one people climb it from: the door looks into this part. */
     public boolean step(int x, int z) {
-        for (Premises.Way way : premises.ways()) if (way.up() && (way.x() == x && way.z() == z || way.x() - way.out().dx == x && way.z() - way.out().dz == z)) return true;
+        for (Premises.Way way : premises.ways()) if (way.up() && (way.x() == x && way.z() == z || way.x() + way.out().dx == x && way.z() + way.out().dz == z)) return true;
         return false;
     }
 

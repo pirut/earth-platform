@@ -10,10 +10,8 @@ import io.earthplatform.minecraft.cubic.earth.rooms.Premises;
 import io.earthplatform.minecraft.cubic.earth.rooms.Room;
 import io.earthplatform.minecraft.cubic.earth.rooms.Storeys;
 import javax.annotation.Nullable;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.LanternBlock;
@@ -137,7 +135,7 @@ class CityRooms {
             // Nobody outside can see the wall between two homes.
             if (shellWall && s.door() == 0 && HomeCell.element(plan.at(s.x(), floor, height, s.z())) == Element.WALL) return decor.wall().defaultBlockState();
             BlockState shell = s.shell(y);
-            return !shellWall && above > 0 && (shell.isAir() || height > 0 && masonry(s, shell)) ? decor.wall().defaultBlockState() : shell;
+            return !shellWall && above > 0 && shell.isAir() ? decor.wall().defaultBlockState() : shell;
         }
         if (height == 0 && floor > 0 && plan.at(s.x(), floor, 0, s.z()) == 0) {
             int under = plan.at(s.x(), floor - 1, plan.floorHeight(floor - 1) - 1, s.z());
@@ -153,7 +151,7 @@ class CityRooms {
             BlockState shell = s.shell(y);
             // Where nobody can go no dark space stays behind either: over the rooms, or in all of a building without a way in.
             if (above <= 0 || s.inset() < 1.05 || s.door() != 0) return shell;
-            return shell.isAir() || storeys != null && above != storeys.base(storeys.floor(above)) && masonry(s, shell) ? decor.wall().defaultBlockState() : shell;
+            return shell.isAir() ? decor.wall().defaultBlockState() : shell;
         }
         // Most of a building is air, and needs no second look.
         int floor = storeys.floor(above), height = above - storeys.base(Math.min(floor, storeys.floors() - 1));
@@ -170,7 +168,7 @@ class CityRooms {
         }
         if (HomeCell.element(cell) == Element.FLOOR) return landing.defaultBlockState();
         if (HomeCell.element(cell) == Element.FURNITURE && flat == 0) {
-            BlockState own = fitting(s, cell, storeys.use(Math.min(floor, storeys.floors() - 1)));
+            BlockState own = fitting(s, y, cell, storeys.use(Math.min(floor, storeys.floors() - 1)));
             if (own != null) return own;
         }
         return state(s, y, cell, height, false, flat == 0 ? decor : flats[flat * 7 & 15]);
@@ -240,7 +238,7 @@ class CityRooms {
     }
 
     /** The pieces that only shops and public buildings have, and goods by what is sold; null for what homes have too. */
-    @Nullable private BlockState fitting(CityBuilding.Slice s, int cell, Premises.Use use) {
+    @Nullable private BlockState fitting(CityBuilding.Slice s, int y, int cell, Premises.Use use) {
         Direction out = CityHome.compass(cell), back = out.getOpposite();
         CityDecor.Wood wood = decor.wood();
         int part = HomeCell.part(cell);
@@ -271,7 +269,7 @@ class CityRooms {
             case LADDER -> facing(LADDER, out);
             case CAKE -> CAKE.defaultBlockState();
             // Seats in a theatre are red.
-            case ARMCHAIR -> use == Premises.Use.STAGE ? facing(CRIMSON_STAIRS, back) : null;
+            case ARMCHAIR -> use == Premises.Use.STAGE ? seat(s, y, cell, CRIMSON_STAIRS) : null;
             case LARGE_RUG -> use == Premises.Use.GYM ? BLUE_CARPET.defaultBlockState() : null;
             default -> null;
         };
@@ -306,9 +304,6 @@ class CityRooms {
             case FURNITURE -> furniture(s, y, cell, decor);
         };
     }
-
-    /** Whether a block is the inner half of a thick wall, which people only see from their rooms: no bricks there, but what the other walls are made of. */
-    private static boolean masonry(CityBuilding.Slice s, BlockState shell) { return s.edge() && shell.isSolidRender(EmptyBlockGetter.INSTANCE, BlockPos.ZERO); }
 
     /** What fills the space a furnished home leaves between its rooms and the slope, where a lower roof beside it would leave a hole or the shell has a window. */
     private BlockState over(CityBuilding.Slice s, int y) {
@@ -346,9 +341,8 @@ class CityRooms {
             case DESK -> worktop(wood.stairs(), part == 0 ? out.getCounterClockWise() : out.getClockWise());
             case SMALL_TABLE, BIG_TABLE -> wood.slab().defaultBlockState().setValue(SlabBlock.TYPE, SlabType.TOP);
             case COFFEE_TABLE -> wood.slab().defaultBlockState();
-            case CHAIR -> facing(wood.stairs(), back);
-            case SOFA, WIDE_SOFA -> sofa(s, y, decor.seat(), out, part, HomeCell.furniture(cell).parts());
-            case ARMCHAIR -> facing(decor.seat(), back);
+            case CHAIR -> seat(s, y, cell, wood.stairs());
+            case SOFA, WIDE_SOFA, ARMCHAIR -> seat(s, y, cell, decor.seat());
             case SINK, BASIN, BATH -> WATER_CAULDRON.defaultBlockState().setValue(LayeredCauldronBlock.LEVEL, 3);
             case TAP -> facing(TRIPWIRE_HOOK, out);
             case STOVE -> facing(SMOKER, out);
@@ -416,27 +410,54 @@ class CityRooms {
     private int kind(int of, CityBuilding.Slice s, int part) { return (int) Math.floorMod(CityBuilding.mix(building.id + (s.x() >> 1) * 31L + (s.z() >> 1) * 1009L + part * 7L), (long) of); }
 
     /**
-     * An end looks along the sofa. Beside a seat that looks into the room the game makes a corner of it, back and arm, and keeps it whatever changes
-     * beside it. Two such ends side by side would be none, so a short sofa has one arm. Nor is there one where another seat is beside it.
+     * A seat, with the shape the game gives it at the first change beside it, so that it stays as it is. An end of a sofa looks along it: beside a
+     * seat that looks into the room the game makes a corner of it, back and arm.
      */
-    private BlockState sofa(CityBuilding.Slice s, int y, Block seat, Direction out, int part, int parts) {
-        Direction back = out.getOpposite(), end = part == parts - 1 ? out.getClockWise() : part == 0 && parts > 2 ? out.getCounterClockWise() : null;
-        return end == null || seat(s, y, end) ? facing(seat, back) : facing(seat, end).setValue(BlockStateProperties.STAIRS_SHAPE, end.getCounterClockWise() == back ? StairsShape.INNER_LEFT : StairsShape.INNER_RIGHT);
+    private BlockState seat(CityBuilding.Slice s, int y, int cell, Block seat) {
+        int x = s.x(), z = s.z();
+        Direction facing = turned(s, y, x, z, cell);
+        Direction before = crossing(s, y, x, z, facing, facing), behind = before == null ? crossing(s, y, x, z, facing, facing.getOpposite()) : null;
+        StairsShape shape = before != null ? before == facing.getCounterClockWise() ? StairsShape.OUTER_LEFT : StairsShape.OUTER_RIGHT
+                : behind == null ? StairsShape.STRAIGHT : behind == facing.getCounterClockWise() ? StairsShape.INNER_LEFT : StairsShape.INNER_RIGHT;
+        return facing(seat, facing).setValue(BlockStateProperties.STAIRS_SHAPE, shape);
     }
 
-    /** Whether somebody can sit right beside a block. Of another flat, which may not be planned yet, there is only the wall. */
-    private boolean seat(CityBuilding.Slice s, int y, Direction way) {
-        int x = s.x() + way.getStepX(), z = s.z() + way.getStepZ(), above = y - building.bottom(), cell;
-        if (plan != null) cell = plan.at(x, plan.floorAt(above), above - plan.level(plan.floorAt(above)), z);
-        else {
-            int floor = storeys.floor(above);
-            if (!storeys.inside(x, floor, z) || storeys.flat(x, floor, z) != storeys.flat(s.x(), floor, s.z())) return false;
-            cell = storeys.at(x, above, z);
-        }
-        return HomeCell.element(cell) == Element.FURNITURE && switch (HomeCell.furniture(cell)) {
-            case CHAIR, ARMCHAIR, SOFA, WIDE_SOFA -> true;
+    /** The way the steps on one side of a block are turned if they make a corner with its own, or null. */
+    @Nullable private Direction crossing(CityBuilding.Slice s, int y, int x, int z, Direction facing, Direction way) {
+        Direction other = turned(s, y, x + way.getStepX(), z + way.getStepZ());
+        if (other == null || other.getAxis() == facing.getAxis()) return null;
+        Direction open = way == facing ? other.getOpposite() : other;
+        return turned(s, y, x + open.getStepX(), z + open.getStepZ()) == facing ? null : other;
+    }
+
+    @Nullable private Direction turned(CityBuilding.Slice s, int y, int x, int z) { return turned(s, y, x, z, near(s, y, x, z)); }
+
+    /** The way the steps in a block are turned if they are no upside down ones, be it stairs or a seat, or null. */
+    @Nullable private Direction turned(CityBuilding.Slice s, int y, int x, int z, int cell) {
+        if (!steps(cell)) return null;
+        Direction out = CityHome.compass(cell), back = out.getOpposite();
+        if (HomeCell.element(cell) == Element.STAIR) return out;
+        Furniture kind = HomeCell.furniture(cell);
+        if (kind != Furniture.SOFA && kind != Furniture.WIDE_SOFA) return back;
+        // Two arms side by side would be none, so a short sofa has one. Nor is there one where other steps are beside or behind it.
+        int part = HomeCell.part(cell), parts = kind.parts();
+        Direction end = part == parts - 1 ? out.getClockWise() : part == 0 && parts > 2 ? out.getCounterClockWise() : null;
+        return end == null || steps(near(s, y, x + end.getStepX(), z + end.getStepZ())) || steps(near(s, y, x + back.getStepX(), z + back.getStepZ())) ? back : end;
+    }
+
+    private static boolean steps(int cell) {
+        return HomeCell.element(cell) == Element.STAIR || HomeCell.element(cell) == Element.FURNITURE && switch (HomeCell.furniture(cell)) {
+            case CHAIR, ARMCHAIR, SOFA, WIDE_SOFA, TOILET -> true;
             default -> false;
         };
+    }
+
+    /** What is planned in a block near a column. Of another flat, which may not be planned yet, there is only the wall. */
+    private int near(CityBuilding.Slice s, int y, int x, int z) {
+        int above = y - building.bottom();
+        if (plan != null) return plan.at(x, plan.floorAt(above), above - plan.level(plan.floorAt(above)), z);
+        int floor = storeys.floor(above);
+        return storeys.inside(x, floor, z) && storeys.flat(x, floor, z) == storeys.flat(s.x(), floor, s.z()) ? storeys.at(x, above, z) : HomeCell.AIR;
     }
 
     private static BlockState worktop(Block stairs, Direction high) { return facing(stairs, high).setValue(BlockStateProperties.HALF, Half.TOP); }

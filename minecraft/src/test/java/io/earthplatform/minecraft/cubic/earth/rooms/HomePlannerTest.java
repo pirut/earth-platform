@@ -303,6 +303,32 @@ class HomePlannerTest {
         }
     }
 
+    /** What is beside a door, or how large a bedroom is, costs a home nothing else. */
+    @Test
+    void noHomeLosesItsTableKitchenOrBathroomToTheRulesForDoorsAndBedrooms() {
+        for (int i : new int[]{290, 410, 432}) assertTrue(kinds(ENTRY_HOMES.get(i), ENTRY_PLANS.get(i)).stream().anyMatch(k -> k == Furniture.TABLE || k == Furniture.BIG_TABLE || k == Furniture.SMALL_TABLE), i + " has no table");
+        assertTrue(kinds(ENTRY_HOMES.get(362), ENTRY_PLANS.get(362)).containsAll(Set.of(Furniture.SINK, Furniture.STOVE)), "362 has no kitchen");
+        Set<Room> rooms = EnumSet.noneOf(Room.class);
+        HomeShape s = HOMES.get(599).shape();
+        for (int f = 0; f < s.floors(); f++) for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) if (PLANS.get(599).room(x, f, z) != null) rooms.add(PLANS.get(599).room(x, f, z));
+        assertTrue(rooms.contains(Room.BATHROOM), "599 has " + rooms);
+        // The marks of this set as they are, so that the next rule does not take more unseen.
+        int table = 0, sink = 0, stove = 0;
+        for (int i = 0; i < ENTRY_HOMES.size(); i++) {
+            Set<Furniture> kinds = kinds(ENTRY_HOMES.get(i), ENTRY_PLANS.get(i));
+            if (!kinds.contains(Furniture.TABLE) && !kinds.contains(Furniture.BIG_TABLE) && !kinds.contains(Furniture.SMALL_TABLE)) table++;
+            if (!kinds.contains(Furniture.SINK)) sink++;
+            if (!kinds.contains(Furniture.STOVE)) stove++;
+        }
+        assertTrue(table == 0 && sink <= 2 && stove <= 5, table + " homes without a table, " + sink + " without a sink, " + stove + " without a stove");
+    }
+
+    private static Set<Furniture> kinds(HomeFixture home, HomePlan plan) {
+        Set<Furniture> kinds = EnumSet.noneOf(Furniture.class);
+        each(home.shape(), plan, (x, f, h, z, cell) -> { if (HomeCell.element(cell) == Element.FURNITURE) kinds.add(HomeCell.furniture(cell)); });
+        return kinds;
+    }
+
     /** The highest storey under a pitched roof: low along the walls, and with the stairs, straight or winding, coming up where there is room. */
     @Test
     void roomsUnderSlopesCanBeWalkedAndStayUnderThem() {

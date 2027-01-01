@@ -291,7 +291,6 @@ final class Furnisher {
             int c = cell + right * w + ahead * d;
             if (!free(c) || tall && byWindow(c) || site.clear(floor, c) < size) return Float.NEGATIVE_INFINITY;
         }
-        if (tall && byDoor(cell, f, width, depth)) return Float.NEGATIVE_INFINITY;
         int clear = 0;
         if ((flags & DEEP) != 0) for (int w = 0; w < width; w++) {
             int back = cell + right * w + ahead * (depth + 1);
@@ -309,7 +308,8 @@ final class Furnisher {
         for (int beside = cell - right, k = 0; k < 2; beside = cell + right * width, k++)
             if ((flags & OPEN) == 0 ? wall(beside) : room[beside] == here && !solid[beside]) value += 1.5f;
         if ((flags & VIEW) != 0 && view > 0) value += 2.5f;
-        return value;
+        // Only after the dice, so that the rest of the home stays as it would be.
+        return tall && byDoor(cell, f, width, depth) ? Float.NEGATIVE_INFINITY : value;
     }
 
     /** Whether something would stand beside a door, if only across a corner: whoever comes in should see the room, and not the side of a cupboard. */
@@ -560,7 +560,8 @@ final class Furnisher {
             // Leave a worktop between the sink and the stove where the wall is long enough.
             if (Math.abs(hot - wet) > 2) hot += hot == 0 ? 1 : -1;
             if (hot != wet) stove = unitAt(Furniture.STOVE, start + right * hot, side);
-            if (length >= 4 && cold != wet) fridge = !byWindow(start + right * cold) && unitAt(Furniture.FRIDGE, start + right * cold, side);
+            // At the end of the row, or further in where a door is beside that.
+            for (int n = cold; length >= 4 && !fridge && n != wet && n != hot; n += cold == 0 ? 1 : -1) fridge = !byWindow(start + right * n) && unitAt(Furniture.FRIDGE, start + right * n, side);
             for (int n = 0; n < length; n++) unitAt(Furniture.COUNTER, start + right * n, side);
         }
         if (!sink && !must(Furniture.SINK, FRONT | DEEP | VIEW)) must(Furniture.SINK, FRONT | VIEW);
@@ -613,6 +614,7 @@ final class Furnisher {
 
     /** A large room has a corner for each thing people do in it. */
     private void corners(int area, boolean table) {
+        if (area <= 0) return;
         for (int left = area, corner = dice.below(4); left > 0; left -= 26, corner++) switch (corner & 3) {
             case 0 -> {
                 if (!place(Furniture.WIDE_SOFA, FRONT | FLUSH)) break;
