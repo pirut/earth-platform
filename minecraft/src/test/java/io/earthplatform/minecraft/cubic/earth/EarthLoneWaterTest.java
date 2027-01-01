@@ -80,6 +80,29 @@ class EarthLoneWaterTest {
         }
     }
 
+    /** A quick stand-in leaves the speck water, and so must not answer for the ground that the same thread makes next. */
+    @Test
+    void aQuickStandInDoesNotAnswerForTheGround() throws Exception {
+        IntBinaryOperator patch = (x, z) -> Math.abs(x) < 32 && Math.abs(z - 105) < 28 ? WorldCoverSource.WATER : WorldCoverSource.BARE;
+        try (SyntheticWorld steep = slope(60, patch); Line line = new Line(steep, 0)) {
+            for (int level = 3; level <= 5; level++) {
+                EarthGenerator generator = generator(steep, line, 4);
+                generator.enableReliefV2();
+                generator.enableShoreV1();
+                int quick = 0, full = 0;
+                for (int z = 80; z < 130; z += 4) for (int x = -28; x < 28; x += 4) {
+                    generator.previewing(level);
+                    try {
+                        if (generator.cover(steep.homeX + x, steep.homeZ + z, 1 << level) == WorldCoverSource.WATER) quick++;
+                    } finally { generator.previewing(0); }
+                    if (generator.cover(steep.homeX + x, steep.homeZ + z, 1 << level) == WorldCoverSource.WATER) full++;
+                }
+                assertTrue(quick > 50, "level " + level + ": " + quick);
+                assertEquals(0, full, "level " + level);
+            }
+        }
+    }
+
     private static int wetFrom(SyntheticWorld world, EarthGenerator generator, int level) {
         int wet = 0;
         int[] out = new int[2];

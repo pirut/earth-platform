@@ -2057,7 +2057,8 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean surveyed = surveyedRivers && voxel <= RIVER_VOXEL && EstonianRivers.contains(grid, x + 0.5, z + 0.5, voxel);
         if (surveyed) return isSteepCliffShadow(steep, rel, glacial, fallingReach, true, false, false);
         // Probe cheap connected local water BEFORE touching RiverMap/Drainage, and never call rivers.drained()
-        // above RIVER_VOXEL where far-LOD workers do not prefetch rivers.
+        // above RIVER_VOXEL where far-LOD workers do not prefetch rivers. LoneWater does so at levels 4 and 5, once relief and the
+        // ground under the water allow it: nothing was fetched ahead there, so the worker traces the rivers it asks for on demand.
         boolean nearbyGentle = hasNearbyGentleWater(dem, memo, x, z, voxel, gx, gz);
         if (nearbyGentle) return isSteepCliffShadow(steep, rel, glacial, fallingReach, false, false, true);
         boolean drainageBacked = false;
@@ -3480,9 +3481,9 @@ public class EarthGenerator extends SurfaceGenerator {
         return code;
     }
 
-    /** Preview cover omits rivers, stray-water rejection and shore v2's waterline; horizon-v3 cities, relief v3 and shore v2 must keep those answers separate. */
+    /** Preview cover omits rivers, stray-water rejection and shore v2's waterline; horizon-v3 cities, relief v3, shore v2 and lone water must keep those answers separate. */
     private long coverKey(int x, int z, int voxel) {
-        long mode = quick() && (reliefV3 || shoreV2 != null || this instanceof CityEarthGenerator city && city.horizonCities()) ? 1L << 58 : 0;
+        long mode = quick() && (reliefV3 || shoreV2 != null || loneWater != null || this instanceof CityEarthGenerator city && city.horizonCities()) ? 1L << 58 : 0;
         return (mode | (long) (x & 0x7FFFFFF) << 31 | (long) (z & 0x7FFFFFF) << 4 | Integer.numberOfTrailingZeros(voxel) & 15) ^ arrivalMark();
     }
 
@@ -3728,10 +3729,12 @@ public class EarthGenerator extends SurfaceGenerator {
                 if (point == null) point = new GeoPoint(lat, lon);
                 code = strayWater(x, z, point);
             }
-            // As far as lakes are. Farther off hardly any of it shows, and every shore in sight would take the finest tiles.
+            // As far as lakes are. Farther off hardly any of it shows, and every shore in sight would take the finest tiles. So would
+            // the lakes of level country from level 4 on, where the ground round them rises less than a patch must to be land.
             if (code == WorldCoverSource.WATER && loneWater != null && voxel <= LAKE_VOXEL && !quick()) {
                 double latitude = lat, longitude = lon;
-                Integer land = certain(() -> loneWater.cover(latitude, longitude));
+                int blockX = Mth.floor(riverX), blockZ = Mth.floor(riverZ);
+                Integer land = certain(() -> voxel > RIVER_VOXEL && relief(blockX, blockZ) < LoneWater.RISE ? WorldCoverSource.WATER : loneWater.cover(latitude, longitude));
                 if (land != null) code = land;
             }
             if (code == WorldCoverSource.WATER) return code;

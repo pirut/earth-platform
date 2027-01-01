@@ -203,8 +203,30 @@ class LoneWaterTest {
         for (int y = 0; y < 5; y++) for (int x = 0; x < 5; x++) assertEquals(WATER, ground.cover(water, x, y), x + " " + y);
         ground.river = (x, y) -> x >= 5 && x < 105 && y == 2;
         assertEquals(WATER, ground.cover(new LoneWater(ground), 2, 2), "a short one");
+        ground.drained = (x, y) -> x >= 7 && x < 2060 && y == 2;
+        assertEquals(WATER, ground.cover(new LoneWater(ground), 2, 2), "one whose mark begins two pixels off");
         ground.river = (x, y) -> false;
         assertEquals(BARE, ground.cover(new LoneWater(ground), 2, 2), "none at all");
+    }
+
+    /** A lake of the land cover, four pixels by four, that a drained stream runs to, on ground that is steep by the elevation, and the shade of a wall beside it. */
+    @Test
+    void aLakeOfTheLandCoverOnADrainedStreamStaysWithShadeBesideIt() {
+        Ground ground = new Ground();
+        Pixel<Boolean> shade = (x, y) -> x >= -8 && x < 4 && y >= 4 && y < 10;
+        ground.cover = (x, y) -> x >= 0 && x < 4 && y >= 0 && y < 4 ? WATER : BARE;
+        ground.percent = 60;
+        for (int length : new int[] {2050, 3}) {
+            Pixel<Boolean> stream = (x, y) -> x >= 4 && x < 4 + length && y == 1;
+            ground.drained = stream;
+            ground.river = (x, y) -> shade.at(x, y) || stream.at(x, y);
+            ground.seen = (x, y) -> shade.at(x, y) ? 40 : 0;
+            LoneWater water = new LoneWater(ground);
+            for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) assertEquals(WATER, ground.cover(water, x, y), length + " at " + x + " " + y);
+            assertTrue(ground.river(water, -5, 8), "the shade goes");
+        }
+        ground.river = shade;
+        assertEquals(BARE, ground.cover(new LoneWater(ground), 2, 2), "with no stream it goes too");
     }
 
     /** A patch over the date line of more pixels than are read, steep in the one half and not in the other, asked from both sides. */
@@ -279,6 +301,20 @@ class LoneWaterTest {
         assertEquals(WATER, cove.cover(new LoneWater(cove), 3, 5), "the sea goes on where the map ends");
         cove.metres = (x, y) -> 500 + PIXEL * 0.6 * y;
         assertEquals(BARE, cove.cover(new LoneWater(cove), 3, 5), "a mountain by a gap in the map");
+        // Four pixels by two, and shade of a wall that only the record has beside it.
+        cove.cover = (x, y) -> y < 0 ? WorldCoverSource.NO_DATA : x >= 0 && x < 4 && y < 2 ? WATER : BARE;
+        cove.river = (x, y) -> x == 4 && y == 0;
+        cove.metres = (x, y) -> 6 + PIXEL * 0.6 * y;
+        assertFalse(cove.river(new LoneWater(cove), 4, 0), "the river map's water in it stays too");
+        cove.river = (x, y) -> x >= 4 && x < 16 && y >= 0 && y < 6;
+        cove.seen = (x, y) -> cove.river.at(x, y) ? 40 : 0;
+        cove.metres = (x, y) -> 6 + PIXEL * 0.6 * y;
+        LoneWater beside = new LoneWater(cove);
+        assertEquals(WATER, cove.cover(beside, 1, 0), "with shade beside it");
+        assertEquals(WATER, cove.cover(beside, 3, 1), "with shade beside it");
+        assertTrue(cove.river(beside, 10, 3), "the shade goes");
+        cove.river = (x, y) -> false;
+        cove.seen = (x, y) -> 0;
         cove.cover = (x, y) -> Ground.shade(x, y) ? WATER : BARE;
         cove.metres = (x, y) -> PIXEL * 0.6 * y;
         assertEquals(BARE, cove.cover(new LoneWater(cove), 3, 5), "a low slope without sea");
@@ -333,6 +369,23 @@ class LoneWaterTest {
             if (kind[k] != 0) { wet++; if (dry[0][k]) gone++; }
         }
         assertTrue(gone > 100 && gone < wet - 100, gone + " of " + wet);
+    }
+
+    @Test
+    void levelWaterAndWaterPastTheRecordTakeNoRivers() {
+        Ground level = new Ground();
+        level.river = (x, y) -> { throw new AssertionError("the river map was asked"); };
+        level.drained = (x, y) -> { throw new AssertionError("the streams were asked"); };
+        level.seen = (x, y) -> { throw new AssertionError("the record was asked"); };
+        level.cover = (x, y) -> Ground.shade(x, y) ? WATER : BARE;
+        level.percent = LoneWater.CLIFF - 1;
+        assertEquals(WATER, level.cover(new LoneWater(level), 3, 3));
+        assertEquals(WATER, level.cover(new LoneWater(level), -1, 3), "beside it");
+        level.cover = (x, y) -> { throw new AssertionError("the land cover was asked"); };
+        for (int row : new int[] {LoneWater.FIRST - 2, LoneWater.LAST + 1}) {
+            level.top = row;
+            assertEquals(WATER, level.cover(new LoneWater(level), 0, 0), "row " + row);
+        }
     }
 
     @Test
