@@ -91,5 +91,4 @@ Chunks are not, today. The world saves every chunk from the ground to the roofs 
 - The second and third row stand in the block without a path to the street. Their doors open to a gap between houses.
 - Houses along trunk roads are no homes with a street door (`CityHome` leaves out trunk roads), as with mapped houses.
 - There is a gap of a few metres along the edges of map tiles, every 1.2 to 2.4 km.
-- One-storey houses, as in Kinshasa or the edge of Jakarta, have their own roofs up to 4 m voxels. In the ring of 8 m voxels they are lower than a voxel, and the far renderer evens their colour into the pavement round them (`FarMesher.evenCover`), as it does with mapped ones. From 16 m voxels on the horizon has the colours of a town again.
 - Steep ground is not asked about. Land cover says that houses are there, and the building code sets each on its own slope.
