@@ -501,7 +501,7 @@ class FarKeepTest {
         var columns = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<FarRenderer.Column>();
         if (near) new Far.Window(bx, 8, finest, Far.hole(), Math.min(Far.outer(), Far.DEFAULT_OUTER)).forEach(key -> {
             if (Far.level(key) <= finest + 1 && !Far.refined(Far.level(key), Far.x(key), Far.z(key), bx, 8, finest))
-                columns.put(key, new FarRenderer.Column(key, 0, new net.minecraft.world.level.chunk.LevelChunkSection[0], new char[256], null, false));
+                columns.put(key, new FarRenderer.Column(key, 0, new net.minecraft.world.level.chunk.LevelChunkSection[0], new char[256], null, null, false));
         });
         var none = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
         return new FarRenderer.PlanSnapshot(bx, 8, null, finest, Far.hole(), Far.outer(), 0, 1, null,
