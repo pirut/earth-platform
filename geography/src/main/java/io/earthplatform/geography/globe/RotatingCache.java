@@ -3,6 +3,9 @@ package io.earthplatform.geography.globe;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 /**
@@ -88,12 +91,13 @@ public final class RotatingCache<K, V> {
      * map lock and publishes the result, while concurrent waiters block on its future instead of duplicating work.
      */
     public static <K, V> V singleFlight(ConcurrentHashMap<K, CompletableFuture<V>> inflight, K key, Supplier<V> supplier) {
-        return flight(inflight, key, supplier, () -> {}, false);
+        return flight(inflight, key, supplier, null, false);
     }
 
     /**
      * As {@link #singleFlight(ConcurrentHashMap, Object, Supplier)}; {@code beforeWaiting} runs on a caller that is about
-     * to wait for another's unfinished flight, and may throw instead of letting it wait.
+     * to wait for another's unfinished flight, and on the server thread every few milliseconds while it waits; it may throw
+     * instead of letting it wait on.
      */
     public static <K, V> V singleFlight(ConcurrentHashMap<K, CompletableFuture<V>> inflight, K key, Supplier<V> supplier,
             Runnable beforeWaiting) {
@@ -102,7 +106,7 @@ public final class RotatingCache<K, V> {
 
     /** As {@link #singleFlight}, for work that downloads: those who wait for it are known to {@link DataWaits}. */
     public static <K, V> V singleDownload(ConcurrentHashMap<K, CompletableFuture<V>> inflight, K key, Supplier<V> supplier) {
-        return flight(inflight, key, supplier, () -> {}, true);
+        return flight(inflight, key, supplier, null, true);
     }
 
     private static <K, V> V flight(ConcurrentHashMap<K, CompletableFuture<V>> inflight, K key, Supplier<V> supplier,
@@ -124,15 +128,29 @@ public final class RotatingCache<K, V> {
         }
     }
 
+    /** Milliseconds of a wait between one asking of {@code beforeWaiting} and the next. */
+    private static final long ASK_AGAIN_MILLIS = 5;
+
+    /** @param beforeWaiting null for none */
     private static <V> V join(CompletableFuture<V> future, Runnable beforeWaiting, boolean data) {
-        if (!future.isDone()) beforeWaiting.run();
+        boolean interrupted = false;
         try {
+            if (beforeWaiting != null && !future.isDone()) beforeWaiting.run();
+            // Only the server thread may have to let go of a wait: others sleep until the flight is done.
+            while (beforeWaiting != null && !future.isDone() && "Server thread".equals(Thread.currentThread().getName())) {
+                try { future.get(ASK_AGAIN_MILLIS, TimeUnit.MILLISECONDS); }
+                catch (TimeoutException late) { beforeWaiting.run(); }
+                catch (ExecutionException told) { /* Told below. */ }
+                catch (InterruptedException stop) { interrupted = true; /* Told again below; the wait and the asking go on. */ }
+            }
             return data ? DataWaits.join(future) : future.join();
         } catch (CompletionException error) {
             Throwable cause = error.getCause();
             if (cause instanceof RuntimeException re) throw re;
             if (cause instanceof Error e) throw e;
             throw error;
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 }
