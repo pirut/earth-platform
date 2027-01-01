@@ -207,6 +207,20 @@ class FieldShapesTest {
         }
     }
 
+    /** Deep inside one predicted field, the outline of another that laps over it is still the nearest. */
+    @Test void anOutlineInsideAnotherFieldIsNotLost(@TempDir Path cache) throws Exception {
+        Map<String, List<int[]>> two = new LinkedHashMap<>();
+        two.put("a", List.of(box(1000, 1000, 3000, 3000)));
+        two.put("b", List.of(box(2000, 1000, 3900, 3000)));
+        byte[] file = FieldFixture.archive(tiles(new int[] {X, Y}, FieldFixture.tile(two)), true);
+        try (FieldFixture.Server server = new FieldFixture.Server(file); FieldShapes shapes = open(server, cache)) {
+            FieldShapes.Border border = area(shapes, X, 1998, 2000, X, 1998, 2000).border(latitude(Y, 2000), longitude(X, 1998), 30 * UNIT);
+            assertEquals("b", border.name());
+            assertEquals(2 * UNIT, border.metres(), 0.05);
+            assertNull(border.otherName(), "a's own outline is far out of reach");
+        }
+    }
+
     @Test void aFieldHigherThanItIsWideRunsNorthAndSouth(@TempDir Path cache) throws Exception {
         byte[] high = FieldFixture.archive(tiles(
                 new int[] {X, Y}, FieldFixture.tile(one("30ABC_0_0-8", box(1000, 500, 1400, 3000)))), true);

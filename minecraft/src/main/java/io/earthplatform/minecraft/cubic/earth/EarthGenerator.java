@@ -7958,6 +7958,7 @@ public class EarthGenerator extends SurfaceGenerator {
             @Override public long mark() { return lackMark(); }
             @Override public void lacks(java.util.function.BooleanSupplier good) { EarthGenerator.this.lacks(good); }
         });
+        if (cover != null) fields.cover = (x, z) -> groundCover(x, z, 1);
     }
 
     /** Whether this world draws the real fields on its cropland. */
@@ -9559,7 +9560,9 @@ public class EarthGenerator extends SurfaceGenerator {
                 FieldRules rules = fields;
                 if (rules != null) {
                     Surface plot = rules.cropland(x, z, t, local.rain(), slope, rocky != null, voxel, quick(), plains, () -> hillside(x, z));
-                    if (plot != null) return voxel == 1 ? rules.edged(plot, x, z, this::groundBeside) : plot;
+                    // The first far level still draws ditches, so it asks their banks too.
+                    if (plot != null) return voxel == 1 ? rules.edged(plot, x, z, this::groundBeside)
+                            : voxel == 2 ? rules.banked(plot, x, z, this::groundBeside) : plot;
                 }
                 if (cliff) return rock(x, z, y, voxel);
                 // Farmland in a dry climate is watered, as along the Nile, the Indus and in the Imperial Valley: lush and green.
@@ -9593,7 +9596,8 @@ public class EarthGenerator extends SurfaceGenerator {
                 FieldRules rules = fields;
                 if (rules == null) return made;
                 Surface meadow = rules.pasture(made, x, z, t, local.rain(), voxel, quick(), () -> hillside(x, z));
-                return voxel == 1 ? rules.edged(meadow, x, z, this::groundBeside) : meadow;
+                return voxel == 1 ? rules.edged(meadow, x, z, this::groundBeside)
+                        : voxel == 2 ? rules.banked(meadow, x, z, this::groundBeside) : meadow;
             }
             case WorldCoverSource.BARE -> {
                 // Bare ground low by the sea is beach and dune, as Whitehaven's silica sand, not rock: the beach rule
@@ -11500,13 +11504,20 @@ public class EarthGenerator extends SurfaceGenerator {
         return weight < 0.25 ? -1 : sum / weight;
     }
 
-    /** Just past the highest roll a field's row of oaks can take: 180 percent cover, nine attempts, 256 columns. */
-    private static final int MOST_ROW_ROLL = 180 * 9 * 256 / 100 + 1;
+    /** Just past the highest roll a field's row and a shelter belt can take: their cover, nine attempts, 256 columns. */
+    private static final int MOST_ROW_ROLL = FieldRules.ROW_TREES * 9 * 256 / 100 + 1,
+            MOST_BELT_ROLL = FieldRules.BELT_TREES * 9 * 256 / 100 + 1;
 
-    private boolean treeRows(int x, int z) {
-        if (fields == null) return false;
+    /**
+     * The most the trees between fields may roll at a column, whichever of them stands there; 0 where none do. It bounds
+     * the tree lists, which must be the same with and without the column's surface at hand.
+     */
+    private int fieldRolls(int x, int z) {
+        if (fields == null) return 0;
         var point = grid.tryGeographic(x + 0.5, z + 0.5);
-        return point != null && FieldRules.Region.treeRowsNear(point.latitude(), point.longitude());
+        if (point == null) return 0;
+        if (FieldEdges.kind(point.latitude(), point.longitude(), false) == FieldEdges.Kind.BELT) return MOST_BELT_ROLL;
+        return FieldRules.Region.treeRowsNear(point.latitude(), point.longitude()) ? MOST_ROW_ROLL : 0;
     }
 
     /**
@@ -11545,8 +11556,8 @@ public class EarthGenerator extends SurfaceGenerator {
                     ground >= SEA + 300 ? 0 : ground > SEA + 4 ? 308 : 1383;
             case WorldCoverSource.MOSS_AND_LICHEN -> 162;
             // Rows of trees are thicker than the wild growth of cropland.
-            case WorldCoverSource.CROPLAND -> treeRows(x, z) ? MOST_ROW_ROLL : 308;
-            case WorldCoverSource.GRASSLAND -> ground > SEA + 4 ? 308 : 1383;
+            case WorldCoverSource.CROPLAND -> Math.max(308, fieldRolls(x, z));
+            case WorldCoverSource.GRASSLAND -> Math.max(ground > SEA + 4 ? 308 : 1383, fieldRolls(x, z));
             case WorldCoverSource.WETLAND -> ground > SEA + 4 ? 70 : 1383;
             case WorldCoverSource.SHRUBLAND -> ground > SEA + 4 ? 922 : 1383;
             case WorldCoverSource.MANGROVES -> 1383;

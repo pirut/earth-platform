@@ -45,12 +45,12 @@ final class FieldEdges {
             new Rule(-24, -3, -60, -42, Kind.OPEN, 0),
             // Dry stone walls: Connemara and the Burren, the Yorkshire Dales, Scotland.
             // https://en.wikipedia.org/wiki/Burren https://en.wikipedia.org/wiki/Yorkshire_Dales https://en.wikipedia.org/wiki/Dry_stone
-            new Rule(51.4, 55.4, -10.7, -8.4, Kind.WALL, 90),
+            new Rule(52.8, 54.3, -10.7, -8.7, Kind.WALL, 90),
             new Rule(53.95, 54.5, -2.6, -1.7, Kind.WALL, 90),
             new Rule(55.35, 59, -7.8, -1.6, Kind.WALL, 70),
             // Hedgerows: the rest of Ireland, England and Wales, Brittany and Normandy.
             // https://en.wikipedia.org/wiki/Bocage
-            new Rule(51.4, 55.4, -8.4, -5.9, Kind.HEDGE, 85),
+            new Rule(51.4, 55.4, -10.7, -5.9, Kind.HEDGE, 85),
             new Rule(49.9, 55.35, -5.8, 1.8, Kind.HEDGE, 80),
             new Rule(47.2, 49.8, -5.2, 0.9, Kind.HEDGE, 75),
             // Drained polders: Flevoland, the Dutch and Flemish low coast, Friesland and Groningen.
@@ -64,6 +64,11 @@ final class FieldEdges {
             // Punjab's levelled, banked fields, on both sides of the border. https://en.wikipedia.org/wiki/Levee
             // (irrigation levees round paddies)
             new Rule(29.5, 32.6, 73, 77, Kind.BUND, 100),
+            // Paddy country whose climate is not the one told as rice country: Japan, Korea and the lower Yangtze.
+            // https://en.wikipedia.org/wiki/Paddy_field
+            new Rule(30, 46, 129.5, 146, Kind.BUND, 100),
+            new Rule(33, 39, 124.5, 129.5, Kind.BUND, 100),
+            new Rule(28, 32.5, 104, 122, Kind.BUND, 100),
             // The rest of farmed Europe: grass margins and tracks.
             new Rule(36, 71, -10, 40, Kind.MARGIN, 20),
     };
@@ -74,7 +79,7 @@ final class FieldEdges {
      * The widest gap between two fields' outlines that one line serves, in metres. Where they lie further apart,
      * something is likely between them, such as a lane: a line midway would be lost under it, so each field has its own.
      */
-    static final double SHARED_METRES = 6;
+    static final double SHARED_METRES = 3;
     /** Blocks from one opening in a line to the next. */
     static final int GATES = 40;
 
@@ -105,10 +110,10 @@ final class FieldEdges {
 
     /**
      * Whether one line serves both outlines. Between the two, and inside either, the signed distances add up to the gap
-     * between them, so every column that sees both answers alike.
+     * between them, or to less than nothing by as much as they overlap, so every column that sees both answers alike.
      */
     static boolean shared(FieldShapes.Border border) {
-        return border.otherMetres() != FieldShapes.Border.FAR && border.metres() + border.otherMetres() <= SHARED_METRES;
+        return border.otherMetres() != FieldShapes.Border.FAR && Math.abs(border.metres() + border.otherMetres()) <= SHARED_METRES;
     }
 
     /**
@@ -120,7 +125,8 @@ final class FieldEdges {
      */
     static boolean on(FieldShapes.Border border, double block, double width) {
         double across = width * block;
-        if (shared(border)) return border.otherMetres() - border.metres() < across;
+        // Closed at both ends where it is shared, so that samples two blocks apart never both miss a line two wide.
+        if (shared(border)) return Math.abs(border.otherMetres() - border.metres()) <= across;
         return border.metres() <= 0 && border.metres() > -across;
     }
 }

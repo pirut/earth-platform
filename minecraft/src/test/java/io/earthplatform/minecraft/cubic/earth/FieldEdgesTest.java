@@ -6,11 +6,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.globe.FieldShapes;
+import io.earthplatform.geography.globe.FieldSquares;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
@@ -23,6 +27,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.FenceBlock;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** What stands between real fields (#343), country by country. */
 class FieldEdgesTest {
@@ -56,7 +61,8 @@ class FieldEdgesTest {
      * blocks past it.
      */
     private static final class Fields implements FieldRules.Lookup {
-        final int line, gap;
+        int line;
+        final int gap;
         final long west, east;
 
         Fields(GeoPoint place, long west, long east, int gap) {
@@ -132,6 +138,15 @@ class FieldEdgesTest {
         assertTrue(count(edge(KANSAS, wheat), c -> c.made.trees() > 0) == 200, "a shelter belt on some edges");
     }
 
+    @Test void theWestsWallsStopShortOfCorkAndJapanHasBanks() {
+        assertEquals(FieldEdges.Kind.HEDGE, FieldEdges.kind(51.9, -8.9, false), "Cork");
+        assertEquals(FieldEdges.Kind.HEDGE, FieldEdges.kind(52.5, -8.8, false), "Limerick");
+        assertEquals(FieldEdges.Kind.WALL, FieldEdges.kind(53.0, -9.1, false), "the Burren");
+        assertEquals(FieldEdges.Kind.BUND, FieldEdges.kind(36.1, 140.1, false), "Japan");
+        assertEquals(FieldEdges.Kind.BUND, FieldEdges.kind(36.0, 127.0, false), "Korea");
+        assertEquals(FieldEdges.Kind.BUND, FieldEdges.kind(31.2, 120.5, false), "the Yangtze plain");
+    }
+
     @Test void openCountryHasNothingBetweenItsFields() {
         long wheat = id(FieldRules.Crop.RIPE, true);
         assertEquals(200, count(edge(BEAUCE, wheat), c -> c.top() == Blocks.FARMLAND && c.over() == Blocks.WHEAT), "wheat to the very edge");
@@ -158,7 +173,7 @@ class FieldEdgesTest {
     /** Two fields that meet, or lie a few blocks apart, have one hedge between them, and the same in any order. */
     @Test void twoFieldsShareOneLine() {
         long a = id(FieldRules.Crop.RIPE, true), b = neighbour(NORMANDY, a);
-        for (int gap : new int[] {0, 6, 8}) {
+        for (int gap : new int[] {0, 4}) {
             Fields fields = new Fields(NORMANDY, a, b, gap);
             int z = (int) GRID.blockZ(NORMANDY);
             List<String> first = across(rules(fields), fields, z, false), backwards = across(rules(fields), fields, z, true);
@@ -218,6 +233,101 @@ class FieldEdgesTest {
         assertTrue(next == Blocks.COBBLESTONE || next == Blocks.MOSSY_COBBLESTONE, String.valueOf(next));
         Block beyond = column(rules, x, z, 4).top();
         assertTrue(beyond != Blocks.COBBLESTONE && beyond != Blocks.MOSSY_COBBLESTONE, "four blocks to a voxel: the crop alone, " + beyond);
+    }
+
+    /** A lane between two fields has a hedge on each side: one line midway would lie under it. */
+    @Test void aLaneKeepsAHedgeOnEachSide() {
+        long a = id(FieldRules.Crop.RIPE, true), b = neighbour(NORMANDY, a);
+        Fields fields = new Fields(NORMANDY, a, b, 7);
+        FieldRules rules = rules(fields);
+        int z = (int) GRID.blockZ(NORMANDY), both = 0;
+        for (int dz = 0; dz < 40; dz++) {
+            List<String> row = new ArrayList<>();
+            for (int x = fields.line - 3; x < fields.line + 10; x++) {
+                Column c = column(rules, x, z + dz, 1);
+                row.add(c.made != null && c.over() == Blocks.OAK_LEAVES ? "H" : ".");
+            }
+            String line = String.join("", row);
+            assertEquals(".....", line.substring(4, 9), "the lane itself " + line);
+            if (line.substring(0, 4).contains("H") && line.substring(9).contains("H")) both++;
+        }
+        assertTrue(both > 20, "rows with a hedge on both sides: " + both);
+    }
+
+    /** The first far level's voxels are two blocks wide, and it reads the middle of each: no line falls between them. */
+    @Test void noLineFallsBetweenTheSamplesOfTheFirstFarLevel() {
+        long wheat = id(FieldRules.Crop.RIPE, true);
+        for (long second : new long[] {0, neighbour(CONNEMARA, wheat)}) {
+            for (int shift = 0; shift < 2; shift++) {
+                Fields fields = new Fields(CONNEMARA, wheat, second, 0);
+                fields.line += shift;
+                FieldRules rules = rules(fields);
+                int z = (int) GRID.blockZ(CONNEMARA) | 1, rows = 0;
+                for (int dz = 0; dz < 80; dz += 2) {
+                    boolean found = false;
+                    for (int x = (fields.line - 6) | 1; x <= fields.line + 4; x += 2) {
+                        Column c = column(rules, x, z + dz, 2);
+                        found |= c.made != null && (c.top() == Blocks.COBBLESTONE || c.top() == Blocks.MOSSY_COBBLESTONE);
+                    }
+                    if (found) rows++;
+                }
+                assertTrue(rows >= 36, "rows with the wall, shared " + (second != 0) + ", shifted " + shift + ": " + rows);
+            }
+        }
+    }
+
+    /** Only a belt is three blocks wide: the fence round a pasture on the plains is one line. */
+    @Test void aPasturesFenceOnThePlainsIsOneLine() {
+        Fields fields = new Fields(KANSAS, id(FieldRules.Crop.GRASS, false), 0, 0);
+        FieldRules rules = rules(fields);
+        int z = (int) GRID.blockZ(KANSAS);
+        for (int dz = 0; dz < 40; dz++) {
+            int rails = 0;
+            for (int x = fields.line - 8; x < fields.line + 2; x++) {
+                Column c = column(rules, x, z + dz, 1);
+                if (c.made != null && (c.over() == Blocks.OAK_FENCE || c.over() == Blocks.OAK_FENCE_GATE)) rails++;
+            }
+            assertTrue(rails >= 1 && rails <= 2, "fence columns across the edge: " + rails);
+        }
+    }
+
+    /** However small a pasture, and wherever it lies, its fence has a way through. */
+    @Test void everySmallPastureHasAGate(@TempDir Path cache) throws Exception {
+        Map<String, int[]> boxes = new LinkedHashMap<>();
+        // Squares of about 20 blocks, each somewhere else along the steps that gates used to keep.
+        for (int i = 0; i < 144; i++) {
+            int x = 200 + i % 12 * 240 + i % 7 * 3, y = 200 + i / 12 * 240 + i % 5 * 5;
+            boxes.put("30UYV_0_0-" + (1000 + i), new int[] {x, y, x + 17, y + 17});
+        }
+        try (FieldSquares squares = FieldSquares.open(cache, SAXONY.latitude(), SAXONY.longitude(), boxes)) {
+            var area = squares.shapes.area(squares.latitude(4095), squares.longitude(1), squares.latitude(1), squares.longitude(4095));
+            FieldRules rules = rules(new FieldRules.Lookup() {
+                @Override public FieldShapes.Hit at(double latitude, double longitude) { return area.at(latitude, longitude); }
+                @Override public FieldShapes.Border border(double latitude, double longitude, double reach) { return area.border(latitude, longitude, reach); }
+            });
+            int pastures = 0;
+            List<String> shut = new ArrayList<>();
+            for (var box : boxes.entrySet()) {
+                int[] b = box.getValue();
+                FieldShapes.Hit hit = area.at(squares.latitude(b[1] + 8), squares.longitude(b[0] + 8));
+                if (FieldRules.Region.BOCAGE.crop(hit.id()) != FieldRules.Crop.GRASS) continue;
+                GeoPoint from = new GeoPoint(squares.latitude(b[1]), squares.longitude(b[0])), to = new GeoPoint(squares.latitude(b[3]), squares.longitude(b[2]));
+                int fences = 0, gates = 0;
+                for (int z = (int) GRID.blockZ(from) - 2; z <= GRID.blockZ(to) + 2; z++) {
+                    for (int x = (int) GRID.blockX(from) - 2; x <= GRID.blockX(to) + 2; x++) {
+                        Column c = column(rules, x, z, 1);
+                        if (c.made != null && c.over() == Blocks.OAK_FENCE) fences++;
+                        if (c.made != null && c.over() == Blocks.OAK_FENCE_GATE) gates++;
+                    }
+                }
+                // An edge with a track along it has no fence to get through.
+                if (fences == 0) continue;
+                pastures++;
+                if (gates == 0) shut.add(box.getKey());
+            }
+            assertTrue(pastures >= 10, "fenced pastures: " + pastures);
+            assertEquals(List.of(), shut, "of " + pastures);
+        }
     }
 
     @Test void aDitchHoldsItsWaterOnlyOnLevelGround() {

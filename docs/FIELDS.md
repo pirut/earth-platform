@@ -91,20 +91,21 @@ Where a country has something between its fields, it stands on the mapped outlin
 | Where (as a box of latitude and longitude) | Between fields | Edges that have it | Read in |
 | --- | --- | --- | --- |
 | Beauce; Ukraine; the Cerrado | nothing: one crop meets the next | | [Beauce](https://en.wikipedia.org/wiki/Beauce), [Field system](https://en.wikipedia.org/wiki/Field_system) |
-| Ireland's west (Connemara, the Burren), Yorkshire Dales | dry stone wall | 9 in 10 | [Burren](https://en.wikipedia.org/wiki/Burren), [Yorkshire Dales](https://en.wikipedia.org/wiki/Yorkshire_Dales), [Dry stone](https://en.wikipedia.org/wiki/Dry_stone) |
+| Ireland's west (Connemara, the Burren: 52.8 to 54.3° N, west of 8.7° W), Yorkshire Dales | dry stone wall | 9 in 10 | [Burren](https://en.wikipedia.org/wiki/Burren), [Yorkshire Dales](https://en.wikipedia.org/wiki/Yorkshire_Dales), [Dry stone](https://en.wikipedia.org/wiki/Dry_stone) |
 | Scotland | dry stone wall | 7 in 10 | same |
 | Rest of Ireland; England and Wales; Brittany and Normandy | hedge | 85, 80, 75 in 100 | [Bocage](https://en.wikipedia.org/wiki/Bocage) |
 | Flevoland, the Dutch and Belgian low country | water ditch | 85 to 90 in 100 | [Flevoland](https://en.wikipedia.org/wiki/Flevoland), [Polder](https://en.wikipedia.org/wiki/Polder) |
 | US Great Plains | shelter belt of trees | 14 in 100, 5 in 100 east of 96° W | [Great Plains Shelterbelt](https://en.wikipedia.org/wiki/Great_Plains_Shelterbelt) |
-| Punjab; rice country in Asia | low earth bank (mud brick slab) | all | [Levee](https://en.wikipedia.org/wiki/Levee) |
+| Punjab; Japan, Korea, the Yangtze plain; rice country in the rest of Asia | low earth bank (mud brick slab) | all | [Levee](https://en.wikipedia.org/wiki/Levee) |
 | Rest of Europe | grass margin, some with a farm track | 1 in 5 has a track | |
 | Anywhere else | the mown strip alone, as before | | |
 
-- Outlines up to 6 m apart are one edge: one line, midway, which both fields share. Further apart, as across a lane, each field has its own line just inside its outline.
-- A hedge, wall or ditch is open for 2 blocks in every 40. A road or street cuts any line, as its blocks replace it.
-- Posts and rails stand only round pasture (a grass field, or mapped grassland beside a field) on margins and on the plains, with a gate every 40 blocks.
+- Outlines up to 3 m apart, or overlapping by as much, are one edge: one line, midway, which both fields share. Further apart, as across a lane, each field has its own line just inside its outline.
+- A hedge, wall or ditch is open for 2 blocks in every 40, and every outline also has one opening beside the middle of its longest edge, so that no field is shut.
+- A road or street cuts any line, as its blocks replace it.
+- Posts and rails stand only round pasture on margins and on the plains, with a gate every 40 blocks and at the outline's own opening. Pasture is decided per field, not per column: a field sown with grass, or mapped as grassland in most of three places just inside it. A field the source cuts at a tile's border goes by its sown crop alone.
 - A ditch holds water only where the ground stands at least as high on all four sides; elsewhere it is grass.
-- Near blocks draw everything. The first far level draws a hedge, wall, bank, ditch or track as a dark or bright line one voxel wide; fences are not drawn there. At 4 blocks to a voxel and wider, the crops meet.
+- Near blocks draw everything. The first far level draws a hedge, wall, bank, ditch or track as a line at least one voxel wide; fences are not drawn there. At 4 blocks to a voxel and wider, the crops meet.
 - Where the region's mix already has a row of trees on an edge, the trees stand in place of the ditch or margin.
 - A city's plan reads none of this, so that no column waits for the plan that waits for it.
 
@@ -112,5 +113,5 @@ Not right yet:
 
 - Openings are at even steps. They are not placed where a track or farm road reaches the field.
 - The boxes are coarse: a country's border or a soil's edge does not end a hedge, and most regions outside Europe, the Plains, Punjab and paddy Asia have only the strip.
-- The outlines are predicted. Where two fields' outlines miss each other by more than 6 m, there are two lines with a gap between, and a missed field has no edge.
+- The outlines are predicted. Where two fields' outlines miss each other by more than 3 m, there are two lines with a gap between, whether or not a lane lies there: nothing tells the two apart. A missed field has no edge.
 - Walls are one block, so a player or mob can jump them; they do not keep animals in.
