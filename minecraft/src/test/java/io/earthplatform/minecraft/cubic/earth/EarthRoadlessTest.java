@@ -208,6 +208,32 @@ class EarthRoadlessTest {
         }
     }
 
+    /** A harbour's canal under a street: with the bridge gone the water under it has the dock's level, and so has the canal behind, near and far. */
+    @Test void aDockGoesOnUnderABridgeThatIsGone() throws Exception {
+        // Between the samples the sea is told on, so that only the way by water tells of it.
+        int[] row = {0};
+        try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> x > 0 ? -3 : (Math.abs(z - row[0]) < 14 && x > -3000 ? 5 : 6) + Math.max(0, -450 - x) / 300,
+                (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > 0 || Math.abs(z - row[0]) < 14 && x > -3000 && Math.abs(x + 450) >= 14 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP)) {
+            row[0] = -Math.floorMod(world.homeZ, EarthDocks.SAMPLE);
+            MercatorGrid grid = new MercatorGrid(SETTINGS.metresPerBlock());
+            GeoPoint north = grid.geographic(world.homeX - 450, world.homeZ + row[0] - 40), south = grid.geographic(world.homeX - 450, world.homeZ + row[0] + 40);
+            EarthGenerator roadless = earth(world, RoadFixture.map(folder, new Object[] {"bridge", "motorway", north.latitude(), north.longitude(), south.latitude(), south.longitude()})), plain = earth(world, null);
+            for (EarthGenerator earth : new EarthGenerator[] {roadless, plain}) {
+                earth.enableHydrologyV2();
+                earth.enableHydrologyV4();
+                earth.enableShoreV2();
+            }
+            int[] at = new int[2];
+            plain.ground(world.homeX - 700, world.homeZ + row[0], at);
+            assertTrue(at[1] > EarthGenerator.SEA, "with the bridge there the canal behind it has its own level: " + at[1]);
+            for (int level = 0; level <= 3; level++) for (int x = -700; x < 0; x += 5) for (int z = -4; z <= 4; z += 4) {
+                roadless.farGround(level, world.homeX + x, world.homeZ + row[0] + z, at);
+                assertEquals(EarthGenerator.SEA, at[1], "the water's level at " + x + ", " + z + ", level " + level);
+                assertTrue(at[0] < at[1], "and a bed under it");
+            }
+        }
+    }
+
     /** Nahant's like: a natural strip between two seas, whose road lies on a bank of its own and meets no bridge. Whatever becomes of the bank, nothing floods. */
     @Test void aStripThatStaysIsNowhereWaterNorUnderIt() throws Exception {
         try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> Math.abs(x) > 1200 ? 6 : Math.abs(z) >= 60 ? 0 : Math.max(1.5, Math.min(5, 5 - (Math.abs(z) - 8) / 2.0)),
