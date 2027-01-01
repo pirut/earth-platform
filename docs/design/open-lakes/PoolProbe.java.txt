@@ -1,0 +1,37 @@
+package io.earthplatform.minecraft.cubic.earth;
+import io.earthplatform.minecraft.cubic.CubicSettings;
+import java.io.*; import java.lang.reflect.*; import java.nio.file.*; import java.util.*; import java.util.concurrent.*;
+/** folder, blocks across, name,lat,lon[,size]... : one reading for each 8-block cell. */
+final class PoolProbe {
+    public static void main(String[] args) throws Exception {
+        Path root = Path.of(args[0]); int size0 = Integer.parseInt(args[1]);
+        Field cache = CubicSettings.class.getDeclaredField("cacheFolderOverride"); cache.setAccessible(true); cache.set(null, root.resolve("cache"));
+        EarthShorelineTest.bootRegistries();
+        Path world = Files.createTempDirectory("pool-probe");
+        CubicSettings.pinEarth(world, EarthSettings.at(EarthSettings.DEFAULT_LATITUDE, EarthSettings.DEFAULT_LONGITUDE), "");
+        EarthGenerator e = (EarthGenerator) CubicSettings.open(world, 1234L, EarthShorelineTest.biomes); e.enableShoreV2();
+        System.out.println("roadless " + e.roadless() + " open " + e.openProbe);
+        for (int k = 2; k < args.length; k++) {
+            String[] p = args[k].split(","); int size = p.length > 3 ? Integer.parseInt(p[3]) : size0, n = size / 8;
+            int[] c = e.block(Double.parseDouble(p[1]), Double.parseDouble(p[2]));
+            int x0 = Math.floorDiv(c[0] - size / 2, 256) * 256, z0 = Math.floorDiv(c[1] - size / 2, 256) * 256;
+            float[][] rows = new float[n][6 * n]; long t = System.nanoTime();
+            List<Future<?>> parts = new ArrayList<>();
+            try (ExecutorService pool = Executors.newFixedThreadPool(4)) {
+                for (int f = 0; f < n; f += 8) { int first = f; parts.add(pool.submit(() -> {
+                    float[] o = new float[6];
+                    for (int j = first; j < Math.min(n, first + 8); j++) for (int i = 0; i < n; i++) for (int tries = 0; ; tries++) {
+                        try { e.probe(x0 + 8 * i + 4, z0 + 8 * j + 4, o); System.arraycopy(o, 0, rows[j], 6 * i, 6); break; }
+                        catch (RuntimeException m) { if (tries > 60 || !String.valueOf(m).contains("MissingTerrain")) throw m; Thread.sleep(3000); }
+                    } return null; })); }
+                for (Future<?> f : parts) f.get();
+            }
+            try (DataOutputStream d = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(root.resolve("raw/" + p[0] + (e.openProbe ? "-open" : "-closed") + ".bin"))))) {
+                d.writeInt(n); d.writeInt(x0); d.writeInt(z0); d.writeDouble(e.metresPerBlock(c[0], c[1]));
+                for (float[] r : rows) for (float v : r) d.writeFloat(v);
+            }
+            System.out.printf("PLACE %s n %d at %d %d m/block %.3f  %.0fs%n", p[0], n, x0, z0, e.metresPerBlock(c[0], c[1]), (System.nanoTime() - t) / 1e9);
+        }
+        System.exit(0);
+    }
+}
