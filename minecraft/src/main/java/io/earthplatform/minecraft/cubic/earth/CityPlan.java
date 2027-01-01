@@ -839,13 +839,8 @@ final class CityPlan {
             if (bridge != null) {
                 int centre = Math.max(t.land(bridge.centreX(), bridge.centreZ()), t.water(bridge.centreX(), bridge.centreZ()));
                 deck = Math.max(Math.max(ground, water) + 1, centre + rise(bridge.road, bridge.run));
-                if (graded && road != null && Math.max(halves + 1 >> 1, wet ? water + 1 : Integer.MIN_VALUE) >= deck) {
-                    // One that crosses below stays, as low as the ground lets it. The one a deck ends on goes under it, never through it.
-                    boolean passes = !wet && bridge.run > bridge.design.extent && Math.abs(road.dx*bridge.dz - road.dz*bridge.dx) > .5;
-                    int below = !passes ? deck : Math.clamp(road.grade(t), ground-2, ground+2);
-                    if (below < deck) halves = 2*below;
-                    else road = null;
-                }
+                // The street a deck ends on goes under it, never through it.
+                if (graded && road != null && Math.max(halves + 1 >> 1, wet ? water + 1 : Integer.MIN_VALUE) >= deck) road = null;
             }
             if (road != null) {
                 int centre = graded ? 0 : intersection ? t.land(nodeX, nodeZ) : road.grade(t);
