@@ -2,6 +2,7 @@
 
 Before (integration at a341e7b2) and after, drawn from real map data by the generator itself (relief v3, no game started) with the blocks' real texture colours. Each place has a row before and a row after, seen from above: close by (192 m wide), the first far level (192 m), the third (1 km) and the fifth (4 km).
 
+- `from-the-side.png`: the Grand Canyon, Death Valley and Wadi Rum as a player sees them, from blocks close by into the far levels.
 - `volcanic-and-limestone.png`: Hoover Dam's hills and the desert beside I-11, Socotra's Diksam plateau and Haggier mountains.
 - `deserts.png`: Death Valley, the Atacama's coast and its core, the Grand Canyon.
 - `islands-and-red-rock.png`: Fuerteventura, Lanzarote, Wadi Rum, Petra.
@@ -12,7 +13,80 @@ Before (integration at a341e7b2) and after, drawn from real map data by the gene
 What to look at:
 
 - No orange and no dark red contour bands on Hoover's hills; no red canyon on Socotra, in Oman or on the islands.
-- No patch of pale sand with an edge. Sand thickens towards the bottom of a hollow, in clumps.
+- A plain is one ground with soft drifts of a second one, and calmer with distance. Where sand meets grit there is an edge; it is ragged over some tens of blocks.
+- The Grand Canyon from the rim down: cream cliffs, the deep red Hermit, red-brown Supai in bands, the brown Redwall, a pale line in the Muav, grey-green Tonto, dark schist.
 - Uluru's rock is the same block for block.
 
-Blue spots on Lanzarote and at Uluru's foot are false ponds; they were there before and belong to another thread. The speckle of the third and fifth levels is one voxel of 8 and 32 blocks each; in the game it blends.
+Blue spots on Lanzarote, in Wadi Rum's wall and at Uluru's foot are false ponds; they were there before and belong to another thread. The green and brown speckle where sparse grass grows (Lanzarote, Guadalupe, Purnululu, Troodos, Hoover's I-11) is the older rule for grass and is as it was.
+
+## How noisy the ground is
+
+Ground without plants, **before / first version of this change / now**.
+
+How many of a hundred neighbouring voxels have a different block:
+
+| Place | Close by | 1st far level | 3rd | 5th |
+|---|---|---|---|---|
+| GrandCanyon | 17.4 / 0.4 / **0.6** | 19.2 / 5.7 / **3.3** | 18.9 / 17.2 / **14.8** | 38.4 / 34.5 / **37.1** |
+| DeathValley | 7.2 / 44.8 / **3.2** | 7.5 / 66.3 / **3.6** | 11.2 / 51.5 / **2.5** | 12.6 / 53.7 / **7.1** |
+| WadiRum | 6.8 / 55.1 / **3.4** | 5.9 / 69.3 / **5.0** | 12.1 / 48.9 / **4.0** | 21.7 / 48.9 / **23.0** |
+| AtacamaCore | 45.2 / 35.3 / **3.9** | 44.9 / 52.1 / **4.8** | 38.5 / 43.9 / **1.5** | 46.9 / 48.9 / **4.5** |
+| Petra | 16.5 / 27.5 / **5.8** | 16.3 / 35.8 / **7.6** | 26.5 / 40.5 / **13.6** | 44.6 / 52.0 / **37.9** |
+| Hoover | 3.6 / 20.2 / **10.2** | 5.2 / 31.5 / **16.0** | 27.6 / 44.7 / **4.6** | 13.6 / 51.8 / **7.9** |
+| HooverI11 | 18.3 / 35.2 / **5.7** | 20.8 / 53.5 / **6.6** | 53.3 / 47.4 / **4.7** | 39.7 / 53.0 / **7.1** |
+| Lanzarote | 44.0 / 44.1 / **9.3** | 49.2 / 49.5 / **8.2** | 45.6 / 45.0 / **14.3** | 45.5 / 46.6 / **27.3** |
+| Fuerteventura | 0.0 / 47.8 / **3.0** | 0.0 / 47.1 / **5.4** | 10.2 / 51.4 / **12.6** | 5.0 / 57.0 / **16.2** |
+| Uluru | 7.3 / 7.3 / **7.3** | 13.5 / 13.5 / **13.5** | 28.6 / 30.1 / **28.8** | 5.0 / 39.3 / **5.3** |
+| MonumentValley | 0.0 / 10.7 / **2.7** | 0.0 / 13.9 / **4.1** | 2.6 / 10.5 / **0.0** | 2.5 / 14.6 / **4.4** |
+| Zion | 23.9 / 0.4 / **1.0** | 20.9 / 2.6 / **3.1** | 18.1 / 15.1 / **16.1** | 25.8 / 26.9 / **32.9** |
+| Diksam | 22.8 / 28.3 / **6.0** | 26.3 / 43.0 / **9.7** | 47.2 / 48.4 / **8.5** | 55.3 / 54.6 / **25.5** |
+| Haggier | 40.3 / 27.7 / **12.1** | 44.1 / 28.2 / **13.0** | 33.3 / 33.8 / **26.5** | 44.3 / 44.3 / **39.2** |
+| AtacamaCoast | 35.6 / 32.1 / **4.5** | 35.9 / 49.2 / **5.9** | 25.0 / 42.9 / **1.1** | 35.4 / 48.7 / **4.9** |
+| CapitolReef | 25.8 / 25.6 / **5.6** | 28.1 / 36.5 / **8.0** | 31.0 / 34.1 / **17.6** | 48.1 / 50.2 / **41.0** |
+| Zhangye | 3.3 / 34.2 / **6.8** | 0.0 / 54.9 / **5.7** | 5.9 / 45.9 / **1.9** | 16.6 / 52.2 / **6.8** |
+| JebelShams | 46.3 / 13.2 / **6.1** | 47.2 / 20.3 / **9.4** | 51.8 / 39.5 / **19.2** | 59.1 / 54.1 / **42.8** |
+| DeadSea | 8.5 / 26.6 / **3.7** | 8.5 / 41.1 / **5.4** | 15.7 / 31.7 / **5.5** | 14.5 / 39.4 / **11.4** |
+| Guadalupe | 48.6 / 47.7 / **5.0** | 48.5 / 47.1 / **6.5** | 48.5 / 48.2 / **11.5** | 53.9 / 48.3 / **24.7** |
+| Mojave | 2.2 / 27.3 / **4.1** | 2.6 / 44.4 / **4.4** | 13.1 / 38.9 / **1.4** | 27.3 / 45.0 / **2.4** |
+| Sonora | 11.6 / 31.2 / **2.7** | 13.4 / 43.9 / **3.6** | 26.2 / 40.1 / **0.1** | 26.2 / 44.7 / **1.5** |
+| Sahara | 6.2 / 34.3 / **4.1** | 6.5 / 54.2 / **5.0** | 7.6 / 46.4 / **0.8** | 7.2 / 51.9 / **2.4** |
+| Zagros | 19.5 / 7.1 / **2.8** | 19.6 / 11.1 / **4.3** | 28.5 / 27.3 / **10.7** | 24.1 / 43.9 / **29.3** |
+| Purnululu | 47.9 / 47.8 / **3.1** | 47.8 / 47.7 / **4.6** | 46.8 / 45.9 / **0.6** | 49.5 / 48.2 / **17.2** |
+| Troodos | 39.7 / 39.7 / **39.7** | 48.6 / 48.6 / **48.6** | 56.5 / 56.5 / **56.5** | 51.6 / 51.6 / **51.6** |
+| StCatherine | 40.7 / 19.7 / **11.7** | 45.1 / 27.5 / **17.7** | 46.0 / 40.4 / **14.9** | 48.8 / 52.0 / **16.2** |
+| Dune45 | 0.0 / 0.0 / **0.0** | 0.0 / 0.0 / **0.0** | 9.4 / 0.0 / **0.0** | 12.8 / 0.0 / **0.0** |
+
+The mean jump in brightness from a voxel to its neighbour (0 to 255, blocks that are the same count as 0):
+
+| Place | Close by | 1st far level | 3rd | 5th |
+|---|---|---|---|---|
+| GrandCanyon | 3.69 / 0.05 / **0.12** | 4.76 / 0.97 / **0.75** | 6.35 / 3.97 / **4.66** | 11.30 / 7.72 / **8.97** |
+| DeathValley | 6.12 / 23.35 / **1.96** | 6.40 / 36.22 / **1.70** | 8.82 / 19.24 / **1.73** | 9.93 / 19.84 / **2.86** |
+| WadiRum | 6.02 / 27.37 / **1.33** | 5.24 / 37.81 / **1.48** | 10.60 / 20.44 / **1.97** | 11.89 / 19.84 / **11.45** |
+| AtacamaCore | 35.46 / 16.89 / **0.81** | 35.57 / 26.91 / **0.00** | 27.26 / 19.52 / **0.62** | 33.88 / 23.12 / **2.21** |
+| Petra | 11.09 / 13.08 / **2.87** | 10.91 / 17.37 / **2.92** | 19.42 / 14.71 / **4.91** | 29.32 / 17.33 / **15.17** |
+| Hoover | 1.84 / 3.81 / **2.00** | 2.79 / 6.00 / **2.96** | 15.25 / 9.00 / **1.10** | 11.09 / 9.91 / **1.79** |
+| HooverI11 | 16.07 / 3.61 / **0.24** | 17.37 / 5.98 / **0.17** | 39.05 / 6.68 / **1.00** | 22.94 / 7.45 / **1.46** |
+| Lanzarote | 9.75 / 11.95 / **4.36** | 8.84 / 11.43 / **2.39** | 18.67 / 12.70 / **5.15** | 33.73 / 15.41 / **9.67** |
+| Fuerteventura | 0.00 / 10.65 / **0.85** | 0.00 / 10.68 / **1.55** | 2.83 / 9.29 / **2.92** | 0.85 / 10.01 / **3.83** |
+| Uluru | 0.54 / 0.53 / **0.54** | 1.00 / 0.98 / **0.99** | 2.46 / 2.47 / **2.31** | 0.57 / 6.08 / **0.53** |
+| MonumentValley | 0.00 / 1.84 / **0.52** | 0.00 / 2.45 / **0.80** | 0.89 / 1.83 / **0.00** | 0.65 / 2.51 / **0.84** |
+| Zion | 22.71 / 0.04 / **0.10** | 18.73 / 0.26 / **0.30** | 4.21 / 3.40 / **3.70** | 6.39 / 7.34 / **7.95** |
+| Diksam | 16.32 / 11.53 / **4.00** | 19.15 / 20.20 / **6.68** | 30.97 / 14.66 / **4.32** | 37.20 / 17.73 / **11.05** |
+| Haggier | 7.35 / 7.61 / **4.70** | 7.88 / 8.45 / **5.61** | 10.39 / 15.00 / **13.61** | 14.78 / 21.81 / **21.05** |
+| AtacamaCoast | 8.53 / 5.29 / **0.43** | 8.67 / 9.21 / **0.22** | 6.71 / 7.39 / **0.23** | 22.12 / 9.03 / **1.05** |
+| CapitolReef | 25.72 / 8.50 / **1.08** | 27.67 / 11.90 / **2.14** | 18.25 / 8.84 / **6.10** | 26.76 / 11.34 / **9.83** |
+| Zhangye | 2.30 / 8.44 / **2.65** | 0.00 / 9.30 / **0.55** | 3.86 / 4.95 / **0.38** | 12.20 / 6.47 / **1.62** |
+| JebelShams | 31.58 / 5.59 / **3.91** | 32.20 / 9.96 / **6.03** | 30.35 / 15.26 / **9.94** | 36.29 / 22.89 / **22.55** |
+| DeadSea | 7.27 / 12.34 / **0.72** | 7.20 / 20.88 / **0.71** | 12.58 / 15.36 / **2.53** | 10.88 / 19.79 / **5.71** |
+| Guadalupe | 7.24 / 10.70 / **1.54** | 7.50 / 10.53 / **1.80** | 13.95 / 12.55 / **4.07** | 26.57 / 15.46 / **8.61** |
+| Mojave | 1.40 / 2.67 / **0.07** | 1.65 / 4.68 / **0.01** | 13.23 / 4.74 / **0.05** | 24.66 / 7.51 / **0.01** |
+| Sonora | 12.80 / 3.15 / **0.01** | 14.71 / 5.37 / **0.01** | 28.81 / 4.73 / **0.02** | 28.18 / 7.28 / **0.40** |
+| Sahara | 5.29 / 2.43 / **0.22** | 5.56 / 4.21 / **0.27** | 6.50 / 3.30 / **0.05** | 6.17 / 3.92 / **0.13** |
+| Zagros | 8.81 / 4.06 / **1.93** | 7.87 / 6.52 / **2.36** | 24.83 / 14.09 / **5.80** | 18.39 / 23.37 / **16.66** |
+| Purnululu | 10.26 / 10.23 / **0.65** | 10.26 / 10.16 / **0.99** | 9.98 / 9.59 / **0.06** | 14.94 / 13.60 / **5.80** |
+| Troodos | 7.75 / 7.75 / **7.75** | 9.77 / 9.77 / **9.77** | 10.11 / 10.11 / **10.11** | 12.06 / 12.06 / **12.06** |
+| StCatherine | 29.37 / 1.86 / **0.73** | 31.32 / 2.36 / **0.80** | 29.18 / 2.36 / **0.75** | 32.03 / 2.87 / **0.84** |
+| Dune45 | 0.00 / 0.00 / **0.00** | 0.00 / 0.00 / **0.00** | 8.00 / 0.00 / **0.00** | 10.87 / 0.00 / **0.00** |
+
+Higher than before, and why: Hoover close by, Fuerteventura, Zhangye and Monument Valley were solid red sand; Zion's fifth level has its bands, and Haggier's far levels have pale and grey beds where all was red. Wadi Rum's fifth level is the mesas, not the floor. On the Mojave and the Zagros more neighbours differ here and there, but by less. Troodos is not touched by this change.
