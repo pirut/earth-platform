@@ -90,8 +90,8 @@ class CityFarOverlayTest {
             int water = c.mappedWater();
             if (water != Integer.MIN_VALUE)
                 out.drops[i] = (short) Math.round((step - Math.floorMod(water, step) - Far.WATER_SURFACE) * Far.DROP_UNIT);
-            else if (!c.overWater())
-                out.drops[i] = (short) ((step - 1 - Math.floorMod(c.shown(step), step)) * Far.DROP_UNIT);
+            else if (!c.overWater() && c.skin(step) != Integer.MIN_VALUE)
+                out.drops[i] = (short) ((step - 1 - Math.floorMod(c.skin(step), step)) * Far.DROP_UNIT);
             for (int row = Math.max(0, (layout.lowest - base) >> level);
                  row <= Math.min(last, high + (layout.clearance >> level)); row++) {
                 int y = c.sampled(base + row * step, step);

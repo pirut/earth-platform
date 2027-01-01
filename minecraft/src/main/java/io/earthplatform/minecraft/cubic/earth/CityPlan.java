@@ -769,16 +769,21 @@ final class CityPlan {
         int top() { return tree == null ? stands() : Math.max(stands(), tree.crown(x, z)); }
         /** The top without a tree over it. */
         private int stands() { return landmark == null ? top : bare ? landmark.top : Math.max(top, landmark.top); }
+        /** Whether a landmark takes anything away here. */
+        private boolean marked() { return landmark != null && !landmark.airy; }
         /**
          * The height a far voxel shows, {@code y} being its lowest block: the top of what stands here if that is in it, under a
-         * tree too, or else the top of the tree, or its middle.
+         * tree or the blade of a turbine too, or else the top of those, or its middle.
          */
         int sampled(int y, int step) {
             int stands = stands(), top = top();
-            return stands >= y && stands < y + step ? stands : top >= y && top < y + step ? top : y + (step >> 1);
+            if (stands >= y && stands < y + step) return stands;
+            if (landmark != null && landmark.airy && !bare && this.top >= y && this.top < y + step) return this.top;
+            return top >= y && top < y + step ? top : y + (step >> 1);
         }
-        /** The height that the highest voxel shows. */
-        int shown(int step) {
+        /** The top a far cell is lowered to, or MIN_VALUE where that is up to the terrain. */
+        int skin(int step) {
+            if (landmark != null && landmark.airy) return bare ? Integer.MIN_VALUE : top;
             int stands = stands(), top = top();
             return Math.floorDiv(stands, step) == Math.floorDiv(top, step) ? stands : top;
         }
@@ -790,13 +795,13 @@ final class CityPlan {
             return slab ? top + 1 : top;
         }
         boolean keepsVegetation() {
-            if (airy) return true;
-            return landmark == null && shore != null && shore.keepsVegetation() && road == null && bridge == null
+            if (airy || bare && landmark.airy) return true;
+            return !marked() && shore != null && shore.keepsVegetation() && road == null && bridge == null
                     && porch == null && parts == null && suspension == null;
         }
-        int mappedWater() { return shore == null || landmark != null ? Integer.MIN_VALUE : shore.waterLevel(); }
-        boolean overWater() { return landmark == null && (shore != null ? shore.overWater() : wet && (bridge != null || suspension != null)); }
-        boolean open() { return !trunk() && landmark == null && porch == null && (shore == null || road != null || parts != null || shore.open()) && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY && !roadSlab) && (pad == null || !bare() || pad.level()); }
+        int mappedWater() { return shore == null || marked() ? Integer.MIN_VALUE : shore.waterLevel(); }
+        boolean overWater() { return !marked() && (shore != null ? shore.overWater() : wet && (bridge != null || suspension != null)); }
+        boolean open() { return !trunk() && !marked() && porch == null && (shore == null || road != null || parts != null || shore.open()) && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY && !roadSlab) && (pad == null || !bare() || pad.level()); }
 
         private void add(CityBuilding.Slice slice) {
             if (parts == null) parts = new ArrayList<>(1);
@@ -995,7 +1000,7 @@ final class CityPlan {
                 if (bare && !under && !landmark.cuts && Math.floorDiv(y, voxel) <= Math.floorDiv(landmarkGround, voxel)) return null;
                 if (bare) return !under ? AIR.defaultBlockState() : landmark.grounded
                         && Math.floorDiv(y, voxel) > Math.floorDiv(landmarkGround, voxel) ? landmark.fill(purpose) : null;
-                y = landmark.shown(y);
+                if (!landmark.airy) y = landmark.shown(y);
                 if (!under && y > top) return AIR.defaultBlockState();
             }
             if (tree != null) {
