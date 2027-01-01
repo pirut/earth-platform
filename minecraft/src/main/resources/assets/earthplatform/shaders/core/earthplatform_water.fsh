@@ -26,6 +26,14 @@ out vec4 fragColor;
 #ifndef EARTH_NEAR_HEIGHT
 #define EARTH_NEAR_HEIGHT 96.0
 #endif
+// The blocks come and go by cubes: a cube that is still there reaches up to this much further across and up or down.
+#define EARTH_NEAR_CORNER 48.0
+#define EARTH_NEAR_OVER 34.0
+
+// How much of the far look comes in per radian between the edge of the game's blocks and the horizon.
+#define EARTH_LOW_LOOK 6.0
+// The angle over which the haze evens out under the horizon, in radians: some rows of pixels.
+#define EARTH_AIR_ROWS 0.006
 
 float earth_waterHash(vec2 p) {
     vec2 q = fract(p * vec2(0.1031, 0.1030));
@@ -121,10 +129,21 @@ void main() {
     vec3 baseWater = baseSample.rgb * vertexColor.rgb * ColorModulator.rgb;
 
     // Far water is vanilla water where the game's blocks end, and only takes on depth, sky reflection and glint further
-    // out. They fill a circle around the player, so far up and down and no further: from above, the far look begins at
-    // that circle too, and from higher up, where no blocks' water lies under the player, over all of it.
-    vec2 beyond = max(vec2(length(earthFrom.xz) - nearReach, abs(earthFrom.y) - EARTH_NEAR_HEIGHT), 0.0);
-    float farWater = smoothstep(0.0, max(384.0 - nearReach, nearReach), length(beyond));
+    // out. They fill the cubes round the player, so far up and down and no further: from higher up no blocks' water lies
+    // under the player, and all of it has the far look.
+    float run = length(earthFrom.xz), rise = abs(earthFrom.y), nearEdge = nearReach + EARTH_NEAR_CORNER;
+    float overBlocks = smoothstep(EARTH_NEAR_HEIGHT + EARTH_NEAR_OVER, EARTH_NEAR_HEIGHT * 1.5, rise);
+    // From low over the water everything past the blocks lies in a few rows of pixels under the horizon, and near water
+    // reflects nothing: the whole far look would be a pale band there. So it comes in evenly by the angle under the
+    // horizon (the blocks' edge at 0, the horizon at 1), and the fewer rows there are for it, the less comes in. From
+    // higher up no faster than by blocks either, or it began at the edge too soon where few are loaded.
+    float byAngle = (1.0 - nearEdge / max(run, nearEdge)) * 1.1;
+    float byBlocks = min(byAngle, max(run - nearEdge, 0.0) / max(384.0 - nearEdge, nearReach));
+    float ramp = clamp(mix(byAngle, byBlocks, smoothstep(0.2, 0.5, rise / nearReach)), 0.0, 1.0);
+    float hold = mix(min(rise / length(vec2(nearEdge, rise)) * EARTH_LOW_LOOK, 1.0), 1.0, overBlocks);
+    float farWater = mix(ramp * ramp * (3.0 - 2.0 * ramp) * hold, 1.0, overBlocks);
+    // The haze lies in even fewer rows, kilometres of sea to each: it thickens by rows there, and no longer by kilometres.
+    float lowAir = hold * hold * mix(rise / (rise + run * EARTH_AIR_ROWS), 1.0, overBlocks);
 
     // Beer-Lambert depth absorption decoded from the quantized vertex alpha (0..32 m water column depth).
     // Far out, shallow warm sandbars keep crisp turquoise contrast and >=0.72 opacity so 1-2 block shallows read as water.
@@ -134,8 +153,15 @@ void main() {
     vec3 shallowTint = baseWater * vec3(0.98, 1.24, 1.24);
     vec3 deepTint = baseWater * vec3(0.40, 0.62, 0.90);
     vec3 depthBody = mix(deepTint, shallowTint, clamp(transmittance.g * 0.82 + 0.18, 0.0, 1.0));
-    vec3 waterBody = mix(baseWater, depthBody, farWater);
     float vanillaAlpha = spriteMean.a * ColorModulator.a;
+    // The bed shows through near water. Seen from low down it lies many times further off than the water over it, and
+    // would fade into the haze and end in the sky within a few rows: toward the horizon the water closes, and takes on
+    // itself about what such a bed gave it, sand under shallow water and dark under deep.
+    float closed = ramp * ramp * (3.0 - 2.0 * ramp);
+    vec3 bed = vec3(max(baseWater.r, max(baseWater.g, baseWater.b)) * mix(0.18, 1.45, exp(-waterDepth * 0.12)));
+    float nearAlpha = mix(vanillaAlpha, 1.0, closed);
+    vec3 nearBody = (baseWater * vanillaAlpha + bed * (1.0 - vanillaAlpha) * closed) / max(nearAlpha, 0.001);
+    vec3 waterBody = mix(nearBody, depthBody, farWater);
     float depthAlpha = clamp(1.0 - transmittance.r * 0.28, 0.72, 0.985) * ColorModulator.a;
 
     // Distance-attenuated 2-octave procedural wave normals on horizontal water surfaces.
@@ -167,7 +193,7 @@ void main() {
     vec3 skyReflect = mix(zenithSky, horizonSky, pow(1.0 - ndv, 1.6));
     vec3 waterRgb = mix(waterBody, skyReflect, fresnel * 0.78 * farWater);
     // The limits are the far look's: near water's opacity is left as it is, however clear a resource pack makes it.
-    float waterAlpha = mix(vanillaAlpha, clamp(mix(depthAlpha, 0.985, fresnel * 0.85), 0.55, 0.99), farWater);
+    float waterAlpha = mix(nearAlpha, clamp(mix(depthAlpha, 0.985, fresnel * 0.85), 0.55, 0.99), farWater);
 
     // GGX sun / moon specular glint.
     vec3 L = sun.xyz;
@@ -190,7 +216,7 @@ void main() {
     float fog = vertexDistance <= FogStart ? 0.0
             : vertexDistance < FogEnd ? smoothstep(FogStart, FogEnd, vertexDistance) : 1.0;
     if (atmo > 0.0) {
-        fog = max(fog, atmo * (1.0 - exp(-dist / 18000.0)) * 0.65);
+        fog = max(fog, atmo * (1.0 - exp(-dist / 18000.0)) * 0.65 * lowAir);
     }
     if (EarthHaze > 0.0 && dist > 1.0) {
         vec3 rayDir = earthFrom / dist;
@@ -204,7 +230,7 @@ void main() {
         float edgeScale = clamp(12000.0 / max(farEdge, 1024.0), 0.35, 2.2);
         vec3 betaR = vec3(0.000038, 0.000080, 0.000168) * edgeScale;
         float betaM = 0.000052 * edgeScale;
-        vec3 tau = (betaR * rayleighPath + vec3(betaM * miePath)) * startMask;
+        vec3 tau = (betaR * rayleighPath + vec3(betaM * miePath)) * startMask * lowAir;
         vec3 airTrans = exp(-tau);
         float cosTheta = dot(rayDir, sun.xyz);
         float g = 0.72;

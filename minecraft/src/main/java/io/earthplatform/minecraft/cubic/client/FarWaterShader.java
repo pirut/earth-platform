@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import io.earthplatform.minecraft.cubic.Cubic;
+import io.earthplatform.minecraft.cubic.SurfaceFlight;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -53,7 +54,10 @@ final class FarWaterShader {
             uniform int EarthPrecise;
             uniform sampler2D EarthBlocks;
             uniform vec4 EarthDepthLinear;
-            """ + "#define EARTH_NEAR_HEIGHT " + Cubic.VERTICAL_RADIUS * 16 + ".0\n";
+            """ + "#define EARTH_NEAR_HEIGHT " + nearHeight(SurfaceFlight.ENABLED) + ".0\n";
+
+    /** How far over the game's water the eye can be with that still loaded: further where a flyer keeps the surface's cubes. */
+    static int nearHeight(boolean flight) { return flight ? SurfaceFlight.REACH : Cubic.VERTICAL_RADIUS * 16; }
 
     private static ShaderInstance base, shader;
     private static boolean failed;
