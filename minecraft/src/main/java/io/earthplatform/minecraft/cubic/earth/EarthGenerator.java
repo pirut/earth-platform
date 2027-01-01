@@ -2764,13 +2764,13 @@ public class EarthGenerator extends SurfaceGenerator {
                 // ring's sight changed the shelf of the beach beside the column at a stroke.
                 if ((met >> k & 1) != 0) continue;
                 double px = x + RING_X[k] * radius, pz = z + RING_Z[k] * radius;
-                if (wetNow(px, pz, voxel)) continue;
+                if (noShore(px, pz, voxel)) continue;
                 met |= 1 << k;
                 boolean built = cover(px, pz, voxel) == WorldCoverSource.BUILT_UP;
                 double low = inner, high = radius;
                 for (int step = 0; step < 4; step++) {
                     double middle = (low + high) * 0.5;
-                    if (wetNow(x + RING_X[k] * middle, z + RING_Z[k] * middle, voxel)) low = middle; else high = middle;
+                    if (noShore(x + RING_X[k] * middle, z + RING_Z[k] * middle, voxel)) low = middle; else high = middle;
                 }
                 most = Math.min(most, SeaFloor.shelf((low + high) * 0.5, built ? 1 : 0));
             }
@@ -2778,6 +2778,24 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         return most;
     }
+
+    /**
+     * Whether the sea's shelf passes under a point: water, or a pier or a moored ship the land cover has as built-up where the survey
+     * reads the sea's floor. {@link #surveyed} lays water there ({@link #bridged}), and shelved down from as a shore, one off Horseshoe
+     * Bay stood on a round shoal a block under the water.
+     */
+    private boolean noShore(double x, double z, int voxel) {
+        if (wetNow(x, z, voxel)) return true;
+        int px = Mth.floor(x), pz = Mth.floor(z);
+        // The height first: quays and towns are built up too, and a deck's walk reads dozens of columns.
+        if (cover(x, z, voxel) != WorldCoverSource.BUILT_UP
+                || elevation(zoom(Math.max(1, Integer.numberOfTrailingZeros(voxel))), voxel).metres(px + 0.5, pz + 0.5) > SUNK) return false;
+        // Along its edge a point between two columns can be the pier's, and its own column water.
+        return openWater(px, pz, voxel) || bridged(px, pz, voxel, (bx, bz) -> cover(bx, bz, voxel), (bx, bz) -> SEA) == SEA;
+    }
+
+    /** Height in metres under which ground is the sea's floor, whatever the land cover has over it. */
+    private static final double SUNK = -1;
 
     /** {@link #wideDepthCap}'s answers in worlds pinned to the sea's floor. */
     private final HydroCache<SeaFloor.Kept<Double>> wideCaps = new HydroCache<>(1 << 10);

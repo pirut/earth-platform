@@ -176,6 +176,36 @@ class EarthSeaFloorTest {
         }
     }
 
+    /** A pier off Horseshoe Bay that the land cover has as built-up, over five metres of water, stood on a round shoal one block deep. */
+    @Test
+    void noShoalGrowsUnderAPierOverKnownDepths() throws Exception {
+        // On one of the points the floor looks for the shore from: between them nothing this small is seen.
+        int[] middle = new int[2];
+        try (SyntheticWorld world = coast()) {
+            middle[0] = Math.floorDiv(world.homeX, 64) * 64 + 32 - world.homeX;
+            middle[1] = Math.floorDiv(world.homeZ, 64) * 64 + 32 - world.homeZ;
+        }
+        int[][] beds = new int[3][];
+        for (int k = 0; k < 3; k++) {
+            boolean built = k > 0;
+            double ground = k < 2 ? -6 : 3;
+            try (SyntheticWorld world = new SyntheticWorld((x, z) -> pier(x - middle[0], z - middle[1]) ? ground : -6,
+                    (x, z) -> built && pier(x - middle[0], z - middle[1]) ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER)) {
+                EarthGenerator generator = generator(world, world.tiles, true);
+                beds[k] = new int[25 * 25];
+                for (int i = 0; i < beds[k].length; i++)
+                    beds[k][i] = bed(generator, 0, world.homeX + middle[0] + (i % 25 - 12) * 3, world.homeZ + middle[1] + (i / 25 - 12) * 3);
+            }
+        }
+        assertArrayEquals(beds[0], beds[1], "the floor with a pier over it, and without one");
+        // An island with a town on it still shelves.
+        int shallower = 0;
+        for (int i = 0; i < beds[0].length; i++) if (beds[2][i] > beds[0][i] && beds[2][i] < SEA) shallower++;
+        assertTrue(shallower > 40, shallower + " columns of water shallower for a built-up islet");
+    }
+
+    private static boolean pier(double x, double z) { return Math.abs(x) < 13 && Math.abs(z) < 13; }
+
     @Test
     void aQuayInSightDoesNotDeepenTheShelfOfTheBeach() throws Exception {
         double[] beach = shelves(false), both = shelves(true);
