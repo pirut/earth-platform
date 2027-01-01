@@ -11,7 +11,8 @@ public final class CubeEdgeScene {
     /** The block at a place; the middle cube is 0 to 15 each way. */
     public interface Ground { BlockState at(int x, int y, int z); }
 
-    public static final BlockState AIR = Blocks.AIR.defaultBlockState(), STONE = Blocks.STONE.defaultBlockState(), WATER = Blocks.WATER.defaultBlockState();
+    public static final BlockState AIR = Blocks.AIR.defaultBlockState(), STONE = Blocks.STONE.defaultBlockState(), WATER = Blocks.WATER.defaultBlockState(),
+            LEAVES = Blocks.OAK_LEAVES.defaultBlockState();
     private static final int HIGHEST = 80, LOWEST = -20;
 
     public final PalettedContainer<BlockState>[] states;
@@ -57,6 +58,21 @@ public final class CubeEdgeScene {
 
     /** A bare hillside, rising to the north. */
     public static Ground hillside() { return (x, y, z) -> y <= 8 - Math.floorDiv(z, 2) ? STONE : AIR; }
+
+    /** Even ground whose top row is the highest of its cube, under a canopy of leaves four to eight blocks over it. */
+    public static Ground canopy() { return (x, y, z) -> y <= 15 ? STONE : y >= 19 && y <= 23 ? LEAVES : AIR; }
+
+    /** The same ground under a deck of rock that runs east and west, open to both sides. */
+    public static Ground deck() { return (x, y, z) -> y <= 15 || y >= 20 && y <= 21 && z >= 4 && z < 12 ? STONE : AIR; }
+
+    /** And under one 40 blocks up. */
+    public static Ground highDeck() { return (x, y, z) -> y <= 15 || y >= 55 && y <= 56 && z >= 4 && z < 12 ? STONE : AIR; }
+
+    /** A closed room under level ground, up to the east end of the cube. */
+    public static Ground room() { return (x, y, z) -> y > 12 || x >= 6 && x < 16 && y >= 5 && y < 9 && z >= 8 && z < 12 ? AIR : STONE; }
+
+    /** Water 6 deep over a flat bed at height 4, up to a quay of rock to the east. */
+    public static Ground quay() { return (x, y, z) -> y <= (x < 16 ? 4 : 13) ? STONE : y <= 10 ? WATER : AIR; }
 
     /** A ledge of rock over the ground, open to the south. */
     public static Ground overhang() { return (x, y, z) -> y <= 2 || z < 10 && y >= 9 && y < 30 ? STONE : AIR; }

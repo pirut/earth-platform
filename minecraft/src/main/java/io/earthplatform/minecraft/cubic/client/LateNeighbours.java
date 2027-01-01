@@ -3,6 +3,9 @@ package io.earthplatform.minecraft.cubic.client;
 import io.earthplatform.minecraft.cubic.CubeKey;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.function.LongConsumer;
 import javax.annotation.Nullable;
 
@@ -17,6 +20,8 @@ final class LateNeighbours {
     private static final int TOPS = 27;
     /** By cube: a bit for each of the 27 cubes, and above them each of the 9 columns' sky tops, its last mesh was made without. */
     private final Long2LongOpenHashMap without = new Long2LongOpenHashMap();
+    /** By column: its cubes whose last mesh was made without some column's sky tops. At any height, for these may come long after. */
+    private final Long2ObjectOpenHashMap<LongOpenHashSet> withoutTops = new Long2ObjectOpenHashMap<>();
     /** The tick from which a cube is meshed again. */
     private final Long2IntOpenHashMap due = new Long2IntOpenHashMap();
 
@@ -26,16 +31,28 @@ final class LateNeighbours {
         for (int c = 0; c < 27; c++) if (states[c] == null) missing |= 1L << c;
         for (int c = 0; c < 9; c++) if (tops[c] == null) missing |= 1L << TOPS + c;
         due.remove(key);
-        if (missing == 0) without.remove(key); else without.put(key, missing);
+        without(key, missing);
+    }
+
+    private void without(long key, long missing) {
+        long before = missing == 0 ? without.remove(key) : without.put(key, missing);
+        boolean had = before >> TOPS != 0, has = missing >> TOPS != 0;
+        if (had == has) return;
+        long column = CubeKey.column(CubeKey.x(key), CubeKey.z(key));
+        if (has) { withoutTops.computeIfAbsent(column, c -> new LongOpenHashSet()).add(key); return; }
+        LongOpenHashSet cubes = withoutTops.get(column);
+        cubes.remove(key);
+        if (cubes.isEmpty()) withoutTops.remove(column);
     }
 
     void forget(long key) {
-        without.remove(key);
+        without(key, 0);
         due.remove(key);
     }
 
     void clear() {
         without.clear();
+        withoutTops.clear();
         due.clear();
     }
 
@@ -49,10 +66,13 @@ final class LateNeighbours {
         }
     }
 
-    /** A column's sky tops came for the first time; for the cubes round it from {@code low} to {@code high}. */
-    void topsCame(int cubeX, int cubeZ, int low, int high, int now) {
-        if (without.isEmpty()) return;
-        for (int y = low; y <= high; y++) for (int c = 0; c < 9; c++) late(CubeKey.pack(cubeX - (c % 3 - 1), y, cubeZ - (c / 3 - 1)), TOPS + c, now);
+    /** A column's sky tops came for the first time. */
+    void topsCame(int cubeX, int cubeZ, int now) {
+        if (withoutTops.isEmpty()) return;
+        for (int c = 0; c < 9; c++) {
+            LongOpenHashSet cubes = withoutTops.get(CubeKey.column(cubeX - (c % 3 - 1), cubeZ - (c / 3 - 1)));
+            if (cubes != null) for (LongIterator it = cubes.iterator(); it.hasNext(); ) late(it.nextLong(), TOPS + c, now);
+        }
     }
 
     private void late(long key, int bit, int now) {
@@ -67,7 +87,7 @@ final class LateNeighbours {
             if (entry.getIntValue() > now) continue;
             long key = entry.getLongKey();
             it.remove();
-            without.remove(key);
+            without(key, 0);
             mesh.accept(key);
         }
     }

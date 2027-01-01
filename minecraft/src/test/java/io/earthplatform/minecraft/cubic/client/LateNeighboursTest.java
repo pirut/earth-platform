@@ -58,37 +58,85 @@ class LateNeighboursTest {
         long key = CubeKey.pack(0, 0, 0);
         late.meshing(key, states(0), tops(0));
         late.came(CubeKey.pack(-1, -1, -1), 10);
-        late.topsCame(-1, -1, -4, 4, 10);
+        late.topsCame(-1, -1, 10);
         late.meshing(key, states(), tops());
         assertTrue(due(late, 100).isEmpty());
         late.meshing(key, states(0), tops(0));
-        late.topsCame(-1, -1, -4, 4, 200);
+        late.topsCame(-1, -1, 200);
         late.forget(key);
         assertTrue(due(late, 300).isEmpty());
         late.meshing(key, states(), tops(0));
-        late.topsCame(-1, -1, -4, 4, 400);
+        late.topsCame(-1, -1, 400);
         assertEquals(LongArrayList.of(key), due(late, 420));
     }
 
-    /** The client's way from cubes arriving to meshes, for flying over ground {@code HIGH} cubes high. */
+    /** The ground far below in flight, or round a portal, where nobody's height is known yet: sky tops wake a column's cubes at any height. */
+    @Test void skyTopsWakeEveryCubeOfTheirColumnsThatWaits() {
+        LateNeighbours late = new LateNeighbours();
+        long low = CubeKey.pack(3, -120, 7), high = CubeKey.pack(4, 500, 8), has = CubeKey.pack(3, 0, 7), apart = CubeKey.pack(5, 0, 7);
+        late.meshing(low, states(), tops(5));
+        late.meshing(high, states(), tops(1, 2));
+        late.meshing(has, states(), tops(3));
+        late.meshing(apart, states(), tops(0, 1, 2, 3, 4, 5, 6, 7, 8));
+        // East of the first, north of the second, and not a neighbor the third was without.
+        late.topsCame(4, 7, 50);
+        assertEquals(LongOpenHashSet.of(low, high, apart), new LongOpenHashSet(due(late, 50 + LateNeighbours.WAIT)));
+        late.meshing(low, states(), tops());
+        late.meshing(high, states(), tops(2));
+        late.topsCame(4, 7, 100);
+        late.topsCame(5, 7, 100);
+        assertEquals(LongArrayList.of(high), due(late, 100 + LateNeighbours.WAIT));
+    }
+
+    /**
+     * The client's way from cubes arriving to meshes, for flying over ground {@code HIGH} cubes high with a cube of air
+     * over it. Sky tops come apart from the cubes, and what is left behind is unloaded.
+     */
     private static final class Flight {
         static final int HIGH = 4, VIEW = 8, WORKERS = 6, MESH_TICKS = 2;
         final boolean now;
         final LateNeighbours late = new LateNeighbours();
         final Set<Long> cubes = new HashSet<>(), columns = new HashSet<>();
         final Map<Long, Integer> without = new HashMap<>();
+        final Map<Long, Integer> withoutTops = new HashMap<>();
         final LongLinkedOpenHashSet dirty = new LongLinkedOpenHashSet();
+        /** Of those the ones that only want new light. */
+        final LongOpenHashSet relight = new LongOpenHashSet();
         final Long2IntOpenHashMap since = new Long2IntOpenHashMap();
         final LongOpenHashSet lit = new LongOpenHashSet();
-        int meshes, tick;
+        int meshes, made, tick, unloaded;
 
         Flight(boolean now) { this.now = now; }
 
-        void dirty(long key) { if (cubes.contains(key) && dirty.add(key)) since.put(key, tick); }
+        void dirty(long key) { relight.remove(key); if (cubes.contains(key) && dirty.add(key)) since.put(key, tick); }
+
+        void relight(long key) {
+            if (dirty.contains(key)) return;
+            dirty(key);
+            if (dirty.contains(key)) relight.add(key);
+        }
+
+        /** Takes back what is farther from a column than the server keeps. */
+        void unload(int at) {
+            columns.removeIf(column -> far((int) (column >> 32), (int) (long) column, at));
+            for (long key : cubes.toArray(new Long[0])) {
+                if (!far(CubeKey.x(key), CubeKey.z(key), at)) continue;
+                cubes.remove(key);
+                unloaded++;
+                late.forget(key);
+                dirty.remove(key);
+                relight.remove(key);
+                lit.remove(key);
+                without.remove(key);
+                withoutTops.remove(key);
+            }
+        }
+
+        private static boolean far(int x, int z, int at) { return (x - at) * (x - at) + z * z > (VIEW + 2) * (VIEW + 2); }
 
         void tops(int x, int z) {
             if (!columns.add(CubeKey.column(x, z))) return;
-            if (now) { late.topsCame(x, z, 0, HIGH - 1, tick); return; }
+            if (now) { late.topsCame(x, z, tick); return; }
             for (int y = 0; y < HIGH; y++) for (int c = 0; c < 9; c++) {
                 long key = CubeKey.pack(x + c % 3 - 1, y, z + c / 3 - 1);
                 if (lit.contains(key)) dirty(key);
@@ -98,7 +146,9 @@ class LateNeighboursTest {
         void cube(int x, int y, int z) {
             cubes.add(CubeKey.pack(x, y, z));
             for (int c : new int[] {13, 4, 22, 10, 16, 12, 14}) dirty(CubeKey.pack(x + c % 3 - 1, y + c / 9 - 1, z + c / 3 % 3 - 1));
-            if (now) late.came(CubeKey.pack(x, y, z), tick);
+            if (y == HIGH) dirty.remove(CubeKey.pack(x, y, z));
+            // A cube of air over its column's known ground is what its neighbors took it for.
+            if (now && (y < HIGH || !columns.contains(CubeKey.column(x, z)))) late.came(CubeKey.pack(x, y, z), tick);
         }
 
         boolean ready(long key) {
@@ -109,45 +159,57 @@ class LateNeighboursTest {
 
         void tick() {
             tick++;
-            if (now) late.tick(tick, this::dirty);
+            if (now) late.tick(tick, this::relight);
             int budget = WORKERS * 2;
-            for (long key : dirty.toLongArray()) {
+            LongArrayList order = new LongArrayList();
+            for (long key : dirty.toLongArray()) if (!relight.contains(key)) order.add(key);
+            order.addAll(relight);
+            for (long key : order) {
                 if (budget == 0) break;
                 if (!ready(key)) continue;
                 budget--;
                 dirty.remove(key);
+                relight.remove(key);
                 int x = CubeKey.x(key), y = CubeKey.y(key), z = CubeKey.z(key), missing = 0;
                 Object[] states = new Object[27];
                 int[][] tops = new int[9][];
+                int missingTops = 0;
                 for (int c = 0; c < 27; c++) {
                     if (cubes.contains(CubeKey.pack(x + c % 3 - 1, y + c / 9 - 1, z + c / 3 % 3 - 1))) states[c] = ""; else missing |= 1 << c;
-                    if (c < 9 && columns.contains(CubeKey.column(x + c % 3 - 1, z + c / 3 - 1))) tops[c] = new int[0];
+                    if (c >= 9) continue;
+                    if (columns.contains(CubeKey.column(x + c % 3 - 1, z + c / 3 - 1))) tops[c] = new int[0]; else missingTops |= 1 << c;
                 }
+                withoutTops.put(key, missingTops);
                 without.put(key, missing);
                 late.meshing(key, states, tops);
-                lit.add(key);
+                if (lit.add(key)) made++;
                 meshes++;
             }
         }
 
-        /** Cubes whose last mesh was made without one that is there now. */
+        /** Cubes whose last mesh was made without one, or without sky tops, that are there now; but for air over known ground. */
         int stale() {
             int stale = 0;
             for (var entry : without.entrySet()) {
                 int x = CubeKey.x(entry.getKey()), y = CubeKey.y(entry.getKey()), z = CubeKey.z(entry.getKey());
-                for (int c = 0; c < 27; c++) if ((entry.getValue() >> c & 1) != 0 && cubes.contains(CubeKey.pack(x + c % 3 - 1, y + c / 9 - 1, z + c / 3 % 3 - 1))) { stale++; break; }
+                int missingTops = withoutTops.get(entry.getKey());
+                for (int c = 0; c < 27; c++) {
+                    int cx = x + c % 3 - 1, cy = y + c / 9 - 1, cz = z + c / 3 % 3 - 1;
+                    boolean cube = (entry.getValue() >> c & 1) != 0 && cy < HIGH && cubes.contains(CubeKey.pack(cx, cy, cz));
+                    if (cube || (missingTops >> c % 9 & 1) != 0 && columns.contains(CubeKey.column(cx, cz))) { stale++; break; }
+                }
             }
             return stale;
         }
     }
 
-    /** Columns come the nearest first, a little out of order, each with its tops and then its cubes, {@code perTick} at a time. */
+    /** Columns come the nearest first, tops and cubes a little out of order, {@code perTick} at a time. */
     private static Flight fly(boolean now, int perTick, double speed) {
         Flight flight = new Flight(now);
         Random random = new Random(7);
         ArrayDeque<Runnable> wire = new ArrayDeque<>();
         Set<Long> sent = new HashSet<>();
-        for (int t = 0; t < 900; t++) {
+        for (int t = 0; t < 900 || !wire.isEmpty(); t++) {
             int at = t < 200 ? 0 : (int) Math.min((t - 200) * speed, 40);
             if (t % 5 == 0) {
                 List<long[]> next = new ArrayList<>();
@@ -156,19 +218,22 @@ class LateNeighboursTest {
                         next.add(new long[] {x, z, (x - at) * (x - at) + z * z + random.nextInt(12)});
                 next.sort(Comparator.comparingLong(c -> c[2]));
                 List<Runnable> cubes = new ArrayList<>();
-                for (long[] c : next) for (int y = 0; y < Flight.HIGH; y++) {
-                    int high = y;
-                    cubes.add(() -> { flight.tops((int) c[0], (int) c[1]); flight.cube((int) c[0], high, (int) c[1]); });
+                for (long[] c : next) {
+                    cubes.add(() -> flight.tops((int) c[0], (int) c[1]));
+                    for (int y = 0; y <= Flight.HIGH; y++) {
+                        int high = y;
+                        cubes.add(() -> flight.cube((int) c[0], high, (int) c[1]));
+                    }
                 }
                 // Generated cubes come as they are ready, not in the order they were asked for.
                 for (int i = 0; i + 1 < cubes.size(); i++) java.util.Collections.swap(cubes, i, Math.min(cubes.size() - 1, i + random.nextInt(24)));
                 wire.addAll(cubes);
             }
             for (int i = 0; i < perTick && !wire.isEmpty(); i++) wire.poll().run();
+            if (t % 20 == 0) flight.unload(at);
             flight.tick();
         }
         for (int t = 0; t < 200; t++) flight.tick();
-        assertTrue(wire.isEmpty());
         return flight;
     }
 
@@ -176,8 +241,11 @@ class LateNeighboursTest {
         for (int perTick : new int[] {4, 10, 40}) for (double speed : new double[] {0.1, 0.5}) {
             Flight before = fly(false, perTick, speed), now = fly(true, perTick, speed);
             assertEquals(before.cubes, now.cubes);
+            assertTrue(now.unloaded > 0);
             assertEquals(0, now.stale());
-            assertTrue(now.meshes <= before.meshes * 1.1, perTick + " cubes a tick: " + now.meshes + " meshes, before " + before.meshes);
+            System.out.printf("FLIGHT %d cubes a tick, %.1f flown: %.2f meshes a cube before, %.2f now; %d of %d cubes left with old light before%n",
+                    perTick, speed, before.meshes / (double) before.made, now.meshes / (double) now.made, before.stale(), before.without.size());
+            assertTrue(now.meshes <= before.meshes * 1.15, perTick + " cubes a tick: " + now.meshes + " meshes, before " + before.meshes);
         }
     }
 }

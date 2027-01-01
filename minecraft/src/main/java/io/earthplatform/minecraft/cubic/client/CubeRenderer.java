@@ -90,7 +90,9 @@ public final class CubeRenderer {
      * vertices turned into huge dark slabs across the view. They are thrown away and meshed again.
      */
     private final LongOpenHashSet staleBuilds = new LongOpenHashSet();
-    private final LateNeighbours late = new LateNeighbours();
+    final LateNeighbours late = new LateNeighbours();
+    /** Dirty cubes that only {@link #late} asks for: they have a mesh, and wait for those that have none or show old blocks. */
+    private final LongOpenHashSet relight = new LongOpenHashSet();
     /** Cubes whose current contents have a mesh (or need none), so far terrain can leave them out. */
     private final LongOpenHashSet compiled = new LongOpenHashSet();
     private final OwnedResultQueue<CubeMesher.Built> built = new OwnedResultQueue<>(CubeMesher.Built::free);
@@ -227,6 +229,18 @@ public final class CubeRenderer {
     private final Long2IntOpenHashMap meshFailures = new Long2IntOpenHashMap(), meshRetryAt = new Long2IntOpenHashMap();
 
     private void markDirty(long key) {
+        relight.remove(key);
+        mark(key);
+    }
+
+    /** As {@link #markDirty}, for a cube that is lit by what was there when it was meshed. */
+    private void relight(long key) {
+        boolean waits = dirty.contains(key);
+        mark(key);
+        if (!waits && dirty.contains(key)) relight.add(key);
+    }
+
+    private void mark(long key) {
         if (lookup.apply(key) == null) return;
         if (dirty.add(key)) dirtySince.put(key, ticks);
         versions.addTo(key, 1);
@@ -298,6 +312,7 @@ public final class CubeRenderer {
         snapshots.invalidate(key);
         staleDropped.remove(key);
         late.forget(key);
+        relight.remove(key);
         dirty.remove(key);
         dirtySince.remove(key);
         versions.remove(key);
@@ -350,7 +365,8 @@ public final class CubeRenderer {
     }
 
     void topsChanged(int cubeX, int cubeZ, int[] old, int[] now) {
-        if (old == null) { firstTops(cubeX, cubeZ); return; }
+        // Cubes round it that were meshed before then guessed them.
+        if (old == null) { late.topsCame(cubeX, cubeZ, ticks); return; }
         int low = Integer.MAX_VALUE, high = Integer.MIN_VALUE;
         for (int i = 0; i < 256; i++) {
             if (old[i] == now[i]) continue;
@@ -361,14 +377,6 @@ public final class CubeRenderer {
         for (int cy = (low >> 4) - 1; cy <= (high >> 4) + 1; cy++) {
             for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) markDirty(CubeKey.pack(cubeX + dx, cy, cubeZ + dz));
         }
-    }
-
-    /** A column's tops came for the first time: cubes beside it meshed before then guessed them. In the band the player is sent. */
-    private void firstTops(int cubeX, int cubeZ) {
-        var player = Minecraft.getInstance().player;
-        if (player == null) return;
-        int cy = player.getBlockY() >> 4, reach = Cubic.VERTICAL_RADIUS + 1;
-        late.topsCame(cubeX, cubeZ, cy - reach, cy + reach, ticks);
     }
 
     /** Light the last compile computed for this position, or -1 when its cube is not lit yet. Any thread. */
@@ -384,7 +392,7 @@ public final class CubeRenderer {
     public void tick() {
         if (world != null) world.drainLocalPipe();
         ticks++;
-        late.tick(ticks, this::markDirty);
+        late.tick(ticks, this::relight);
         if (visibilityNarrowPending && ticks - lastNarrowFlushTick >= 4) {
             visibilityNarrowPending = false;
             lastNarrowFlushTick = ticks;
@@ -437,6 +445,7 @@ public final class CubeRenderer {
                         double later = ViewOrder.later(dx, dz, lookX, lookZ, 1.5);
                         distance = (long) (distance * later * later);
                     }
+                    if (relight.contains(key)) distance = afterFirst(distance);
                     if (readyCount == scheduleReadyScratch.length) {
                         int grown = readyCount * 2;
                         scheduleReadyScratch = Arrays.copyOf(scheduleReadyScratch, grown);
@@ -480,6 +489,9 @@ public final class CubeRenderer {
         }
     }
 
+    /** Further off than any cube in reach is. */
+    static long afterFirst(long distance) { return distance + (1L << 39); }
+
     /** Distance in the high bits and the index below, so one primitive sort orders them. */
     static long orderEntry(long distance, int index) { return Math.min(distance, 1L << 40) << 22 | index; }
 
@@ -516,6 +528,7 @@ public final class CubeRenderer {
     private void compileEmpty(long key) {
         unretire(key);
         late.forget(key);
+        relight.remove(key);
         staleDropped.remove(key);
         setVisibility(key, CubeCaves.OPEN);
         Mesh mesh = meshes.remove(key);
@@ -549,6 +562,7 @@ public final class CubeRenderer {
         Cube center = world.cube(key);
         dirty.remove(key);
         dirtySince.remove(key);
+        relight.remove(key);
         if (center == null) return;
         if (center.isEmpty()) { compileEmpty(key); return; }
         long start = System.nanoTime();
@@ -1118,6 +1132,7 @@ public final class CubeRenderer {
         // Only as the level closes, when Flywheel's manager for it goes too (FlywheelCompat.levelClosed): nothing to relight.
         light.clear();
         late.clear();
+        relight.clear();
         visibility.clear();
         reached = null;
         caveSeen = null;

@@ -95,6 +95,33 @@ class CubeRendererTest {
         assertEquals(List.of(2, 1), submitted);
     }
 
+    /** Ground far below in flight, or a world that comes before the player is in it: every cube of the column that guessed its sky is lit again. */
+    @Test void skyTopsWakeCubesAtAnyHeightAndWithoutAPlayer() {
+        Long2ObjectOpenHashMap<Cube> cubes = new Long2ObjectOpenHashMap<>();
+        CubeRenderer renderer = new CubeRenderer(cubes::get);
+        for (int y : new int[] {-300, 2, 550}) {
+            Cube cube = cube(5, y, -7, true);
+            cubes.put(cube.key, cube);
+            int[][] tops = new int[9][0];
+            tops[5] = null;
+            Object[] states = new Object[27];
+            java.util.Arrays.fill(states, "");
+            renderer.late.meshing(cube.key, states, tops);
+        }
+        renderer.topsChanged(6, -7, null, new int[256]);
+        var woken = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+        renderer.late.tick(LateNeighbours.WAIT, woken::add);
+        assertEquals(cubes.keySet(), woken);
+    }
+
+    /** Cubes meshed again only for their light have something to show, and wait for those that have nothing yet. */
+    @Test void cubesThatOnlyWantNewLightComeAfterAllOthers() {
+        long[] order = {CubeRenderer.orderEntry(CubeRenderer.afterFirst(0), 0), CubeRenderer.orderEntry(CubeRenderer.afterFirst(9), 1), CubeRenderer.orderEntry(1L << 30, 2)};
+        List<Integer> submitted = new ArrayList<>();
+        CubeRenderer.submitNearest(order, new CubeWorkBudget(0, 1_000_000L, 3), () -> 0, submitted::add);
+        assertEquals(List.of(2, 0, 1), submitted);
+    }
+
     @Test void everyPickGoesWhileTheBudgetLasts() {
         long[] order = {CubeRenderer.orderEntry(300, 0), CubeRenderer.orderEntry(200, 1), CubeRenderer.orderEntry(1L << 50, 2)};
         List<Integer> submitted = new ArrayList<>();

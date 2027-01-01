@@ -6,6 +6,8 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import io.earthplatform.minecraft.cubic.CubeEdgeScene;
 import io.earthplatform.minecraft.cubic.gen.SurfacePacketFixtures;
+import io.earthplatform.minecraft.cubic.zoom.ZoomReducedHalo;
+import io.earthplatform.minecraft.cubic.zoom.ZoomTileData;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -21,10 +23,16 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.BlockAndTintGetter;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.PalettedContainerRO;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -87,6 +95,7 @@ class CubeMeshEdgeTest {
             BlockPos pos = new BlockPos(x, 4, 8);
             SkyLight faces = new SkyLight();
             renderer.tesselateWithAO(view, new TopFace(), view.getBlockState(pos), pos, new PoseStack(), faces, true, RandomSource.create(1), 1, OverlayTexture.NO_OVERLAY);
+            if (faces.corners.isEmpty()) continue; // covered
             assertEquals(4, faces.corners.size());
             light[x] = faces.corners.stream().mapToInt(i -> i).average().orElseThrow() / 16;
         }
@@ -100,6 +109,37 @@ class CubeMeshEdgeTest {
             if (!Arrays.equals(all, edge)) wrong.append("\n  sea ").append(depth).append(" deep: ").append(all[8]).append(" with everything loaded; at the edge, west to east ").append(Arrays.toString(edge));
         }
         assertEquals("", wrong.toString());
+    }
+
+    /**
+     * Daylight on a wall that faces rock not loaded is for that wall: the floor that meets it reads the same places at its
+     * corners, and had daylight in a closed room and by a quay.
+     */
+    @Test void noDaylightComesThroughTheWallAtTheEdge() {
+        for (var ground : List.of(CubeEdgeScene.room(), CubeEdgeScene.quay())) {
+            double[] all = bed(ground, c -> true), edge = bed(ground, c -> c != 14);
+            assertArrayEquals(Arrays.copyOfRange(all, 6, 16), Arrays.copyOfRange(edge, 6, 16));
+        }
+    }
+
+    /** Air over a zoom tile is known to be air, and light goes that way over a partition and round a roof. */
+    @Test void emptyHalosOfAZoomTileAreAir() {
+        CubeEdgeScene.Ground yard = (x, y, z) -> y <= 4 || x == 18 ? CubeEdgeScene.STONE : x == 20 && y == 15 && z == 8 ? Blocks.GLOWSTONE.defaultBlockState() : CubeEdgeScene.AIR;
+        PalettedContainer<BlockState>[] states = CubeEdgeScene.of(yard, c -> c >= 9 && c < 18).states;
+        int[][] tops = new int[9][256];
+        for (int[] column : tops) Arrays.fill(column, 40);
+        // Over the middle column lies rock, over the others nothing.
+        byte[][] halo = new byte[9][];
+        Arrays.fill(halo, ZoomReducedHalo.EMPTY);
+        halo[4] = ZoomReducedHalo.UNIFORM_OPAQUE;
+        for (boolean wall : new boolean[] {false, true}) {
+            byte[][] over = wall ? halo : null;
+            @SuppressWarnings("unchecked") PalettedContainerRO<Holder<Biome>>[] biomes = new PalettedContainerRO[9];
+            var tile = new ZoomTileData(0, 0, 0, 0, ZoomTileData.Status.READY, Arrays.copyOfRange(states, 9, 18), biomes, tops, 0, 0, over, null);
+            BlockAndTintGetter view = CubeMesher.view(ZoomPatch.snapshot(tile, 0, Vec3.ZERO, false));
+            // One up, five across and one down from the lamp.
+            assertEquals(8, view.getBrightness(LightLayer.BLOCK, new BlockPos(15, 15, 8)));
+        }
     }
 
     /** The water's own surface goes on past the edge with no wall, and is lit as the rest of it. */
@@ -116,6 +156,6 @@ class CubeMeshEdgeTest {
         for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) assertTrue(view.getBlockState(new BlockPos(16, y, z)).isAir());
         BlockPos pastTheTop = new BlockPos(16, 8, 0);
         assertTrue(view.getBlockState(pastTheTop.west()).is(CubeEdgeScene.STONE.getBlock()));
-        assertTrue(view.getBrightness(net.minecraft.world.level.LightLayer.SKY, pastTheTop) >= 12);
+        assertTrue(view.getBrightness(LightLayer.SKY, pastTheTop) >= 12);
     }
 }

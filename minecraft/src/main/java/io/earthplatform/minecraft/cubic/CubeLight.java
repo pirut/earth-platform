@@ -157,7 +157,7 @@ public final class CubeLight {
      * Cubes not loaded, for the light to pass or not: as the loaded one beside them ends. Its rock, its water, a cave or
      * an overhang goes on past the edge, as far under the column's own sky top as it is under the edge's, and over that is
      * air. Read as air, they let light spread sideways under the ground, round walls and into caves. A lamp at the edge is
-     * not repeated. Only for the light: the field's blocks there are no one's to draw.
+     * not repeated, only what water it stands in. Only for the light: the field's blocks there are no one's to draw.
      */
     private static void fillMissing(Field field, @Nullable PalettedContainer<BlockState>[] containers, @Nullable byte[][] reduced, int cy) {
         BlockState[] states = field.states;
@@ -174,14 +174,19 @@ public final class CubeLight {
                 for (int y = cubeY * 16, end = Math.min(y + 15, top); y <= end; y++) {
                     int atY = Math.clamp(y - top + edgeTop, fromY * 16, fromY * 16 + 15);
                     int to = index(toX, y, toZ), at = index(atX, atY, atZ);
-                    BlockState edge = atY > edgeTop ? STONE : states[at];
-                    boolean lamp = edge.getLightEmission() > 0;
-                    if (lamp) edge = opacity(edge) >= 15 ? STONE : AIR;
+                    BlockState there = atY > edgeTop ? STONE : states[at], edge = there;
+                    if (edge.getLightEmission() > 0) edge = opacity(edge) >= 15 ? STONE : unlit(edge);
                     states[to] = edge;
-                    if (reduced != null) field.reducedOpacity[to] = atY > edgeTop || lamp ? (byte) opacity(edge) : field.reducedOpacity[at];
+                    if (reduced != null) field.reducedOpacity[to] = atY > edgeTop || edge != there ? (byte) opacity(edge) : field.reducedOpacity[at];
                 }
             }
         }
+    }
+
+    /** The water a lamp stands in, as a sea pickle does, or air. Lava is a lamp itself. */
+    private static BlockState unlit(BlockState lamp) {
+        BlockState fluid = lamp.getFluidState().createLegacyBlock();
+        return fluid.getLightEmission() > 0 ? AIR : fluid;
     }
 
     private static boolean there(@Nullable PalettedContainer<BlockState>[] containers, @Nullable byte[][] reduced, int c) {
@@ -200,22 +205,61 @@ public final class CubeLight {
     }
 
     /**
-     * A wall of the middle cube that faces rock not loaded is drawn until that cube comes, and is no black hole until then:
-     * it is as light as open water is at its depth under the ground's top.
+     * A face of the middle cube's rock that looks into rock not loaded is drawn until that cube comes, and is no black hole
+     * until then: it is as light as open water is at its depth under the column's top, and ground that is the top row of its
+     * cube as light as {@link #overGround} says. Only for that face: the faces of
+     * floors, roofs and walls that meet it read the same places at their corners, and daylight would shine through the
+     * rock into a closed room. So it is never lighter than the open places next to the face, and stays dark where there is
+     * no such face.
      */
     private static void lightWalls(Field field, @Nullable PalettedContainer<BlockState>[] containers, @Nullable byte[][] reduced, int cy) {
         int baseY = (cy - 1) << 4;
-        for (int side = 0; side < 4; side++) {
-            if (there(containers, reduced, side == 0 ? 10 : side == 1 ? 12 : side == 2 ? 14 : 16)) continue;
-            for (int along = 16; along < 32; along++) {
-                int x = side == 1 ? 15 : side == 2 ? 32 : along, z = side == 0 ? 15 : side == 3 ? 32 : along;
-                int top = field.tops[z * SIZE + x] - baseY;
-                for (int y = 16, end = Math.min(31, top); y <= end; y++) {
-                    int i = index(x, y, z), light = 14 - (top - y);
-                    if (light > field.sky[i] && opacity(field.states[i]) >= 15) field.sky[i] = (byte) light;
-                }
+        for (int axis = 0; axis < 3; axis++) for (int toward = -1; toward <= 1; toward += 2) {
+            if (there(containers, reduced, 13 + toward * (axis == 0 ? 1 : axis == 1 ? 3 : 9))) continue;
+            // From the place outside to the one in the middle cube, and along the face.
+            int in = -toward * (axis == 0 ? 1 : axis == 1 ? STRIDE : AREA), side = axis == 0 ? STRIDE : 1, up = axis == 2 ? STRIDE : AREA;
+            int out = toward < 0 ? 15 : 32;
+            byte[] over = axis == 2 && toward > 0 ? overGround(field, containers, reduced, baseY) : null;
+            for (int a = 16; a < 32; a++) for (int b = 16; b < 32; b++) {
+                int x = axis == 0 ? out : a, z = axis == 1 ? out : axis == 0 ? a : b, y = axis == 2 ? out : b;
+                int top = field.tops[z * SIZE + x];
+                if (top < baseY + y) continue;
+                int i = index(x, y, z), light = over != null ? over[z * SIZE + x] : 14 - (top - baseY - y);
+                if (light <= field.sky[i] || opacity(field.states[i]) < 15 || opacity(field.states[i + in]) < 15) continue;
+                light = Math.min(light, darkest(field, i + in, side, up));
+                if (light > field.sky[i]) field.sky[i] = (byte) light;
             }
         }
+    }
+
+    /**
+     * The sky light right over the middle cubes if the ground that ends with them went on under trees or a bridge, and not
+     * up into a hill: it comes down from the columns' tops and in from the sides, and never gets into the rock itself.
+     */
+    private static byte[] overGround(Field field, @Nullable PalettedContainer<BlockState>[] containers, @Nullable byte[][] reduced, int baseY) {
+        byte[] light = new byte[SIZE * SIZE];
+        boolean[] open = new boolean[SIZE * SIZE];
+        for (int z = 0, at = 0; z < SIZE; z++) for (int x = 0; x < SIZE; x++, at++) {
+            int i = index(x, 32, z), top = field.tops[at];
+            if (opacity(field.states[i]) < 15) { light[at] = field.sky[i]; continue; }
+            open[at] = !there(containers, reduced, 18 + (z >> 4) * 3 + (x >> 4));
+            if (open[at]) light[at] = (byte) Math.max(0, 14 - (top - baseY - 32));
+        }
+        for (int z = 0, at = 0; z < SIZE; z++) for (int x = 0; x < SIZE; x++, at++)
+            if (open[at]) light[at] = (byte) Math.max(light[at], Math.max(x > 0 ? light[at - 1] : 0, z > 0 ? light[at - SIZE] : 0) - 1);
+        for (int z = SIZE - 1, at = SIZE * SIZE - 1; z >= 0; z--) for (int x = SIZE - 1; x >= 0; x--, at--)
+            if (open[at]) light[at] = (byte) Math.max(light[at], Math.max(x < SIZE - 1 ? light[at + 1] : 0, z < SIZE - 1 ? light[at + SIZE] : 0) - 1);
+        return light;
+    }
+
+    /** The least sky light of the eight places round one in a face that light passes, 15 if there is none. */
+    private static int darkest(Field field, int at, int side, int up) {
+        int light = 15;
+        for (int u = -up; u <= up; u += up) for (int s = -side; s <= side; s += side) {
+            int i = at + u + s;
+            if (field.sky[i] < light && opacity(field.states[i]) < 15) light = field.sky[i];
+        }
+        return light;
     }
 
     private static void light(Field field, @Nullable PalettedContainer<BlockState>[] containers, @Nullable int[][] tops, int cy) {
