@@ -421,18 +421,12 @@ public final class HarborWalls {
                     ground += metres;
                     grounds++;
                     highest = Math.max(highest, metres);
-                    for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) {
-                        int i = x + (int) Math.round(a * BESIDE / east[y]), j = y + (int) Math.round(b * BESIDE / north), next = j * width + i;
-                        if (i >= 0 && j >= 0 && i < width && j < height && (codes[next] == WATER || codes[next] == NO_DATA)) water = Math.min(water, metres(i, j));
-                    }
+                    water = Math.min(water, beside(x, y, BESIDE));
                 }
             }
             if (grounds == 0) { ground = highest = metres(first % width, first / width); grounds = 1; }
-            // A pier a pixel wide may slip between the places that are read.
-            if (water == Double.POSITIVE_INFINITY) for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) {
-                int next = first + b * width + a;
-                if (codes[next] == WATER || codes[next] == NO_DATA) water = Math.min(water, metres(next % width, next / width));
-            }
+            // A pier a pixel wide may slip between the places that are read; and right beside it the water has the pier's own height.
+            for (double off = BESIDE; water == Double.POSITIVE_INFINITY && off > north; off /= 2) water = beside(first % width, first / width, off);
             boolean bridge = decks > DECK * count;
             int places = places(root, roots);
             // Out from the land: the blunt tip of a headland is long along the shore alone.
@@ -451,6 +445,16 @@ public final class HarborWalls {
             judged.accept(new Piece(count, latitude(top + first / width), longitude(left + first % width), length, across, (double) built / count, (double) bared / Math.max(1, sides),
                     places, bridge, ground / grounds, highest, water, (double) wild / count, homes / count, wall));
             return wall;
+        }
+
+        /** The lowest water in eight places some metres from one, or infinity for none. */
+        private double beside(int x, int y, double metres) {
+            double water = Double.POSITIVE_INFINITY;
+            for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) {
+                int i = x + (int) Math.round(a * metres / east[y]), j = y + (int) Math.round(b * metres / north), next = j * width + i;
+                if (i >= 0 && j >= 0 && i < width && j < height && (codes[next] == WATER || codes[next] == NO_DATA)) water = Math.min(water, metres(i, j));
+            }
+            return water;
         }
 
         /** Whether the sea lies beside a piece: at one of {@value #SEAS} places along it at most, in the order of its pixels. */
