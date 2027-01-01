@@ -152,6 +152,12 @@ public final class CityFixture {
         infill.every = 0;
     }
 
+    /** Has a tile far from everything laid for now, and then again: one more of {@link CityInfill#laid}. */
+    public static void move(CityInfill infill) {
+        int laid = infill.laid();
+        for (int seen = -2; infill.laid() == laid; seen--) infill.lack(0, 0, true, seen);
+    }
+
     /** A tile of {@link RoadMap}, at its zoom, for worlds that have their roads taken out of the ground. */
     public static void writeRoads(Path world, int x, int y, byte[] bytes) throws IOException {
         write(world.resolve("roads"), x, y, "20260101_000000_pt", bytes);

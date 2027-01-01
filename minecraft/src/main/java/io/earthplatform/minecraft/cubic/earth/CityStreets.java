@@ -133,8 +133,14 @@ final class CityStreets {
         this.resolve = resolve;
     }
 
-    /** The key of a square for what goes by the houses in it. */
-    private long town(int cx, int cz) { return ((long) cx << 32) ^ (cz & 0xffffffffL) ^ terrain.housesLaid() * 0x9E3779B97F4A7C15L; }
+    /** The key of a square for what goes by the houses in it, as they were laid by {@code laid}. */
+    private static long town(int cx, int cz, int laid) { return ((long) cx << 32) ^ (cz & 0xffffffffL) ^ laid * 0x9E3779B97F4A7C15L; }
+    /** What is known of a square already, or null. It lacks what the houses in and round it lack. */
+    private <V> V known(RotatingCache<Long, V> kept, long key, int laid, int cx, int cz) {
+        V known = kept.get(key);
+        if (known != null) terrain.housesKept(laid, (cx - 1) * LOT, (cz - 1) * LOT, 3 * LOT);
+        return known;
+    }
 
     void shed() {
         nodes.shed();
@@ -315,8 +321,9 @@ final class CityStreets {
      * by what is missing, but not below the ground. If that is too much they stay as they are, and end at the deck.
      */
     private Pass[] passes(int cx, int cz) {
-        long key = town(cx, cz);
-        Pass[] known = passes.get(key);
+        int laid = terrain.housesLaid();
+        long key = town(cx, cz, laid);
+        Pass[] known = known(passes, key, laid, cx, cz);
         if (known != null) return known;
         List<Pass> found = new ArrayList<>();
         List<Road> roads = query.at(cx * LOT, cz * LOT, LOT).roads();
@@ -606,8 +613,9 @@ final class CityStreets {
     // Doors ---------------------------------------------------------------------------------------
 
     private Door[] doors(int cx, int cz) {
-        long key = town(cx, cz);
-        Door[] known = doors.get(key);
+        int laid = terrain.housesLaid();
+        long key = town(cx, cz, laid);
+        Door[] known = known(doors, key, laid, cx, cz);
         if (known != null) return known;
         List<Door> found = new ArrayList<>();
         for (var building : houses.at(cx * LOT, cz * LOT, LOT).buildings()) {
@@ -674,8 +682,9 @@ final class CityStreets {
 
     private Lots lots(int x, int z) {
         int cx = Math.floorDiv(x, LOT), cz = Math.floorDiv(z, LOT);
-        long key = town(cx, cz);
-        Lots known = lots.get(key);
+        int laid = terrain.housesLaid();
+        long key = town(cx, cz, laid);
+        Lots known = known(lots, key, laid, cx, cz);
         if (known != null) return known;
         int x0 = cx * LOT, z0 = cz * LOT, count = 0;
         long[] rows = new long[LOT];
@@ -735,8 +744,9 @@ final class CityStreets {
      * tall ones. A farm with large sheds has neither.
      */
     private double core(int cx, int cz) {
-        long key = town(cx, cz);
-        Double known = cores.get(key);
+        int laid = terrain.housesLaid();
+        long key = town(cx, cz, laid);
+        Double known = known(cores, key, laid, cx, cz);
         if (known != null) return known;
         Lots here = lots(cx * LOT, cz * LOT);
         double share = here.count / (double) (LOT * LOT);
@@ -828,7 +838,10 @@ final class CityStreets {
         int laid = terrain.housesLaid();
         if (now.laid != laid) designs = now = new Designs(laid, new RotatingCache<>(8192));
         CityRoads design = now.kept.get(road);
-        if (design != null) return design;
+        if (design != null) {
+            terrain.housesKept(laid, (int) Math.floor((road.x() + road.endX()) / 2) - LOT, (int) Math.floor((road.z() + road.endZ()) / 2) - LOT, 2 * LOT);
+            return design;
+        }
         RoadInfo info = road.info();
         double scale = scale(road);
         design = CityRoads.design(road, rank, scale, info == null || road.dirt() || fast(road) ? null : section(road, info, rank, scale));

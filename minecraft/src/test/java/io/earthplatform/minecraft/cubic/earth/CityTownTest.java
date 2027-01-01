@@ -141,12 +141,155 @@ class CityTownTest {
         }
     }
 
+    private static CityInfill infill(CityEarthGenerator city) throws Exception {
+        var infill = CityEarthGenerator.class.getDeclaredField("infill");
+        infill.setAccessible(true);
+        return (CityInfill) infill.get(city);
+    }
+
+    /** Each cube says that it lacks houses, whoever made before what it finds in the memories. */
+    @Test void everyCubeOfATownLaidForNowSaysSo() throws Exception {
+        GeoPoint home = new GeoPoint(49.5, 10.5);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, home.latitude(), home.longitude(), (dx, dz) -> 30, (dx, dz) -> WorldCoverSource.BUILT_UP);
+             var server = io.earthplatform.geography.globe.HeightMapFixture.town((x, y) -> 320); var map = server.map(save.resolve("cache"), true)) {
+            server.down = true;
+            CityEarthGenerator city = measured(world, home, save, map);
+            StructureSitesTest.Drawn drawn = streets(city, home).save(save);
+            CityFixture.fillIn(save);
+            int x = (int) drawn.x, z = (int) drawn.z, cx = x >> 4, cz = z >> 4, low = city.surfaceY(x, z) >> 4;
+            // First with cold memories, then with what the first made, then on a thread that has never lacked anything.
+            for (int round = 0; round < 3; round++) {
+                java.util.concurrent.Callable<Void> all = () -> {
+                    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
+                        for (int cy = low - 2; cy < low + 4; cy++) {
+                            long mark = city.lackMark();
+                            city.generate(cx + i, cy, cz + j, new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+                            var lacked = city.lackedSince(mark);
+                            assertTrue(lacked != null && lacked.getAsBoolean(), "cube " + i + ", " + (cy - low) + ", " + j);
+                        }
+                        long mark = city.lackMark();
+                        city.extraColumnTop(cx + i, cz + j);
+                        assertNotNull(city.lackedSince(mark));
+                        mark = city.lackMark();
+                        city.skyTopsColumn(cx + i, cz + j);
+                        assertNotNull(city.lackedSince(mark));
+                    }
+                    return null;
+                };
+                if (round < 2) all.call();
+                else try (var other = java.util.concurrent.Executors.newSingleThreadExecutor()) { other.submit(all).get(); }
+            }
+        }
+    }
+
+    /** What plans are made of lacks the same when it comes out of a memory. */
+    @Test void whatIsKeptOfATownLaidForNowSaysSo() throws Exception {
+        GeoPoint home = new GeoPoint(49.5, 10.5);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, home.latitude(), home.longitude(), (dx, dz) -> 30, (dx, dz) -> WorldCoverSource.BUILT_UP);
+             var server = io.earthplatform.geography.globe.HeightMapFixture.town((x, y) -> 320); var map = server.map(save.resolve("cache"), true)) {
+            server.down = true;
+            CityEarthGenerator city = measured(world, home, save, map);
+            StructureSitesTest.Drawn drawn = streets(city, home).save(save);
+            CityFixture.fillIn(save);
+            int x = (int) drawn.x, z = (int) drawn.z, cx = x >> 4, cz = z >> 4;
+            int west = x & ~127, north = z & ~127;
+            var around = city.surroundings(west - 192, north - 192, 512);
+            var road = around.roads().stream().filter(r -> r.kind().equals("minor") && Math.abs((r.x() + r.endX()) / 2 - x) < 200).findFirst().orElseThrow();
+            var memories = new java.util.LinkedHashMap<String, Runnable>();
+            memories.put("the shore's surroundings", () -> city.surroundings(west - 192, north - 192, 512));
+            memories.put("the shore's town", () -> city.town(west, north, around));
+            memories.put("the shore's evidence", () -> city.shoreEvidence(west, north, around));
+            memories.put("the usual height", () -> city.typicalHeight(x, z));
+            memories.put("how much is built on", () -> city.streets().coverage(x, z));
+            memories.put("the doors", () -> city.streets().entrances(cx << 4, cz << 4, -1));
+            memories.put("the ways under bridges", () -> city.streets().field(x, z, 16));
+            memories.put("a street's profile", () -> city.streets().design(road, CityPlan.rank("minor")));
+            for (var memory : memories.entrySet()) {
+                memory.getValue().run();
+                long mark = city.lackMark();
+                memory.getValue().run();
+                assertNotNull(city.lackedSince(mark), memory.getKey());
+            }
+        }
+    }
+
+    /** Roots of trees in a far column look at their own cell only. A second list of them finds the map that the first one read. */
+    @Test void rootsInATownLaidForNowSaySo() throws Exception {
+        GeoPoint home = new GeoPoint(49.5, 10.5);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, home.latitude(), home.longitude(), (dx, dz) -> 30, (dx, dz) -> WorldCoverSource.BUILT_UP);
+             var server = io.earthplatform.geography.globe.HeightMapFixture.town((x, y) -> 320); var map = server.map(save.resolve("cache"), true)) {
+            server.down = true;
+            CityEarthGenerator city = measured(world, home, save, map);
+            StructureSitesTest.Drawn drawn = streets(city, home).save(save);
+            CityFixture.fillIn(save);
+            int x = (int) drawn.x, z = (int) drawn.z, cx = x >> 4, cz = z >> 4;
+            var begin = CityEarthGenerator.class.getDeclaredMethod("beginFarJob", int.class, int.class, int.class, boolean.class);
+            var cell = CityEarthGenerator.class.getDeclaredMethod("placementCell", int.class, int.class);
+            begin.setAccessible(true);
+            cell.setAccessible(true);
+            Object job = begin.invoke(city, 1, x >> 5, z >> 5, false);
+            for (var cursor : java.util.Map.of("groundCursor", 324, "surfaceCursor", 256).entrySet()) {
+                var field = job.getClass().getDeclaredField(cursor.getKey());
+                field.setAccessible(true);
+                field.setInt(job, cursor.getValue());
+            }
+            for (int i = 0; i < 3; i++) {
+                long mark = city.lackMark();
+                cell.invoke(city, (cx << 4) + 2 + 5 * i, (cz << 4) + 3);
+                assertNotNull(city.lackedSince(mark), "root " + i);
+            }
+            // The houses are laid again between two roots: the second has the new ones, and not the first one's map.
+            var input = job.getClass().getDeclaredField("treeInput");
+            input.setAccessible(true);
+            Object old = input.get(job);
+            assertNotNull(old);
+            CityFixture.move(infill(city));
+            cell.invoke(city, (cx << 4) + 2, (cz << 4) + 3);
+            assertNotSame(old, input.get(job));
+        }
+    }
+
+    /** What is at hand of a town is given for the houses as they are now, also when they come just then. */
+    @Test void noOldPlanIsGivenOnceTheHeightsAreThere() throws Exception {
+        GeoPoint home = new GeoPoint(49.5, 10.5);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, home.latitude(), home.longitude(), (dx, dz) -> 30, (dx, dz) -> WorldCoverSource.BUILT_UP);
+             var server = io.earthplatform.geography.globe.HeightMapFixture.town((x, y) -> 320); var map = server.map(save.resolve("cache"), true)) {
+            server.down = true;
+            CityEarthGenerator city = measured(world, home, save, map);
+            StructureSitesTest.Drawn drawn = streets(city, home).save(save);
+            CityFixture.fillIn(save);
+            int x = (int) drawn.x, z = (int) drawn.z;
+            var b = city.nearby(x - 128, z - 128, 256).buildings().stream().max(java.util.Comparator.comparingInt(CitySource.Building::height)).orElseThrow();
+            double[] ring = b.rings().getFirst();
+            int mx = (int) ((ring[0] + ring[4]) / 2), mz = (int) ((ring[1] + ring[5]) / 2), before = city.skyTopY(mx, mz);
+            server.up();
+            // Nobody asks this world, so it does not know of them yet.
+            List<double[]> corners = List.of(new double[] {home.latitude() + .05, home.longitude() - .05}, new double[] {home.latitude() - .05, home.longitude() + .05});
+            for (long end = System.nanoTime() + 20_000_000_000L; !map.laidOut() || !map.ready(map.needs(corners, 0)); Thread.sleep(5)) assertTrue(System.nanoTime() < end, "the heights never came");
+            assertEquals(0, city.housesLaid());
+            long mark = city.lackMark();
+            int after = city.skyTopY(mx, mz);
+            assertEquals(1, city.housesLaid());
+            assertTrue(after > before + 10, before + " to " + after);
+            assertNull(city.lackedSince(mark), "whole from the first time on");
+            // And if they come while it is looked for, it is looked for once more, and only once.
+            CityInfill infill = infill(city);
+            List<Integer> asked = new ArrayList<>();
+            int got = city.town(laid -> {
+                asked.add(laid);
+                CityFixture.move(infill);
+                return laid;
+            }, x, z, 16);
+            assertEquals(2, asked.size());
+            assertEquals(asked.getFirst() + 1, asked.getLast());
+            assertEquals(asked.getLast(), got);
+        }
+    }
+
     private CityEarthGenerator measured(EarthShorelineTest.SyntheticWorld world, GeoPoint home, Path save, io.earthplatform.geography.globe.BuildingHeightMap map) throws Exception {
         CityEarthGenerator city = new CityEarthGenerator(1234, EarthShorelineTest.biomes, EarthSettings.at(home.latitude(), home.longitude()), world.tiles, world.cover, null, null, null, null, save, false,
                 CityEarthGenerator.Style.STREETS_V4, map, true);
-        var infill = CityEarthGenerator.class.getDeclaredField("infill");
-        infill.setAccessible(true);
-        CityFixture.hurry((CityInfill) infill.get(city));
+        CityFixture.hurry(infill(city));
         return city;
     }
     private List<Path> surveys() throws Exception {

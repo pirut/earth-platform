@@ -15,7 +15,6 @@ import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -99,8 +98,16 @@ public final class CityInfill {
     private static final int BESIDE = 8;
     /** How long data is waited for before a tile is laid without it for now. */
     long patience = 20_000_000_000L;
-    /** Most tiles laid without all their data that are remembered. Past that the oldest is laid again. */
-    private static final int MOST_LACKING = 512;
+    /**
+     * Most tiles laid without all their data that are remembered. Past that the older half is laid again, all at once: a tile
+     * forgotten any other way would pass for a whole one. It is far more than a world has in use, as letting one go makes
+     * everything again that lacks any.
+     */
+    int most = 1 << 14;
+    /** Most of them for which it is looked at once whether their heights have come. The others have their turn the next time. */
+    int looks = 512;
+    /** Lets tests put a file where a survey is about to be saved. */
+    Runnable saving = () -> {};
     /** How often it is looked whether that data has come. */
     long every = 1_000_000_000L;
 
@@ -111,22 +118,30 @@ public final class CityInfill {
     private final AtomicLong next = new AtomicLong(System.nanoTime());
     /** Read by tests of what was made, which may outlive this. Only moves with {@link #lacking}, and before it. */
     private final AtomicInteger arrivals = new AtomicInteger();
-    /** The tiles laid without all their data. Never changed in place: one reading holds together. */
-    private volatile State lacking = new State(0, Map.of());
+    /**
+     * The tiles laid without all their data. One is added in place, before anybody is given its houses. None is taken out but
+     * with a new number and a new map, so that one reading holds together.
+     */
+    private volatile State lacking = new State(0, new ConcurrentHashMap<>());
+    /** How many tiles were laid for now, and the one whose turn it is to be looked at. */
+    private long laidForNow;
+    private volatile int turn;
     private volatile IntConsumer told = asOf -> {};
 
     /** A tile laid for now: what it lacks, and how many refused files had come before it was read. */
     static final class Lack {
         final int tx, ty, seen;
         final boolean cover;
-        Lack(int tx, int ty, boolean cover, int seen) {
+        final long at;
+        Lack(int tx, int ty, boolean cover, int seen, long at) {
+            this.at = at;
             this.tx = tx;
             this.ty = ty;
             this.cover = cover;
             this.seen = seen;
         }
     }
-    private record State(int asOf, Map<Long, Lack> tiles) {}
+    private record State(int asOf, ConcurrentHashMap<Long, Lack> tiles) {}
     /** The houses to add to a tile, and what they were laid without, or null. */
     record Filled(List<CityTile.Building> houses, Lack lack) {}
 
@@ -243,7 +258,7 @@ public final class CityInfill {
     /**
      * The houses to add to a tile, in its own units.
      *
-     * @param map the tile's own bytes, read again only where houses are laid, as nobody else needs its closed ground
+     * @param map the tile's own bytes, read again only where there is a town, as nobody else needs its closed ground
      */
     Filled of(int tx, int ty, CityTile tile, Supplier<byte[]> map) {
         if (tile.roads.stream().noneMatch(r -> rank(r) >= 0)) return new Filled(List.of(), null);
@@ -262,7 +277,7 @@ public final class CityInfill {
 
     private Surveyed survey(int tx, int ty) {
         Path file = save.resolve(Integer.toString(tx)).resolve(ty + ".bin.gz");
-        Survey saved = load(file);
+        Survey saved = load(file).survey;
         if (saved != null) {
             settle(tx, ty);
             return new Surveyed(saved, null);
@@ -362,24 +377,32 @@ public final class CityInfill {
         long at = System.nanoTime(), due = next.get();
         if (at - due < 0 || !next.compareAndSet(due, at + every)) return;
         int covers = town.arrivals();
-        if (now.tiles.values().stream().anyMatch(lack -> lack.cover)) town.askRefused();
-        List<Lack> come = new ArrayList<>();
-        for (Lack lack : now.tiles.values())
-            if (lack.cover ? covers != lack.seen : town.ready(latitude(lack.ty, EXTENT), longitude(lack.tx, 0), latitude(lack.ty, 0), longitude(lack.tx, EXTENT))) come.add(lack);
+        List<Lack> come = new ArrayList<>(), unmeasured = new ArrayList<>();
+        boolean refused = false;
+        for (Lack lack : now.tiles.values()) {
+            refused |= lack.cover;
+            if (!lack.cover) unmeasured.add(lack);
+            else if (covers != lack.seen) come.add(lack);
+        }
+        if (refused) town.askRefused();
+        int looks = Math.min(this.looks, unmeasured.size()), first = looks < unmeasured.size() ? turn % unmeasured.size() : 0;
+        turn = first + looks;
+        for (int i = 0; i < looks; i++) {
+            Lack lack = unmeasured.get((first + i) % unmeasured.size());
+            if (town.ready(latitude(lack.ty, EXTENT), longitude(lack.tx, 0), latitude(lack.ty, 0), longitude(lack.tx, EXTENT))) come.add(lack);
+        }
         end(come);
     }
 
-    private synchronized Lack lack(int tx, int ty, boolean cover, int seen) {
+    synchronized Lack lack(int tx, int ty, boolean cover, int seen) {
         long key = key(tx, ty);
         Lack known = lacking.tiles.get(key);
         // The same again, as its index left the memory: what was made of the first goes on fitting.
         if (known != null && known.cover == cover && known.seen == seen) return known;
         if (known != null) end(List.of(known));
-        if (lacking.tiles.size() >= MOST_LACKING) end(List.of(lacking.tiles.values().iterator().next()));
-        Map<Long, Lack> more = new LinkedHashMap<>(lacking.tiles);
-        Lack lack = new Lack(tx, ty, cover, seen);
-        more.put(key, lack);
-        lacking = new State(lacking.asOf, more);
+        if (lacking.tiles.size() >= most) end(lacking.tiles.values().stream().sorted(Comparator.comparingLong(lack -> lack.at)).limit((most + 1) / 2).toList());
+        Lack lack = new Lack(tx, ty, cover, seen, ++laidForNow);
+        lacking.tiles.put(key, lack);
         return lack;
     }
 
@@ -391,7 +414,8 @@ public final class CityInfill {
     }
 
     private synchronized void end(List<Lack> come) {
-        Map<Long, Lack> left = new LinkedHashMap<>(lacking.tiles);
+        if (come.isEmpty()) return;
+        ConcurrentHashMap<Long, Lack> left = new ConcurrentHashMap<>(lacking.tiles);
         boolean any = false;
         for (Lack lack : come) any |= left.remove(key(lack.tx, lack.ty), lack);
         // In one step for who reads the tiles. The counter is for the tests of what was made, which may only say no too soon.
@@ -402,11 +426,13 @@ public final class CityInfill {
 
     private static final Object SAVING = new Object();
 
-    /** The survey in a file; null without one, or where it is damaged and has to be made again. */
-    private static Survey load(Path file) {
+    /** What a file was found to hold. Without a survey it is not there, or it is damaged and may be replaced. */
+    private record Saved(Survey survey, boolean damaged) {}
+
+    private static Saved load(Path file) {
         byte[] bytes;
         try { bytes = Files.readAllBytes(file); }
-        catch (NoSuchFileException none) { return null; }
+        catch (NoSuchFileException none) { return new Saved(null, false); }
         // A file that another program holds is no missing one. It is asked for again.
         catch (IOException held) { throw new MissingTerrainException("Could not read the survey of city tile " + file + ": " + held); }
         try (var in = new DataInputStream(new GZIPInputStream(new java.io.ByteArrayInputStream(bytes)))) {
@@ -416,10 +442,10 @@ public final class CityInfill {
             if (tall != null) for (int i = 0; i < tall.length; i++) tall[i] = in.readShort();
             // Only at the end is the checksum read.
             if (in.read() != -1) throw new IOException("It goes on past its end");
-            return new Survey(BitSet.valueOf(bits), tall);
+            return new Saved(new Survey(BitSet.valueOf(bits), tall), false);
         } catch (IOException damaged) {
             System.getLogger("earthplatform").log(System.Logger.Level.WARNING, "The survey of houses in " + file + " is damaged and is made again from its sources: " + damaged);
-            return null;
+            return new Saved(null, true);
         }
     }
 
@@ -438,11 +464,12 @@ public final class CityInfill {
                 Path notice = save.resolve("NOTICE.txt");
                 if (!Files.exists(notice)) place(notice, ("Where the ground is built up, and how high, for houses that are not mapped. Made from:\n" + WorldCoverSource.ATTRIBUTION + "\n" + BuildingHeightSource.ATTRIBUTION + "\n")
                         .getBytes(java.nio.charset.StandardCharsets.UTF_8), false);
-                Survey first = load(file);
-                if (first != null) return first;
-                // One that is there all the same is damaged.
-                place(file, bytes.toByteArray(), Files.exists(file));
-                Survey won = load(file);
+                Saved first = load(file);
+                if (first.survey != null) return first.survey;
+                saving.run();
+                // Only what was read and found damaged is written over, and not what came since.
+                place(file, bytes.toByteArray(), first.damaged);
+                Survey won = load(file).survey;
                 if (won == null) throw new IOException("It does not read back");
                 return won;
             }
@@ -456,7 +483,7 @@ public final class CityInfill {
         try {
             Files.write(temp, bytes);
             if (over) DiskCache.moveReplacing(temp, file);
-            else DiskCache.moveNew(temp, file);
+            else DiskCache.moveFirst(temp, file);
         } catch (FileAlreadyExistsException another) { /* Whoever was first has it. */ }
         finally { Files.deleteIfExists(temp); }
     }
@@ -527,12 +554,12 @@ public final class CityInfill {
             for (var b : tile.buildings) fill(walls, List.of(b.rings().getFirst()), true);
             for (var r : tile.roads) line(streets, r.line(), front(r));
             for (int j = 0; j < COVER; j += RING) for (int i = 0; i < COVER; i += RING) ring(shut, i, j, RING);
-            if (!judge(walls, streets, shut)) return;
-            // Most tiles have their houses on the map and end above, so only the others read their closed ground, and nobody keeps it.
+            // Before any judgment: the sheds of a works would pass for the houses of the streets beside it. Reading it takes some
+            // 2 ms, and nobody keeps it.
             Closed closed = Closed.read(map.get());
             for (var area : closed.areas) fill(shut, area, true);
             for (int i = 0; i < closed.lines.size(); i++) line(shut, closed.lines.get(i), closed.halves.get(i));
-            if (!(closed.areas.isEmpty() && closed.lines.isEmpty()) && !judge(walls, streets, shut)) return;
+            if (!judge(walls, streets, shut)) return;
             // A cell more, as a plot may touch what is taken by a part of one, and a mapped wall is not to be touched.
             taken.or(round(walls, 1));
             taken.or(streets);
@@ -577,7 +604,6 @@ public final class CityInfill {
             int wide = (int) Math.round(AROUND / metre / UNITS), close = (int) Math.round(NEAR / metre / UNITS);
             boolean any = false;
             for (int j = 0; j < COVER; j++) for (int i = 0; i < COVER; i++) {
-                free[j * COVER + i] = false;
                 if (!survey.built.get(j * COVER + i) || survey.tall != null && !(metres(i * UNITS, j * UNITS) >= 0)) continue;
                 int all = sum(yards, i, j, wide);
                 if (all == 0 || sum(mapped, i, j, wide) > MAPPED * all || sum(built, i, j, close) < TOWN * area(i, j, close)) continue;

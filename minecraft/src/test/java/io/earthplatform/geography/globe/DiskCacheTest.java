@@ -281,4 +281,34 @@ class DiskCacheTest {
         assertArrayEquals(fresh, Files.readAllBytes(target), "mutable move must overwrite target with new bytes, never keeping stale data");
         assertFalse(Files.exists(temp), "source temp cleaned up after copy fallback");
     }
+
+    /** What must not replace a file does not do so after many tries either. */
+    @Test
+    void moveFirstNeverReplacesAFile() throws Exception {
+        Path target = cache.resolve("save/survey.gz");
+        Files.createDirectories(target.getParent());
+        Path temp = Files.createTempFile(target.getParent(), "survey", ".part");
+        Files.write(temp, new byte[] {2});
+        long saved = DiskCache.retryWaitMs;
+        DiskCache.retryWaitMs = 0;
+        int[] tries = {0};
+        try {
+            assertThrows(AccessDeniedException.class, () -> DiskCache.moveFirst(temp, target, (from, to, atomic) -> {
+                // Somebody else's comes meanwhile.
+                if (++tries[0] == 3) Files.write(to, new byte[] {1});
+                throw new AccessDeniedException(from.toString(), to.toString(), "Access is denied");
+            }));
+            assertEquals(5, tries[0]);
+            assertArrayEquals(new byte[] {1}, Files.readAllBytes(target));
+            assertThrows(java.nio.file.FileAlreadyExistsException.class, () -> DiskCache.moveFirst(temp, target));
+            assertArrayEquals(new byte[] {1}, Files.readAllBytes(target));
+            Files.delete(target);
+            tries[0] = 0;
+            DiskCache.moveFirst(temp, target, (from, to, atomic) -> {
+                if (++tries[0] < 3) throw new AccessDeniedException(from.toString(), to.toString(), "Access is denied");
+                Files.move(from, to);
+            });
+            assertArrayEquals(new byte[] {2}, Files.readAllBytes(target));
+        } finally { DiskCache.retryWaitMs = saved; }
+    }
 }

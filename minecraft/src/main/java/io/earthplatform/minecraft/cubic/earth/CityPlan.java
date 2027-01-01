@@ -52,6 +52,13 @@ final class CityPlan {
         default CityBridges bridges() { return null; }
         /** Moves when houses that were laid without all their data are laid again. What is kept of them goes by this, read before they are. */
         default int housesLaid() { return 0; }
+        /**
+         * Notes that something found kept of a town, in a square of blocks, lacks what the houses there lack. What is made anew
+         * says so itself, as the map is read for it.
+         *
+         * @param laid {@link #housesLaid} from before it was looked for
+         */
+        default void housesKept(int laid, int x, int z, int width) {}
         /** Landmarks in one column of cells, or null if none is near it, or this world has none. */
         @Nullable default Landmarks.Stamp landmarks(int x0, int z0, int step) { return null; }
         default boolean detailedCities() { return false; }
@@ -167,6 +174,8 @@ final class CityPlan {
             this.features = features;
         }
         boolean covers(int x, int z) { return (x & ~15) == x0 && (z & ~15) == z0; }
+        /** Whether it is for these features of the chunk, which change when houses are laid again. */
+        boolean covers(int x, int z, CitySource.Features now) { return features == now && covers(x, z); }
         private CityShore.Column[] shore(Terrain terrain, int target) {
             if (!shoreReady) {
                 shore = CityShore.prepare(x0, z0, 1, terrain, features);

@@ -304,6 +304,126 @@ class CityInfillTest {
         assertTrue(after > 1.8 * before, before + " to " + after);
     }
 
+    /** Nobody but who takes the tile may be there to ask for what it lacks. */
+    @Test void whoeverTakesATileLaidForNowAsksForTheRest() throws Exception {
+        CityFixture.write(save, TX, TY, CityFixture.join(streets(0, 4096).toArray(byte[][]::new)));
+        CityFixture.fillIn(save);
+        MercatorGrid grid = new MercatorGrid(1);
+        double units = grid.worldWidthBlocks() / CityTiles.SIDE;
+        int x = (int) ((TX + .5) * units - grid.worldWidthBlocks() / 2), z = (int) ((TY + .5) * units - grid.worldWidthBlocks() / 2);
+        for (boolean waits : new boolean[] {true, false}) {
+            Place late = new Place();
+            late.sent = false;
+            late.high = 40;
+            CityInfill infill = new CityInfill(save.resolve("waits " + waits), late, (latitude, longitude) -> "Egypt");
+            CityFixture.hurry(infill);
+            CitySource source = new CitySource(save, grid, false, (latitude, longitude) -> "Egypt", true, true, infill);
+            double before = source.buildings(x, z, 256).stream().mapToInt(CitySource.Building::height).average().orElseThrow();
+            late.sent = true;
+            // Who cannot wait is told that it is not there, and has it asked for again.
+            if (!waits) assertThrows(MissingTerrainException.class, () -> source.on(new Rectangle2D.Double(x, z, 16, 16), 0, false));
+            assertEquals(waits ? 0 : 1, infill.laid());
+            double after = source.buildings(x, z, 256).stream().mapToInt(CitySource.Building::height).average().orElseThrow();
+            assertEquals(1, infill.laid());
+            assertTrue(after > 1.8 * before, before + " to " + after);
+        }
+    }
+
+    /** A region can lack its data for days. It is all made again when that comes, and not each time a tile more is laid. */
+    @Test void manyTilesLaidForNowDoNotPushEachOtherOut() throws Exception {
+        Tile tile = tile(streets(2000, 2100));
+        Place filtered = new Place();
+        filtered.refused = true;
+        CityInfill infill = infill(filtered, "Egypt");
+        CityFixture.hurry(infill);
+        for (int round = 0; round < 3; round++) for (int i = 0; i < 700; i++) assertNotNull(infill.of(i, TY, tile.read, () -> tile.bytes).lack());
+        assertEquals(0, infill.laid(), "all of them made again, and again");
+        // Past any number that is in use, the older half goes at once.
+        infill.most = 700;
+        List<CityInfill.Lack> lacks = new ArrayList<>();
+        for (int i = 0; i < 1400; i++) lacks.add(infill.of(i, TY, tile.read, () -> tile.bytes).lack());
+        assertTrue(infill.laid() >= 2 && infill.laid() <= 4, infill.laid() + " times");
+        assertTrue(infill.stands(lacks.getLast()) && infill.stands(lacks.get(1100)));
+        assertFalse(infill.stands(lacks.getFirst()), "what is forgotten must not pass for whole");
+        filtered.arrivals++;
+        int laid = infill.laid();
+        infill.ask();
+        assertEquals(laid + 1, infill.laid());
+        assertTrue(infill.whole(laid + 1));
+    }
+
+    /** With more tiles than are looked at in one go each has its turn. */
+    @Test void everyTileIsLookedAtInTheEnd() throws Exception {
+        Tile tile = tile(streets(2000, 2100));
+        int[] good = {-1};
+        Place late = new Place() {
+            @Override public boolean ready(double south, double west, double north, double east) { return (int) Math.floor(((west + east) / 2 + 180) / 360 * CityTiles.SIDE) == good[0]; }
+        };
+        late.sent = false;
+        CityInfill infill = infill(late, "Egypt");
+        CityFixture.hurry(infill);
+        infill.looks = 3;
+        List<CityInfill.Lack> lacks = new ArrayList<>();
+        for (int i = 0; i < 10; i++) lacks.add(infill.of(i, TY, tile.read, () -> tile.bytes).lack());
+        for (int i : new int[] {9, 0, 5}) {
+            good[0] = i;
+            for (int k = 0; k < 4; k++) infill.ask();
+            assertFalse(infill.stands(lacks.get(i)), "tile " + i);
+        }
+        assertEquals(3, infill.laid());
+    }
+
+    /** The streets between two works: what is built on those is no house of theirs. A town that has its houses on the map gets none. */
+    @Test void aWorksIsNoReasonToLeaveTheStreetBesideItEmpty() throws Exception {
+        List<byte[]> layers = new ArrayList<>();
+        layers.add(CityFixture.layer("transportation", 2, new String[] {"class", "minor"}, new int[] {0, 2048, 4096, 2048}));
+        for (int[] ground : new int[][] {{0, 1700, 4096, 1980}, {0, 2116, 4096, 2396}})
+            layers.add(CityFixture.layer("landuse", 3, new String[] {"class", "industrial"}, new int[] {ground[0], ground[1], ground[2], ground[1], ground[2], ground[3], ground[0], ground[3]}));
+        List<int[]> sheds = new ArrayList<>();
+        for (int y : new int[] {1710, 2126}) for (int x = 10; x < 4000; x += 300) sheds.add(new int[] {x, y, x + 280, y, x + 280, y + 260, x, y + 260});
+        byte[] built = CityFixture.building(9, sheds.toArray(int[][]::new));
+        // Built up as far as the works go.
+        double south = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * (TY + 2396 / 4096.) / CityTiles.SIDE)))), north = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * (TY + 1700 / 4096.) / CityTiles.SIDE))));
+        Place place = new Place() {
+            @Override public boolean builtUp(double latitude, double longitude) { return latitude >= south && latitude <= north; }
+        };
+        List<byte[]> town = new ArrayList<>(layers.subList(0, 1));
+        town.add(built);
+        assertEquals(List.of(), of(infill(place, "Egypt"), TX, TY, tile(town)), "a street with its houses on the map");
+        layers.add(built);
+        List<CityTile.Building> houses = of(infill(place, "Egypt"), TX, TY, tile(layers));
+        assertTrue(houses.size() > 100, houses.size() + "");
+        for (var house : houses) assertTrue(path(house).getBounds2D().getMinY() >= 1978 && path(house).getBounds2D().getMaxY() <= 2118, "a house on the works");
+    }
+
+    /** Only what was found damaged is replaced: a survey that came while this one was made stays. */
+    @Test void aSurveyThatCameMeanwhileIsNotReplaced() throws Exception {
+        Tile tile = tile(streets(0, 4096));
+        List<String> theirs = text(of(infill(new Place(), "Egypt"), TX, TY, tile));
+        byte[] first = Files.readAllBytes(survey(TX, TY));
+        Files.delete(survey(TX, TY));
+        Place low = new Place();
+        low.high = 6;
+        CityInfill mine = infill(low, "Egypt");
+        mine.saving = () -> {
+            try { Files.write(survey(TX, TY), first); }
+            catch (java.io.IOException full) { throw new java.io.UncheckedIOException(full); }
+        };
+        assertEquals(theirs, text(of(mine, TX, TY, tile)));
+        assertArrayEquals(first, Files.readAllBytes(survey(TX, TY)));
+        // What came can be damaged too. It was not read, so it is not replaced: that is for the next time.
+        Files.delete(survey(TX, TY));
+        mine.saving = () -> {
+            try { Files.write(survey(TX, TY), new byte[] {1, 2, 3}); }
+            catch (java.io.IOException full) { throw new java.io.UncheckedIOException(full); }
+        };
+        assertThrows(MissingTerrainException.class, () -> of(mine, TX, TY, tile));
+        assertArrayEquals(new byte[] {1, 2, 3}, Files.readAllBytes(survey(TX, TY)));
+        mine.saving = () -> {};
+        assertNotEquals(theirs, text(of(mine, TX, TY, tile)));
+        assertEquals(text(of(mine, TX, TY, tile)), text(of(infill(new Place(), "Egypt"), TX, TY, tile)));
+    }
+
     /** Two that read the sources at once: whoever is first lays the houses, for the other too. */
     @Test void theFirstSurveySavedIsEveryonesSurvey() throws Exception {
         Tile tile = tile(streets(0, 4096));

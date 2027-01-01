@@ -231,8 +231,16 @@ public final class CitySource {
         return ty < 0 || ty >= SIDE ? NOWHERE : key(tx, ty);
     }
 
+    /**
+     * Whoever takes a tile whose houses were laid for now has it looked at, now and then, whether the rest has come. Nobody else
+     * may be asking: a tile can be all that is left of what was laid for now.
+     */
+    private void ask(Index index) { if (index != null && index.lack != null) infill.ask(); }
+
     /** Waits for the tile. One whose houses were laid without all their data is made again once that has come, and told of until then. */
     private Index index(long key) {
+        // Once, and only of one that was there: what was laid just now lacks what it lacks.
+        ask(indices.get(key));
         while (true) {
             Index index = indices.get(key);
             if (index == null || !index.stands()) index = RotatingCache.singleFlight(inflight, key, () -> {
@@ -309,6 +317,7 @@ public final class CitySource {
         List<Index> found = new ArrayList<>(seen.size());
         for (long key : seen) {
             Index index = waits ? index(key) : indices.get(key);
+            if (!waits) ask(index);
             if (index == null || !index.stands()) throw new MissingTerrainException("City tile " + (key >> 32) + "/" + (int) key + " is not in memory");
             found.add(index);
         }

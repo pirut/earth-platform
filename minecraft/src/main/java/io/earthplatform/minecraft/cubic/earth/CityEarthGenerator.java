@@ -74,6 +74,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private final Map<Integer, java.util.function.BooleanSupplier> housesLacked = new ConcurrentHashMap<>();
     /** Blocks from which houses can have a say in a place: how close a town stands is judged in wide windows. */
     private static final int HOUSES = 1200;
+    /** Blocks past a square in which a house can stand that the map gives for the square. */
+    private static final int BESIDE = 64;
     @Nullable private final BuildingHeightMap skyline;
     private final ThreadLocal<FarJob> farJob = new ThreadLocal<>();
     private final boolean detailed;
@@ -241,18 +243,29 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private static long town(long key, int laid) { return key ^ laid * 0x9E3779B97F4A7C15L; }
 
     /**
-     * Something made or found kept of a town, noting that this thread's work lacks what the houses about it lack.
+     * Something made or kept of a town in a square of blocks, noting that this thread's work lacks what the houses about it lack.
+     * Whoever comes here has it looked at, now and then, whether that has come. What was found by then goes by the houses as they
+     * were, so it is found once more; not again and again, as somewhere a tile can always be coming.
      *
-     * @param laid {@link #housesLaid} from before it was looked for
+     * @param found gives it by {@link #housesLaid}
      */
-    private <V> V town(V made, int laid, int x, int z, int width) {
-        if (infill == null || infill.whole(laid)) return made;
+    <V> V town(java.util.function.IntFunction<V> found, int x, int z, int width) {
+        if (infill == null) return found.apply(0);
         infill.ask();
-        int mx = x + width / 2, mz = z + width / 2;
-        var at = grid().tryBlockCentre(mx, mz);
-        if (at != null && infill.lacking(laid, at.latitude(), at.longitude(), (width / 2 + HOUSES) * grid().groundMetresPerBlock(mx, mz))) lacksHouses(laid);
+        int laid = infill.laid();
+        V made = found.apply(laid);
+        int now = infill.laid();
+        if (now != laid) made = found.apply(laid = now);
+        housesKept(laid, x, z, width, HOUSES);
         return made;
     }
+    private void housesKept(int laid, int x, int z, int width, int round) {
+        if (infill == null || infill.whole(laid)) return;
+        int mx = x + width / 2, mz = z + width / 2;
+        var at = grid().tryBlockCentre(mx, mz);
+        if (at != null && infill.lacking(laid, at.latitude(), at.longitude(), (width / 2 + round) * grid().groundMetresPerBlock(mx, mz))) lacksHouses(laid);
+    }
+    @Override public void housesKept(int laid, int x, int z, int width) { housesKept(laid, x, z, width, BESIDE); }
 
     /** What landmarks stand on. This can wait for a tile. */
     private final Landmarks.Ground footings = new Landmarks.Ground() {
@@ -317,9 +330,13 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         if (!detailed) return null;
         // Fixed shoreline evidence windows are shared by nearby chunks and their far levels.
         if (width != 512) return source.query(x0, z0, width);
-        long key = town(x0, z0, housesLaid());
+        int laid = housesLaid();
+        long key = town(x0, z0, laid);
         var context = shoreContext.get(key);
-        if (context != null) return context;
+        if (context != null) {
+            housesKept(laid, x0, z0, width);
+            return context;
+        }
         var made = source.query(x0, z0, width, true);
         var raced = shoreContext.putIfAbsent(key, made);
         return raced == null ? made : raced;
@@ -441,18 +458,27 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     }
 
     @Override public CityShore.Town town(int x,int z,CitySource.Features central) {
-        long key=town(x,z,housesLaid());
+        int laid=housesLaid();
+        long key=town(x,z,laid);
         var cached=towns.get(key);
-        if (cached != null) return cached;
+        if (cached != null) {
+            housesKept(laid,x-192,z-192,512);
+            return cached;
+        }
         var made=new CityShore.Town(x,z,central);
         var raced=towns.putIfAbsent(key,made);
         return raced == null ? made : raced;
     }
 
     CityShore.WaterEvidence shoreEvidence(int x,int z,CitySource.Features central) {
-        long key=town(x,z,housesLaid());
+        int laid=housesLaid();
+        long key=town(x,z,laid);
         var cached=shoreEvidence.get(key);
-        if (cached != null) return cached;
+        if (cached != null) {
+            // Up to nine windows, like the one in the middle.
+            housesKept(laid,x-704,z-704,1536);
+            return cached;
+        }
         var made=new CityShore.WaterEvidence(this,x,z,central);
         var raced=shoreEvidence.putIfAbsent(key,made);
         return raced == null ? made : raced;
@@ -555,9 +581,13 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     /** A fixed neighbourhood around the lot, independent of the camera, zoom and request order. */
     @Override public int typicalHeight(int x, int z) {
         int west = x & ~127, north = z & ~127;
-        long key = town(west, north, housesLaid());
+        int laid = housesLaid();
+        long key = town(west, north, laid);
         Integer cached = districts.get(key);
-        if (cached != null) return cached;
+        if (cached != null) {
+            housesKept(laid, west, north, 128);
+            return cached;
+        }
         var neighbours = source.query(west, north, 128).buildings();
         int[] measured = neighbours.stream().filter(b -> b.base() == 0 && b.height() > 5)
                 .mapToInt(CitySource.Building::height).sorted().toArray();
@@ -612,17 +642,17 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private CityPlan make(int cx, int cz, int level) {
         int step = 1 << level, width = 16 * step, x = cx*width, z = cz*width;
         if (level == 0 && streetCities()) return CityPlan.build(ground(cx, cz), this, this::building);
-        int laid = housesLaid();
-        return town(CityPlan.build(x, z, step, this, features(x, z, width), this::building), laid, x, z, width);
+        return town(laid -> CityPlan.build(x, z, step, this, features(x, z, width), this::building), x, z, width);
     }
 
     private CityPlan.Ground ground(int cx, int cz) {
-        int laid = housesLaid();
-        long key = town(cx, cz, laid);
-        CityPlan.Ground cached = grounds.get(key);
-        if (cached != null) return town(cached, laid, cx * 16, cz * 16, 16);
-        CityPlan.Ground made = CityPlan.ground(cx * 16, cz * 16, this, features(cx * 16, cz * 16, 16)), raced = grounds.putIfAbsent(key, made);
-        return town(raced == null ? made : raced, laid, cx * 16, cz * 16, 16);
+        return town(laid -> {
+            long key = town(cx, cz, laid);
+            CityPlan.Ground cached = grounds.get(key);
+            if (cached != null) return cached;
+            CityPlan.Ground made = CityPlan.ground(cx * 16, cz * 16, this, features(cx * 16, cz * 16, 16)), raced = grounds.putIfAbsent(key, made);
+            return raced == null ? made : raced;
+        }, cx * 16, cz * 16, 16);
     }
     @Override public RoomPlans roomPlans() { return roomPlans; }
     /** Nobody walks through a landmark, or the tower of a turbine, so no way in leads there. */
@@ -645,21 +675,21 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         return known;
     }
 
-    private CityPlan plan(int cx, int cz) {
-        int laid = housesLaid();
+    private CityPlan plan(int cx, int cz) { return town(laid -> plan(cx, cz, laid), cx * 16, cz * 16, 16); }
+    private CityPlan plan(int cx, int cz, int laid) {
         long key = town(cx, cz, laid);
         CityPlan cached = plans.get(key);
-        if (cached != null) return town(cached, laid, cx * 16, cz * 16, 16);
+        if (cached != null) return cached;
         MinecraftServer current = server;
         if (current != null && current.isSameThread())
             throw new MissingTerrainException("Awaiting city plan at " + cx + ", " + cz);
-        return town(RotatingCache.singleFlight(loading, key, () -> {
+        return RotatingCache.singleFlight(loading, key, () -> {
             CityPlan again = plans.get(key);
             if (again != null) return again;
             CityPlan made = make(cx, cz, 0);
             plans.put(key, made);
             return made;
-        }), laid, cx * 16, cz * 16, 16);
+        });
     }
 
     // With no canopy data the base generator can also draw individual giant trees at
@@ -715,12 +745,14 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
 
     private CityPlan.Cell placementCell(int x, int z) {
         int cx = x >> 4, cz = z >> 4;
-        int laid = housesLaid();
+        return town(laid -> placementCell(x, z, cx, cz, laid), cx * 16, cz * 16, 16);
+    }
+    private CityPlan.Cell placementCell(int x, int z, int cx, int cz, int laid) {
         long key = town(cx, cz, laid);
         CityPlan cached = plans.get(key);
-        if (cached != null) return town(cached, laid, cx * 16, cz * 16, 16).cells[(z & 15)*16 + (x & 15)];
-        FarJob job = horizonCities() ? farJob.get() : null;
-        if (job == null || !job.treeCandidates()) return plan(cx, cz).cells[(z & 15)*16 + (x & 15)];
+        FarJob job = cached != null || !horizonCities() ? null : farJob.get();
+        if (cached == null && (job == null || !job.treeCandidates())) cached = plan(cx, cz, laid);
+        if (cached != null) return cached.cells[(z & 15)*16 + (x & 15)];
         job.depth++;
         try {
             CityPlan.PlacementInput input = job.treeInput;
@@ -732,7 +764,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             // never the temporary single-cell layout with lighting, landing or zoom requests.
             CitySource.Features features = job.treeFeatures.computeIfAbsent(key,
                     k -> features(cx*16, cz*16, 16));
-            if (input == null || !input.covers(x, z)) input = new CityPlan.PlacementInput(x, z, features);
+            if (input == null || !input.covers(x, z, features)) input = new CityPlan.PlacementInput(x, z, features);
             CityPlan.Cell cell = CityPlan.placementCell(x, z, this, input, this::building);
             job.treeInput = input;
             return cell;

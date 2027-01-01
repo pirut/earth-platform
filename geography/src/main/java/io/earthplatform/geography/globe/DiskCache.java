@@ -261,6 +261,26 @@ public final class DiskCache {
         Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
     }
 
+    /**
+     * Moves {@code source} to {@code target} only if nothing is there, retrying on the same locks. Unlike {@link #moveNew} it never
+     * replaces a file, also not after the last try: then the lock is thrown, and the caller has to come again.
+     */
+    public static void moveFirst(Path source, Path target) throws IOException {
+        moveFirst(source, target, (from, to, atomic) -> Files.move(from, to));
+    }
+
+    static void moveFirst(Path source, Path target, Placer placer) throws IOException {
+        for (int tried = 1; ; tried++) {
+            try {
+                placer.place(source, target, false);
+                return;
+            } catch (FileSystemException refused) {
+                if (!locked(refused) || tried == MOVE_TRIES) throw refused;
+                sleepRetry(tried, refused);
+            }
+        }
+    }
+
     private static void sleepRetry(int tried, FileSystemException failure) throws IOException {
         try {
             Thread.sleep(Math.max(0, retryWaitMs) << (tried - 1));
