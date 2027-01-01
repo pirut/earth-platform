@@ -4872,6 +4872,8 @@ public final class FarRenderer {
                     shader.safeGetUniform("EarthCurvature").set(curvature);
                     shader.safeGetUniform("EarthFlat").set((float) EarthView.FLAT);
                     shader.safeGetUniform("EarthDepthBias").set((float) WATER_LIFT);
+                    shader.safeGetUniform("EarthGrow").set(FarWaterShader.grow(waterProjection.m11(),
+                            Minecraft.getInstance().getMainRenderTarget().height));
                     shader.safeGetUniform("EarthHaze").set(hazed ? 2.5F / Math.max(1.0F, edge()) : 0.0F);
                 }
                 shader.setDefaultUniforms(VertexFormat.Mode.QUADS, modelView, waterProjection, Minecraft.getInstance().getWindow());

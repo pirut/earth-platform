@@ -17,6 +17,8 @@ uniform int FogShape;
 uniform float EarthCurvature;
 uniform float EarthFlat;
 uniform float EarthDepthBias;
+// How far a water top reaches past its edges, per block of distance (see FarWaterShader#grow).
+uniform float EarthGrow;
 
 out float vertexDistance;
 out vec4 vertexColor;
@@ -31,6 +33,16 @@ out vec3 earthPosition;
 
 void main() {
     vec3 pos = Position + ChunkOffset;
+    // Water merged to different lengths meets mid-edge, where rounding leaves pinholes that show the sea floor; each top
+    // reaches a little past its edges. Its corners come as (west, north), (west, south), (east, south), (east, north).
+    // Seen all but level, a block along the view has hardly any length on screen, so the reach is that much longer.
+    if (Normal.y > 0.5) {
+        int corner = gl_VertexID & 3;
+        vec2 outward = vec2(corner >= 2 ? 1.0 : -1.0, corner == 1 || corner == 2 ? 1.0 : -1.0);
+        float far = max(length(pos), 0.001);
+        vec3 view = pos / far;
+        pos.xz += outward * EarthGrow * far * sqrt(max(1.0 - view.zx * view.zx, 0.0)) / max(abs(view.y), 1.0 / 256.0);
+    }
     height = pos.y;
     earthFrom = pos;
     earthNormal = Normal;
