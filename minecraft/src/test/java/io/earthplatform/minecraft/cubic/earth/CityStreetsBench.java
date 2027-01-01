@@ -474,9 +474,9 @@ class CityStreetsBench {
                 Object bridge = get(cell, "bridge");
                 if (bridge != null) {
                     deck = 2 * (int) get(cell, "deck");
-                    var post = bridge.getClass().getDeclaredMethod("post");
+                    var post = CityPlan.Cell.class.getDeclaredMethod("post");
                     post.setAccessible(true);
-                    rail |= (boolean) post.invoke(bridge);
+                    rail |= (boolean) post.invoke(cell);
                     continue;
                 }
                 if (deck == Integer.MIN_VALUE || get(cell, "road") == null) break;

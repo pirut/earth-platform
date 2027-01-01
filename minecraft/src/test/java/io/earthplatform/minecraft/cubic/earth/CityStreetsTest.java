@@ -54,6 +54,7 @@ class CityStreetsTest {
         boolean shore;
         int ice = Integer.MAX_VALUE;
         CityStreets.Query map;
+        CityBridges bridges;
 
         Town(IntBinaryOperator land, String country, double latitude, boolean streets, Features features) {
             this.land = land;
@@ -73,6 +74,9 @@ class CityStreetsTest {
         @Override public String country(int x, int z) { return border == null ? country : border.apply(x); }
         @Override public boolean detailedCities() { return shore; }
         @Override public boolean pathless(int x, int z, int step) { return x >= ice; }
+
+        @Override public CityBridges bridges() { return bridges; }
+        @Override public List<Road> roads(int x0, int z0, int width) { return local(x0, z0, width).roads(); }
 
         /** What the map gives for a square: as in the game, buildings that touch it and roads up to 18 blocks away. */
         Features local(int x0, int z0, int width) {
@@ -113,7 +117,7 @@ class CityStreetsTest {
     }
 
     /** Blocks of houses of 40 by 40 with streets 12 wide between them; the streets' centre lines are at multiples of 52. */
-    private static List<Building> centre(int height) {
+    static List<Building> centre(int height) {
         List<Building> out = new ArrayList<>();
         for (int i = -4; i < 6; i++) for (int j = -4; j < 6; j++) out.add(house(out.size() + 1, i * 52 + 6, j * 52 + 6, 40, 40, height));
         return out;
@@ -432,7 +436,7 @@ class CityStreetsTest {
         return cell != null && BRIDGE.get(cell) != null ? 2 * (int) DECK.get(cell) : halves(cell);
     }
 
-    @Test void bridgesAreThoseOfHorizonV3NearAndFar() throws Exception {
+    @Test void bridgesAreThoseOfHorizonV3NearAndFarButForTheRailings() throws Exception {
         List<Road> roads = new ArrayList<>(List.of(road(-90, 40, 0, 40, "primary", false, true, "Italy"), road(200, 60, 300, 70, "primary", false, true, "Italy"),
                 road(60, -60, 75, 200, "minor", false, true, "Italy"), road(-60, 100, 260, 20, "secondary", false, true, "Italy")));
         String[] kinds = {"primary", "motorway", "path", "service"};
@@ -455,7 +459,9 @@ class CityStreetsTest {
                     assertEquals(deck, DECK.get(a.cells[i]), where);
                     // An old street could stick out of the deck it ends on.
                     int top = halves(b.cells[i]) > 2 * deck && b.cells[i].top() > deck && !b.cells[i].state(deck + 1, step, CitySampling.FAR).is(STONE_BRICK_WALL) ? deck : deck + 3;
-                    for (int y = deck - 1; y <= top; y++) assertEquals(b.cells[i].state(y, step, level == 0 ? CitySampling.NEAR : CitySampling.FAR),
+                    // Railings stand where CityRailsTest says.
+                    for (int y = deck - 1; y <= top; y++) if (y != deck + 1 || !b.cells[i].state(y, step, CitySampling.FAR).is(STONE_BRICK_WALL)
+                            && !a.cells[i].state(y, step, CitySampling.FAR).is(STONE_BRICK_WALL)) assertEquals(b.cells[i].state(y, step, level == 0 ? CitySampling.NEAR : CitySampling.FAR),
                             a.cells[i].state(y, step, level == 0 ? CitySampling.NEAR : CitySampling.FAR), where + " y " + y);
                 }
             }

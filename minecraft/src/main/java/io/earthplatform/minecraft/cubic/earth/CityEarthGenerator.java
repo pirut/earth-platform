@@ -205,7 +205,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v1";
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v1,rails=v1";
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -573,6 +573,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         }
         return expanded == null ? features : new CitySource.Features(expanded, features.roads(), features.waterfront());
     }
+
+    @Override public List<CitySource.Road> roads(int x, int z, int width) { return source.roads(x, z, width); }
 
     private CitySource.Features features(int x, int z, int width) {
         return detailed ? refine(source.query(x, z, width, true)) : source.query(x, z, width);

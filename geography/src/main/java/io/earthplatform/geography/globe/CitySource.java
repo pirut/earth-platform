@@ -169,7 +169,14 @@ public final class CitySource {
         return new Features(List.copyOf(buildings.values()), List.copyOf(roads.values()), waterfront);
     }
 
-    /** Reads what is asked for, roads and waterfront only if there is a place for them. True if there is any waterfront. */
+    /** The roads {@link #query} has for the same square, without its buildings. */
+    public List<Road> roads(int x, int z, int width) {
+        Map<Road, Road> roads = new LinkedHashMap<>();
+        read(x, z, width, null, roads, null);
+        return List.copyOf(roads.values());
+    }
+
+    /** Reads what is asked for, roads, buildings and waterfront only if there is a place for them. True if there is any waterfront. */
     private boolean read(int x, int z, int width, Map<Long, Building> buildings, Map<Road, Road> roads, List<CityWaterfront.TileSlice> waterfrontTiles) {
         if (width < 1 || width > 512) throw new IllegalArgumentException("City query size");
         Set<Long> seen = new HashSet<>();
@@ -571,7 +578,7 @@ public final class CitySource {
             for (int i = cell(x); i <= cell(x + width - 1); i++) for (int j = cell(z); j <= cell(z + width - 1); j++) {
                 Bin bin = bins.get(key(i, j));
                 if (bin == null) continue;
-                for (Lot lot : bin.lots) {
+                if (buildings != null) for (Lot lot : bin.lots) {
                     if (!lot.bounds.intersects(x-1, z-1, width+2, width+2)) continue;
                     Building b = lot.building;
                     if (lot.edges != 0 || uses) b = whole(lot, true);
