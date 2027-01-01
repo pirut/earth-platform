@@ -272,11 +272,35 @@ public final class WorldCoverSource implements AutoCloseable {
 
     /** Loads every block an area needs at an overview, several at a time, so later reads never wait. */
     public void prefetch(double south, double west, double north, double east, int overview) {
-        double step = 1024.0 * (1 << overview) / PIXELS_PER_DEGREE;
-        List<double[]> points = new ArrayList<>();
-        for (double lat = Math.max(-89.99, south); lat <= Math.min(89.99, north) + step; lat += step)
-            for (double lon = west; lon <= east + step; lon += step) points.add(new double[]{Math.min(lat, Math.min(89.99, north)), Math.min(lon, east)});
-        prefetch(points, overview);
+        if (overview < 0 || overview > MAX_OVERVIEW) throw new IllegalArgumentException("Unsupported WorldCover overview " + overview);
+        double first = wrap(west), last = wrap(east);
+        south = Math.max(-89.99, south);
+        north = Math.min(89.99, north);
+        int sqWest = Math.floorDiv((int) Math.floor(first), SQUARE) * SQUARE, sqEast = Math.floorDiv((int) Math.floor(last), SQUARE) * SQUARE;
+        // Across the date line the east lies west of the west; and a box round the whole world ends where it began.
+        if (sqEast < sqWest || last < first || east - west >= 360) sqEast += 360;
+        // File by file, for the last blocks of each are cut short.
+        long end = ((long) SQUARE * PIXELS_PER_DEGREE >> overview) - 1;
+        List<Runnable> loads = new ArrayList<>();
+        for (int sqS = Math.floorDiv((int) Math.floor(south), SQUARE) * SQUARE; sqS <= north; sqS += SQUARE) {
+            int row0 = north < sqS + SQUARE ? blockOf(sqS + SQUARE - north, end, overview) : 0;
+            int row1 = south > sqS ? blockOf(sqS + SQUARE - south, end, overview) : (int) (end >> 10);
+            for (int sqW = sqWest; sqW <= sqEast; sqW += SQUARE) {
+                int square = square(sqS, sqW >= 180 ? sqW - 360 : sqW);
+                int column0 = sqW == sqWest ? blockOf(first - sqW, end, overview) : 0;
+                int column1 = sqW == sqEast ? blockOf(last - (sqW >= 180 ? sqW - 360 : sqW), end, overview) : (int) (end >> 10);
+                for (int r = row0; r <= row1; r++) for (int c = column0; c <= column1; c++) {
+                    int row = r, column = c;
+                    loads.add(() -> block(square, overview, row, column));
+                }
+            }
+        }
+        RangeFiles.all(loads);
+    }
+
+    /** The block, by row or by column, that holds the pixel so many degrees from a file's north or west edge. */
+    private static int blockOf(double degrees, long end, int overview) {
+        return (int) (Math.clamp((long) (degrees * PIXELS_PER_DEGREE) >> overview, 0, end) >> 10);
     }
 
     /** Loads the blocks that hold these places, a latitude and a longitude each, several at a time. */
