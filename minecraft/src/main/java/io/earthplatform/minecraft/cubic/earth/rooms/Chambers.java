@@ -113,6 +113,8 @@ final class Chambers {
             int far = Math.abs((int) (i % width - x[k] / n[k])) + Math.abs((int) (i / width - z[k] / n[k])), beside = m.step[s + 1 & 3];
             int score = 1000 * blocks[piece[i - thick * m.step[s]] - 1] + 800 - 100 * thick + Math.min(far, 60)
                     - (m.label[i + beside] == StoreyMaker.OPEN || m.label[i - beside] == StoreyMaker.OPEN ? 50 : 0);
+            // With a hole beside the door only if the room gets none otherwise.
+            if (shuts(i, -m.step[s], beside, thick) < 0) score = 1;
             if (score > best[k]) {
                 best[k] = score;
                 door[k] = i;
@@ -134,9 +136,10 @@ final class Chambers {
                 z0 = Math.min(z0, i / width);
                 z1 = Math.max(z1, i / width);
             }
+            int hangs = Math.max(0, shuts(door[k], back, m.step[way[k] + 1 & 3], thick));
             for (int d = 0, i = door[k]; d < thick; d++, i += back) {
                 seen[i] = true;
-                for (int h = 1; h <= 2; h++) m.cells[h * size + i] = d == 0 ? HomeCell.door(in, h == 2, false, false) : HomeCell.AIR;
+                for (int h = 1; h <= 2; h++) m.cells[h * size + i] = d == hangs ? HomeCell.door(in, h == 2, false, false) : HomeCell.AIR;
                 m.keep[i] = true;
             }
             m.clear(door[k] - back, 1);
@@ -159,6 +162,20 @@ final class Chambers {
     private int thick(int i, int back) {
         for (int k = 1, at = i + back; k < 5 && of[at] == of[i]; k++, at += back) if (!wall(at)) return k;
         return 0;
+    }
+
+    /**
+     * In which block of a wall, counted from the corridor, a door shuts a room off: the room is not beside the blocks
+     * before it, nor the corridor beside those behind. -1 if in none, as at some corners.
+     */
+    private int shuts(int i, int back, int beside, int thick) {
+        for (int d = 0; d < thick; d++) {
+            boolean shut = true;
+            for (int k = 0, at = i; k < thick && shut; k++, at += back) for (int side = -beside; side != 3 * beside; side += 2 * beside)
+                shut &= (k <= d || m.label[at + side] != StoreyMaker.OPEN) && (k >= d || of[at + side] == 0 || wall(at + side));
+            if (shut) return d;
+        }
+        return -1;
     }
 
     /**
