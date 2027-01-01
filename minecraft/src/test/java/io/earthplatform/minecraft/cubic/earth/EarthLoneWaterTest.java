@@ -106,10 +106,36 @@ class EarthLoneWaterTest {
     private static int wetFrom(SyntheticWorld world, EarthGenerator generator, int level) {
         int wet = 0;
         int[] out = new int[2];
-        for (int z = 60; z < 150; z += 4) for (int x = -60; x < 60; x += 4) {
+        for (int z = 60; z < 160; z += 4) for (int x = -60; x < 60; x += 4) {
             generator.farGround(level, world.homeX + x, world.homeZ + z, out);
             if (out[1] != EarthGenerator.DRY) wet++;
         }
         return wet;
+    }
+
+    /** The survey's relief, by the middle four fifths of a cell's heights, is nothing for a rock or a tower alone on a plain. */
+    @Test
+    void shadeByALoneRockOrTowerOnAPlainIsGroundFromEveryDistance() throws Exception {
+        // A rock 300 blocks across, 60 m high, its sides as steep as 60 percent; and a tower of 56 blocks, 25 m high. One of 60 m is a building to the elevation tiles, which leave it out: shade by that stays water, at every level.
+        IntBinaryOperator byRock = (x, z) -> Math.abs(x) < 32 && Math.abs(z - 105) < 28 ? WorldCoverSource.WATER : WorldCoverSource.BARE;
+        IntBinaryOperator byTower = (x, z) -> Math.abs(x) < 28 && z >= 116 && z < 138 ? WorldCoverSource.WATER : WorldCoverSource.BARE;
+        try (SyntheticWorld rock = plain((x, z) -> 60 * Math.clamp((150 - Math.max(Math.abs(x), Math.abs(z))) / 100, 0, 1), byRock);
+                SyntheticWorld tower = plain((x, z) -> Math.max(Math.abs(x), Math.abs(z - 100)) < 28 ? 25 : 0, byTower);
+                SyntheticWorld building = plain((x, z) -> Math.max(Math.abs(x), Math.abs(z - 100)) < 28 ? 60 : 0, byTower);
+                SyntheticWorld flat = plain((x, z) -> 0, byRock); Line none = new Line(rock, 0); Line by = new Line(tower, 0); Line same = new Line(flat, 0); Line beside = new Line(building, 0)) {
+            for (int far = 1; far <= 5; far++) {
+                assertEquals(wetFrom(building, generator(building, beside, 3), far), wetFrom(building, generator(building, beside, 4), far), "by the building at level " + far);
+                assertTrue(wetFrom(rock, generator(rock, none, 3), far) > 50, "older worlds keep the rock's at level " + far);
+                assertEquals(0, wetFrom(rock, generator(rock, none, 4), far), "by the rock at level " + far);
+                assertTrue(wetFrom(tower, generator(tower, by, 3), far) > 20, "older worlds keep the tower's at level " + far);
+                assertEquals(0, wetFrom(tower, generator(tower, by, 4), far), "by the tower at level " + far);
+                assertEquals(wetFrom(flat, generator(flat, same, 3), far), wetFrom(flat, generator(flat, same, 4), far), "a pond on the plain at level " + far);
+            }
+        }
+    }
+
+    private static SyntheticWorld plain(java.util.function.DoubleBinaryOperator over, IntBinaryOperator cover) throws Exception {
+        EarthSettings settings = new EarthSettings(36.2, -105.8, 1 / Math.cos(Math.toRadians(36.2)), MercatorGrid.PROJECTION_ID);
+        return new SyntheticWorld(EarthShorelineTest.biomes, settings, (x, z) -> 500 + over.applyAsDouble(x, z), cover::applyAsInt);
     }
 }
