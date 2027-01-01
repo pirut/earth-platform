@@ -1405,7 +1405,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private final ThreadLocal<int[]> previewing = ThreadLocal.withInitial(() -> new int[1]);
 
     /** Whether this thread is making a quick stand-in, whose rules read only the little its level's own data holds. */
-    private boolean quick() { return previewing.get()[0] != 0; }
+    final boolean quick() { return previewing.get()[0] != 0; }
 
     private boolean horizonPreview() { return this instanceof CityEarthGenerator city && city.horizonCities() && quick(); }
 

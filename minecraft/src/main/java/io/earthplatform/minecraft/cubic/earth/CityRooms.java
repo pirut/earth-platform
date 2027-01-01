@@ -97,7 +97,7 @@ class CityRooms {
      * @return the block to place; the shell's own leaves it alone
      */
     BlockState state(CityBuilding.Slice s, int y) {
-        int above = y - building.bottom, floor = above < 0 ? -1 : above / building.storey;
+        int above = y - building.bottom(), floor = above < 0 ? -1 : above / building.storey;
         if (plan == null || floor < 0) return s.shell(y);
         int height = above - floor * building.storey;
         boolean shellWall = s.inset() < 1.05;
