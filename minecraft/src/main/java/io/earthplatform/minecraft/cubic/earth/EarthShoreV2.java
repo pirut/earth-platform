@@ -72,9 +72,9 @@ final class EarthShoreV2 {
     private static final int WET_TILE = 64, WET_ACROSS = WET_TILE + 2;
     private static final double WET_BLUR = 1.2;
     /** Pixels round a square that its answers turn on: 3 its pixels may wander, 1 for the spline and 3 for the blur. */
-    private static final int EVEN = 7;
+    static final int EVEN = 7;
     /** Coarsest overview whose pixels are smoothed; past it a pixel is far wider than a beach. */
-    private static final int WET_OVERVIEW = 2;
+    static final int WET_OVERVIEW = 2;
     /** How far from half the water share lies along the waterline. */
     private static final double WANDER = 0.12;
     /**

@@ -158,7 +158,7 @@ final class EarthIslands {
             return wood(flora, s, warm, rain, height, needle, roll, biomes);
         }
         // A town in the woods where there are no cities: thinner woods, under the bound its trees are listed by.
-        if (code == EarthGenerator.PARKLAND) {
+        if (code == EarthGenerator.PARKLAND || code == EarthGenerator.DRY_PARKLAND) {
             if (s.trees() <= 0) return s;
             Surface made = wood(flora, s, warm, rain, height, needle, roll, biomes);
             return new Surface(made.biome(), made.top(), made.under(), Math.min(PARKLAND_TREES, made.trees()), made.spruce(), made.birch(),

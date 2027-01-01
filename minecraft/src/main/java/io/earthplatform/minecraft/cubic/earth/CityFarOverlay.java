@@ -72,7 +72,7 @@ final class CityFarOverlay {
         for (int cell = 0; cell < 256; cell++) {
             CityPlan.Cell city = layout.cells[cell];
             int high = city == null ? -1 : (int) (((long) city.top() - base) >> level);
-            int skin = city == null ? Integer.MIN_VALUE : city.skin();
+            int skin = city == null ? Integer.MIN_VALUE : city.skin(step);
             int end = city == null || high < 0 ? 0 : Math.min(last, high + (layout.clearance >> level)) + 1;
             if (city != null && high >= 0) {
                 int water = city.mappedWater();
@@ -81,7 +81,6 @@ final class CityFarOverlay {
                 else if (!city.overWater() && skin != Integer.MIN_VALUE)
                     drops[cell] = (short) ((step - 1 - Math.floorMod(skin, step)) * Far.DROP_UNIT);
             }
-            int skinRow = skin == Integer.MIN_VALUE ? -1 : (int) (((long) skin - base) >> level);
             Runs runs = new Runs();
             int row = 0, cursor = source.firstRun(cell), limit = source.afterLastRun(cell);
             while (row < ROWS) {
@@ -96,7 +95,7 @@ final class CityFarOverlay {
                     next = Math.min(next, row + 16 - (row & 15));
                 }
                 if (row >= low && row < end) {
-                    int y = row == high ? city.top() : row == skinRow ? skin : base + row * step + (step >> 1);
+                    int y = city.sampled(base + row * step, step);
                     BlockState replacement = city.state(y, step, CitySampling.FAR);
                     if (replacement != null) {
                         state = replacement;
