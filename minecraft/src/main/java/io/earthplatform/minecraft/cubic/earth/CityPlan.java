@@ -134,7 +134,7 @@ final class CityPlan {
         for (Cell cell : cells) if (cell != null && cell.parts != null) for (CityBuilding.Slice part : cell.parts) {
             CityBuilding building = part.building();
             if (part.bottom() > y1 || part.roof() < y0 || !asked.add(building)) continue;
-            try { held.add(building.takeRooms()); }
+            try { held.add(building.takeRooms(new CityBuilding.Cube(part.x() & ~15, part.z() & ~15, y0, y1))); }
             catch (MissingTerrainException pending) { missing = pending; }
         }
         if (missing == null) return held;
@@ -409,7 +409,8 @@ final class CityPlan {
             // Thin parts of taller buildings should not vanish just because the coarser grid
             // happens to miss their centre. This also preserves sub-metre spires at full scale.
             // A gap beside the front door of a home can be closed one block outside its walls.
-            int out = b.home && step == 1 ? 1 : 0;
+            boolean in = step == 1 && (b.home || b.entered && b.base == b.ground);
+            int out = in ? 1 : 0;
             int x1 = Math.max(minX, (int)Math.ceil((b.minX-x0-half)/step) - out);
             int x2 = Math.min(maxX, (int)Math.floor((b.maxX-x0-half)/step) + out);
             int z1 = Math.max(minZ, (int)Math.ceil((b.minZ-z0-half)/step) - out);
@@ -419,7 +420,7 @@ final class CityPlan {
                 if (sample != null) plan.cell(x, z).add(sample);
             }
             // For a single column most homes are too far away to have a step in it, and need no front door yet.
-            if (b.home && step == 1 && b.maxX + CityHome.REACH >= x0 + minX && b.minX - CityHome.REACH <= x0 + maxX + 1
+            if (in && b.maxX + CityHome.REACH >= x0 + minX && b.minX - CityHome.REACH <= x0 + maxX + 1
                     && b.maxZ + CityHome.REACH >= z0 + minZ && b.minZ - CityHome.REACH <= z0 + maxZ + 1) {
                 CityHome.Porch porch = b.porch();
                 for (int k = 0; k < porch.length(); k++) {
@@ -530,8 +531,11 @@ final class CityPlan {
         Set<Long> known = new HashSet<>();
         for (CitySource.Building b : ground.features.buildings()) known.add(b.id());
         List<CitySource.Building> homes = new ArrayList<>();
-        for (CitySource.Building b : around)
-            if (b.base() == 0 && b.height() < CityMassing.MIN_HEIGHT && !known.contains(b.id())) homes.add(b);
+        for (CitySource.Building b : around) {
+            if (b.base() != 0) continue;
+            List<CitySource.Building> parts = b.height() < CityMassing.MIN_HEIGHT ? List.of() : terrain.parts(b);
+            for (CitySource.Building part : parts.isEmpty() ? List.of(b) : parts) if (part.base() == 0 && !known.contains(part.id())) homes.add(part);
+        }
         return homes;
     }
 
@@ -823,9 +827,7 @@ final class CityPlan {
                 if (parts.isEmpty()) parts = null;
             }
             if (parts != null) {
-                parts.sort(Comparator.comparingInt(CityBuilding.Slice::bottom).reversed()
-                        .thenComparing(Comparator.comparingInt(CityBuilding.Slice::roof).reversed())
-                        .thenComparingLong(s -> s.building().id));
+                parts.sort(CityBuilding.Slice.ORDER);
                 if (parts.getLast().grounded()) road = null;
             }
             CityHome.Porch level = null;

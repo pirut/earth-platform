@@ -415,7 +415,8 @@ class CityHomeTest {
             after.regionalRoofs = false;
             Map<BlockPos, BlockState> changed = new HashMap<>();
             for (var c : villageCubes()) after.generateZoom(c.get(0), c.get(1), c.get(2));
-            List<CityBuilding> homes = CityStyleFixtureTest.buildings(after).stream().filter(b -> b.home).toList();
+            // All others that people can enter have a door too, and storeys of four blocks.
+            List<CityBuilding> homes = CityStyleFixtureTest.buildings(after).stream().filter(b -> b.home || b.entered).toList();
             int[] sills = {0};
             for (var c : villageCubes()) {
                 LevelChunkSection a = before.generateZoom(c.get(0), c.get(1), c.get(2)), b = after.generateZoom(c.get(0), c.get(1), c.get(2));
@@ -443,7 +444,7 @@ class CityHomeTest {
                             : h <= 2 && home.sample(x + .5, z + .5, 1) != null;
                 }), pos + " " + state + homes.stream().filter(b -> b.column(x + .5, z + .5, 1) != null).map(b -> " in home from " + b.bottom() + " to " + b.top + ", storeys of " + b.storey + ", " + b.wall + b.column(x + .5, z + .5, 1)).toList());
                 // Rooms are for near cubes only, and so is their finish on the wall between two homes, where nobody outside sees it.
-                if (homes.stream().noneMatch(home -> home.rooms().plan.inside(x, z) || home.sample(x + .5, z + .5, 1) != null && home.sample(x + .5, z + .5, 1).door() == 0
+                if (homes.stream().noneMatch(home -> home.entered ? home.sample(x + .5, z + .5, 1) != null && !home.sample(x + .5, z + .5, 1).edge() : home.rooms().plan.inside(x, z) || home.sample(x + .5, z + .5, 1) != null && home.sample(x + .5, z + .5, 1).door() == 0
                         && HomeCell.element(home.rooms().plan.at(x, 0, pos.getY() - home.bottom(), z)) == Element.WALL))
                     assertSame(state, near.at(x, pos.getY(), z), "near and zoomed doors differ at " + pos);
                 if (state.getBlock() instanceof DoorBlock) doors.add(state.getBlock());

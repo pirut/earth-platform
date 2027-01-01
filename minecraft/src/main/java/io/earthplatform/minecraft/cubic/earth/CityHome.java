@@ -9,6 +9,7 @@ import io.earthplatform.minecraft.cubic.earth.rooms.HomeShape;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomeUse;
 import io.earthplatform.minecraft.cubic.earth.rooms.Side;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import javax.annotation.Nullable;
 import net.minecraft.core.Direction;
@@ -70,7 +71,7 @@ final class CityHome {
     }
 
     /** The heights of the finished ground about a home, each looked up once. */
-    private static final class Footing {
+    static final class Footing {
         private final CityBuilding home;
         /** Held here for as long as the home is being planned, as the building itself has only a weak hold on them. */
         private Columns columns;
@@ -147,6 +148,12 @@ final class CityHome {
             return false;
         }
 
+        /** The same as a number for the planner, see {@link HomeShape.Ways}. */
+        int steps(int x, int z, Side out) {
+            Porch porch = porch(x, z, out);
+            return porch == null ? HomeShape.Ways.NONE : porch.built() ? porch.length() + (porch.inTheLane() ? IN_THE_LANE : 0) : 0;
+        }
+
         /**
          * The way in from the first block outside a wall, or null if there is none. A door may be level with the ground or
          * one block over it. Otherwise steps go down to it, or up out of a cut. Past them people need a second block to stand on.
@@ -215,9 +222,11 @@ final class CityHome {
 
     /**
      * What a home looks like from outside: the front door with what goes with it, on the ground floor of the plan, and what leads to it, both
-     * empty if there is no place for a door, and the windows in its roof.
+     * empty if there is no place for a door, and the windows in its roof. An inner door leads into another part of the building.
      */
-    record Front(HomePlan door, Porch porch, Loft loft) {
+    record Front(HomePlan door, Porch porch, Loft loft, boolean inner) {
+        Front(HomePlan door, Porch porch, Loft loft) { this(door, porch, loft, false); }
+
         static final Front NONE = new Front(HomePlan.NOTHING, Porch.NONE, Loft.NONE);
     }
 
@@ -519,10 +528,7 @@ final class CityHome {
                 for (int f = hidden(home, lots, columns, i, x0, z0, wide, levels, heights) - 1; f >= 0; f--) shape.lined(x, f, z);
             }
         }
-        HomeShape made = shape.floors(heights).ways((x, z, out) -> {
-            Porch porch = ground.porch(x, z, out);
-            return porch == null ? HomeShape.Ways.NONE : porch.built() ? porch.length() + (porch.inTheLane() ? IN_THE_LANE : 0) : 0;
-        }).use(terraced ? HomeUse.TERRACED : HomeUse.DETACHED).build();
+        HomeShape made = shape.floors(heights).ways(ground::steps).use(terraced ? HomeUse.TERRACED : HomeUse.DETACHED).build();
         return new Draft(made, loft ? levels[floors - 1] : 0, glass);
     }
 
@@ -609,9 +615,24 @@ final class CityHome {
         /** Marks the blocks of a box the building stands on; true if it has any. */
         boolean stand(int x0, int z0, int wide, int deep, boolean[] taken) {
             boolean any = false;
-            for (int z = Math.max(0, (int) Math.floor(north) - z0); z < deep && z0 + z <= south; z++)
-                for (int x = Math.max(0, (int) Math.floor(west) - x0); x < wide && x0 + x <= east; x++)
-                    if (stands(building, x0 + x + .5, z0 + z + .5)) any = taken[z * wide + x] = true;
+            int from = Math.max(0, (int) Math.floor(west) - x0), to = Math.min(wide - 1, (int) Math.floor(east) - x0);
+            if (from > to) return false;
+            boolean[] flip = new boolean[to - from + 2];
+            for (int z = Math.max(0, (int) Math.floor(north) - z0); z < deep && z0 + z <= south; z++) {
+                Arrays.fill(flip, false);
+                // The same as stands for each block, but row by row, as large buildings have many blocks and many walls.
+                double at = z0 + z + .5;
+                for (double[] r : building.rings()) for (int i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+                    if (r[j + 1] > at == r[i + 1] > at) continue;
+                    double cross = r[j] + (at - r[j + 1]) * (r[i] - r[j]) / (r[i + 1] - r[j + 1]);
+                    int first = Math.clamp((int) Math.floor(cross - x0) - 1, from, to + 1);
+                    while (first <= to && x0 + first + .5 < cross) first++;
+                    // Everything west of the crossing.
+                    flip[first - from] ^= true;
+                }
+                boolean in = false;
+                for (int x = to; x >= from; x--) if (in ^= flip[x - from + 1]) any = taken[z * wide + x] = true;
+            }
             return any;
         }
     }

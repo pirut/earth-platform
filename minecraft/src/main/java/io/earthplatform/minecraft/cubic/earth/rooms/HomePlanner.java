@@ -65,6 +65,12 @@ public final class HomePlanner {
     /** Only the front door, see {@link #door()}. */
     public static HomePlan door(HomeShape shape) { return new HomePlanner(shape).door(); }
 
+    /** Whether there is a place for a front door in a shape and room for a home behind it. */
+    static boolean suits(HomeShape shape) {
+        HomePlanner planner = new HomePlanner(shape);
+        return planner.checked == HomePlan.Reason.NONE && planner.entrance >= 0;
+    }
+
     /** Whether a building's box is longer than any home, so there is no use in making a shape of it. */
     public static boolean tooLong(int width, int depth) { return width > MAX_SIDE || depth > MAX_SIDE; }
 
@@ -503,7 +509,7 @@ public final class HomePlanner {
             }
             // A narrow or odd shape falls between the lights of the pattern. Each block that is still dark gets one as close as can be.
             for (int i : all) if (near[i] == 0) {
-                int best = -1, most = -1, length = spread(i, open, null, line);
+                int best = -1, most = -1, length = spread(i, height, open, null, line);
                 for (int k = 0; k < length; k++) {
                     int at = line[k], free = 0;
                     if (at == entrance && count > 1) continue;
@@ -528,15 +534,16 @@ public final class HomePlanner {
         if (height > 3) put(floor, height - 1, cell, HomeCell.light(Mount.CEILING, Side.NORTH));
         else if (wall >= 0) put(floor, 2, cell, HomeCell.light(Mount.WALL, Side.of(wall).opposite()));
         else put(floor, 1, cell, HomeCell.light(Mount.TABLE, Side.NORTH));
-        spread(cell, open, near, line);
+        spread(cell, height, open, near, line);
     }
 
     /** Lists the blocks a light reaches across the floor, closest first, and marks them. */
-    private int spread(int from, boolean[] open, byte[] near, int[] line) {
+    private int spread(int from, int height, boolean[] open, byte[] near, int[] line) {
         byte[] far = new byte[site.size];
         int count = 0;
         line[count++] = from;
-        far[from] = 1;
+        // Under a ceiling of six blocks and more some of the light is lost on the way down.
+        far[from] = (byte) (1 + Math.clamp(height - 5, 0, 4));
         for (int head = 0; head < count; head++) {
             if (near != null) near[line[head]] = 1;
             if (far[line[head]] > SHINES) continue;

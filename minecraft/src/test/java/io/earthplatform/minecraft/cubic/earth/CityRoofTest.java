@@ -339,7 +339,8 @@ class CityRoofTest {
             // The guess is so many storeys and a roof. Those of a home are four blocks high, so that three are clear.
             int each = b.home ? 4 : 3, walls = b.rise > 0 ? b.height - b.rise - (b.home ? 0 : 1) : b.height - (b.home ? 1 : 2);
             assertEquals(0, walls % each, b.height + " high with a roof of " + b.rise);
-            assertEquals(each, b.storey);
+            // Other buildings divide the same height into storeys of four, so that three blocks are clear there too.
+            assertEquals(b.home || b.entered ? 4 : 3, b.storey);
             int storeys = walls / each;
             assertEquals(storeys <= 3, b.house, storeys + " storeys, " + b.height + " high");
             if (storeys == 3) three++;
