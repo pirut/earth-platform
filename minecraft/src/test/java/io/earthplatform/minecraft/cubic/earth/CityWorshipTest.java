@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import net.minecraft.core.BlockPos;
@@ -115,6 +116,23 @@ class CityWorshipTest {
             assertTrue(seats > 90, angle + ": " + seats + " seats");
             assertFalse(place.gates().isEmpty());
         }
+    }
+
+    /** A narrow choir has a lower roof than the nave it is one outline with, and where that roof begins it can be slabs. */
+    @Test void nobodyLooksOutOverALowRoof() {
+        Random random = new Random(7);
+        List<String> wrong = new ArrayList<>();
+        for (int run = 0; run < 200; run++) {
+            int half = 6 + random.nextInt(8), narrow = 3 + random.nextInt(half - 4), choir = 6 + random.nextInt(10), height = 8 + random.nextInt(8), angle = random.nextInt(4) * 10;
+            Town town = new Town();
+            town.roofs = run % 2 == 0 ? CityRoofKit.RED_TILE : CityRoofKit.SOUTHERN;
+            double[] outline = {0, -half, 40, -half, 40, -narrow, 40 + choir, -narrow, 40 + choir, narrow, 40, narrow, 40, half, 0, half};
+            Building church = new Building(900, List.of(turned(outline, angle)), height, 0, "", null, CityUse.WORSHIP, CityKind.CHURCH);
+            town.buildings.add(church);
+            String found = faults("run " + run, town.building(church, 1234));
+            if (!found.equals("in")) wrong.add(found);
+        }
+        assertEquals(List.of(), wrong);
     }
 
     /** The altar is at the east end of a church that lies so, and else away from the street. Mosques look towards Mecca. */

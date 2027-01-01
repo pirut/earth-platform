@@ -49,6 +49,8 @@ class CityIndoorsTest {
         /** Up to where from the west there is open water, in which no building stands. */
         int wet = Integer.MIN_VALUE;
         double longitude = Double.NaN;
+        CityRoofKit roofs;
+        @Override public CityRoofKit roofs(int x, int z) { return roofs; }
         /** What the thread that is the server gives its planning to. */
         Thread server;
         final List<Runnable> jobs = Collections.synchronizedList(new ArrayList<>());
