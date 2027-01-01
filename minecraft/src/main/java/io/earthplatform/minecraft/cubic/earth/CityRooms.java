@@ -175,7 +175,7 @@ class CityRooms {
         if (storeys.stairwell(s.x(), s.z())) return landing;
         Block under = floor > 0 && storeys.inside(s.x(), floor - 1, s.z()) ? ceiling(storeys.use(floor - 1)) : null;
         if (under != null) return under;
-        Block own = storeys.flat(s.x(), floor, s.z()) > 0 ? decor.wood().planks() : ground(storeys.use(floor));
+        Block own = storeys.flat(s.x(), floor, s.z()) > 0 ? decor.wood().light() : ground(storeys.use(floor));
         return own == null ? building.floor() : own;
     }
 
@@ -188,16 +188,16 @@ class CityRooms {
     /** What lies on a lamp of the storey below, so that the floor does not shine. */
     private Block mat(CityBuilding.Slice s, int floor) {
         Block boards = boards(s, floor);
-        return boards == WHITE_CONCRETE || boards == WHITE_TERRACOTTA || boards == POLISHED_DIORITE ? WHITE_CARPET : boards == SMOOTH_STONE || boards == POLISHED_ANDESITE || boards == STONE_BRICKS ? LIGHT_GRAY_CARPET
+        return boards == WHITE_WOOL || boards == WHITE_CONCRETE || boards == WHITE_TERRACOTTA || boards == POLISHED_DIORITE ? WHITE_CARPET : boards == SMOOTH_STONE || boards == POLISHED_ANDESITE || boards == STONE_BRICKS ? LIGHT_GRAY_CARPET
                 : boards == RED_TERRACOTTA ? RED_CARPET : boards == SMOOTH_SANDSTONE ? WHITE_CARPET : BROWN_CARPET;
     }
 
     /** The ceiling of rooms with bright light, or null where it is whatever the floor over it is made of. */
     @Nullable private static Block ceiling(Premises.Use use) {
         return switch (use) {
-            case WARDS, SURGERY, CHEMIST, SALON, GROCER, BAKERY, FAST_FOOD, CLOTHES, SHOP, BANK -> WHITE_CONCRETE;
-            case OFFICES, CLASSROOMS, LOBBY, BOOKS, HARDWARE, LIBRARY, MUSEUM, STAGE, GYM, STORE, COMMON -> POLISHED_DIORITE;
-            case ROOMS -> WHITE_TERRACOTTA;
+            case WARDS, SURGERY, CHEMIST, SALON, GROCER, BAKERY, FAST_FOOD, CLOTHES, SHOP, BANK, CLASSROOMS, HARDWARE, GYM, STORE -> WHITE_CONCRETE;
+            // Upstairs it is a fitted carpet, and the mats over the lamps do not show in it.
+            case OFFICES, LOBBY, ROOMS, BOOKS, LIBRARY, MUSEUM, STAGE, COMMON -> WHITE_WOOL;
             default -> null;
         };
     }

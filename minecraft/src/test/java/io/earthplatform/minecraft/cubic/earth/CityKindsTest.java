@@ -133,7 +133,7 @@ class CityKindsTest {
 
     /** Under white or light grey ceilings with the lamps in them, and no lantern: a hospital, a school, offices and a shop below others. */
     @Test void brightRoomsHaveLightCeilingsAndNoLanterns() {
-        Set<Block> light = Set.of(Blocks.WHITE_CONCRETE, Blocks.WHITE_TERRACOTTA, Blocks.POLISHED_DIORITE, Blocks.PEARLESCENT_FROGLIGHT);
+        Set<Block> light = Set.of(Blocks.WHITE_CONCRETE, Blocks.WHITE_WOOL, Blocks.PEARLESCENT_FROGLIGHT);
         for (CityUse use : new CityUse[]{CityUse.HEALTH, CityUse.EDUCATION, CityUse.OFFICE, CityUse.RETAIL, CityUse.LODGING}) for (int id = 0; id < 4; id++) {
             CityBuilding b = building(new Town(), 20 + id, use, CityKind.NONE, 18, CityIndoorsTest.turned(CityIndoorsTest.box(0, 0, 46, 20), 20));
             var s = b.rooms().storeys;

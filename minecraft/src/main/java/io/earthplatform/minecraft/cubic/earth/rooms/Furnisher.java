@@ -494,7 +494,8 @@ final class Furnisher {
             write(Furniture.BED, at + site.step[facing.right().ordinal()], facing);
         } else {
             twin = false;
-            placed = place(Furniture.BED, FLUSH | OPEN) || place(Furniture.BED, 0) || must(Furniture.BED, 0);
+            // Where people sleep, cook and eat in one room it stands in a corner.
+            placed = layout.type[here] != Room.STUDIO && place(Furniture.BED, FLUSH | OPEN) || place(Furniture.BED, 0) || must(Furniture.BED, 0);
         }
         if (!placed) return;
         int pillow = at, right = site.step[facing.right().ordinal()];

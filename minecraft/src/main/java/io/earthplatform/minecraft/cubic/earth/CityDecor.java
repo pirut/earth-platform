@@ -15,7 +15,10 @@ import static net.minecraft.world.level.block.Blocks.*;
 record CityDecor(Wood wood, Block wall, Block bed, Block rug, Block border, Block seat, Block counter, Block hood, Block curtain, Block picture,
                  Block plant, Block flowers, Block bush, Block tub, Block lamp, @Nullable Block hearth, Block tile, @Nullable Block upstairs, boolean modern) {
     /** One kind of wood for all the furniture of a home. */
-    record Wood(Block planks, Block slab, Block stairs, Block door, Block fence, Block trapdoor, Block front) {}
+    record Wood(Block planks, Block slab, Block stairs, Block door, Block fence, Block trapdoor, Block front) {
+        /** Boards of this or a lighter kind, for a floor that is the ceiling of the flat below. */
+        Block light() { return planks == OAK_PLANKS || planks == BAMBOO_PLANKS ? planks : BIRCH_PLANKS; }
+    }
     private static final Wood OAK = new Wood(OAK_PLANKS, OAK_SLAB, OAK_STAIRS, OAK_DOOR, OAK_FENCE, OAK_TRAPDOOR, STRIPPED_OAK_LOG);
     private static final Wood SPRUCE = new Wood(SPRUCE_PLANKS, SPRUCE_SLAB, SPRUCE_STAIRS, SPRUCE_DOOR, SPRUCE_FENCE, SPRUCE_TRAPDOOR, STRIPPED_SPRUCE_LOG);
     private static final Wood BIRCH = new Wood(BIRCH_PLANKS, BIRCH_SLAB, BIRCH_STAIRS, BIRCH_DOOR, BIRCH_FENCE, BIRCH_TRAPDOOR, STRIPPED_BIRCH_LOG);
