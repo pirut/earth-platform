@@ -54,6 +54,7 @@ class CityStreetsTest {
         boolean shore;
         int ice = Integer.MAX_VALUE;
         CityStreets.Query map;
+        CityBridges bridges;
 
         Town(IntBinaryOperator land, String country, double latitude, boolean streets, Features features) {
             this.land = land;
@@ -73,6 +74,9 @@ class CityStreetsTest {
         @Override public String country(int x, int z) { return border == null ? country : border.apply(x); }
         @Override public boolean detailedCities() { return shore; }
         @Override public boolean pathless(int x, int z, int step) { return x >= ice; }
+
+        @Override public CityBridges bridges() { return bridges; }
+        @Override public List<Road> roads(int x0, int z0, int width) { return local(x0, z0, width).roads(); }
 
         /** What the map gives for a square: as in the game, buildings that touch it and roads up to 18 blocks away. */
         Features local(int x0, int z0, int width) {
@@ -113,7 +117,7 @@ class CityStreetsTest {
     }
 
     /** Blocks of houses of 40 by 40 with streets 12 wide between them; the streets' centre lines are at multiples of 52. */
-    private static List<Building> centre(int height) {
+    static List<Building> centre(int height) {
         List<Building> out = new ArrayList<>();
         for (int i = -4; i < 6; i++) for (int j = -4; j < 6; j++) out.add(house(out.size() + 1, i * 52 + 6, j * 52 + 6, 40, 40, height));
         return out;

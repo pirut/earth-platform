@@ -574,6 +574,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         return expanded == null ? features : new CitySource.Features(expanded, features.roads(), features.waterfront());
     }
 
+    @Override public List<CitySource.Road> roads(int x, int z, int width) { return source.roads(x, z, width); }
+
     private CitySource.Features features(int x, int z, int width) {
         return detailed ? refine(source.query(x, z, width, true)) : source.query(x, z, width);
     }
