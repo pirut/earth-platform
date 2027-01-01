@@ -195,7 +195,7 @@ class TurbinesTest {
     }
 
     private static void loseTheWestern(Path save) throws Exception {
-        try (var files = Files.walk(save)) {
+        try (var files = Files.walk(save.resolve("cities").resolve(io.earthplatform.geography.globe.CitySource.ID))) {
             List<Path> lost = files.filter(Files::isRegularFile).filter(f -> f.toString().contains((MIDDLE-1) + "") && f.getFileName().toString().startsWith(MIDDLE + ".")).toList();
             assertEquals(1, lost.size());
             Files.delete(lost.getFirst());
