@@ -421,7 +421,7 @@ final class FieldRules {
     /** The land cover at a column, by WorldCover's classes; null where none is read. */
     @Nullable IntBinaryOperator cover;
     /** Whether each field asked about is mapped as grassland. */
-    private final ConcurrentHashMap<Long, Boolean> grassed = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<List<FieldShapes.Spot>, Boolean> grassed = new ConcurrentHashMap<>();
     private static final int MOST_FIELDS = 1 << 14;
 
     FieldRules(Areas areas, boolean online, GlobeProjection grid) {
@@ -738,14 +738,14 @@ final class FieldRules {
     }
 
     /**
-     * Whether a field is pasture, the same for every column of its outline: sown with grass, or mapped as grassland in
-     * most of the places asked inside it.
+     * Whether a field is pasture: sown with grass, or mapped as grassland in most of the places asked inside it. The
+     * same for every column of its outline in one of the source's tiles.
      */
     private boolean grassField(String name, long id, List<FieldShapes.Spot> within) {
         if (region(name).crop(id) == Crop.GRASS) return true;
         IntBinaryOperator mapped = cover;
         if (mapped == null || within.isEmpty()) return false;
-        Boolean known = grassed.get(id);
+        Boolean known = grassed.get(within);
         if (known != null) return known;
         int grass = 0;
         try {
@@ -759,7 +759,7 @@ final class FieldRules {
         }
         if (grassed.size() >= MOST_FIELDS) grassed.clear();
         boolean mostly = grass * 2 > within.size();
-        grassed.put(id, mostly);
+        grassed.put(within, mostly);
         return mostly;
     }
 

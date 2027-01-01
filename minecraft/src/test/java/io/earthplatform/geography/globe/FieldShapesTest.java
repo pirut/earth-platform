@@ -208,6 +208,18 @@ class FieldShapesTest {
     }
 
     /** Deep inside one predicted field, the outline of another that laps over it is still the nearest. */
+    /** Pasture is told from places inside a field, so a field the tiles cut needs them too. */
+    @Test void aFieldTheTilesCutStillHasPlacesInside(@TempDir Path cache) throws Exception {
+        var boxes = new java.util.LinkedHashMap<String, int[]>();
+        boxes.put("cut", new int[] {3000, 1000, 6000, 3000});
+        try (var squares = FieldSquares.open(cache, 38.5, -98.5, boxes)) {
+            var border = squares.shapes.area(squares.latitude(2000) - 0.01, squares.longitude(3000) - 0.01,
+                    squares.latitude(2000) + 0.01, squares.longitude(3000) + 0.01).border(squares.latitude(2000), squares.longitude(3002), 8);
+            assertEquals("cut", border.name());
+            assertFalse(border.within().isEmpty(), "places inside");
+        }
+    }
+
     @Test void anOutlineInsideAnotherFieldIsNotLost(@TempDir Path cache) throws Exception {
         Map<String, List<int[]>> two = new LinkedHashMap<>();
         two.put("a", List.of(box(1000, 1000, 3000, 3000)));

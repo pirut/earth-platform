@@ -103,7 +103,7 @@ Where a country has something between its fields, it stands on the mapped outlin
 - Outlines up to 3 m apart, or overlapping by as much, are one edge: one line, midway, which both fields share. Further apart, as across a lane, each field has its own line just inside its outline.
 - A hedge, wall or ditch is open for 2 blocks in every 40, and every outline also has one opening beside the middle of its longest edge, so that no field is shut.
 - A road or street cuts any line, as its blocks replace it.
-- Posts and rails stand only round pasture on margins and on the plains, with a gate every 40 blocks and at the outline's own opening. Pasture is decided per field, not per column: a field sown with grass, or mapped as grassland in most of three places just inside it. A field the source cuts at a tile's border goes by its sown crop alone.
+- Posts and rails stand only round pasture on margins and on the plains, with a gate every 40 blocks and at the outline's own opening. Pasture is decided per field, not per column: a field sown with grass, or mapped as grassland in most of three places just inside it. A field the source cuts at a tile's border is asked tile by tile.
 - A ditch holds water only where the ground stands at least as high on all four sides; elsewhere it is grass.
 - Near blocks draw everything. The first far level draws a hedge, wall, bank, ditch or track as a line at least one voxel wide; fences are not drawn there. At 4 blocks to a voxel and wider, the crops meet.
 - Where the region's mix already has a row of trees on an edge, the trees stand in place of the ditch or margin.

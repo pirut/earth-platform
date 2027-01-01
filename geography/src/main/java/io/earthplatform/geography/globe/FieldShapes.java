@@ -55,7 +55,7 @@ public final class FieldShapes implements AutoCloseable {
      * @param eastWest  whether the nearest stretch of the first field's outline runs east and west
      * @param gate      whether the point is at the first field's opening, which every outline has
      * @param otherGate whether it is at the second's
-     * @param within    places just inside the first field, the same from everywhere; none for a field the tiles cut
+     * @param within    places just inside the first field's part in the point's tile, the same from everywhere there
      */
     public record Border(long id, String name, double metres, long otherId, String otherName, double otherMetres, boolean eastWest,
                          boolean gate, boolean otherGate, List<Spot> within, List<Spot> otherWithin) {
@@ -167,8 +167,19 @@ public final class FieldShapes implements AutoCloseable {
         final String name;
         final long id;
         final List<Part> parts = new ArrayList<>(1);
-        /** Set before the area that holds it is handed out. */
-        List<Spot> within = List.of();
+
+        /**
+         * The places inside the part in a tile, or in the nearest tile that has one. A field the tiles cut is asked
+         * tile by tile: the point's own tile is read whatever box was asked for, others may not be.
+         */
+        List<Spot> within(int tx, int ty) {
+            Part near = parts.get(0);
+            for (Part part : parts) {
+                int away = Math.abs(part.tx - tx) + Math.abs(part.ty - ty), best = Math.abs(near.tx - tx) + Math.abs(near.ty - ty);
+                if (away < best || away == best && (part.ty < near.ty || part.ty == near.ty && part.tx < near.tx)) near = part;
+            }
+            return near.within;
+        }
 
         Shape(String name) {
             this.name = name;
@@ -183,7 +194,7 @@ public final class FieldShapes implements AutoCloseable {
     }
 
     /** A field's part in one tile, with that tile's place among those read. */
-    private record Part(FieldTile.Field field, int tx, int ty) {}
+    private record Part(FieldTile.Field field, int tx, int ty, List<Spot> within) {}
 
     /** A part as the index finds it, by the cells of its own tile. */
     private record Piece(Shape shape, FieldTile.Field field) {}
@@ -214,7 +225,7 @@ public final class FieldShapes implements AutoCloseable {
                 List<List<Piece>> cells = new ArrayList<>(java.util.Collections.nCopies(CELLS * CELLS, null));
                 for (FieldTile.Field field : tiles.get(t).fields) {
                     Shape shape = shapes.computeIfAbsent(field.name, Shape::new);
-                    shape.parts.add(new Part(field, t % wide, t / wide));
+                    shape.parts.add(new Part(field, t % wide, t / wide, spots(field, x0 + t % wide, y0 + t / wide, world)));
                     Piece piece = new Piece(shape, field);
                     for (int cy = cell(field.minY); cy <= cell(field.maxY); cy++) {
                         for (int cx = cell(field.minX); cx <= cell(field.maxX); cx++) {
@@ -227,21 +238,19 @@ public final class FieldShapes implements AutoCloseable {
                 index[t] = new Piece[CELLS * CELLS][];
                 for (int c = 0; c < CELLS * CELLS; c++) index[t][c] = cells.get(c) == null ? null : cells.get(c).toArray(Piece[]::new);
             }
-            // A field the tiles cut is asked nothing from inside: which of its parts were read depends on the box.
-            for (Shape shape : shapes.values()) {
-                if (shape.parts.size() != 1 || shape.parts.get(0).field.cut) continue;
-                Part part = shape.parts.get(0);
-                List<Spot> spots = new ArrayList<>(3);
-                for (int i = 0; i < part.field.within.length; i += 2) {
-                    spots.add(new Spot(Mercator.latitude((double) (y0 + part.ty) * FieldTile.EXTENT + part.field.within[i + 1], world),
-                            ((double) (x0 + part.tx) * FieldTile.EXTENT + part.field.within[i]) / world * 360 - 180));
-                }
-                shape.within = List.copyOf(spots);
-            }
             this.names = List.copyOf(shapes.keySet());
         }
 
         private static int cell(double local) { return Math.clamp((int) (local * CELLS / FieldTile.EXTENT), 0, CELLS - 1); }
+
+        private static List<Spot> spots(FieldTile.Field field, int column, int row, long world) {
+            List<Spot> spots = new ArrayList<>(3);
+            for (int i = 0; i < field.within.length; i += 2) {
+                spots.add(new Spot(Mercator.latitude((double) row * FieldTile.EXTENT + field.within[i + 1], world),
+                        ((double) column * FieldTile.EXTENT + field.within[i]) / world * 360 - 180));
+            }
+            return List.copyOf(spots);
+        }
 
         /** The names of the fields in the tiles read, which reach beyond the box. */
         public List<String> names() { return names; }
@@ -338,7 +347,7 @@ public final class FieldShapes implements AutoCloseable {
             return new Border(first.id, first.name, signed(first, tx, ty, x, y, best), second == null ? 0 : second.id,
                     second == null ? null : second.name, second == null ? next : signed(second, tx, ty, x, y, next),
                     runsEastWest(found.nearest, first, tx, ty, x, y, units), atGate(first, tx, ty, x, y, unit),
-                    second != null && atGate(second, tx, ty, x, y, unit), first.within, second == null ? List.of() : second.within);
+                    second != null && atGate(second, tx, ty, x, y, unit), first.within(tx, ty), second == null ? List.of() : second.within(tx, ty));
         }
 
         private static double signed(Shape shape, int tx, int ty, double x, double y, double metres) {
