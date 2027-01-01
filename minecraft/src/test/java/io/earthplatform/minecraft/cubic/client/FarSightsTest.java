@@ -173,6 +173,33 @@ class FarSightsTest {
         for (long key : near.split) assertTrue(Far.refined(Far.level(key), Far.x(key), Far.z(key), 0, 0, FINEST, HOLE, OUTER), "and splits nothing else");
     }
 
+    /** As those of a zoomed view: whoever split them has asked for what is under them. */
+    @Test void whatIsSplitAlreadyStaysAndIsNotAskedForAgain() {
+        Far.Sight sight = new Far.Sight(6000, 0, 6, 2);
+        Seen alone = new Seen(0, 0, List.of(sight));
+        LongOpenHashSet split = new LongOpenHashSet(alone.split);
+        LongArrayList asked = new LongArrayList();
+        FarSights.plan(List.of(sight), 0, 0, FINEST, HOLE, OUTER, alone.window::contains, split, asked::add);
+        assertTrue(asked.isEmpty());
+        assertEquals(alone.split, split);
+
+        // So many that the furthest is left out, which needs some of what is split already and more.
+        Random random = new Random(53);
+        Far.Sight last = new Far.Sight(25_000, 0, 512, 3);
+        List<Far.Sight> sights = new ArrayList<>(List.of(last));
+        for (int i = 0; i < 1023; i++) sights.add(new Far.Sight(random.nextInt(-20_000, 20_001), random.nextInt(-20_000, 20_001), 512, 3));
+        LongOpenHashSet before = new Seen(0, 0, List.of(new Far.Sight(last.x(), last.z(), last.radius(), 2))).split, needs = new Seen(0, 0, List.of(last)).split;
+        assertTrue(needs.containsAll(before) && needs.size() > before.size(), "the sight needs these and more");
+        assertFalse(new Seen(0, 0, sights).split.containsAll(before), "no other sight splits them all");
+        split = new LongOpenHashSet(before);
+        asked.clear();
+        FarSights.plan(sights, 0, 0, FINEST, HOLE, OUTER, alone.window::contains, split, asked::add);
+        assertFalse(split.containsAll(needs), "the sight is left out");
+        assertTrue(split.containsAll(before), "what was split already still is");
+        assertTrue(asked.size() <= MOST, "asked for " + asked.size());
+        for (long key : asked) assertFalse(before.contains(Far.key(Far.level(key) + 1, Far.x(key) >> 1, Far.z(key) >> 1)), "asked for again");
+    }
+
     @Test void theGroundBesideASightIsNeverMoreThanOneLevelOff() {
         Random random = new Random(11);
         for (int round = 0; round < 60; round++) {

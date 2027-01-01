@@ -28,9 +28,12 @@ final class FarSights {
     private FarSights() {}
 
     /**
-     * Puts the columns drawn with their next finer level into {@code split}, which comes empty, and gives {@code ask} every child
-     * these need that the levels round the player do not hold anyway: four of a column or none, and {@link #MAX_COLUMNS} at the most.
-     * Sights are taken one at a time with all they need, the nearest first, and one that does not fit is left out.
+     * Adds the columns drawn with their next finer level to {@code split}, and gives {@code ask} every child these need that the
+     * levels round the player do not hold anyway: four of a column or none, and {@link #MAX_COLUMNS} at the most. Sights are taken
+     * one at a time with all they need, the nearest first, and one that does not fit is left out.
+     *
+     * <p>Splits already in {@code split}, such as those of a zoomed view, are kept and never undone, also where a sight that is
+     * left out needs them too. Their children are not asked for again, nor counted.
      *
      * <p>{@code split} also has the columns on the way down to a sight whose children the levels do hold. Those the walk splits
      * anyway from where the plan was made, but a step further on perhaps no more, and the next plan is up to ten ticks off.
