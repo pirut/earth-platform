@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.IdMap;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -88,18 +89,21 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private final RotatingCache<Long, Boolean> strands = new RotatingCache<>(4096);
     private final RotatingCache<Long, Boolean> urbanMarkers = new RotatingCache<>(2048);
     private final RotatingCache<Long, CityPlan> plans = new RotatingCache<>(4096);
+    /** Of the plans of streets-v4 made while data was lacking, the tests of whether they may still be used. */
+    private final RotatingCache<Long, Shared<CityPlan>> lackingPlans = new RotatingCache<>(1024);
     private final RotatingCache<Long, Integer> districts = new RotatingCache<>(2048);
     private final RotatingCache<Long, CityBuilding> buildings = new RotatingCache<>(32768);
     private final RotatingCache<Long, List<CitySource.Building>> massings = new RotatingCache<>(4096);
     /** Streets-v4 only: chunks before their buildings, as a front door has to know the finished ground in chunks not made yet. */
-    private final RotatingCache<Long, CityPlan.Ground> grounds = new RotatingCache<>(1024);
+    private final RotatingCache<Long, Shared<CityPlan.Ground>> grounds = new RotatingCache<>(1024);
     /** Whether a bridge can reach a chunk. Homes ask it of every block, and most need no streets laid for the answer. */
     private final RotatingCache<Long, Boolean> bridged = new RotatingCache<>(1024);
     private final RoomPlans roomPlans = new RoomPlans(RoomPlans.LIMIT);
-    private final ConcurrentHashMap<Long, CompletableFuture<CityPlan>> loading = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, CompletableFuture<Shared<CityPlan>>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
         roomPlans.shed();
         plans.shed();
+        lackingPlans.shed();
         grounds.shed();
         bridged.shed();
         buildings.shed();
@@ -196,6 +200,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Override protected java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> structureSites() { return structureSites; }
 
     @Override protected boolean cities() { return true; }
+    /** In streets-v4 the plots say what is green and what is paved in a town. */
+    @Override protected boolean plainTowns() { return streets != null; }
     @Override public String credits() { return super.credits() + ". Cities & Roads: " + CitySource.CREDIT
             + (detailed ? ". Roof data: public domain U.S. Geological Survey 3DEP" : "")
             + (horizonCities() ? ". Country boundaries: Natural Earth (public domain)" : "")
@@ -207,7 +213,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v1";
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v2";
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -358,10 +364,58 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             var near = cityClimate.coarse(point.latitude(), point.longitude(), 0);
             if (near != null) rain = near.precipitation();
         } else if (cityClimate != null) rain = cityClimate.precipitation(point.latitude(), point.longitude());
-        if (!Double.isNaN(rain)) return rain < 350;
+        if (!Double.isNaN(rain)) return rain < DRY_RAIN;
         Ecoregions map = Ecoregions.get();
         int biome = map == null ? Ecoregions.NONE : map.biome(map.ecoregion(point.latitude(), point.longitude()));
         return biome == Ecoregions.DESERT || biome == Ecoregions.FLOODED_GRASSLAND;
+    }
+
+    @Override protected boolean dryTown(int x, int z) { return dry(x, z); }
+    @Override public List<double[]> tracks(int x0, int z0, int width) { return source.tracks(x0, z0, width); }
+    @Override public boolean inBuiltUp(int x, int z, int step) { return townGround(x, z, step); }
+    @Override public io.earthplatform.geography.globe.CityWaterfront mapped(int x0, int z0, int width) { return source.query(x0, z0, width, true).waterfront(); }
+
+    /** By the climate zone at the height of the ground, so the high cities of the tropics have no jungle and the far north no oaks. */
+    @Override public CityPlots.Wood wood(int x, int z) {
+        var point = grid().tryBlockCentre(x, z);
+        if (point == null) return CityPlots.Wood.OAK;
+        int[] ground = new int[2];
+        farGround(3, x, z, ground);
+        var climate = cityClimate == null ? null : cityClimate.at(point.latitude(), point.longitude(), Math.max(0, ground[0] - SEA));
+        if (climate == null) return dry(x, z) ? CityPlots.Wood.ACACIA : Math.abs(point.latitude()) > 57 ? CityPlots.Wood.BIRCH : CityPlots.Wood.OAK;
+        return wood(ClimateZone.of(climate.koppen(), climate.meanTemperature(), climate.warmestQuarter()));
+    }
+
+    static CityPlots.Wood wood(ClimateZone zone) {
+        return switch (zone) {
+            case RAINFOREST, TROPICAL_DRY -> CityPlots.Wood.JUNGLE;
+            case HOT_DESERT, COLD_DESERT, HOT_STEPPE -> CityPlots.Wood.ACACIA;
+            case SUBPOLAR_OCEANIC, SUBARCTIC -> CityPlots.Wood.BIRCH;
+            case TUNDRA, ICE -> CityPlots.Wood.NONE;
+            case COLD_STEPPE, MEDITERRANEAN, SUBTROPICAL, OCEANIC, CONTINENTAL -> CityPlots.Wood.OAK;
+        };
+    }
+
+    /** What trees cover of a square of 64 blocks round a place, from the land cover map. */
+    @Override public double leafy(int x, int z) {
+        if (cityCover == null) return .3;
+        double[] share = {.3};
+        return unlessCoverRefused(() -> {
+            share[0] = trees(x, z);
+            return true;
+        }) == null ? Double.NaN : share[0];
+    }
+
+    private double trees(int x, int z) {
+        int trees = 0, known = 0;
+        for (int j = -28; j < 32; j += 8) for (int i = -28; i < 32; i += 8) {
+            var point = grid().tryBlockCentre(x + i, z + j);
+            int code = point == null ? WorldCoverSource.NO_DATA : cityCover.certainCode(point.latitude(), point.longitude(), 0);
+            if (code == WorldCoverSource.NO_DATA) continue;
+            known++;
+            if (code == WorldCoverSource.TREE_COVER) trees++;
+        }
+        return known == 0 ? .3 : trees / (double) known;
     }
 
     /** Sparse sea-level probes reach the inland side of a coastal downtown, at most 1.28 km. */
@@ -474,6 +528,10 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         @Override public boolean bare(int x,int z) { return CityEarthGenerator.this.bare(x,z); }
         @Override public boolean walled(int x,int z) { return CityEarthGenerator.this.walled(x,z); }
         @Override public boolean mayHaveBare(int x0,int z0,int width) { return CityEarthGenerator.this.mayHaveBare(x0,z0,width); }
+        @Override public boolean townPaved(int x,int z,int step) { return CityEarthGenerator.this.townPaved(x,z,step); }
+        @Override public List<double[]> tracks(int x0,int z0,int width) { return CityEarthGenerator.this.tracks(x0,z0,width); }
+        @Override public boolean inBuiltUp(int x,int z,int step) { return CityEarthGenerator.this.inBuiltUp(x,z,step); }
+        @Override public boolean dry(int x,int z) { return CityEarthGenerator.this.dry(x,z); }
         @Override public CityShore.Town town(int x,int z,CitySource.Features central) {
             return CityEarthGenerator.this.town(x,z,central);
         }
@@ -588,10 +646,12 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
 
     private CityPlan.Ground ground(int cx, int cz) {
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
-        CityPlan.Ground cached = grounds.get(key);
-        if (cached != null) return cached;
-        CityPlan.Ground made = CityPlan.ground(cx * 16, cz * 16, this, features(cx * 16, cz * 16, 16)), raced = grounds.putIfAbsent(key, made);
-        return raced == null ? made : raced;
+        Shared<CityPlan.Ground> cached = grounds.get(key);
+        if (usable(cached)) return cached.value();
+        long mark = lackMark();
+        CityPlan.Ground made = CityPlan.ground(cx * 16, cz * 16, this, features(cx * 16, cz * 16, 16));
+        grounds.put(key, new Shared<>(made, testsSince(mark)));
+        return made;
     }
     @Override public RoomPlans roomPlans() { return roomPlans; }
     /** Nobody walks through a landmark, or the tower of a turbine, so no way in leads there. */
@@ -614,22 +674,37 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         return known;
     }
 
+    /** A plan made before, or null. Who uses one that lacks data lacks the same. */
+    @Nullable private CityPlan planned(long key) {
+        CityPlan known = plans.get(key);
+        if (known != null || streets == null) return known;
+        Shared<CityPlan> lacking = lackingPlans.get(key);
+        return usable(lacking) ? lacking.value() : null;
+    }
+
     private CityPlan plan(int cx, int cz) {
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
-        CityPlan cached = plans.get(key);
+        CityPlan cached = planned(key);
         if (cached != null) return cached;
         MinecraftServer current = server;
         if (current != null && current.isSameThread()) {
             if (!AskedLater.failedLately(failedPlans.get(key))) request(cx, cz, net.minecraft.Util.ioPool());
             throw AskedLater.lacking(failedPlans.get(key), "Awaiting city plan at " + cx + ", " + cz);
         }
-        return RotatingCache.singleFlight(loading, key, () -> {
-            CityPlan again = plans.get(key);
-            if (again != null) return again;
+        Shared<CityPlan> plan = RotatingCache.singleFlight(loading, key, () -> {
+            long mark = lackMark();
+            CityPlan again = planned(key);
+            if (again != null) return new Shared<>(again, streets == null ? null : testsSince(mark));
             CityPlan made = make(cx, cz, 0);
-            plans.put(key, made);
-            return made;
+            List<java.util.function.BooleanSupplier> lacked = streets == null ? null : testsSince(mark);
+            Shared<CityPlan> shared = new Shared<>(made, lacked);
+            if (lacked != null) lackingPlans.put(key, shared);
+            else plans.put(key, made);
+            return shared;
         });
+        // Those who waited for another thread lack what it did, even if that has come by now.
+        lacksOf(plan);
+        return plan.value();
     }
 
     // With no canopy data the base generator can also draw individual giant trees at
@@ -686,7 +761,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private CityPlan.Cell placementCell(int x, int z) {
         int cx = x >> 4, cz = z >> 4;
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
-        CityPlan cached = plans.get(key);
+        CityPlan cached = planned(key);
         if (cached != null) return cached.cells[(z & 15)*16 + (x & 15)];
         FarJob job = horizonCities() ? farJob.get() : null;
         if (job == null || !job.treeCandidates()) return plan(cx, cz).cells[(z & 15)*16 + (x & 15)];
@@ -719,7 +794,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     boolean landingIfReady(int x, int z, Executor workers) {
         int cx = x >> 4, cz = z >> 4;
         long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
-        CityPlan ready = plans.get(key);
+        CityPlan ready = planned(key);
         if (ready != null) return open(ready, x, z);
         request(cx, cz, workers);
         throw new MissingTerrainException("Awaiting city landing plan at " + cx + ", " + cz);
@@ -758,7 +833,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     // A ray can cross hundreds of kilometres. Use only buildings we have already planned
     // along it. The zoom target itself still gets exact heights and generated blocks.
     @Override public int zoomRayTopY(int x, int z) {
-        CityPlan layout = plans.get(((long) (x >> 4) << 32) ^ ((z >> 4) & 0xffffffffL));
+        CityPlan layout = planned(((long) (x >> 4) << 32) ^ ((z >> 4) & 0xffffffffL));
         if (layout == null) return UNKNOWN_Y;
         CityPlan.Cell cell = layout.cells[(z & 15)*16 + (x & 15)];
         return cell == null ? UNKNOWN_Y : cell.sky();
@@ -923,6 +998,11 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         return new LevelChunkSection(states, section.getBiomes());
     }
 
+    /** The terrain has noted what it lacked before the city was drawn on it, which can lack the cover its trees are planted by. */
+    private void noteCity(int level, int cx, int cz, long mark, FarColumn out) {
+        if (streets != null) out.provisional |= noteLacking(level, cx, cz, mark);
+    }
+
     @Override public void farColumn(int level, int cx, int cz, FarColumn out) {
         if (!horizonCities()) {
             super.farColumn(level, cx, cz, out);
@@ -931,9 +1011,11 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         }
         FarJob job = beginFarJob(level, cx, cz, false);
         try {
+            long mark = lackMark();
             super.farColumn(level, cx, cz, out);
             job.sampling = false;
             overlay(level, cx, cz, out);
+            noteCity(level, cx, cz, mark, out);
             out.provisional |= job.horizon != null && job.horizon.provisional();
         } finally { restoreFarJob(job.previous); }
     }
@@ -946,9 +1028,11 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         }
         FarJob job = beginFarJob(level, cx, cz, false);
         try {
+            long mark = lackMark();
             super.farColumnCompact(level, cx, cz, out);
             job.sampling = false;
             overlay(level, cx, cz, out);
+            noteCity(level, cx, cz, mark, out);
             out.provisional |= job.horizon != null && job.horizon.provisional();
         } finally { restoreFarJob(job.previous); }
     }
@@ -1171,9 +1255,15 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         if (out.sections.isEmpty() && out.packet != null) out.sections.addAll(out.packet.materialize(biomeIds));
         // A stale packet would silently replace our sections on the wire.
         out.packet = null;
+        overlaySections(level, layout, out, biomeRegistry);
+    }
+
+    /** The same on sections, which every column can be. */
+    static void overlaySections(int level, CityPlan layout, FarColumn out, Registry<Biome> biomes) {
+        IdMap<Holder<Biome>> biomeIds = biomes.asHolderIdMap();
         Holder<Biome> biome = null;
         for (var section : out.sections) if (section != null) { biome = section.getNoiseBiome(0, 0, 0); break; }
-        if (biome == null) biome = holder(biomeRegistry, net.minecraft.world.level.biome.Biomes.PLAINS);
+        if (biome == null) biome = biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS);
         fitRoof(out, level, layout.highest);
         int step = 1 << level, base = out.bottom << (level + 4);
         int last = Math.min(Far.MAX_SECTIONS*16-1, (layout.highest + layout.clearance - base) >> level);
@@ -1183,7 +1273,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             if (c == null) continue;
             int roof = c.top(), high = (roof - base) >> level;
             if (high < 0) continue;
-            int skin = c.skin(), skinRow = skin == Integer.MIN_VALUE ? -1 : (skin - base) >> level;
+            int skin = c.skin(step);
             // On a corrected bank the original drop describes land. Align newly flooded
             // voxels with the surrounding water, even under a dock or elevated roadway.
             int water = c.mappedWater();
@@ -1193,8 +1283,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
                 out.drops[i] = (short) ((step - 1 - Math.floorMod(skin, step)) * Far.DROP_UNIT);
             }
             for (int row = Math.max(0, (layout.lowest-base) >> level); row <= Math.min(last, high + (layout.clearance >> level)); row++) {
-                int y0 = base + row*step;
-                int y = row == high ? roof : row == skinRow ? skin : y0 + (step>>1);
+                int y = c.sampled(base + row*step, step);
                 BlockState state = c.state(y, step, CitySampling.FAR);
                 if (state == null) continue;
                 int sy = row >> 4;
