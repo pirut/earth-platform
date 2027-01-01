@@ -154,7 +154,9 @@ class CityGroundBench {
             int sum = 0;
             boolean reached = false;
             for (int s = -Math.min(5, wide); s <= Math.min(5, wide); s++) for (int d = 1; d <= 25; d++) {
-                int k = town.at(porch.startX() + ox * d + oz * s, porch.startZ() + oz * d + ox * s);
+                int sx = porch.startX() + ox * d + oz * s, sz = porch.startZ() + oz * d + ox * s;
+                if (!town.inside(sx, sz)) break;
+                int k = town.at(sx, sz);
                 if (street[k] || walk[k]) { reached |= s == 0; break; }
                 if (town.built[k]) break;
                 BlockState on = town.on[k], above = town.block(k % SIDE, town.walk[k] + 1 >> 1, k / SIDE);
@@ -179,7 +181,7 @@ class CityGroundBench {
                 way = street[k] || walk[k] || k % SIDE == 0 || k % SIDE == SIDE - 1 || k < SIDE || k >= SIDE * (SIDE - 1);
                 for (int d : new int[] {1, -1, SIDE, -SIDE}) {
                     int n = k + d;
-                    if (n >= 0 && n < SIDE * SIDE && !town.built[n] && (street[n] || !CityStreetsBench.green(town.on[n])) && !town.on[n].is(Blocks.GRAVEL) && Math.abs(town.walk[n] - town.walk[k]) <= 2
+                    if (n >= 0 && n < SIDE * SIDE && !town.built[n] && (street[n] || !CityStreetsBench.green(town.on[n])) && !town.on[n].is(Blocks.GRAVEL) && Math.abs(town.walk[n] - town.walk[k] + (k == start && porch.way() == CityHome.Way.DOWN ? 1 : 0)) <= 2
                             && Math.abs(n % SIDE - start % SIDE) < 40 && Math.abs(n / SIDE - start / SIDE) < 40 && seen.add(n)) queue.add(n);
                 }
             }
