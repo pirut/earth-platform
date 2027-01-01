@@ -34,6 +34,8 @@ final class ReefWaters {
     private static final int WAYS = 8, WAYS_CELLS = WAYS * APART / SeaFloor.SIDE + 2 * ((FARTHEST + SeaFloor.SIDE) / SeaFloor.SIDE);
     /** The most of the floor's points the ways are followed from the points right round a place: {@link #close}. */
     private static final int CLOSE = 40, CLOSE_CELLS = 1 + 2 * Math.ceilDiv(CLOSE + 1, SeaFloor.SIDE);
+    /** The floor's points from one to the nearest land at which it is in no small basin: twice as far as the points wide apart are from each other. */
+    private static final int WIDE = 2 * APART;
 
     private final SeaFloor.World world;
     private final GroundScale scale;
@@ -71,8 +73,6 @@ final class ReefWaters {
         @Nullable private Round[] nine;
         private int wayX, wayZ;
         @Nullable private float[] ways;
-        /** What part of the points {@link #way} went by lies in the water, each by its weight. */
-        private double wet;
         private int closeX, closeZ;
         @Nullable private float[] closes;
     }
@@ -104,9 +104,9 @@ final class ReefWaters {
         }
         double clear = clear(open, shelf, sea, warmest), ocean = SeaFloor.ramp(open, 0.6, 0.72);
         if (clear == 0 || ocean == 1) return clear;
-        double unenclosed = unenclosed(way(x, z, spot)), known = SeaFloor.ramp(spot.wet, 0.9, 0.995);
-        // Off an open coast all the points round a place lie in the water, and there is no need to look closer.
-        if (unenclosed > 0 && known < 1) unenclosed = Math.min(unenclosed, known + (1 - known) * unenclosed(close(x, z, spot)));
+        double unenclosed = unenclosed(way(x, z, spot));
+        // However open it looks from the points wide apart: all of them can lie in the water, and a wall run between them.
+        if (unenclosed > 0) unenclosed = Math.min(unenclosed, unenclosed(close(x, z, spot)));
         return clear * (ocean + (1 - ocean) * unenclosed);
     }
 
@@ -133,7 +133,7 @@ final class ReefWaters {
             spot.wayX = ix;
             spot.wayZ = iz;
         }
-        return mean(nine, fx - ix, fz - iz, spot);
+        return mean(nine, fx - ix, fz - iz);
     }
 
     /**
@@ -157,11 +157,11 @@ final class ReefWaters {
             spot.closeX = ix;
             spot.closeZ = iz;
         }
-        return mean(nine, fx - ix, fz - iz, null);
+        return mean(nine, fx - ix, fz - iz);
     }
 
     /** What nine points say of a place among them: {@code tx} and {@code tz} from the edge of the middle one's square. */
-    private static double mean(float[] nine, double tx, double tz, @Nullable Spot spot) {
+    private static double mean(float[] nine, double tx, double tz) {
         double sum = 0, wet = 0;
         for (int k = 0; k < 9; k++) {
             // Points on land see nothing, and say nothing of the water beside them.
@@ -170,11 +170,10 @@ final class ReefWaters {
             sum += part * nine[k];
             wet += part;
         }
-        if (spot != null) spot.wet = wet;
         return wet == 0 ? 0 : sum / wet;
     }
 
-    /** The ways from a cell's points no farther than {@value #CLOSE}, each looked along when first asked for. */
+    /** The ways from a cell's points no farther than {@value #CLOSE}, each looked along when first asked for, and those with no land near by not at all. */
     private final class Close {
         private final Masks masks;
         private final boolean open;
@@ -187,6 +186,7 @@ final class ReefWaters {
             open = round.load();
             masks = open ? null : round;
             java.util.Arrays.fill(points, Float.NaN);
+            if (!open) round.wide(cx, cz, points);
         }
 
         float at(int px, int pz) {
@@ -258,6 +258,24 @@ final class ReefWaters {
             boolean all = true;
             for (int k = 0; k < cells.length; k++) all &= open((west + k % wide) * SeaFloor.SIDE, (north + k / wide) * SeaFloor.SIDE);
             return all;
+        }
+
+        /** Sets those of a cell's points to 1 that have no land within {@value #WIDE} points to any side. */
+        void wide(int cx, int cz, float[] points) {
+            // A bit for each point of land, in rows of this cell and {@value #WIDE} more to either side.
+            int[] land = new int[SeaFloor.SIDE + 2 * WIDE];
+            for (int row = 0; row < land.length; row++) {
+                int j = cz * SeaFloor.SIDE - WIDE + row, bits = 0;
+                for (int k = 0; k < land.length; k++) if (!water(cx * SeaFloor.SIDE - WIDE + k, j)) bits |= 1 << k;
+                // Bit k of a row: land from k on to 2 * WIDE further.
+                for (int by = 1; by <= WIDE; by *= 2) bits |= bits >>> by;
+                land[row] = bits | bits >>> 1;
+            }
+            for (int k = 0; k < points.length; k++) {
+                int near = 0;
+                for (int row = 0; row <= 2 * WIDE; row++) near |= land[k / SeaFloor.SIDE + row];
+                if ((near >>> k % SeaFloor.SIDE & 1) == 0) points[k] = 1;
+            }
         }
 
         boolean water(int i, int j) {

@@ -144,6 +144,33 @@ class ReefWatersTest {
         assertEquals(64 * 24, outside);
     }
 
+    /** A round marina built out into the sea: the points wide apart all lie in the water, inside its wall or outside. */
+    @Test
+    void aWalledMarinaInTheSeaHasNoReefThoughNoPointFindsItsWall() {
+        // Six metres of water off a coast at x = 32, and the deep from x = 900; the wall is 68 blocks thick, with a gap of 32 to the east.
+        DoubleBinaryOperator shore = (x, z) -> {
+            double out = Math.hypot(x - 224, z - 160);
+            return out < 144 || x > 224 && Math.abs(z - 160) < 16 || out > 212 && x > 32 ? 1 : -1;
+        };
+        ReefWaters marina = waters((x, z) -> x > 900 ? 400 : -6, shore, new AtomicLong(), new AtomicBoolean(), 1, new AtomicLong());
+        double there = marina.clear(272.5, 136.5, 27, new ReefWaters.Spot());
+        assertTrue(there < 0.1, "in the marina: " + there);
+        // The same wherever it lies to the points, and one a little wider and farther out with its gap to the north.
+        for (int phase = 0; phase < 64; phase++) {
+            double dx = phase % 8 * 32, dz = phase / 8 * 32;
+            ReefWaters waters = waters((x, z) -> x > 900 ? 400 : -6, (x, z) -> {
+                double out = Math.hypot(x - dx - 600, z - dz);
+                return x > 32 && (out < 160 || out > 224 || z < dz && Math.abs(x - dx - 600) < 16) ? 1 : -1;
+            }, new AtomicLong(), new AtomicBoolean(), 1, new AtomicLong());
+            ReefWaters.Spot spot = new ReefWaters.Spot();
+            for (double[] at : new double[][] {{0, 0}, {60, 60}, {-60, 60}, {0, 110}, {110, 0}, {-110, 0}}) {
+                double clear = waters.clear(600 + dx + at[0], dz + at[1], 27, spot);
+                assertTrue(clear < 0.3, "at " + at[0] + ", " + at[1] + ", moved by " + dx + ", " + dz + ": " + clear);
+            }
+            assertEquals(1, waters.clear(1500, 900, 27, spot), 0.02, "the open coast by it");
+        }
+    }
+
     /** Land, then a bay four metres deep behind a shelf, whose edge is at x = 0 with deep sea to the east. */
     private static double shelf(double x, double z) { return x < -6000 ? -5 : x < 0 ? 4 : 400; }
 
