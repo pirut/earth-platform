@@ -5115,8 +5115,8 @@ public class EarthGenerator extends SurfaceGenerator {
      * terrace lies far under the water over it. Where the survey is of the lake itself, half empty, the water keeps the level it
      * was seen at.
      *
-     * <p>Each cell asks this of the water in its own window, so the answer goes over from one to the other by degrees: a yes or
-     * a no stood walls between cells where it turned.
+     * <p>It is asked at the corners of the cells, of the water and the shores near each, and the water between them lies between
+     * their answers (see {@link #raised}): one answer for a cell stood a wall wherever it turned from that cell to the next.
      */
     static double drownedShare(double[] sorted, double[] shores) {
         if (shores.length < SHORE_POINTS) return 1;
@@ -5127,8 +5127,46 @@ public class EarthGenerator extends SurfaceGenerator {
                 Math.max(ramp((double) -level / sorted.length, -0.7, -0.5), ramp(middle - sorted[sorted.length / 50], 2, 4)));
     }
     private static double ramp(double value, double from, double to) { return Mth.clamp((value - from) / (to - from), 0, 1); }
-    /** Water this much of the way from the level it was surveyed at to its shores'. */
-    private static double raised(double share, double surveyed, double shores) { return share >= 1 ? shores : surveyed + share * (shores - surveyed); }
+    /**
+     * The {@link #drownedShare} of a drowned body and the level it was surveyed at, for each corner of the cell, from the body's
+     * water and shores within reach of that corner. Every window that holds the corner holds those, so cells that share it agree.
+     */
+    @Nullable private static double[] corners(int span, int first, float[] water, int[] owner, int body, it.unimi.dsi.fastutil.ints.IntArrayList shoreAt, double[] shores) {
+        boolean inside = false;
+        for (int at = 0; at < WATER_SAMPLES * WATER_SAMPLES && !inside; at++) inside = owner[(first + at / WATER_SAMPLES) * span + first + at % WATER_SAMPLES] == body;
+        if (!inside) return null;
+        double[] out = new double[8];
+        for (int corner = 0; corner < 4; corner++) {
+            int ci = first + (corner & 1) * WATER_SAMPLES, cj = first + (corner >> 1) * WATER_SAMPLES, count = 0;
+            double[] near = new double[4 * SHORE_REACH * SHORE_REACH];
+            for (int j = cj - SHORE_REACH; j < cj + SHORE_REACH; j++) for (int i = ci - SHORE_REACH; i < ci + SHORE_REACH; i++) {
+                if (owner[j * span + i] == body) near[count++] = water[j * span + i];
+            }
+            if (count == 0) { out[corner] = 1; continue; }
+            double[] surveyed = java.util.Arrays.copyOf(near, count), around = new double[shoreAt.size()];
+            java.util.Arrays.sort(surveyed);
+            count = 0;
+            for (int q = 0; q < around.length; q++) {
+                int i = shoreAt.getInt(q) % span - ci, j = shoreAt.getInt(q) / span - cj;
+                if (i >= -first && i < first && j >= -first && j < first) around[count++] = shores[q];
+            }
+            around = java.util.Arrays.copyOf(around, count);
+            java.util.Arrays.sort(around);
+            out[corner] = drownedShare(surveyed, around);
+            out[4 + corner] = surveyed[surveyed.length / 4];
+        }
+        return out;
+    }
+    /** A level between the one surveyed and the level of the shores, by the answers at the cell's corners, so that it nowhere goes over in one step; never above the shores. */
+    private static double raised(@Nullable double[] corners, int i, int j, double shores) {
+        if (corners == null) return shores;
+        double level = 0;
+        for (int corner = 0; corner < 4; corner++) {
+            double x = (i + 0.5) / WATER_SAMPLES, z = (j + 0.5) / WATER_SAMPLES, surveyed = corners[4 + corner];
+            level += ((corner & 1) == 0 ? 1 - x : x) * (corner >> 1 == 0 ? 1 - z : z) * (corners[corner] >= 1 || surveyed >= shores ? shores : surveyed + corners[corner] * (shores - surveyed));
+        }
+        return level;
+    }
     /** How far, in metres, samples of level water may read from each other's middle. */
     private static final double LEVEL_WATER = 1;
 
@@ -5209,8 +5247,6 @@ public class EarthGenerator extends SurfaceGenerator {
         it.unimi.dsi.fastutil.ints.IntArrayList body = new it.unimi.dsi.fastutil.ints.IntArrayList();
         it.unimi.dsi.fastutil.doubles.DoubleArrayList shores = new it.unimi.dsi.fastutil.doubles.DoubleArrayList();
         it.unimi.dsi.fastutil.floats.FloatArrayList levels = new it.unimi.dsi.fastutil.floats.FloatArrayList();
-        // Of each drowned body: how much of the way it stands from the level it was surveyed at to its shores', and that level.
-        it.unimi.dsi.fastutil.doubles.DoubleArrayList shares = new it.unimi.dsi.fastutil.doubles.DoubleArrayList(), surveyedLevels = new it.unimi.dsi.fastutil.doubles.DoubleArrayList();
         // Phase 1: classify all stepped wide-water bodies into shadow cores, glacial lakes, or drowned reservoirs
         // without running narrow-tail floods mid-scan (eliminating scan-order asymmetry).
         for (int start = 0; start < span * span; start++) {
@@ -5385,19 +5421,14 @@ public class EarthGenerator extends SurfaceGenerator {
                 for (int m = 0; m < body.size(); m++) glacial[body.getInt(m)] = (float) lowWater;
                 continue;
             }
-            double share = flatRivers ? drownedShare(bodyWater, around) : 1, surveyed = bodyWater[bodyWater.length / 4];
-            if (share <= 0) continue;
-            float bodyLevel = (float) raised(share, surveyed, around[around.length / 2]);
             if (sunk == null) {
                 sunk = new float[span * span];
                 java.util.Arrays.fill(sunk, Float.NaN);
                 owner = new int[span * span];
                 java.util.Arrays.fill(owner, -1);
             }
-            for (int m = 0; m < body.size(); m++) { sunk[body.getInt(m)] = bodyLevel; owner[body.getInt(m)] = levels.size(); }
-            levels.add(bodyLevel);
-            shares.add(share);
-            surveyedLevels.add(surveyed);
+            for (int m = 0; m < body.size(); m++) { sunk[body.getInt(m)] = (float) around[around.length / 2]; owner[body.getInt(m)] = levels.size(); }
+            levels.add((float) around[around.length / 2]);
         }
         // Finalize sunk back-up flood before computing fallingWater and Phase 2 narrow shadow tails.
         if (sunk != null) {
@@ -5442,6 +5473,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 int under = 0;
                 while (under < all.length && all[under] < middle - FALL) under++;
                 double pool = under >= SHORE_POINTS ? all[under / 2] : Double.NaN;
+                double[] corners = flatRivers && span >= fullSpan ? corners(span, first, water, owner, b, body, near) : null;
                 for (int j = first; j < last; j++) for (int i = first; i < last; i++) {
                     int at = j * span + i, count = 0;
                     if (owner[at] != b) continue;
@@ -5449,10 +5481,10 @@ public class EarthGenerator extends SurfaceGenerator {
                         int pi = body.getInt(q) % span - i, pj = body.getInt(q) / span - j;
                         if (pi * pi + pj * pj <= SHORE_REACH * SHORE_REACH) near[count++] = shores.getDouble(q);
                     }
-                    if (count < SHORE_POINTS) { sunk[at] = (float) raised(shares.getDouble(b), surveyedLevels.getDouble(b), middle); continue; }
+                    if (count < SHORE_POINTS) { sunk[at] = (float) raised(corners, i - first, j - first, middle); continue; }
                     java.util.Arrays.sort(near, 0, count);
                     double level = near[count / 2] < middle - FALL && !Double.isNaN(pool) ? pool : Mth.clamp(near[count / 2], middle - BANK, middle + BANK);
-                    sunk[at] = (float) raised(shares.getDouble(b), surveyedLevels.getDouble(b), level);
+                    sunk[at] = (float) raised(corners, i - first, j - first, level);
                 }
             }
         }
