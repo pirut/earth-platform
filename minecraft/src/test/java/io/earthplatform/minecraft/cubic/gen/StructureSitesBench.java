@@ -35,7 +35,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 @EnabledIfEnvironmentVariable(named = "EARTH_SITES_PLACES", matches = ".+")
 class StructureSitesBench {
     private static final long SEED = 1234;
-    private static final String SETS = "villages,pillager_outposts,desert_pyramids,jungle_temples,igloos,swamp_huts,woodland_mansions,ruined_portals,trail_ruins,shipwrecks";
+    private static final String SETS = "villages,pillager_outposts,desert_pyramids,jungle_temples,igloos,swamp_huts,woodland_mansions,ruined_portals,trail_ruins,shipwrecks,ocean_ruins";
 
     @Test void count() throws Exception {
         Path cache = Path.of(System.getenv("EARTH_SITES_CACHE")), out = Path.of(System.getenv("EARTH_SITES_OUT"));
