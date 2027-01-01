@@ -593,7 +593,6 @@ final class FieldRules {
             now.decide(x, z, new Plot(line.getBlock(), null, null, line));
             return new Surface(plains, line, dirt(), 0, 0, 0, 0, 0, false);
         }
-        boolean toned = toned(hit.id(), x, z);
         if (planted != null) {
             Block soil = planted.getBlock() instanceof CropBlock ? Blocks.FARMLAND : Blocks.GRASS_BLOCK;
             now.decide(x, z, new Plot(soil, planted, upperHalf(planted), farColour(crop)));
@@ -611,7 +610,9 @@ final class FieldRules {
             return new Surface(plains, farColour(crop), dirt(), 0, 0, 0, 0, 0, false);
         }
         // Rooted dirt grows no grass, and unlike coarse dirt is left as it is in every world.
-        if (crop == Crop.PLOUGHED) return new Surface(plains, toned ? Blocks.COARSE_DIRT.defaultBlockState() : farColour(crop), dirt(), 0, 0, 0, 0, 0, false);
+        if (crop == Crop.PLOUGHED) {
+            return new Surface(plains, toned(hit.id(), x, z) ? Blocks.COARSE_DIRT.defaultBlockState() : farColour(crop), dirt(), 0, 0, 0, 0, 0, false);
+        }
         return new Surface(plains, grass(), dirt(), 0, 0, 0, crop == Crop.GRASS ? 450 : 250, crop == Crop.GRASS ? 0 : 340, false);
     }
 
