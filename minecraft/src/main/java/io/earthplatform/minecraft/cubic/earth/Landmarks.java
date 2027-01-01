@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.earth;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.GlobeProjection;
+import io.earthplatform.minecraft.cubic.far.Far;
 import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.util.ArrayList;
@@ -21,6 +22,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import javax.annotation.Nullable;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
@@ -31,6 +33,8 @@ import net.minecraft.world.level.block.state.BlockState;
 final class Landmarks {
     /** Kept with a world. A change to what is drawn under it needs a new one. */
     static final String ID = "v1";
+    /** Kept with saved far terrain. The number after it goes up with every change to their look until they are released, and that terrain is made again. */
+    static final String LOOK = ID + ".2";
 
     /** What a landmark needs from the world around it, at full precision, as long as it takes to load. */
     interface Ground {
@@ -85,6 +89,21 @@ final class Landmarks {
     private static double[] unit(double x, double z, double length) {
         double by = length/Math.hypot(x, z);
         return new double[] {x*by, z*by};
+    }
+
+    /**
+     * What of them the far view draws finer than the ground round them. For one whose summit nobody has looked for yet that is
+     * all the ground its summit may be on. A client is told once, when its far terrain starts, and must not miss it: it keeps
+     * that wider circle, also after the summit is found, until the player joins again or changes dimension.
+     */
+    List<Far.Sight> sights() {
+        List<Far.Sight> out = new ArrayList<>();
+        for (Placed p : placed) if (p.mark.finer() > 0) {
+            Seat seat = p.seat;
+            double x = seat == null ? p.x : seat.x, z = seat == null ? p.z : seat.z;
+            out.add(new Far.Sight((int) Math.floor(x), (int) Math.floor(z), (int) Math.ceil((p.mark.seen() + (seat == null && !p.fixed() ? Landmark.SUMMIT_REACH : 0))/p.scale), p.mark.finer()));
+        }
+        return out;
     }
 
     /** Whether any landmark could have something in a square. This is all it costs everywhere else. */
@@ -214,6 +233,9 @@ final class Landmarks {
         final double slantSin, slantCos;
         /** By how much a small statue is shrunk to its true size in blocks, for one a metre of which is a whole block in a world of nearly that scale. In larger voxels it has its true size. */
         final double whole;
+        /** Whether a block is near enough to a metre for a {@link LandmarkModel.Carving}, and which way that is turned. */
+        final boolean carved;
+        final Rotation turned;
         final double minX, maxX, minZ, maxZ;
         /** Of the ground it can have anything on, in blocks. */
         final double radius;
@@ -245,7 +267,10 @@ final class Landmarks {
             double facing = Math.atan2(fz, fx), slant = Math.rint(facing/(Math.PI/4))*(Math.PI/4) - facing;
             slantSin = Math.sin(slant);
             slantCos = Math.cos(slant);
-            whole = scale > .75 && scale < 1.34 ? 1/scale : 1;
+            carved = scale > .75 && scale < 1.34;
+            whole = carved ? 1/scale : 1;
+            // From south, where a carving looks, on to west, north and east.
+            turned = Rotation.values()[Math.floorMod((int) Math.rint(facing/(Math.PI/2)) - 1, 4)];
             // Of one on a summit nobody knows better where its clearing is, so that is asked for as far out.
             double reach = fixed() ? mark.reach() : Math.max(mark.reach(), mark.open()*(1 + WANDER)) + Landmark.SUMMIT_REACH;
             // One voxel to spare: a cell at the edge can be filled for the sake of a thin part.
@@ -455,6 +480,7 @@ final class Landmarks {
             boolean[] counted = model.counted(step*scale);
             int[][] stands = stands(foot, model);
             for (int j = 0; j < out.nz; j++) for (int i = 0; i < out.nx; i++) out.cells[j*out.nx + i] = sample(foot, model, (cx+i)*step, (cz+j)*step, step, counted, stands, strokes[j*out.nx + i]);
+            if (step == 1 && carved) for (int f = 0; f < stands.length; f++) carve(model, model.figures.get(f), stands[f], out);
             out.tie(step, model.floor);
             return out;
         }
@@ -483,6 +509,27 @@ final class Landmarks {
                 }
             }
             return out;
+        }
+
+        /** Puts a {@link LandmarkModel.Carving} on what is there of the platform it stands on. */
+        private void carve(LandmarkModel model, LandmarkModel.Figure figure, int[] stand, Layout out) {
+            LandmarkModel.Carving carving = figure.carving();
+            if (carving == null) return;
+            int foot = (int) Math.floor(figure.low()), reach = carving.reach();
+            Rotation turned = Rotation.values()[(this.turned.ordinal() + carving.turn()) % 4];
+            for (int ahead = -reach; ahead <= reach; ahead++) for (int side = -reach; side <= reach; side++) {
+                int dx = turned == Rotation.NONE ? side : turned == Rotation.CLOCKWISE_90 ? -ahead : turned == Rotation.CLOCKWISE_180 ? -side : ahead;
+                int dz = turned == Rotation.NONE ? ahead : turned == Rotation.CLOCKWISE_90 ? side : turned == Rotation.CLOCKWISE_180 ? -ahead : -side;
+                int i = stand[0] + dx - out.cx, j = stand[1] + dz - out.cz;
+                if (i < 0 || j < 0 || i >= out.nx || j >= out.nz) continue;
+                for (int up = 0; up < carving.high(); up++) {
+                    LandmarkModel.Matter matter = carving.at(side, up, ahead);
+                    if (matter == null) continue;
+                    LandmarkModel.Matter placed = new LandmarkModel.Matter(matter.near().rotate(turned), matter.far(), matter.weight(), 0, 0);
+                    Shape there = out.cells[j*out.nx + i];
+                    out.cells[j*out.nx + i] = there == Shape.NONE ? new Shape(foot + up, List.of(placed), 1) : there.with(foot + up, placed);
+                }
+            }
         }
 
         /** By cell, the matter of the strokes that go through it, block by block up from the floor. */
@@ -570,8 +617,11 @@ final class Landmarks {
                 int high = model.rows;
                 for (int f = 0; f < stands.length; f++) {
                     LandmarkModel.Figure figure = model.figures.get(f);
+                    boolean carves = step == 1 && carved && figure.carving() != null;
+                    if (figure.blocks() == 0 && !carves) continue;
                     int low = (int) ((figure.low()-model.floor)*LandmarkModel.FINE);
                     if (figure.has(mx, mz)) high = low;
+                    if (carves) continue;
                     // From the middle of the block it stands on, and turned.
                     double dx = seat.x + wx - stands[f][0] - .5, dz = seat.z + wz - stands[f][1] - .5, by = step == 1 ? whole : 1;
                     double tx = (dx*slantCos + dz*slantSin)*by, tz = (dz*slantCos - dx*slantSin)*by, ax = figure.x() + tx*ix + tz*iz, az = figure.z() + tx*jx + tz*jz;
