@@ -540,7 +540,8 @@ final class CityCanals {
         double away = s.away[i], water = s.height[i];
         if (away > BANK) return height;
         // With the pavement and a railing's foot on it this stays within three blocks of the water, however that was rounded.
-        double low = water + 2 - Math.max(0, away - 3) / 4, high = water + 2 + Math.max(0, away - 3) / 4;
-        return Math.clamp(height, low, high);
+        // The same for the whole width of a street on the quay, or it would have a bump for every corner of the bank.
+        double slack = Math.max(0, away - 10) / 3;
+        return Math.clamp(height, water + 2 - slack, water + 2 + slack);
     }
 }

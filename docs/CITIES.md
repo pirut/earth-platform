@@ -36,6 +36,8 @@ Its streets are level across, climb in half blocks and are as wide as their clas
 
 `CityStreetsBench` in the tests draws these and measures the streets.
 
+Its towns have their canals: Amsterdam, Bruges, Venice, Delft, Giethoorn, Birmingham or Bangkok. The land cover and the river map that the rest of the world's water comes from are too coarse for most of them. A canal is water on the city map within 60 m of the middle line of one. It is two or three blocks deep with a bed of mud, gravel and clay. In a town it has quays of brick or stone, in a village the grass comes down to it. Streets go over on decks with a clear block over the water, also where the map has no bridge, and houses that stand in the water have walls down to the bed. Far levels 1 to 3 show the same water. Ditches, ponds, streams, the sea and the docks of a harbour stay as they were, and so do canals in the mountains and towns whose water the map has as sea or without a canal's line, like Christianshavn in Copenhagen and the suburbs of Fort Lauderdale. There are no boats yet. [The rules](ROAD-DESIGN.md#canals-of-streets-v4) are in the road design notes.
+
 ## Landmarks
 
 The map has no shape for some famous things. In a new world with Cities & Roads on, Earth Platform draws its own, at their real coordinates, in real size and turned the real way, near by and at every distance they are tall enough for:

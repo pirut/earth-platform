@@ -63,6 +63,16 @@ The experimental `streets-v4` style keeps the lanes and paint above and changes 
 - **Surface.** Low town centres in continental European countries that lay setts have a carriageway of dark setts (tuff bricks) between cobblestone gutters, smooth stone along the fronts and stone bricks in yards and squares. Streets below primary and secondary class in towns of the Netherlands, Belgium and Germany north of 52.9° are brick. Other streets are asphalt. The map tiles only tell paved from unpaved, so this goes by country, density and building height. A street has one country, that of its middle.
 - **From afar.** Far levels 1–3 use the same widths, heights and surfaces, without slabs, gutters or the slopes at doorsteps. Small streets stay to level 3 where a town is paved throughout.
 
+### Canals of streets-v4
+
+`CityCanals` lays them into the ground and water that everything else is made from, so streets, houses and distant voxels meet the same water.
+
+- **Where.** A column is a canal's if the map's `water` layer has it as anything but sea and the middle line of a canal (`waterway` of class `canal`, not in a tunnel, on an aqueduct or dry for part of the year) passes within 60 m. Where more than 85% of the canals of a square mile were water already, they are a harbour's docks and keep their own rules.
+- **Level.** The water's height comes from a fixed grid of 512 blocks, never from the place that asks. Each cell looks at both banks of its canals every 16 blocks. A point of the grid is one block below the lower quarter of the banks in its own and the eight cells around, or as high as the water that was there already, where that is much of it. Where it is within a block and a half of the points around, it takes the height in the middle of theirs, so a flat town has one level. Between points the height runs evenly and is rounded to blocks. It is read at the nearest point of the middle line, so it is the same from bank to bank. Where a canal runs into water that was there already it comes to its level, by one block in eight at most. Where the banks in those cells differ by more than 48 blocks there is no canal.
+- **Steps.** A step in the water is one block. The upper side has a sill of stone across the canal, one block under water, that the water falls over.
+- **Banks.** The ground at the edge is one block over the water and rises no faster than a third of a block for each block over the next 12. A street beside a canal lies two blocks over it, with its pavement at most three. Quays are brick with a stone edge where streets are brick too, otherwise stone bricks, where 15% of the ground is built on. Elsewhere the bank is the ground's own.
+- **Crossings.** A street across a canal has a deck at least two blocks over the water, a mapped bridge one of three blocks. A street that only runs along the edge ends at the quay.
+
 ## References
 
 - [FDOT Design Manual 2026, Chapter 210](https://fdotwww.blob.core.windows.net/sitefinity/docs/default-source/roadway/fdm/2026/2026fdm210arterialscollectors.pdf), Table 210.2.1 and notes: contextual lane widths.

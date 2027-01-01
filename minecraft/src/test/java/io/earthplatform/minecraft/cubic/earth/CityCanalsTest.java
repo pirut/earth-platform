@@ -4,6 +4,7 @@ import io.earthplatform.geography.globe.CityFixture;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CityWaterfront;
 import io.earthplatform.geography.globe.MercatorGrid;
+import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -86,6 +87,13 @@ class CityCanalsTest {
         assertArrayEquals(new int[] {ROOFS.applyAsInt(5, 92), DRY}, far);
     }
 
+    @Test void oneSquareReadDifferentlyKeepsTheTownsLevel() {
+        // Three cells' ground a block higher is one point of the grid a block higher.
+        IntBinaryOperator land = (x, z) -> x >= -512 && x < 1024 ? 65 : 64;
+        CityCanals canals = canals(LINE, BAND, land, NO_WATER);
+        for (int x = -1500; x < 1500; x += 5) assertEquals(63, canals.level(x, 30), "at " + x);
+    }
+
     @Test void onASlopeTheWaterStepsDownByOneStraightAcrossAndIsHeld() {
         // One block in 40, and the line at a slant to the grid.
         List<double[]> line = List.of(new double[] {-1500, -750, 1500, 750});
@@ -112,6 +120,15 @@ class CityCanalsTest {
             assertSame(STONE_BRICKS, canals.blocks(1, x, z, () -> false)[0]);
         }
         assertTrue(steps > 50, "the canal climbs: " + steps);
+        // A step goes straight across broad water too, where along the grid it would be as long as the water is wide.
+        CityCanals broad = canals(line, (x, z) -> Math.abs(z - x / 2.0) < 45 ? CityWaterfront.LAKE : 0, slope, NO_WATER);
+        int mixed = 0;
+        for (int t = -300; t < 300; t++) {
+            Set<Integer> levels = new java.util.HashSet<>();
+            for (int s = -36; s <= 36; s += 4) levels.add(broad.level((int) Math.floor(t - s * .447), (int) Math.floor(t / 2.0 + s * .894)));
+            if (levels.size() > 1) mixed++;
+        }
+        assertTrue(mixed > 0 && mixed < 90, mixed + " of 600 lines across have a step on them");
         // Along a line from bank to bank there is one level.
         for (int t = -300; t < 300; t += 11) {
             Set<Integer> levels = new java.util.HashSet<>();
@@ -241,9 +258,9 @@ class CityCanalsTest {
                     new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>())).getBlockState(x & 15, y & 15, z & 15);
         }
         boolean solid(int x, int y, int z) { return !at(x, y, z).getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty(); }
-        /** Half blocks of the highest place to stand in a column up to some height. */
+        /** Half blocks of the highest place to stand in a column up to some height. The railing at the round end of a deck doesn't count. */
         int stand(int x, int y, int z) {
-            while (!solid(x, y, z)) y--;
+            while (!solid(x, y, z) || at(x, y, z).is(STONE_BRICK_WALL)) y--;
             BlockState on = at(x, y, z);
             return 2 * y + (on.getBlock() instanceof SlabBlock && on.getValue(SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.BOTTOM ? 1 : 2);
         }
@@ -274,6 +291,7 @@ class CityCanalsTest {
                 while (world.at(x, bed, z).getBlock() == WATER) bed--;
                 assertTrue(level - bed >= (canals.kind(x, z) == CityCanals.SILL ? 1 : 2) && level - bed <= 3, "depth " + (level - bed) + " at " + place);
                 assertTrue(Set.of(MUD, GRAVEL, CLAY, STONE_BRICKS).contains(world.at(x, bed, z).getBlock()), "bed of " + world.at(x, bed, z));
+                if (Math.abs(x - 171) > 16) assertFalse(world.city.cleared(x, z, level + 9), "a house over the water stays, at " + place);
                 assertFalse(world.solid(x, level + 1, z), "room over the water at " + place);
                 if (world.solid(x, level + 2, z) || world.solid(x, level + 3, z) || world.solid(x, level + 4, z)) decked++; else open++;
                 for (int[] d : new int[][] {{1, 0}, {-1, 0}, {0, 1}, {0, -1}})
@@ -296,6 +314,18 @@ class CityCanalsTest {
                 assertTrue(over > 12, "crosses the canal");
             }
         }
+    }
+
+    @Test void aStreetOnAJaggedQuayIsLevel() {
+        // The bank goes in and out by three blocks. The street's middle is six to nine blocks from it.
+        IntBinaryOperator jagged = (x, z) -> z >= 25 && z < 39 + Math.floorMod(x, 4) ? CityWaterfront.LAKE : 0;
+        CityCanals canals = canals(LINE, jagged, ROOFS, NO_WATER);
+        int level = canals.level(0, 30);
+        for (int x = -200; x < 200; x++) {
+            assertEquals(level + 2, canals.street(x + .5, 48.5, level + 9), 1e-6, "neither high ground");
+            assertEquals(level + 2, canals.street(x + .5, 48.5, level - 3), 1e-6, "nor low ground moves it");
+        }
+        assertEquals(level + 9, canals.street(.5, 90, level + 9), "further off it is as it was");
     }
 
     @Test void canalsNeedTheLineOfOne() throws Exception {
@@ -359,16 +389,18 @@ class CityCanalsTest {
 
     @Test void aCanalIsNotTheSea() throws Exception {
         town(save, line("canal"));
-        try (var map = CityStyleFixtureTest.land()) {
+        // A metre above the sea, so that the canal is as high as the sea.
+        try (var map = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -.2, .2, (x, z) -> 1, (x, z) -> WorldCoverSource.BUILT_UP)) {
             CityEarthGenerator city = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
             int seen = 0;
             for (int x = 20; x < 260; x += 3) {
                 if (!city.canals().wet(x, 128)) continue;
                 seen++;
-                assertFalse(city.sea(x, 128, 1));
-                int[] natural = new int[2];
-                city.naturalGround(0, x, 128, natural);
-                assertTrue(natural[1] <= natural[0], "dry without the canal");
+                assertEquals(EarthGenerator.SEA, city.waterY(x, 128));
+                for (int voxel = 1; voxel <= 64; voxel *= 2) {
+                    assertFalse(city.sea(x, 128, voxel));
+                    assertFalse(city.nearSea(x, 128, voxel), "no beach beside it");
+                }
             }
             assertTrue(seen > 50);
         }
