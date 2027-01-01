@@ -146,6 +146,16 @@ class EarthWaterBanksTest {
     }
 
     @Test
+    void norDoesItBesideTheSeaUnderABridge() throws Exception {
+        IntBinaryOperator quay = (x, z) -> x > 120 ? WorldCoverSource.NO_DATA : Math.abs(z) >= 25 ? WorldCoverSource.GRASSLAND : Math.abs(x) < 20 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER;
+        try (SyntheticWorld world = new SyntheticWorld((x, z) -> x > 120 || Math.abs(z) < 27 ? -2.5 : 2.5, quay)) {
+            int[] now = window(world, 4, 0, false);
+            assertEquals(SEA, now[2 * (HALF * 2 * HALF + HALF) + 1], "the sea under the bridge");
+            assertEquals(0, highestWall(now));
+        }
+    }
+
+    @Test
     void whoeverAsksFirstTheAnswerIsTheSame() throws Exception {
         try (SyntheticWorld world = new SyntheticWorld(HOLLOWS, RIVER)) {
             assertArrayEquals(window(world, 4, 0, false), window(world, 4, 0, true));

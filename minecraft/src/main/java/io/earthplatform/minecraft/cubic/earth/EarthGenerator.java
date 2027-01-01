@@ -1591,7 +1591,8 @@ public class EarthGenerator extends SurfaceGenerator {
                 y = Math.max(least, bank(dem, x, z, y, voxel));
             }
             // Nor does it lie under the sea right beside it, or under a river at the sea's level.
-            if (lakeLevels != null && voxel <= LAKE_VOXEL && y < SEA && bankGround(dem, x, z) >= SEA - BANK_RISE && !waterless(memo, x, z, voxel) && touchesSea(dem, memo, x, z, voxel)) y = SEA;
+            if (lakeLevels != null && voxel <= LAKE_VOXEL && y < SEA && bankGround(dem, x, z) >= SEA - BANK_RISE
+                    && (!waterless(memo, x, z, voxel) || besideSea(x, z)) && touchesSea(dem, memo, x, z, voxel)) y = SEA;
             // Sea cliffs break back from the water in ledges, coves and headlands rather than standing in a wall.
             if (y > SEA + 1 && voxel <= CLIFF_VOXEL) { seaCliff(dem, x, z, y, voxel, out); return; }
         }
