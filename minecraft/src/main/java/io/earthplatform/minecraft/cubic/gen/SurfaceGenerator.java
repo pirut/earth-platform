@@ -315,12 +315,21 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     /** Whether cacti may grow naturally at a column. */
     protected boolean cacti(int x, int z) { return true; }
 
+    /** Whether pumpkins may grow wild in the grass at a column. */
+    protected boolean pumpkins(int x, int z) { return true; }
+
     /** Whether the water over a column is iced over: by default wherever its biome freezes. */
     protected boolean iced(Surface surface, int x, int z) { return surface.biome().value().getBaseTemperature() < 0.15f; }
     /** Whether submerged plants grow in open water; frozen oceans stay bare even between ice floes. */
     protected boolean underwaterPlants(Surface surface, int x, int z) {
         return !surface.biome().is(Biomes.FROZEN_OCEAN) && !surface.biome().is(Biomes.DEEP_FROZEN_OCEAN);
     }
+
+    /**
+     * The corals, seagrass and kelp on a column under {@code depth} blocks of water up to {@code water}, for generators that shape them ({@link SeaLife}),
+     * or null to strew them evenly: coral in squares of four blocks, seagrass and kelp over every sea bed, as in worlds made so far.
+     */
+    @Nullable protected SeaLife.Growth seaLife(Surface surface, int x, int z, int depth, int water) { return null; }
 
     /** The rock layers a column shows in its cliff faces, or null for plain stone. */
     protected Strata.Layers layers(int x, int z) { return null; }

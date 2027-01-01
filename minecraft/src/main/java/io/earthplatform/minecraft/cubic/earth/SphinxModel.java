@@ -2,7 +2,14 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.minecraft.cubic.earth.LandmarkModel.Builder;
 import io.earthplatform.minecraft.cubic.earth.LandmarkModel.Matter;
+import javax.annotation.Nullable;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.level.block.state.properties.SlabType;
 
 import static io.earthplatform.minecraft.cubic.earth.LandmarkModel.Builder.sq;
 
@@ -19,6 +26,8 @@ final class SphinxModel {
     /** The line it is symmetrical to, on the way north. */
     private static final double MIDDLE = 2.2;
     private static final double HIGH = 20;
+    /** The middle of its head, on the middle of a block as the whole of it is. */
+    private static final double HEAD = -29;
 
     private static final double[] HOLLOW = {46,-31.7, -41.3,-11.9, -39.6,-9.2, -38.2,-5.4, -38.6,-.9, -42.3,18.5, -42.2,19.7, -41.6,20.8, -40.5,21.8, -39.3,22.1, 38.8,19.4, 46,19.2};
     private static final double[] TEMPLE = {45.3,-28.2, 46.2,16.5, 50.9,16.8, 55.1,20.7, 89.5,21.1, 89.7,-31};
@@ -60,6 +69,7 @@ final class SphinxModel {
         }
         add(b, -34, -16, .5, 2, MIDDLE-11, MIDDLE-9, (x, y, z) -> true, patched);
         head(b, face, worn, hard, shade);
+        b.figure(HEAD, 0, 7, 14, 0, new Head());
         // The stele of Thutmose IV between its paws.
         add(b, 24, 25, 0, 3.6, MIDDLE-1.4, MIDDLE+1.1, (x, y, z) -> true, granite);
         // What must not get lost between voxels.
@@ -102,8 +112,8 @@ final class SphinxModel {
     private static void head(Builder b, int face, int worn, int hard, int shade) {
         // The neck is thin for so big a head.
         add(b, 8, 17, 11, 14.5, MIDDLE-5, MIDDLE+5, (x, y, z) -> Math.abs(z-MIDDLE) < 3.6 && x > 9 && x < 16, worn);
-        add(b, 7, 17, 12, HIGH+.3, MIDDLE-6, MIDDLE+6, (x, y, z) -> {
-            double a = Math.abs(z-MIDDLE), half = y > 17.5 ? 4.1*Math.sqrt(Math.max(0, 1 - sq((y-17.5)/3))) + .4 : 4.5 + (17.5-y)*.28, back = 8.2 + Math.max(0, y-17)*.5;
+        add(b, 7, 17, 12, HIGH+.3, MIDDLE-7, MIDDLE+7, (x, y, z) -> {
+            double a = Math.abs(z-MIDDLE), half = y > 17.5 ? 4.1*Math.sqrt(Math.max(0, 1 - sq((y-17.5)/3))) + .4 : 4.5 + (17.5-y)*.4, back = 8.2 + Math.max(0, y-17)*.5;
             return a < half && x > back && x < 15.6 - Math.max(0, a-3)*.5 - Math.max(0, y-18.6)*.8;
         }, (x, y, z) -> Math.abs(z-MIDDLE) > 2.8 && y < 18.5 && y % 2 < 1 ? worn : hard);
         add(b, 14, 19, 12.8, 19.2, MIDDLE-3.4, MIDDLE+3.4, (x, y, z) -> {
@@ -152,5 +162,66 @@ final class SphinxModel {
     static boolean belongs(double x, double z) {
         double e = x+EAST, n = z+NORTH;
         return LandmarkModel.within(HOLLOW, e, n) || LandmarkModel.within(TEMPLE, e, n) || LandmarkModel.within(VALLEY, e, n) || LandmarkModel.within(LATER, x, z);
+    }
+
+    /**
+     * Its head from the chin up in blocks of a metre. The face is as wide as it is high, with narrow eyes under a brow that only just
+     * stands out, a mouth that is one thin line, and a flat scar for a nose. The cloth round it lies in stripes and gets wider down to
+     * the shoulders, with a band across the forehead.
+     */
+    private static final class Head implements LandmarkModel.Carving {
+        private static final Matter SKIN = Matter.carved(Blocks.SMOOTH_SANDSTONE.defaultBlockState(), Blocks.SMOOTH_SANDSTONE), SCAR = Matter.carved(Blocks.SANDSTONE.defaultBlockState(), Blocks.SANDSTONE);
+        /** Behind the slits of its eyes and mouth. */
+        private static final Matter DARK = Matter.carved(Blocks.OAK_PLANKS.defaultBlockState(), Blocks.BIRCH_PLANKS), DIM = Matter.carved(Blocks.BIRCH_PLANKS.defaultBlockState(), Blocks.BIRCH_PLANKS);
+        /** The lower half of a block, under the slit of an eye or of the mouth. */
+        private static final Matter SLIT = Matter.carved(Blocks.SMOOTH_SANDSTONE_SLAB.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.BOTTOM), Blocks.SMOOTH_SANDSTONE);
+        /** A band of the cloth, and the way its edge slopes off to either side and to the front. */
+        private static final Matter[] CLOTH = {Matter.carved(Blocks.SANDSTONE.defaultBlockState(), Blocks.CUT_SANDSTONE), Matter.carved(Blocks.BIRCH_PLANKS.defaultBlockState(), Blocks.BIRCH_PLANKS)};
+        private static final Matter[][] SLOPE = {slopes(Blocks.SANDSTONE_STAIRS, Blocks.CUT_SANDSTONE), slopes(Blocks.BIRCH_STAIRS, Blocks.BIRCH_PLANKS)};
+        /** The jaw, cut back below on either side, and the hollow under what is left of the nose. */
+        private static final Matter[] JAW = {cut(Direction.WEST), cut(Direction.EAST)};
+        private static final Matter NOSE = Matter.carved(Blocks.SANDSTONE_STAIRS.defaultBlockState().setValue(StairBlock.FACING, Direction.NORTH).setValue(StairBlock.HALF, Half.TOP), Blocks.SANDSTONE);
+        /** How far the cloth goes to either side, row by row from the chin up. */
+        private static final int[] WIDE = {6, 5, 5, 4, 4, 3, 2};
+
+        private static Matter[] slopes(Block stairs, Block far) {
+            Matter[] out = new Matter[3];
+            Direction[] high = {Direction.WEST, Direction.EAST, Direction.NORTH};
+            for (int i = 0; i < 3; i++) out[i] = Matter.carved(stairs.defaultBlockState().setValue(StairBlock.FACING, high[i]).setValue(StairBlock.HALF, Half.BOTTOM), far);
+            return out;
+        }
+        private static Matter cut(Direction high) {
+            return Matter.carved(Blocks.SMOOTH_SANDSTONE_STAIRS.defaultBlockState().setValue(StairBlock.FACING, high).setValue(StairBlock.HALF, Half.TOP), Blocks.SMOOTH_SANDSTONE);
+        }
+
+        @Override public int turn() { return 1; }
+        @Override public int reach() { return 6; }
+        @Override public int high() { return WIDE.length; }
+
+        @Override @Nullable public Matter at(int side, int up, int ahead) {
+            int across = Math.abs(side), wide = WIDE[up];
+            if (ahead > 3 || ahead == 3 && across < 3) return up > 4 ? ahead == 4 && up == 5 && across < 3 ? CLOTH[1] : cloth(side, up, ahead) : face(side, up, ahead);
+            // Its ears stand before the cloth.
+            if (ahead == 3 && across == 3 && (up == 2 || up == 3)) return SKIN;
+            return across > wide ? null : cloth(side, up, ahead);
+        }
+
+        @Nullable private static Matter face(int side, int up, int ahead) {
+            int across = Math.abs(side), right = side > 0 ? 0 : 1;
+            if (ahead > 4 || across > 2) return null;
+            boolean eye = up == 3 && across > 0, mouth = up == 1 && across < 2;
+            if (ahead == 3) return eye ? DARK : mouth ? DIM : SKIN;
+            if (eye || mouth) return SLIT;
+            if (up == 0 && across == 2) return JAW[right];
+            return side == 0 && up == 2 ? NOSE : side == 0 && up == 3 ? SCAR : SKIN;
+        }
+
+        @Nullable private static Matter cloth(int side, int up, int ahead) {
+            int across = Math.abs(side), wide = WIDE[up], next = up+1 < WIDE.length ? WIDE[up+1] : wide-1, front = up == 6 ? 2 : across == wide ? 1 : up == 5 ? 3 : 2, back = up == 6 ? -3 : -4;
+            if (across > wide || ahead > front || ahead < back) return null;
+            if (across == wide && next < wide) return SLOPE[up & 1][side > 0 ? 0 : 1];
+            if (up == 6 && ahead == front) return SLOPE[0][2];
+            return CLOTH[up & 1];
+        }
     }
 }
