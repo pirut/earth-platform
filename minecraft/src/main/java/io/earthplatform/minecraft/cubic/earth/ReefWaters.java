@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import java.util.function.DoubleSupplier;
 import net.minecraft.util.Mth;
 import javax.annotation.Nullable;
 
@@ -90,17 +91,19 @@ final class ReefWaters {
      * How little mud lies on the floor and hangs in the water, 0 to 1, in seas of any warmth. Harbours, estuaries and the bays that
      * rivers fill are mud. What keeps a floor clean is deeper water near it, as for reefs, though less of it will do; or a
      * warm climate without monsoon rains, where the shallowest banks, as Florida Bay's and Shark Bay's, are sand and seagrass.
+     *
+     * @param banks {@link #banks} of the climate there, asked only where the sea round the place does not say it all
      */
-    double clean(double x, double z, double temperature, double rain, Spot spot) {
+    double clean(double x, double z, DoubleSupplier banks, Spot spot) {
         round(x, z, spot);
-        double clean = clean(spot.shelf, spot.sea, temperature, rain);
+        double clean = clean(spot.shelf, spot.sea);
+        if (clean < 1) clean = Math.max(clean, banks.getAsDouble());
         return clean == 0 ? 0 : clean * outside(x, z, spot);
     }
 
-    static double clean(double shelf, double sea, double temperature, double rain) {
-        double banks = SeaFloor.ramp(temperature, 18.5, 21) * (1 - SeaFloor.ramp(rain, 1500, 2000));
-        return Math.max(Math.max(SeaFloor.ramp(shelf, 0.06, 0.25), banks), uncharted(sea));
-    }
+    static double clean(double shelf, double sea) { return Math.max(SeaFloor.ramp(shelf, 0.06, 0.25), uncharted(sea)); }
+
+    static double banks(double temperature, double rain) { return SeaFloor.ramp(temperature, 18.5, 21) * (1 - SeaFloor.ramp(rain, 1500, 2000)); }
 
     /**
      * How good a coast is for kelp, 0 to 1, where the water is {@link #clean}: it wants rock to hold on to, which a coast that falls away

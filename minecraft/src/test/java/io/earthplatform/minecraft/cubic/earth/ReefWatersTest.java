@@ -121,7 +121,7 @@ class ReefWatersTest {
     @Test
     void harboursAndRiverMouthsAreMudAndOpenCoastsHaveKelpOrSeagrass() {
         for (Floor at : FLOORS) {
-            double clean = ReefWaters.clean(at.shelf, at.sea, at.mean, at.rain) * ReefWaters.unenclosed(at.way), kelp = clean * ReefWaters.kelp(at.open, at.sea, at.warmest);
+            double clean = Math.max(ReefWaters.clean(at.shelf, at.sea), ReefWaters.banks(at.mean, at.rain)) * ReefWaters.unenclosed(at.way), kelp = clean * ReefWaters.kelp(at.open, at.sea, at.warmest);
             if (at.clean) assertTrue(clean > 0.8, at.name + " is clean: " + clean); else assertTrue(clean < 0.05, at.name + " is mud: " + clean);
             if (at.kelp) assertTrue(kelp > 0.8, at.name + " has kelp: " + kelp); else assertTrue(kelp < 0.01, at.name + " has no kelp: " + kelp);
         }
@@ -134,10 +134,10 @@ class ReefWatersTest {
         DoubleBinaryOperator sea = (x, z) -> z > 0 ? Math.min(400, 8 + z / 4) : Math.abs(x) < (z > -1500 ? 150 : 500) && z > -2500 ? 9 : -5;
         ReefWaters waters = waters(sea, sea, new AtomicLong(), new AtomicBoolean());
         ReefWaters.Spot spot = new ReefWaters.Spot();
-        double last = waters.clean(0.5, 1200.5, 12, 900, spot);
+        double last = waters.clean(0.5, 1200.5, () -> 0, spot);
         assertTrue(last * ReefWaters.kelp(spot, 15) > 0.95, "off the coast " + last);
         for (int z = 1200; z > -2300; z -= 4) {
-            double now = waters.clean(0.5, z + 0.5, 12, 900, spot);
+            double now = waters.clean(0.5, z + 0.5, () -> 0, spot);
             assertTrue(Math.abs(now - last) < 0.05, "from " + last + " to " + now + " at " + z);
             last = now;
         }

@@ -8407,8 +8407,10 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** {@link ReefWaters#clean} at a column of the sea. Its floor and what grows on it both ask here, and at every far level. */
     double clean(int x, int z) {
-        Local local = local(x, z, SEA, false);
-        return reefWaters.clean(x + 0.5, z + 0.5, local.temperature(), local.rain(), reefAt.get());
+        return reefWaters.clean(x + 0.5, z + 0.5, () -> {
+            Local local = local(x, z, SEA, false);
+            return ReefWaters.banks(local.temperature(), local.rain());
+        }, reefAt.get());
     }
 
     /** Chance of seagrass in thousandths on mud: short tufts here and there, and only where the water is so shallow that light comes through it. */
