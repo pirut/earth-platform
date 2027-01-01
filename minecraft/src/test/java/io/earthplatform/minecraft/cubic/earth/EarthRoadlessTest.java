@@ -259,6 +259,54 @@ class EarthRoadlessTest {
         }
     }
 
+    /**
+     * A basin 4 m over the sea behind 128 blocks of town or 45 of it, and no bridge between; the
+     * one that is gone crossed a canal beside it. The basin keeps its level, to the block that of the world with its bridges.
+     */
+    @Test void aLakeBehindATownKeepsItsLevelWhereverABridgeIsGone() throws Exception {
+        for (int land : new int[] {128, 45}) {
+            int[] row = {0};
+            try (var world = new EarthShorelineTest.SyntheticWorld(
+                    (x, z) -> x > 0 ? -3 : x < -land && x > -900 && z > row[0] + 60 && z < row[0] + 400 || Math.abs(z - row[0]) < 14 && x > -900 ? 4 : 6,
+                    (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > 0 || x < -land && x > -900 && z > row[0] + 60 && z < row[0] + 400
+                            || Math.abs(z - row[0]) < 14 && x > -900 && Math.abs(x + 450) >= 14 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP)) {
+                row[0] = -Math.floorMod(world.homeZ, EarthDocks.SAMPLE);
+                MercatorGrid grid = new MercatorGrid(SETTINGS.metresPerBlock());
+                GeoPoint north = grid.geographic(world.homeX - 450, world.homeZ + row[0] - 40), south = grid.geographic(world.homeX - 450, world.homeZ + row[0] + 40);
+                EarthGenerator roadless = earth(world, RoadFixture.map(folder.resolve("" + land), new Object[] {"bridge", "motorway", north.latitude(), north.longitude(), south.latitude(), south.longitude()})), plain = earth(world, null);
+                for (EarthGenerator earth : new EarthGenerator[] {roadless, plain}) {
+                    earth.enableHydrologyV2();
+                    earth.enableHydrologyV4();
+                    earth.enableShoreV2();
+                }
+                int[] was = new int[2], is = new int[2];
+                roadless.ground(world.homeX - 700, world.homeZ + row[0], is);
+                assertEquals(EarthGenerator.SEA, is[1], "the bridge is gone, and the canal behind it the harbour's");
+                for (int level = 0; level <= 3; level++) for (int x = -860; x < -land - 12; x += 9) for (int z = 90; z < 375; z += 23) {
+                    plain.farGround(level, world.homeX + x, world.homeZ + row[0] + z, was);
+                    roadless.farGround(level, world.homeX + x, world.homeZ + row[0] + z, is);
+                    assertEquals(EarthGenerator.SEA + 4, was[1], land + ": a lake with its own level at " + x + ", " + z + ", level " + level);
+                    assertEquals(was[1], is[1], land + " blocks of land, the water's level at " + x + ", " + z + ", level " + level);
+                }
+            }
+        }
+    }
+
+    /** Worlds older than the lakes' levels have none to read, with shore v2 and the roads off as without. */
+    @Test void docksAskNoLakeLevelsOfAnOlderHydrology() throws Exception {
+        try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> x > 0 ? -3 : Math.abs(z) < 14 ? 4 : 6,
+                (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > 0 || Math.abs(z) < 14 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP)) {
+            EarthGenerator roadless = earth(world, RoadFixture.map(folder, piece(world, "bridge", "motorway", -2000, -1900, 0)));
+            roadless.enableHydrologyV2();
+            roadless.enableShoreV2();
+            int[] at = new int[2];
+            for (int level = 0; level <= 3; level++) for (int x = -600; x < 0; x += 20) {
+                roadless.farGround(level, world.homeX + x, world.homeZ, at);
+                assertTrue(at[1] >= EarthGenerator.SEA && at[0] < at[1], "water at " + x + ", level " + level);
+            }
+        }
+    }
+
     /** Nahant's like: a natural strip between two seas, whose road lies on a bank of its own and meets no bridge. Whatever becomes of the bank, nothing floods. */
     @Test void aStripThatStaysIsNowhereWaterNorUnderIt() throws Exception {
         try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> Math.abs(x) > 1200 ? 6 : Math.abs(z) >= 60 ? 0 : Math.max(1.5, Math.min(5, 5 - (Math.abs(z) - 8) / 2.0)),

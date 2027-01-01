@@ -1706,7 +1706,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /**
      * The level of a column's water, in shore v2 no farther from the sea's than the way by water into a town's docks
-     * allows ({@link EarthDocks#slack}). A lake with a level of its own is never asked.
+     * allows ({@link EarthDocks#slack}). A lake with a level of its own is not asked here but by {@link #basin}.
      */
     private int docked(int x, int z, int voxel, int surface) {
         EarthDocks docks = surface == SEA ? null : docks(voxel);
@@ -1721,8 +1721,8 @@ public class EarthGenerator extends SurfaceGenerator {
         return docks != null && askDocks(docks, x, z, DOCK_JOINED) != 0;
     }
 
-    /** What {@link #askDocks} asks: the slack over and under the sea's level and beside the water, and whether it is joined to the sea. */
-    private static final int DOCK_OVER = 0, DOCK_UNDER = 1, DOCK_BESIDE = 2, DOCK_JOINED = 3;
+    /** What {@link #askDocks} asks: the slack over and under the sea's level and beside the water, whether it is joined to the sea, and the slack of a lake. */
+    private static final int DOCK_OVER = 0, DOCK_UNDER = 1, DOCK_BESIDE = 2, DOCK_JOINED = 3, DOCK_BASIN = 4;
 
     /**
      * An answer of the docks. Where a server refused the land cover to tell by there are none, for now, as with
@@ -1734,6 +1734,7 @@ public class EarthGenerator extends SurfaceGenerator {
             return switch (what) {
                 case DOCK_BESIDE -> docks.beside(x, z);
                 case DOCK_JOINED -> docks.joined(x, z) ? 1 : 0;
+                case DOCK_BASIN -> docks.opened(x, z);
                 default -> docks.slack(x, z, what == DOCK_OVER);
             };
         } catch (RefusedDataException refused) {
@@ -1768,13 +1769,17 @@ public class EarthGenerator extends SurfaceGenerator {
             // Where a bridge was taken away there is water, and the way goes on under it.
             @Override public int cover(int x, int z) {
                 int code = EarthGenerator.this.cover(x, z, 1);
-                return bridges != null && code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA && letThrough(x, z, 1) ? WorldCoverSource.WATER : code;
+                return bridge(code, x, z) ? WorldCoverSource.WATER : code;
+            }
+            @Override public boolean opened(int x, int z) { return bridges != null && bridge(EarthGenerator.this.cover(x, z, 1), x, z); }
+            private boolean bridge(int code, int x, int z) {
+                return bridges != null && code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA && letThrough(x, z, 1);
             }
             @Override public boolean sea(int sx, int sz) { return seaSample(sx, sz); }
             @Override public int level(int x, int z) {
                 if (EarthGenerator.this.cover(x, z, 1) == WorldCoverSource.NO_DATA || seaWater(x, z, 1)) return 0;
                 int held = bridges == null ? lakeLevel(coverMemo(), x, z, 1) : findLakeLevel(x, z, 1);
-                return held != DRY ? cutOff(held) ? held - SEA : EarthDocks.HELD + held - SEA : waterSurface(elevation(zoom(1), 1), x, z, 1) - SEA;
+                return held != DRY ? EarthDocks.HELD + held - SEA : waterSurface(elevation(zoom(1), 1), x, z, 1) - SEA;
             }
             @Override public int ground(int x, int z) { return Mth.floor(0.5 + elevation(zoom(1), 1).metres(x, z)); }
             @Override public int deck(int x, int z) {
@@ -4755,7 +4760,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (memo.levelKeys[slot] == key) return memo.levels[slot];
         long lacked = lackMark();
         int level = findLakeLevel(x, z, voxel);
-        if (cutOff(level)) level = docked(x, z, voxel, level);
+        if (bridges != null && EarthDocks.basin(level - SEA)) level = basin(x, z, voxel, level);
         // What was found for want of a file is told of each time, and never remembered.
         if (lackMark() != lacked) return level;
         memo.levelKeys[slot] = key;
@@ -4763,13 +4768,14 @@ public class EarthGenerator extends SurfaceGenerator {
         return level;
     }
 
-    /**
-     * Whether a lake may be a dock's far end: with the bridges gone, water that only a bridge cut off, and which has a level of
-     * its own for that alone, lies open to the harbour. A little over the sea; lower water lies behind a lock or a dyke.
-     */
-    private boolean cutOff(int held) { return bridges != null && held > SEA && held <= SEA + TIDAL; }
+    /** A lake's level, or the docks' where water leads to it from a harbour through a bridge that was taken away ({@link EarthDocks#opened}). */
+    private int basin(int x, int z, int voxel, int level) {
+        EarthDocks docks = docks(voxel);
+        return docks == null ? level : Math.min(level, SEA + Math.min(EarthDocks.MOST, askDocks(docks, x, z, DOCK_BASIN)));
+    }
 
     private int findLakeLevel(int x, int z, int voxel) {
+        if (lakeLevels == null) return DRY;
         if (rivers != null && rawCover(x, z, voxel) == RIVER) return DRY;
         LakeLevels.Answer answer = lakeAnswer(x, z, voxel);
         return answer.level() ? Mth.floor(SEA + 0.5 + answer.surface()) : DRY;
@@ -6373,10 +6379,11 @@ public class EarthGenerator extends SurfaceGenerator {
     /**
      * A water cell's samples as surveyed: each one's height, and whether it is land, open sea,
      * water on real ground, or water on {@link #coarse} ground or at sea level, which may be the
-     * sea; the range of the cell's ground (middle 80%); and whether some of it is open only because a file was refused.
+     * sea; the range of the cell's ground (middle 80%); whether some of it is open only because a file was refused; and the
+     * {@link #floorArrivals} it was asked for at.
      */
-    private record Survey(float[] metres, byte[] kind, double relief, long[] ice, boolean lacking) {
-        Survey(float[] metres, byte[] kind, double relief, long[] ice) { this(metres, kind, relief, ice, false); }
+    private record Survey(float[] metres, byte[] kind, double relief, long[] ice, boolean lacking, int asOf) {
+        Survey(float[] metres, byte[] kind, double relief, long[] ice) { this(metres, kind, relief, ice, false, 0); }
     }
     private static final byte DRY_LAND = 0, WET = 1, FLAT = 2, OPEN = 3;
     /**
@@ -6428,7 +6435,7 @@ public class EarthGenerator extends SurfaceGenerator {
             }
             if (asked != Long.MIN_VALUE && floorArrivals() != asOf) lacking = true;
             java.util.Arrays.sort(ground);
-            Survey survey = new Survey(metres, kind, ground[ground.length * 9 / 10] - ground[ground.length / 10], ice, lacking);
+            Survey survey = new Survey(metres, kind, ground[ground.length * 9 / 10] - ground[ground.length / 10], ice, lacking, asOf);
             surveys.put(key, survey, made);
             return survey;
         });
@@ -6668,7 +6675,8 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** A cell's {@link #mountainsideSamples}, kept so the cells round it need not work them out again. */
     private long[] slopeOf(int cx, int cz, Survey survey, int made) {
-        long key = arrivalKey(cx, cz, floorArrivals());
+        // By the survey's own count: a file may have come since, and this is of before.
+        long key = arrivalKey(cx, cz, survey.asOf);
         long[] known = slopes.get(key);
         if (known == null) slopes.put(key, known = mountainsideSamples(cx, cz, survey), made);
         return known;

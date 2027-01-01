@@ -15,6 +15,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.BiPredicate;
 import java.util.function.IntBinaryOperator;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -36,7 +37,13 @@ class EarthDocksTest {
     private static EarthDocks.World world(IntBinaryOperator cover, IntBinaryOperator level) { return world(cover, level, (x, z) -> 6); }
 
     private static EarthDocks.World world(IntBinaryOperator cover, IntBinaryOperator level, IntBinaryOperator ground) {
+        return world(cover, level, ground, (x, z) -> false);
+    }
+
+    /** With bridges that were taken away: {@code opened} blocks are water of no lake's. */
+    private static EarthDocks.World world(IntBinaryOperator cover, IntBinaryOperator level, IntBinaryOperator ground, BiPredicate<Integer, Integer> opened) {
         return new EarthDocks.World() {
+            @Override public boolean opened(int x, int z) { return opened.test(x, z); }
             @Override public int cover(int x, int z) { return cover.applyAsInt(x, z); }
             @Override public boolean sea(int sx, int sz) { return sx >= 0; }
             @Override public int level(int x, int z) { return x >= 0 ? 0 : level.applyAsInt(x, z); }
@@ -286,6 +293,40 @@ class EarthDocksTest {
         assertEquals(0, docks.slack(-200, 20, false));
         for (int x = -200; x > -300; x--) assertTrue(docks.slack(x - 1, 20, false) - docks.slack(x, 20, false) <= 1, "at " + x);
         assertEquals(FREE, docks.slack(-345, 20, false));
+    }
+
+    /** A lake 4 blocks over the sea keeps its level behind 128 blocks of town, and by water it was always open to, however near the harbour; a bridge that went elsewhere changes nothing. */
+    @Test
+    void aLakeNoBridgePartedKeepsItsLevel() {
+        for (int land : new int[] {128, 24, 3, 0}) {
+            EarthDocks docks = new EarthDocks(world((x, z) -> x >= 0 || x < -land && x >= -700 && z >= 0 && z < 300 || x >= -300 && z >= 500 && z < 540 ? WET : TOWN,
+                    (x, z) -> z < 400 && x < -land ? EarthDocks.HELD + 4 : 4, (x, z) -> 6, (x, z) -> z >= 500 && z < 540 && x < -100 && x >= -128));
+            for (int x = -land - 1; x >= -700; x--) for (int z = 0; z < 300; z += 7) assertEquals(FREE, docks.opened(x, z), land + " blocks of land, at " + x + " " + z);
+            assertEquals(0, docks.slack(-200, 520, false));
+        }
+    }
+
+    /** Where a bridge was taken away between them the harbour's water leads into the lake, however thick the bridge, and in any order; a lake beside that one is none of it. */
+    @Test
+    void aLakeABridgePartedIsTheHarbours() {
+        for (int thick : new int[] {2, 3, 9, 28, 61}) for (int at = 0; at < 8; at += 3) {
+            int east = -150 - at, west = east - thick;
+            EarthDocks.World world = world((x, z) -> x >= 0 || x >= -700 && z >= 0 && z < 40 || x < west && x >= -700 && z >= 60 && z < 200 ? WET : TOWN,
+                    (x, z) -> x < west ? EarthDocks.HELD + 4 : 4, (x, z) -> 6, (x, z) -> x < east && x >= west && z >= 0 && z < 40);
+            EarthDocks docks = new EarthDocks(world), other = new EarthDocks(world);
+            for (int x = west - 1; x >= -600; x -= 3) for (int z = 0; z < 40; z += 3) assertEquals(0, docks.opened(x, z), thick + " thick, at " + x + " " + z);
+            for (int x = west - 1; x >= -700; x -= 3) for (int z = 60; z < 200; z += 3) assertEquals(FREE, docks.opened(x, z), "the lake beside, at " + x + " " + z);
+            for (int x = -700; x < west; x += 5) for (int z = 199; z >= 0; z -= 11) assertEquals(docks.opened(x, z), other.opened(x, z), "asked from the west, at " + x + " " + z);
+        }
+    }
+
+    /** More than the tide's height over the sea, or under it, a lake is a river's or a polder's and no bridge parted it. */
+    @Test
+    void aBridgeOpensNoHighLakeAndNoPolder() {
+        for (int level : new int[] {-3, 0, EarthGenerator.TIDAL + 1}) {
+            EarthDocks docks = new EarthDocks(world((x, z) -> x >= 0 || z >= 0 && z < WIDE ? WET : TOWN, (x, z) -> x < -180 ? EarthDocks.HELD + level : 4, (x, z) -> 6, (x, z) -> x < -150 && x >= -180));
+            for (int x = -181; x > -500; x -= 3) assertEquals(FREE, docks.opened(x, 20), "level " + level + " at " + x);
+        }
     }
 
     /** Nor does a lake's height pass a dyke into the canal beside the one it ends. */
