@@ -454,6 +454,7 @@ final class FarMesher {
      * block the generator lays that is not natural ground. From level 2 up every ground block
      * takes part, built or not, as it always has, but what is built only heeds ground about as high
      * as itself: the fort round a statue and the street round a tower are not what their tops show.
+     * A low roof stands over the street as well, if by less than a coarse voxel (see {@link #offLevel}).
      */
     @Nullable static BlockState[] evenCover(Job job, int[] groundRows) {
         CoverScratch scratch = COVER_SCRATCH.get();
@@ -555,7 +556,7 @@ final class FarMesher {
                     if (c > bestCount) { bestCount = c; best = other; }
                 }
             }
-            if (best != null && bestCount >= same + 2) {
+            if (best != null && bestCount >= same + 2 && bestCount - offLevel(made, src, groundRows, drops, level, naturalTbl, cell, best) >= same + 2) {
                 dst[cell] = best;
                 changed = true;
             } else {
@@ -563,6 +564,27 @@ final class FarMesher {
             }
         }
         return changed;
+    }
+
+    /**
+     * How many of the neighbours that show {@code best} a cell should not heed, as it stands over them like the roof of a low
+     * house over a street, or lies under them like a yard between houses. That takes a storey, and a built block on one of the
+     * two sides: natural ground is as steep as it likes. Nor does it count where the ground goes on up or down on the cell's
+     * other side, as along a road on a slope.
+     */
+    private static int offLevel(BlockState[] made, BlockState[] src, int[] groundRows, char[] drops, int level, byte[] naturalTbl, int cell, BlockState best) {
+        // Two and a half blocks are the least a house has up to its eaves. Over the coarsest voxels ground varies by more.
+        int voxel = Far.DROP_UNIT << level, storey = Math.max(Far.DROP_UNIT * 5 / 2, voxel / 4);
+        int height = groundRows[cell] * voxel - drops[cell], x = cell & 15, z = cell >> 4;
+        boolean built = !natural(naturalTbl, made[cell]);
+        int under = 0, over = 0, bestUnder = 0, bestOver = 0;
+        for (int nz = Math.max(0, z - 1); nz <= Math.min(15, z + 1); nz++) for (int nx = Math.max(0, x - 1); nx <= Math.min(15, x + 1); nx++) {
+            int at = nz << 4 | nx, rise = groundRows[at] * voxel - drops[at] - height;
+            if (src[at] == null || Math.abs(rise) < storey || !built && natural(naturalTbl, made[at])) continue;
+            if (rise < 0) { under++; if (src[at] == best) bestUnder++; }
+            else { over++; if (src[at] == best) bestOver++; }
+        }
+        return under >= over + 2 ? bestUnder : over >= under + 2 ? bestOver : 0;
     }
 
     /** Lock-free registry-id tag cache, invalidated automatically whenever tags are rebound. */

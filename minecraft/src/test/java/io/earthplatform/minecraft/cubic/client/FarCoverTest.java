@@ -210,13 +210,13 @@ class FarCoverTest {
                 assertEquals(statue, cover[tall], "a statue three voxels over the yard, at level " + level);
                 assertEquals(yard, cover[flat], "one that lies in the yard is still a speck, at level " + level);
             }
-            // One voxel up, but hanging nearly as far down: level with the yard again, as a road on a slope is.
+            // One voxel up, but hanging down all but two blocks of it: about level with the yard again, as a road on a slope is.
             section = section(ground);
             section.setBlockState(4, 1, 4, statue, false);
             section.recalcBlockCounts();
             char[] drops = new char[256];
             for (BlockState[] cover : both(level, section, drops)) assertEquals(statue, cover[tall], "level " + level);
-            drops[tall] = (char) ((Far.DROP_UNIT << level) / 2);
+            drops[tall] = (char) ((Far.DROP_UNIT << level) - 2 * Far.DROP_UNIT);
             for (BlockState[] cover : both(level, section, drops)) assertEquals(yard, cover[tall], "level " + level);
             // Natural ground is evened as before, however steep.
             java.util.Arrays.fill(ground, grass);
@@ -226,6 +226,77 @@ class FarCoverTest {
             section.recalcBlockCounts();
             for (BlockState[] cover : both(level, section, new char[256])) assertEquals(grass, cover[rock], "level " + level);
         }
+    }
+
+    /** Houses of one storey, a voxel each, on paving, in a yard and round a yard: lower than a coarse voxel, and no specks all the same. */
+    @Test void aLowRoofKeepsItsColourOverTheStreetAndAYardBetweenRoofs() {
+        BlockState paving = Blocks.SMOOTH_STONE.defaultBlockState(), grass = Blocks.GRASS_BLOCK.defaultBlockState(), planks = Blocks.OAK_PLANKS.defaultBlockState();
+        int house = 4 * 16 + 4, edge = 9 * 16, speck = 11 * 16 + 11;
+        // Mud and terracotta count as natural ground, and make roofs as well.
+        for (Block roof : new Block[] {Blocks.BRICKS, Blocks.PACKED_MUD, Blocks.WHITE_TERRACOTTA}) for (int level : new int[] {2, 3, 4}) for (int storey : new int[] {3, 4}) {
+            if (level == 4 && storey == 3) continue; // under a quarter of a voxel
+            BlockState tiles = roof.defaultBlockState();
+            BlockState[] ground = new BlockState[256];
+            int[] height = new int[256];
+            java.util.Arrays.fill(ground, paving);
+            ground[house] = ground[edge] = ground[speck] = tiles;
+            height[house] = height[edge] = storey;
+            for (BlockState[] cover : at(level, ground, height)) {
+                assertEquals(tiles, cover[house], roof + " at level " + level);
+                assertEquals(tiles, cover[edge], roof + " at the column's edge, level " + level);
+                assertEquals(paving, cover[speck], roof + " lying in the paving, level " + level);
+                assertEquals(paving, cover[house + 1]);
+            }
+            if (FarMesher.natural(tiles)) continue; // against grass that is one natural ground over another
+            java.util.Arrays.fill(ground, tiles);
+            java.util.Arrays.fill(height, storey);
+            ground[house] = ground[speck] = grass;
+            height[house] = 0;
+            for (BlockState[] cover : at(level, ground, height)) {
+                assertEquals(grass, cover[house], "a yard among " + roof + " at level " + level);
+                assertEquals(tiles, cover[speck], "a green roof is a speck, level " + level);
+            }
+        }
+        // In the grass it is the same for what is built.
+        BlockState[] ground = new BlockState[256];
+        int[] height = new int[256];
+        java.util.Arrays.fill(ground, grass);
+        ground[house] = ground[speck] = planks;
+        height[house] = 4;
+        for (BlockState[] cover : at(3, ground, height)) { assertEquals(planks, cover[house]); assertEquals(grass, cover[speck]); }
+        for (BlockState[] cover : at(5, ground, height)) assertEquals(grass, cover[house], "over 32 blocks ground varies by more than a storey");
+    }
+
+    /** What the evening is for stays: specks of natural ground go however steep it is, and so do those of a road up a slope. */
+    @Test void aSlopeIsNoStorey() {
+        BlockState grass = Blocks.GRASS_BLOCK.defaultBlockState(), stone = Blocks.STONE.defaultBlockState(), gravel = Blocks.GRAVEL.defaultBlockState(), cobble = Blocks.COBBLESTONE.defaultBlockState();
+        int road = 7 * 16 + 7, ledge = 3 * 16 + 10, hollow = 11 * 16 + 4;
+        for (int level : new int[] {2, 3, 4, 5}) for (int[] rise : new int[][] {{1, 0}, {0, 1}, {1, 1}}) {
+            // As steep as a stair of half blocks.
+            int step = (1 << level) / 2;
+            BlockState[] ground = new BlockState[256];
+            int[] height = new int[256];
+            for (int cell = 0; cell < 256; cell++) { ground[cell] = grass; height[cell] = step * (rise[0] * (cell & 15) + rise[1] * (cell >> 4)); }
+            ground[road] = cobble;
+            ground[ledge] = stone;
+            height[ledge] += 2 << level;
+            ground[hollow] = gravel;
+            height[hollow] = Math.max(0, height[hollow] - (2 << level));
+            for (BlockState[] cover : at(level, ground, height)) for (int cell : new int[] {road, ledge, hollow}) assertEquals(grass, cover[cell], "level " + level + ", cell " + cell);
+        }
+    }
+
+    /** A column whose ground ends this many blocks over its foot, through the helper and the mesh. */
+    private static List<BlockState[]> at(int level, BlockState[] ground, int[] height) {
+        LevelChunkSection section = new LevelChunkSection(SurfacePacketFixtures.biomes());
+        char[] drops = new char[256];
+        for (int cell = 0; cell < 256; cell++) {
+            int row = height[cell] >> level;
+            for (int y = 0; y <= row; y++) section.setBlockState(cell & 15, y, cell >> 4, ground[cell], false);
+            drops[cell] = (char) (((row + 1 << level) - 1 - height[cell]) * Far.DROP_UNIT);
+        }
+        section.recalcBlockCounts();
+        return both(level, section, drops);
     }
 
     /** What the helper gives, and the mesh itself. */
