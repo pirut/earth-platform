@@ -81,6 +81,15 @@ class RoofBench {
         LandmarkBench.Volume near = near(city, x-reach, z-reach, 2*reach, low-3, top);
         LandmarkBench.sheet(place.id, "near", List.of(half(near, x, y+6, z, 150, 35, 5.2, "From the southeast"), half(near, x, y+6, z, 330, 35, 5.2, "From the northwest"),
                 half(near, x, y+6, z, 0, 89.9, 5.2, "From above, north up"), half(near, x, y+5, z, 200, 22, 13, "Closer")), 2);
+        List<BufferedImage> street = new ArrayList<>();
+        for (CitySource.Road road : streets(city, x, z)) {
+            double dx = road.endX() - road.x(), dz = road.endZ() - road.z(), bearing = Math.toDegrees(Math.atan2(dx, -dz));
+            double[] at = nearest(road, x, z);
+            int ex = (int) Math.floor(at[0]), ez = (int) Math.floor(at[1]), eye = patiently(() -> city.surfaceY(ex, ez));
+            street.add(stand(near, ex + .5, eye + 2.7, ez + .5, bearing + 28, "In the street"));
+            street.add(stand(near, ex + .5, eye + 2.7, ez + .5, bearing + 90, "Across it"));
+        }
+        if (!street.isEmpty()) LandmarkBench.sheet(place.id, "street", street, 2);
         near = null;
         List<BufferedImage> far = new ArrayList<>();
         for (int level = 1; level <= 6; level++) {
@@ -88,6 +97,126 @@ class RoofBench {
             far.add(LandmarkBench.shot(far(city, level, x-wide/2, z-wide/2, wide, low-20, top+10), x, y+6, z, 150, 30, 480.0/(wide*.9), 480, "Level " + level + ", " + (1 << level) + " m voxels"));
         }
         LandmarkBench.sheet(place.id, "far", far, 3);
+    }
+
+    /** Two streets close by with houses on them, one across the other if there is one. */
+    private static List<CitySource.Road> streets(CityEarthGenerator city, int x, int z) throws Exception {
+        var found = patiently(() -> city.nearby(x - 48, z - 48, 96));
+        List<CitySource.Road> out = new ArrayList<>();
+        var near = new ArrayList<>(found.roads());
+        near.removeIf(r -> r.bridge() || r.layer() != 0 || Math.hypot(r.endX() - r.x(), r.endZ() - r.z()) < 10
+                || Math.hypot(nearest(r, x, z)[0] - x, nearest(r, x, z)[1] - z) > 60
+                || !List.of("minor", "residential", "living_street", "unclassified", "tertiary", "secondary", "primary", "pedestrian").contains(r.kind()));
+        near.sort(java.util.Comparator.comparingDouble(r -> Math.hypot(nearest(r, x, z)[0] - x, nearest(r, x, z)[1] - z)));
+        for (var r : near) if (out.isEmpty() || out.size() < 2 && Math.hypot(nearest(r, x, z)[0] - nearest(out.getFirst(), x, z)[0], nearest(r, x, z)[1] - nearest(out.getFirst(), x, z)[1]) > 15) out.add(r);
+        return out;
+    }
+
+    /** The point of a street closest to a place, not right at its end, where another one crosses. */
+    private static double[] nearest(CitySource.Road r, double x, double z) {
+        double dx = r.endX() - r.x(), dz = r.endZ() - r.z(), t = Math.clamp(((x - r.x())*dx + (z - r.z())*dz) / (dx*dx + dz*dz), .3, .7);
+        return new double[]{r.x() + t*dx, r.z() + t*dz};
+    }
+
+    /** What someone sees who stands at a point, in a volume of half blocks. */
+    private static BufferedImage stand(LandmarkBench.Volume v, double x, double y, double z, double bearing, String title) {
+        int size = 720;
+        BufferedImage image = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
+        double b = Math.toRadians(bearing), fx = Math.sin(b), fz = -Math.cos(b);
+        java.util.stream.IntStream.range(0, size).parallel().forEach(py -> {
+            for (int px = 0; px < size; px++) {
+                int r = 0, g = 0, bl = 0;
+                for (int s = 0; s < 4; s++) {
+                    double across = (px + .25 + (s & 1)*.5 - size/2.0)/size*1.7, up = (size*.62 - py - .25 - (s >> 1)*.5)/size*1.7, n = Math.sqrt(1 + across*across + up*up);
+                    int c = LandmarkBench.trace(v, x*2, y*2, z*2, (fx - fz*across)/n, up/n, (fz + fx*across)/n);
+                    r += c >> 16 & 255; g += c >> 8 & 255; bl += c & 255;
+                }
+                image.setRGB(px, py, r/4 << 16 | g/4 << 8 | bl/4);
+            }
+        });
+        return image;
+    }
+
+    /** How the walls come out: what each building's is made of, columns of another block from floor to eaves, and the mean colour close up. */
+    private static long[] walls(Place place, List<CityBuilding> all, CityEarthGenerator city) {
+        long columns = 0, stripes = 0, glass = 0, blocks = 0, corners = 0, openCorners = 0, between = 0, openBetween = 0, outside = 0, shut = 0;
+        Map<Long, Long> stands = new HashMap<>();
+        for (CityBuilding b : all) for (int z = (int) Math.floor(b.minZ); z <= b.maxZ; z++) for (int x = (int) Math.floor(b.minX); x <= b.maxX; x++)
+            if (b.column(x+.5, z+.5, 8) != null) stands.put((long) x << 32 | z & 0xffffffffL, b.id);
+        long[] far = new long[3], farStripes = new long[3], cornices = new long[3], tops = new long[3];
+        for (int level = 0; level < 3; level++) for (CityBuilding b : all) if (!b.tower && !b.nave && !b.belfry) {
+            int v = 1 << level;
+            for (int z = Math.floorDiv((int) b.minZ, v)*v; z <= b.maxZ; z += v) for (int x = Math.floorDiv((int) b.minX, v)*v; x <= b.maxX; x += v) {
+                CityBuilding.Slice s = b.column(x + (v >> 1) + .5, z + (v >> 1) + .5, v);
+                if (s == null) continue;
+                if (b.rise == 0 && b.facade != null) { tops[level]++; if (s.state(s.roof(), v, CitySampling.FAR).is(b.facade.look().cornice())) cornices[level]++; }
+                if (!s.edge() || level == 0) continue;
+                Map<Block, Integer> up = new HashMap<>();
+                int high = 0;
+                for (int y = Math.floorDiv(b.ground, v)*v + v; y < s.eave(); y += v, high++) up.merge(s.state(y, v, CitySampling.FAR).getBlock(), 1, Integer::sum);
+                if (high < 3) continue;
+                far[level]++;
+                up.remove(b.wall);
+                for (int n : up.values()) if (n >= high*.6) { farStripes[level]++; break; }
+            }
+        }
+        long[] mean = new long[4];
+        int homes = 0, doors = 0, steps = 0;
+        Map<String, Integer> of = new HashMap<>();
+        for (CityBuilding b : all) {
+            of.merge(BuiltInRegistries.BLOCK.getKey(b.wall).getPath(), 1, Integer::sum);
+            if (b.home) {
+                homes++;
+                try {
+                    if (patiently(b::door).any()) doors++;
+                    if (b.porch().built()) steps++;
+                } catch (Exception failed) { throw new IllegalStateException(failed); }
+            }
+            Map<Integer, List<Block[]>> faces = new HashMap<>();
+            Map<Integer, Map<Block, Integer>> kinds = new HashMap<>();
+            Map<Integer, int[]> walls = new HashMap<>();
+            for (int z = (int) Math.floor(b.minZ); z <= b.maxZ; z++) for (int x = (int) Math.floor(b.minX); x <= b.maxX; x++) {
+                CityBuilding.Slice s = b.column(x+.5, z+.5, 1);
+                if (s == null || !s.edge() || s.face() < 0 || s.eave() - s.bottom() < 5) continue;
+                Block[] up = new Block[s.eave() - s.bottom() - 1];
+                for (int i = 0; i < up.length; i++) {
+                    BlockState state = s.shell(s.bottom() + 1 + i);
+                    up[i] = state.getBlock();
+                    blocks++;
+                    if (up[i] instanceof TransparentBlock) glass++;
+                    else if (!state.isAir()) kinds.computeIfAbsent(s.face(), k -> new HashMap<>()).merge(up[i], 1, Integer::sum);
+                    if (state.isAir()) continue;
+                    int c = colour(state);
+                    mean[0] += c >> 16 & 255; mean[1] += c >> 8 & 255; mean[2] += c & 255; mean[3]++;
+                }
+                boolean open = false;
+                for (Block block : up) open |= block instanceof TransparentBlock;
+                if (s.corner()) { corners++; if (open) openCorners++; }
+                Long next = stands.get((long) (x + s.wall().getStepX()) << 32 | (z + s.wall().getStepZ()) & 0xffffffffL);
+                boolean touches = next != null && next != b.id;
+                if (b.home && touches) { between++; if (open) openBetween++; }
+                int[] free = walls.computeIfAbsent(s.face(), k -> new int[3]);
+                free[0]++;
+                if (touches) free[1]++;
+                if (open) free[2]++;
+                faces.computeIfAbsent(s.face(), k -> new ArrayList<>()).add(up);
+            }
+            for (int[] wall : walls.values()) if (wall[0] >= 5 && wall[1] < wall[0]*.5) { outside++; if (wall[2] == 0) shut++; }
+            for (var face : faces.entrySet()) {
+                Block usual = kinds.get(face.getKey()).entrySet().stream().max(Map.Entry.<Block, Integer>comparingByValue().thenComparing(e -> BuiltInRegistries.BLOCK.getKey(e.getKey()).toString())).orElseThrow().getKey();
+                for (Block[] up : face.getValue()) {
+                    columns++;
+                    Map<Block, Integer> others = new HashMap<>();
+                    for (Block block : up) if (block != usual && !(block instanceof TransparentBlock) && block != Blocks.AIR) others.merge(block, 1, Integer::sum);
+                    if (others.values().stream().anyMatch(n -> n >= up.length*.6)) stripes++;
+                }
+            }
+        }
+        String most = of.entrySet().stream().sorted(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey())).limit(9).map(e -> e.getKey() + " " + e.getValue()).collect(java.util.stream.Collectors.joining(", "));
+        System.out.printf("NUMBERS walls %s: %d columns, %.1f%% stripes, %.1f%% glass; %d homes, %d with a door, %d with steps; %s%n", place.id, columns, 100.0*stripes/Math.max(1, columns), 100.0*glass/Math.max(1, blocks), homes, doors, steps, most);
+        System.out.printf("NUMBERS fronts %s: glass in %d of %d corner columns and %d of %d between homes and the next building; %d of %d walls that stand free are blank; stripes %.2f%% of level 1 and %.2f%% of level 2; cornice on %.0f%%, %.0f%% and %.0f%% of flat roofs at levels 0 to 2%n", place.id, openCorners, corners, openBetween, between, shut, outside,
+                100.0*farStripes[1]/Math.max(1, far[1]), 100.0*farStripes[2]/Math.max(1, far[2]), 100.0*cornices[0]/Math.max(1, tops[0]), 100.0*cornices[1]/Math.max(1, tops[1]), 100.0*cornices[2]/Math.max(1, tops[2]));
+        return mean;
     }
 
     private static BufferedImage half(LandmarkBench.Volume v, double x, double y, double z, double bearing, double above, double zoom, String title) {
@@ -144,7 +273,7 @@ class RoofBench {
                 if (s.edge() && s.face() >= 0) {
                     int[] seen = faces.computeIfAbsent(s.face(), k -> new int[2]);
                     seen[0]++;
-                    for (int y = b.bottom + 1; y < s.eave(); y++) if (s.shell(y).getBlock() instanceof TransparentBlock) { seen[1]++; break; }
+                    for (int y = s.bottom() + 1; y < s.eave(); y++) if (s.shell(y).getBlock() instanceof TransparentBlock) { seen[1]++; break; }
                 }
             }
             if (columns == 0) continue;
@@ -188,6 +317,7 @@ class RoofBench {
         System.out.printf("NUMBERS %s: %d buildings, %d pitched, straight ridge %d of %d plain ones, %.1f bumps and %.1f pits in 1000 columns, %.1f jumps of two blocks or more in 1000 steps, roofs %s, walls %s, %d towers (%d dark), %d of %d fronts blank, %d panes in roofs%n",
                 place.id, all.size(), pitched, straight, plain, 1000.0*bumps/Math.max(1, slopes), 1000.0*pits/Math.max(1, slopes), 1000.0*jumps/Math.max(1, pairs), colours, walls, towers, darkTowers, blank, fronts, skylights);
         StringBuilder line = new StringBuilder("COLOUR " + place.id + ": near " + hex(mean));
+        StringBuilder sides = new StringBuilder();
         for (int level = 1; level <= 6; level++) {
             int wide = Math.max(2*reach, 32 << level);
             LandmarkBench.Volume v = far(city, level, x-wide/2, z-wide/2, wide, patiently(() -> city.surfaceY(x, z)) - 60, patiently(() -> city.surfaceY(x, z)) + 200);
@@ -202,9 +332,30 @@ class RoofBench {
                 sum[0] += shown >> 16 & 255; sum[1] += shown >> 8 & 255; sum[2] += shown & 255; sum[3]++;
             }
             line.append(", level ").append(level).append(' ').append(hex(sum));
+            sides.append(", level ").append(level).append(' ').append(hex(side(v, own)));
         }
         System.out.println(line);
+        long[] near = walls(place, all, city);
+        System.out.println(sides.insert(0, "COLOUR walls " + place.id + ": near " + hex(near)));
         cost(place, city, x, z);
+    }
+
+    /** The mean colour of what shows at the sides of buildings in a far view, but for the tops. */
+    private static long[] side(LandmarkBench.Volume v, Map<Long, Integer> own) {
+        long[] sum = new long[4];
+        int w = v.wide(), rows = v.rows();
+        for (int j = 1; j < w-1; j++) for (int i = 1; i < w-1; i++) {
+            int bx = v.x0() + i*v.step() + v.step()/2, bz = v.z0() + j*v.step() + v.step()/2;
+            if (!own.containsKey((long) bx << 32 | bz & 0xffffffffL)) continue;
+            for (int k = 0; k < rows-1; k++) {
+                int c = v.colours()[(j*w + i)*rows + k];
+                if (c == 0 || v.colours()[(j*w + i)*rows + k+1] == 0) continue;
+                for (int o : new int[]{(j*w + i-1), (j*w + i+1), ((j-1)*w + i), ((j+1)*w + i)}) if (v.colours()[o*rows + k] == 0) {
+                    sum[0] += c >> 16 & 255; sum[1] += c >> 8 & 255; sum[2] += c & 255; sum[3]++;
+                }
+            }
+        }
+        return sum;
     }
 
     private static String hex(long[] sum) { return sum[3] == 0 ? "none" : String.format("#%02x%02x%02x", sum[0]/sum[3], sum[1]/sum[3], sum[2]/sum[3]); }

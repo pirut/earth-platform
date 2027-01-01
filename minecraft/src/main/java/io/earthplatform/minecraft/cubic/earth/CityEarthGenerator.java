@@ -196,7 +196,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,roofs=v1,skyline=" + heights.stamp() + ",streets=v1";
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,roofs=v1,fronts=v1,skyline=" + heights.stamp() + ",streets=v1";
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -489,8 +489,19 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     boolean regionalRoofs = true;
 
     @Override public CityRoofKit roofs(int x, int z) {
+        CityPlan.Looks looks = looks(x, z);
+        return looks == null ? null : looks.roofs();
+    }
+
+    /** Not null only in tests, which want the town houses of a place that is not on their map. */
+    @Nullable CityFront.Kit onlyFronts;
+
+    @Override public CityPlan.Looks looks(int x, int z) {
         var p = regionalRoofs && streetCities() ? grid().tryBlockCentre(x, z) : null;
-        return p == null ? null : CityRoofKit.of(CityRegions.at(p.latitude(), p.longitude()), p.latitude(), () -> realm(x, z), () -> dry(x, z));
+        if (p == null) return null;
+        String country = CityRegions.at(p.latitude(), p.longitude());
+        CityRoofKit roofs = CityRoofKit.of(country, p.latitude(), () -> realm(x, z), () -> dry(x, z));
+        return new CityPlan.Looks(roofs, onlyFronts != null ? onlyFronts : CityFront.kit(country, p.latitude(), roofs));
     }
 
     /** A fixed neighbourhood around the lot, independent of the camera, zoom and request order. */

@@ -128,7 +128,7 @@ final class CityBuilding {
     /** The outline, then any courtyards, as x, z pairs in either direction. Shared: never write to them. */
     final List<double[]> rings;
     final double minX, maxX, minZ, maxZ;
-    final int ground, bottom, height, top;
+    final int ground, base, height, top;
     final long id;
     /**
      * The building's own axes: (ax, az) is the unit direction of its longest wall. A point's place along them is
@@ -158,6 +158,15 @@ final class CityBuilding {
     final boolean belfry;
     /** A church, temple or mosque under a pitched roof: one hall with tall windows, never an office block however high it is. */
     final boolean nave;
+    /** The walls and windows of a building in streets-v4 that is no tower, church or villa on a warm coast, or null. */
+    @Nullable final CityFront facade;
+    /** A town house in a row. Only that has a stoop, or walls between it and the next one. */
+    private final boolean row;
+    /** What a town house in a row knows of its neighbours, see {@link #beside}. */
+    private volatile CityFront.Beside beside;
+    private final double scale;
+    /** How far round a round outline each of its points lies from its westernmost one, and the first once more, or null: its windows go right round it. */
+    @Nullable private final double[] arcs;
     private final long look;
     /** 0 unless this is a ruin. */
     private final int ruin;
@@ -330,6 +339,42 @@ final class CityBuilding {
 
     CityPlan.Terrain terrain() { return terrain; }
 
+    /**
+     * What a town house in a row knows of its neighbours. Worked out on first use, as only views at full size show it: it asks for
+     * the map round the house. Two threads may both do so; they get the same.
+     */
+    private CityFront.Beside beside() {
+        CityFront.Beside found = beside;
+        return found != null ? found : row ? beside = CityFront.beside(this, scale, use == CityUse.HOME || use == CityUse.UNKNOWN) : CityFront.Beside.NONE;
+    }
+
+    /** Blocks the lowest floor lies over the ground, with steps up to the front door. */
+    int stoop() { return beside().stoop(); }
+    /** The lowest floor, at full size. From afar a house has no stoop. */
+    int bottom() { return row ? base + stoop() : base; }
+
+    /** The storeys under the eaves of a building with a {@link #facade}. Within a parapet the roof lies a block lower. */
+    private int storeys(Slice s) { return Math.max(1, (s.eave - (parapet ? 1 : 0) - s.bottom) / storey); }
+
+    /** See {@link #arcs}. */
+    @Nullable private static double[] arcs(double[] ring) {
+        int sides = ring.length/2;
+        if (sides < 8) return null;
+        double[] out = new double[sides + 1];
+        for (int i = 0; i < sides; i++) {
+            int j = i == 0 ? sides - 1 : i - 1;
+            double length = Math.hypot(ring[2*i] - ring[2*j], ring[2*i+1] - ring[2*j+1]);
+            if (length >= 2.8) return null;
+            out[i+1] = out[i] + length;
+        }
+        // Counted from the corner furthest west, whichever one the map has first.
+        int first = 0;
+        for (int i = 1; i < sides; i++) if (ring[2*i] < ring[2*first] || ring[2*i] == ring[2*first] && ring[2*i+1] < ring[2*first+1]) first = i;
+        double start = out[first+1];
+        for (int i = 0; i <= sides; i++) out[i] -= start;
+        return out;
+    }
+
     Block glazing() { return palette.glazing; }
     /** People live here: a window starts over a sill, and only a shop downstairs has glass down to the floor. */
     private boolean sill(int floor) { return home && !(floor < storey && (use == CityUse.RETAIL || use == CityUse.FOOD || use == CityUse.OFFICE)); }
@@ -337,7 +382,7 @@ final class CityBuilding {
     Block pane(int height) { return height == 1 && sill(1) ? wall : palette.glazing; }
     Block floor() { return palette.floor; }
     /** What fills the gap between a slope and the lowest floor. */
-    Block foundation() { return ruin != 0 ? wall : STONE_BRICKS; }
+    Block foundation() { return ruin != 0 ? wall : facade != null ? facade.plinth() : STONE_BRICKS; }
 
     static long mix(long value) {
         value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
@@ -391,7 +436,7 @@ final class CityBuilding {
             split = streets ? parent : null;
             home = false;
             ground = parent.ground;
-            bottom = ground + feature.base();
+            base = ground + feature.base();
             height = feature.height() - feature.base();
             top = ground + feature.height();
             tower = parent.tower;
@@ -410,6 +455,10 @@ final class CityBuilding {
             bay = parent.bay;
             kit = parent.kit;
             tile = parent.tile;
+            facade = parent.facade;
+            row = false;
+            scale = 1;
+            arcs = parent.facade == null ? null : arcs(outline);
             CityRoof slopes = bearing || parent.roof == null ? null : CityRoof.of(rings, 1, Math.min(parent.rise, Math.max(0, height - 3)), true);
             roof = slopes == null || slopes.rise == 0 ? null : slopes;
             rise = bearing ? 0 : roof != null ? roof.rise : kit != null ? 0 : Math.min(parent.rise, Math.max(0, height - 3));
@@ -424,7 +473,7 @@ final class CityBuilding {
         }
         split = null;
         int x = (int) Math.floor((left + right) / 2), z = (int) Math.floor((north + south) / 2);
-        double scale = terrain.scale(x, z);
+        scale = terrain.scale(x, z);
         double area = (hi - lo) * depth * 2 * scale * scale;
         double latitude = Math.abs(terrain.latitude(x, z));
         int realm = terrain.realm(x, z);
@@ -441,7 +490,7 @@ final class CityBuilding {
                 covered += court ? -CityHome.area(ring) : CityHome.area(ring);
             }
             ruin = covered*scale*scale > LARGE_RUIN ? MOUND : desert && rings.size() == 1 && covered > .8*(hi - lo)*(to - from) ? MASTABA : WALLS;
-            ground = bottom = Math.max(terrain.land(x, z), terrain.water(x, z));
+            ground = base = Math.max(terrain.land(x, z), terrain.water(x, z));
             height = ruin == MOUND ? courts ? 4 : half > 30 ? 8 : half > 18 ? 6 : 4 : 3 + (int) Math.floorMod(hash >>> 5, 2) + (half > 6 ? 1 : 0);
             top = ground + height;
             // Sandstone, the mossy stone of south Asia's temples, the lava of Mexico's, and gray stone for the rest.
@@ -454,6 +503,9 @@ final class CityBuilding {
             storey = bay = 3;
             proxy = deck = null;
             kit = null;
+            facade = null;
+            row = false;
+            arcs = null;
             roof = null;
             tile = null;
             return;
@@ -465,7 +517,8 @@ final class CityBuilding {
         // A detailed world prefers a surveyed roof height to a guess from the lot and its neighbours.
         int surveyed = detailed && nominal ? terrain.surveyedHeight(feature) : 0;
         coastal = detailed && terrain.warmCoast(x, z);
-        kit = streets ? terrain.roofs(x, z) : null;
+        CityPlan.Looks looks = streets ? terrain.looks(x, z) : null;
+        kit = looks == null ? null : looks.roofs();
         boolean guessed = nominal && surveyed == 0;
         CityRoof slopes = null;
         int storeys = 0;
@@ -506,7 +559,6 @@ final class CityBuilding {
             ground = Math.clamp(terrain.streets().doorstep((outline[front] + outline[before]) / 2, (outline[front+1] + outline[before+1]) / 2),
                     middle - 3, middle + 3);
         }
-        bottom = ground + feature.base();
         height = h - feature.base();
         top = ground + h;
         nave = use == CityUse.WORSHIP && slopes != null && !belfry && h > 10;
@@ -516,6 +568,11 @@ final class CityBuilding {
         // The balconies of warm coast blocks run through their upper rooms.
         home = streets && feature.base() == 0 && !tower && !belfry && !(coastal && !house)
                 && CityHome.is(use, CityHome.area(outline) * scale * scale, guessed ? storeys : CityHome.storeys(h), house);
+        CityFront.Kit fronts = kit == null || coastal || belfry || tower || nave && !house ? null : looks.fronts();
+        // Town houses under flat roofs stand in a row. Some places have a look of their own for them.
+        row = fronts != null && fronts.rows() != null && home && slopes == null && h >= 8 && Math.min(depth, reach)*2*scale <= 11;
+        base = ground + feature.base();
+        arcs = fronts == null ? null : arcs(outline);
         if (!coastal) {
             // Only the plant on a roof goes by it here.
             look = kit == null ? 0 : hash;
@@ -528,25 +585,29 @@ final class CityBuilding {
             Palette finish = finish(feature.colour());
             style = finish == LIMESTONE ? 3 : finish == STEEL ? 1 : finish == BLUE_GLASS ? 2 : (int)(hash >>> 9) & 7;
             Palette[] set = belfry || nave && !house ? OLD_TOWERS : tower ? kit != null ? PALE_TOWERS : TOWERS : !house ? (stone ? STONE_BLOCKS : BLOCKS) : warm ? WARM : HOMES;
-            palette = finish != null ? finish : set[Math.floorMod(hash >>> 16, set.length)];
             int mapped = kit == null ? -1 : rgb(feature.colour());
-            wall = colour(feature.colour(), mapped < 0 ? palette.wall : nearest(mapped));
+            long district = kit == null ? 0 : mix(((long) Math.floorDiv(x, 96) << 32 ^ Math.floorDiv(z, 96) & 0xffffffffL) ^ seed);
+            // The parts of a large building lie close together, and mostly come out alike.
+            long own = house || kit == null ? hash >>> 20 : mix(((long) Math.floorDiv(x, 48) << 32 ^ Math.floorDiv(z, 48) & 0xffffffffL) ^ ~seed) >>> 20;
+            facade = fronts == null ? null : CityFront.of(fronts, use, home, row, slopes != null, area, h, colour(feature.colour(), mapped < 0 ? null : nearest(mapped)),
+                    hash, district, home ? hash >>> 20 : own);
+            Palette usual = set[Math.floorMod(hash >>> 16, set.length)];
+            palette = facade != null ? new Palette(facade.look().wall(), facade.look().lintel(), facade.look().lintel(), facade.glazing(), usual.roof, facade.floor())
+                    : finish != null ? finish : usual;
+            wall = facade != null ? palette.wall : colour(feature.colour(), mapped < 0 ? palette.wall : nearest(mapped));
             // A guessed height has three blocks for each storey.
-            storey = nave ? height : tower || !house && (style & 1) == 0 && (kit == null || storeys == 0) ? 4 : 3;
+            storey = nave ? height : tower || !house && !row && (facade != null && !home || (style & 1) == 0) && (kit == null || storeys == 0) ? 4 : 3;
             bay = tower ? 4 + style % 3 : 3 + (style & 1);
             boolean pitched = house && h >= 5 && (style != 0 || latitude > 45);
             boolean attic = !house && !tower && area < (stone ? 2200 : 1000) && height > 10 && feature.base() == 0 && style < (stone ? 7 : 4);
             roof = slopes;
-            long district = kit == null ? 0 : mix(((long) Math.floorDiv(x, 96) << 32 ^ Math.floorDiv(z, 96) & 0xffffffffL) ^ seed);
-            // The parts of a large building lie close together, and mostly come out alike.
-            long own = house || kit == null ? hash >>> 20 : mix(((long) Math.floorDiv(x, 48) << 32 ^ Math.floorDiv(z, 48) & 0xffffffffL) ^ ~seed) >>> 20;
             tile = roof == null ? null : CityRoofKit.pick(house ? kit.tiles() : kit.blockTiles(), district, own);
             rise = roof != null ? roof.rise : kit == null && (pitched || attic) ? Math.clamp((int) Math.round(depth * (warm ? .45 : .68)), 2, Math.min(height-3, attic ? 3 : 6)) : 0;
             mansard = kit == null && stone && attic;
             roofMaterial = tile != null ? tile.full() : kit != null ? CityRoofKit.pick(kit.flats(), district, own) : stone && !tower && !house ? STONE_BRICKS : palette.roof;
             hipped = attic || (style & 1) == 0;
             parapet = rise == 0 && height > 4 && (kit != null || (style & 2) == 0);
-            terraced = tower && height > 50 && bottom == ground && depth > 6 && style % 3 != 0;
+            terraced = tower && height > 50 && base == ground && depth > 6 && style % 3 != 0;
             return;
         }
         // Tower parts and raised parts share a look with the rest of their block, so a podium,
@@ -554,6 +615,7 @@ final class CityBuilding {
         boolean part = tower || feature.base() > 0;
         long key = part ? ((long) Math.floorDiv(x, 48) << 32) ^ (Math.floorDiv(z, 48) & 0xffffffffL) : id;
         look = mix(key ^ mix(seed ^ 0x57a7c0a5e1L));
+        facade = null;
         String named = feature.colour();
         int rgb = rgb(named);
         boolean metal = metal(named);
@@ -622,7 +684,7 @@ final class CityBuilding {
         hipped = true;
         parapet = rise == 0 && height > 4;
         solidRail = (look >>> 48 & 1) == 0;
-        terraced = tower && height > 50 && bottom == ground && depth > 6 && (f == BALCONY || f == MODERN)
+        terraced = tower && height > 50 && base == ground && depth > 6 && (f == BALCONY || f == MODERN)
                 && (look >>> 44 & 1) == 0;
     }
 
@@ -789,18 +851,17 @@ final class CityBuilding {
      * are the exact block sampled, {@code u} and {@code v} its place along and across the building's own axes, and
      * {@code wall} the way out through the nearest facade. {@code face} is the outline point that ends the nearest wall, or -1
      * in a courtyard. {@code door} holds the front door blocks of a home at heights 1 and 2, the upper one in the high half.
-     * {@code closing} marks a bit of wall beside a front door, outside the outline.
+     * {@code closing} marks a bit of wall beside a front door, outside the outline. {@code pane} is the {@link CityFront#place} of a wall column.
+     * {@code bottom} is the lowest floor, which from afar is that of a house without a stoop.
      */
     record Slice(CityBuilding building, int x, int z, int roof, int eave, int along, int u, int v, Direction wall,
                  boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset,
-                 double end, int kit, int face, int door, boolean closing) {
-        /** Broken walls and mounds follow the ground, each column from its own, which is kept as their eave. */
-        int bottom() { return building.ruin > MASTABA ? eave : building.bottom; }
+                 double end, int kit, int face, int door, boolean closing, int pane, int bottom) {
         /** Whether it stands on the ground, not over it. */
-        boolean grounded() { return building.ruin != 0 || building.bottom == building.ground; }
+        boolean grounded() { return building.ruin != 0 || building.base == building.ground; }
         /** What stands here without rooms, for planning them: walls, windows, doorway, floors and air. */
         BlockState shell(int y) {
-            int h = y - building.bottom;
+            int h = y - bottom;
             if (door != 0 && (h == 1 || h == 2)) {
                 int cell = h == 1 ? (short) door : door >> 16;
                 Element front = HomeCell.element(cell);
@@ -810,7 +871,7 @@ final class CityBuilding {
             return sloped(y) ? CityRoof.state(building.tile, kit) : building.block(this, y, 1).defaultBlockState();
         }
         /** Whether a block is the top of a slope. A chimney there is only bricks. */
-        private boolean sloped(int y) { return y == roof && kit >= CityRoof.FULL && y > building.bottom && building.block(this, y, 1) == building.tile.full(); }
+        private boolean sloped(int y) { return y == roof && kit >= CityRoof.FULL && y > bottom && building.block(this, y, 1) == building.tile.full(); }
         BlockState state(int y, int voxel, CitySampling purpose) {
             if (purpose == CitySampling.NEAR) {
                 CityRooms rooms = building.rooms();
@@ -859,16 +920,17 @@ final class CityBuilding {
         if (!front.any()) return plain;
         int cell = front.at(bx, 0, 1, bz) & 0xffff | front.at(bx, 0, 2, bz) << 16;
         if (plain != null) return new Slice(this, plain.x, plain.z, plain.roof, plain.eave, plain.along, plain.u, plain.v, plain.wall, plain.edge,
-                false, plain.corner, plain.chimney, plain.dormer, plain.inset, plain.end, plain.kit, plain.face, cell, false);
+                false, plain.corner, plain.chimney, plain.dormer, plain.inset, plain.end, plain.kit, plain.face, cell, false, plain.pane, plain.bottom);
         // A bit of wall beside the door, where a slanted front left a gap.
-        return cell == 0 ? null : new Slice(this, bx, bz, bottom + 2, top, 0, 0, 0, Direction.NORTH, true, false, true, false, false, 0, 0, 0, -1, cell, true);
+        return cell == 0 ? null : new Slice(this, bx, bz, bottom() + 2, top, 0, 0, 0, Direction.NORTH, true, false, true, false, false, 0, 0, 0, -1, cell, true, 0, bottom());
     }
 
     /** The building at a point without its home's own front door, which is worked out from these. */
     Slice column(double x, double z, int voxel) {
         if (x < minX || x > maxX || z < minZ || z > maxZ) return null;
         boolean inside = false, door = false, longFace = false;
-        double closest = Double.MAX_VALUE, along = 0, end = 0;
+        double closest = Double.MAX_VALUE, along = 0, end = 0, width = 0, step = 1, off = 0;
+        boolean level = false;
         int face = -1;
         double wallX = 0, wallZ = 0;
         double[] standing = null;
@@ -889,6 +951,10 @@ final class CityBuilding {
                     double length = Math.sqrt(len2);
                     along = t * length;
                     end = Math.min(along, length - along);
+                    width = length;
+                    step = length / Math.max(Math.abs(dx), Math.abs(dz));
+                    off = Math.abs(Math.abs(dx) >= Math.abs(dz) ? x - px - dx/2 : z - pz - dz/2);
+                    level = Math.abs(dx*ax + dz*az) > .7*length;
                     longFace = length >= 8;
                     face = ring == rings.getFirst() ? i : -1;
                     door = ring == rings.getFirst() && i == front && length >= 4 && Math.abs(along - length/2) <= (house ? .75 : 1.45);
@@ -955,15 +1021,25 @@ final class CityBuilding {
         }
         if (roof < top) kit = 0;
         if (shape != 0) kit = shape;
+        boolean round = arcs != null && face >= 0;
+        int pane = 0;
+        if (facade != null && edge) {
+            pane = round ? facade.round(arcs[face/2] + along, arcs[arcs.length-1] - arcs[0]) : facade.place(along, width, off, step, reach > depth*1.2 && level);
+            // The wall may be one block thick here and two there. Outside is where the outline ends.
+            if (row && voxel == 1 && !CityFront.corner(end)) {
+                double out = Math.sqrt(wallX*wallX + wallZ*wallZ);
+                if (out > 1e-6 && beside().touches(x + wallX/out*(distance + .7), z + wallZ/out*(distance + .7))) pane += CityFront.BLIND;
+            }
+        }
         return new Slice(this, (int) Math.floor(x), (int) Math.floor(z), roof, eave, (int) Math.floor(along),
                 (int) Math.floor(u), (int) Math.floor(v), towards(wallX, wallZ), edge,
-                door, end < 1, chimney, dormer, distance, end, kit, face, 0, false);
+                door, !round && (facade != null ? CityFront.corner(end) : end < 1), chimney, dormer, distance, end, kit, face, 0, false, pane, voxel == 1 ? bottom() : base);
     }
 
     /** What is left of a ruin at a point, or null where that is no more than the ground. */
     private Slice ruined(double x, double z, int voxel, double distance, double along, double end, int face, Direction out) {
         double u = ax*x + az*z - mid, v = ax*z - az*x - across;
-        int roof, base = bottom, bx = (int) Math.floor(x), bz = (int) Math.floor(z);
+        int roof, base = this.base, bx = (int) Math.floor(x), bz = (int) Math.floor(z);
         if (ruin != MASTABA) base = Math.max(voxel > 1 ? terrain.drawnLand(bx, bz, voxel) : terrain.land(bx, bz), terrain.water(bx, bz));
         if (ruin == MOUND) {
             // Steps two blocks high, up to a flat top over the middle half.
@@ -982,7 +1058,7 @@ final class CityBuilding {
             if (roof <= base) return null;
         }
         return new Slice(this, bx, bz, roof, ruin == MASTABA ? top : base, (int) Math.floor(along), (int) Math.floor(u), (int) Math.floor(v),
-                out, distance < 1.05, false, end < 1, false, false, distance, end, 0, face, 0, false);
+                out, distance < 1.05, false, end < 1, false, false, distance, end, 0, face, 0, false, 0, base);
     }
 
     /** One number for each patch of three by three blocks, or each piece of a wall. */
@@ -1007,10 +1083,11 @@ final class CityBuilding {
     }
 
     private Block block(Slice s, int y, int voxel) {
-        int floor = y - bottom;
+        int floor = y - s.bottom;
         // A few stones of another cut, which from afar are not to be told apart.
         if (ruin != 0) return voxel == 1 && Math.floorMod(mix(look + y*31L + s.x*7919L + s.z*104729L), 7) == 0 ? palette.trim : wall;
-        if (floor <= 0) return floor == 0 ? palette.floor : STONE_BRICKS;
+        // The floor lies within the walls, which stand on a plinth.
+        if (floor <= 0) return floor < 0 ? STONE_BRICKS : kit == null || !s.edge ? palette.floor : s.grounded() ? coastal ? wall : foundation() : wall;
         if (bearing && y >= top) return roofMaterial;
         if (s.chimney && y >= s.eave) return BRICKS;
         if (tower && depth <= 2.5 && top - ground > 100) return height > 100 && y % 9 == 0 ? IRON_BLOCK : palette.frame;
@@ -1018,7 +1095,7 @@ final class CityBuilding {
         if (rise == 0 && roofVent(s) && y == s.roof) return POLISHED_TUFF;
         if (y >= s.roof) {
             if (rise > 0) return roofMaterial;
-            if (s.edge) return palette.trim;
+            if (s.edge) return facade != null ? facade.rim(s.pane) : palette.trim;
             // Raised service housings and glazed skylights on broad flat roofs.
             if (depth > 6 && Math.abs(s.u) < 3 && Math.abs(s.v) < 2) return POLISHED_ANDESITE;
             // Plant stands a block over the roof. Panes level with it only looked like puddles.
@@ -1029,7 +1106,7 @@ final class CityBuilding {
         }
         if (rise > 0 && y >= s.eave) {
             // Where a wall goes up into the roof it is a gable.
-            if (roof != null) return s.edge ? wall : roofMaterial;
+            if (roof != null) return !s.edge ? roofMaterial : facade != null && voxel == 1 ? facade.gable(s.pane, s.corner, floor, storey) : wall;
             if (s.dormer && s.edge && y == s.eave + 1)
                 return palette.glazing;
             return y >= s.roof - 1 ? roofMaterial : palette.frame;
@@ -1037,7 +1114,8 @@ final class CityBuilding {
         if (voxel > 1) {
             // Do not turn every distant tower into the same dark slab with white stripes.
             // Retain facade rhythm down to paired windows, with solid proxy glass for the skyline.
-            if (house || belfry || nave || voxel >= 8) return wall;
+            if (facade != null && voxel == 2) return facade.distant(s.pane, floor, storey, storeys(s), s.eave - y);
+            if (house || belfry || nave || voxel >= 8 || facade != null) return wall;
             int col = Math.floorMod(s.along, bay);
             if (col < 2 && (style == 3 || voxel <= 2)) return style == 3 ? wall : palette.frame;
             if (Math.floorMod(y-ground, storey*4) < voxel) return palette.trim;
@@ -1057,8 +1135,9 @@ final class CityBuilding {
             if (tower && Math.floorMod(s.u, 8) == 0 && Math.floorMod(s.v, 8) == 0) return palette.trim;
             return AIR;
         }
-        if (s.entry && bottom == ground && floor <= 2) return AIR;
+        if (s.entry && base == ground && floor <= 2) return AIR;
         if (s.entry && floor == 3) return palette.frame;
+        if (facade != null) return facade.wall(s.pane, s.corner, floor, storey, storeys(s), s.eave - y, rise == 0, s.grounded());
         if (nave) return s.corner || y == s.eave - 1 ? palette.trim : Math.floorMod(s.along, 5) == 2 && s.end > 2 && floor > 2 && y < s.eave - 2 ? palette.glazing : wall;
         if (belfry) return row == 2 && col == bay/2 && s.end > 1.5 || y >= s.eave - 3 && y < s.eave - 1 && s.end > 1.5 && (s.along & 1) == 0 ? palette.glazing
                 : s.corner || y == s.eave - 1 ? palette.trim : wall;
@@ -1109,7 +1188,7 @@ final class CityBuilding {
         }
         int row = Math.floorMod(floor, storey), col = Math.floorMod(s.along, bay);
         boolean terrace = terraceWall(s, y);
-        boolean upper = floor > storey || bottom != ground;
+        boolean upper = floor > storey || base != ground;
         boolean recessed = form == BALCONY && depth > 5 && upper;
         if (!s.edge && !terrace) {
             // The glass line sits one block behind the balcony edge, in shade.
@@ -1119,7 +1198,7 @@ final class CityBuilding {
             if (tower && Math.floorMod(s.u, 8) == 0 && Math.floorMod(s.v, 8) == 0) return palette.trim;
             return AIR;
         }
-        if (s.entry && bottom == ground && floor <= 2) return AIR;
+        if (s.entry && base == ground && floor <= 2) return AIR;
         if (s.entry && floor == 3) return palette.trim;
         if (!house && (rise == 0 ? y == s.roof - 1 : y == s.eave - 1)) return palette.trim;
         if (s.corner) return form == MEDITERRANEAN && (y & 1) == 0 ? palette.trim : form == GLASS ? palette.frame : wall;
