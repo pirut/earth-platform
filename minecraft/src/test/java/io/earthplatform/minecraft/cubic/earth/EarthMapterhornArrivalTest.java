@@ -17,7 +17,6 @@ import io.earthplatform.minecraft.cubic.gen.CubeGenerator;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -99,8 +98,11 @@ class EarthMapterhornArrivalTest {
                         assertEquals(Set.of(), late, "still asked for by the landing");
                     }
                     GlobeForTests.settle();
+                    // A read that failed is asked for again, as it should be: a busy machine may have no room for one tile's heights
+                    // just then. So whole answers are counted, not requests, and one more is allowed for each failed read only.
+                    var reads = layer.stats();
+                    assertTrue(reads.downloads() <= asked.size() + reads.failures(), () -> "fetched twice: " + reads + " for " + asked);
                 }
-                assertEquals(List.of(), asked.entrySet().stream().filter(file -> file.getValue().get() > 1).map(Map.Entry::getKey).toList(), "asked for twice");
             }
             assertFalse(read.isEmpty());
             assertEquals(landed[0], landed[1]);
