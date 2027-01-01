@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.RoadFixture;
 import io.earthplatform.geography.globe.RoadMap;
 import io.earthplatform.geography.globe.WorldCoverSource;
@@ -253,6 +255,66 @@ class EarthWaterBanksTest {
                 for (int k = 1; k < now.length; k += 2) if (now[k] != DRY && now[k] < before[k]) lowered++;
                 assertTrue(lowered > 0, "farther off the bank still holds the river");
             }
+        }
+    }
+
+    /**
+     * Land where a mapped bridge lets water through, but where none is found to clear it to, is ground like any other: the river
+     * beside it comes down to its bank. At eight metres a block a stream that crosses a road aslant is so narrow that the search
+     * from the deck steps over it.
+     */
+    @Test
+    void besideADeckWithNoWaterUnderItTheRiverComesDown(@TempDir Path folder) throws Exception {
+        EarthSettings near = EarthSettings.at(36.2, -75.8), coarse = new EarthSettings(near.latitude(), near.longitude(), 8 * near.metresPerBlock(), near.projection());
+        int west = -800, north = -800;
+        // Between two broad reaches the river runs through a narrow channel over low ground, with the bridge across it.
+        DoubleBinaryOperator beside = (x, z) -> {
+            double u = Math.floor(x) - west, v = Math.floor(z) - north;
+            return Math.abs(u) > 70 ? Math.abs(v) < 60 ? -1 : 9 : Math.abs(v - 0.4 * Math.max(-50, Math.min(50, u))) / Math.hypot(1, 0.4) - 0.8;
+        };
+        IntBinaryOperator land = (x, z) -> beside.applyAsDouble(x, z) < 0 && x != west - 1 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        DoubleBinaryOperator metres = (x, z) -> beside.applyAsDouble(x, z) >= 0 ? 12 : Math.floor(x) == west - 1 ? 20 : 30;
+        try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, coarse, metres, land)) {
+            MercatorGrid grid = new MercatorGrid(coarse.metresPerBlock());
+            GeoPoint from = grid.geographic(world.homeX + west - 1, world.homeZ + north - 9), to = grid.geographic(world.homeX + west - 1, world.homeZ + north + 9);
+            RoadMap map = RoadFixture.map(folder, new Object[] {"bridge", "motorway", from.latitude(), from.longitude(), to.latitude(), to.longitude()});
+            int[] plain = around(world, generator(world, null, 4), west, north), now = around(world, generator(world, map, 4), west, north);
+            assertEquals(0, highestWall(now));
+        }
+    }
+
+    /** Ground and water of the 24 by 24 columns round a place so far east and south of the middle. */
+    private static int[] around(SyntheticWorld world, EarthGenerator generator, int east, int south) {
+        int[] all = new int[2 * 24 * 24], out = new int[2];
+        for (int k = 0; k < 24 * 24; k++) {
+            generator.ground(world.homeX + east + k % 24 - 12, world.homeZ + south + k / 24 - 12, out);
+            all[2 * k] = out[0];
+            all[2 * k + 1] = out[1];
+        }
+        return all;
+    }
+
+    /** The bank that rose to a river some blocks over the sea is not cut away again as a sea cliff. */
+    @Test
+    void aSeaCliffDoesNotCutTheBankThatRoseToTheWater() throws Exception {
+        IntBinaryOperator coast = (x, z) -> x >= 14 ? WorldCoverSource.NO_DATA : Math.abs(x) < 12 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        DoubleBinaryOperator ground = (x, z) -> x >= 14 ? -3 : Math.abs(x) < 13 ? 12 : x > 0 ? 11 : 16;
+        try (SyntheticWorld world = new SyntheticWorld(ground, coast)) {
+            EarthGenerator generator = generator(world, null, 4);
+            int[] out = new int[2], beside = new int[2];
+            int banks = 0;
+            for (int z = -48; z < 48; z++) for (int x = 0; x < 24; x++) {
+                generator.ground(world.homeX + x, world.homeZ + z, out);
+                // The river's own water on a cliff's face goes with the ground under it, and is no bank.
+                if (out[1] != DRY || generator.cover((double) (world.homeX + x), (double) (world.homeZ + z), 1) == WorldCoverSource.WATER) continue;
+                for (int k = 0; k < 4; k++) {
+                    generator.ground(world.homeX + x + (k < 2 ? 2 * k - 1 : 0), world.homeZ + z + (k < 2 ? 0 : 2 * k - 5), beside);
+                    if (beside[1] == DRY || beside[1] <= SEA + 1) continue;
+                    banks++;
+                    assertTrue(out[0] >= beside[1], "the bank at " + x + ", " + z + ": " + out[0] + " under water at " + beside[1]);
+                }
+            }
+            assertTrue(banks > 0, "a bank beside the river");
         }
     }
 
