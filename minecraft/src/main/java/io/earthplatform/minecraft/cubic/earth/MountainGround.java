@@ -271,8 +271,46 @@ final class MountainGround {
      * none, the broad fields of {@link #lava}.
      */
     static BlockState between(Noise noise, int x, int z, double slope, boolean old, int voxel) {
+        return sloping(noise, x, z, slope, voxel) ? BASALT : lava(noise, x, z, 0, 0, 0, old, voxel);
+    }
+
+    /** Whether ground is steep enough for flows: from 3 % in patches, from 8 % all of it. */
+    private static boolean sloping(Noise noise, int x, int z, double slope, int voxel) {
         double share = (slope - 0.03) / 0.05, wide = mark(160, voxel);
-        return share >= 1 || share > 0 && 0.5 + 0.5 * noise.at(x / wide + 33.8, z / wide - 71.4) < share ? BASALT : lava(noise, x, z, 0, 0, 0, old, voxel);
+        return share >= 1 || share > 0 && 0.5 + 0.5 * noise.at(x / wide + 33.8, z / wide - 71.4) < share;
+    }
+
+    /** Blocks across the patches that stand for flows too narrow to be drawn. */
+    private static final double LOST = 700;
+
+    /**
+     * A slope of bare lava: the flow over it, or the older ground between. What flow a voxel is too coarse for lies in broad patches instead, of as
+     * many ages and over as much ground, the younger on top as ever: there is as much of each rock at every distance.
+     *
+     * @param gone how much of all flow is missing from {@code over}, as {@link LavaFlows#gone} says, 1 where none was looked for
+     */
+    static BlockState slope(Noise noise, int x, int z, @Nullable LavaFlows.Over over, double slope, double gone, boolean old, double green, int voxel) {
+        if (gone > 0) {
+            double wide = mark(LOST, voxel), thick = gone * LavaFlows.THICK, covered = 1 - Math.exp(-thick);
+            if (rank(noise.at(x / wide - 15.2, z / wide + 44.6)) < covered && sloping(noise, x, z, slope, voxel)) {
+                double broad = 1.25 * wide, age = -Math.log(1 - covered * rank(noise.at(x / broad + 52.8, z / broad - 9.3))) / thick;
+                if (over == null || age < over.age()) return flow(noise, x, z, new LavaFlows.Over(age, wide, 0), old, green, voxel);
+            }
+        }
+        return over == null ? between(noise, x, z, slope, old, voxel) : flow(noise, x, z, over, old, green, voxel);
+    }
+
+    /** The value smooth noise stays under at 50 to 100 % of all places, in steps of 2.5 %. It is as often as far under 0. */
+    private static final double[] RANKS = {0, 0.0379, 0.0758, 0.1124, 0.1482, 0.1841, 0.2210, 0.2584, 0.2955, 0.3332, 0.3711, 0.4071, 0.4425, 0.4784, 0.5134, 0.5495,
+            0.5857, 0.6225, 0.6760, 0.7820, 0.9980};
+
+    /** The share of all places with less noise than this. */
+    static double rank(double noise) {
+        double at = Math.abs(noise);
+        int k = 1;
+        while (k < RANKS.length - 1 && at > RANKS[k]) k++;
+        double half = 0.025 * Math.min(RANKS.length - 1, k - 1 + (at - RANKS[k - 1]) / (RANKS[k] - RANKS[k - 1]));
+        return noise < 0 ? 0.5 - half : 0.5 + half;
     }
 
     /** Rise per run from which bare rock is steep enough for a footpath to be laid in rock. */

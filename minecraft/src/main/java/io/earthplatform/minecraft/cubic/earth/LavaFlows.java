@@ -23,6 +23,24 @@ final class LavaFlows {
     /** One straight piece of a flow, from its narrower end to the wider: half widths {@code r0} and {@code r1} in blocks. */
     record Piece(double x0, double z0, double x1, double z1, double r0, double r1, double age, long flow) {}
 
+    /** One flow's pieces, trunk first, in a box that holds all they can cover. */
+    record Flow(double age, long flow, double widest, double west, double north, double east, double south, Piece[] pieces) {
+        static Flow of(List<Piece> pieces) {
+            double widest = 0, west = Double.MAX_VALUE, north = Double.MAX_VALUE, east = -Double.MAX_VALUE, south = -Double.MAX_VALUE;
+            for (Piece p : pieces) {
+                double r = Math.max(p.r0, p.r1), reach = reach(r);
+                widest = Math.max(widest, r);
+                west = Math.min(west, Math.min(p.x0, p.x1) - reach);
+                north = Math.min(north, Math.min(p.z0, p.z1) - reach);
+                east = Math.max(east, Math.max(p.x0, p.x1) + reach);
+                south = Math.max(south, Math.max(p.z0, p.z1) + reach);
+            }
+            return new Flow(pieces.getFirst().age, pieces.getFirst().flow, widest, west, north, east, south, pieces.toArray(Piece[]::new));
+        }
+
+        boolean meets(double x0, double z0, double x1, double z1) { return east > x0 && west < x1 && south > z0 && north < z1; }
+    }
+
     /** The flow over a column: its age, 0 for the youngest to 1, and how far inside its side the column lies, in blocks. */
     record Over(double age, double inside, long flow) {}
 
@@ -41,14 +59,23 @@ final class LavaFlows {
     static final int TILE = 256;
     /** Blocks across the voxels from which on no flow is drawn: all but the fronts of the widest would be narrower than one. */
     static final int UNSEEN = 128;
+    /**
+     * How much flow lies over ground, as the mean number of flows over a column: 0.5 to 0.7 all over Etna and Mauna Loa, 0.85 on a smooth cone. Flows are strewn evenly and
+     * independently, so the share of ground whose uppermost flow is younger than an age is 1 - exp(-THICK * age).
+     */
+    static final double THICK = 0.75;
     /** Rise per run under which a flow comes to rest, and the length under which it is none. */
     private static final double REST = 0.05, SHORTEST = 420;
-    private static final Piece[] NONE = {};
+    private static final Flow[] NONE = {};
+    /** How far a side bulges beyond its piece's half width, as a share of it, and how rough it is, in blocks. */
+    private static final double BULGE = 0.32, ROUGH = 5;
+    /** How much broader a flow is just before its front than it would have grown by then. */
+    private static final double FRONT = 1.25;
 
     private final long seed;
     private final Keep keep;
-    private final RotatingCache<Long, Shared<Piece[]>> flows = new RotatingCache<>(1 << 13), tiles = new RotatingCache<>(1 << 10);
-    private final ConcurrentHashMap<Long, CompletableFuture<Shared<Piece[]>>> flowsInFlight = new ConcurrentHashMap<>(), tilesInFlight = new ConcurrentHashMap<>();
+    private final RotatingCache<Long, Shared<Flow[]>> flows = new RotatingCache<>(1 << 13), tiles = new RotatingCache<>(1 << 10);
+    private final ConcurrentHashMap<Long, CompletableFuture<Shared<Flow[]>>> flowsInFlight = new ConcurrentHashMap<>(), tilesInFlight = new ConcurrentHashMap<>();
 
     LavaFlows(long seed, Keep keep) {
         this.seed = seed;
@@ -81,51 +108,73 @@ final class LavaFlows {
      */
     @Nullable Over over(Heights heights, Heights metres, MountainGround.Noise noise, int x, int z, int voxel) {
         if (voxel >= UNSEEN) return null;
-        Piece[] near = tile(heights, metres, Math.floorDiv(x, TILE), Math.floorDiv(z, TILE));
-        if (near.length == 0) return null;
-        // Sides bulge and pinch over a few dozen blocks and are rough close by.
-        double bulge = 1 + 0.32 * noise.at(x / 95.0 + 61.7, z / 95.0 - 14.2), rough = 5 * MountainGround.kept(15, voxel) * noise.at(x / 15.0 - 33.6, z / 15.0 + 70.9);
-        Piece best = null;
-        double inside = 0;
-        for (Piece p : near) {
-            // The pieces of one flow are of one age and lie together, so the first older or other one ends the search.
-            if (best != null && p.flow != best.flow) break;
-            double dx = p.x1 - p.x0, dz = p.z1 - p.z0, px = x + 0.5 - p.x0, pz = z + 0.5 - p.z0;
-            double t = Mth.clamp((px * dx + pz * dz) / (dx * dx + dz * dz), 0, 1), radius = p.r0 + t * (p.r1 - p.r0);
-            double shown = Math.min(1, 2 * radius / voxel - 1);
-            if (shown <= 0) continue;
-            double in = radius * bulge * Math.sqrt(shown) + rough - Math.hypot(px - t * dx, pz - t * dz);
-            if (in <= 0) continue;
-            // Of one flow's pieces the one the column lies deepest in says how far its side is.
-            if (best == null || in > inside) { inside = in; best = p; }
+        double bulge = Double.NaN, rough = 0, cx = x + 0.5, cz = z + 0.5;
+        for (Flow f : tile(heights, metres, Math.floorDiv(x, TILE), Math.floorDiv(z, TILE))) {
+            if (2 * f.widest <= voxel || !f.meets(cx, cz, cx, cz)) continue;
+            if (Double.isNaN(bulge)) {
+                // Sides bulge and pinch over a few dozen blocks and are rough close by.
+                bulge = 1 + BULGE * noise.at(x / 95.0 + 61.7, z / 95.0 - 14.2);
+                double kept = MountainGround.kept(15, voxel);
+                if (kept > 0) rough = ROUGH * kept * noise.at(x / 15.0 - 33.6, z / 15.0 + 70.9);
+            }
+            boolean under = false;
+            double inside = 0;
+            for (Piece p : f.pieces) {
+                double dx = p.x1 - p.x0, dz = p.z1 - p.z0, px = cx - p.x0, pz = cz - p.z0;
+                double t = Mth.clamp((px * dx + pz * dz) / (dx * dx + dz * dz), 0, 1), radius = p.r0 + t * (p.r1 - p.r0);
+                double shown = Math.min(1, 2 * radius / voxel - 1);
+                if (shown <= 0) continue;
+                double half = radius * bulge * (shown < 1 ? Math.sqrt(shown) : 1) + rough, ex = px - t * dx, ez = pz - t * dz;
+                if (half <= 0 || ex * ex + ez * ez > half * half * (1 + 1e-9)) continue;
+                double in = half - Math.hypot(ex, ez);
+                // Of one flow's pieces the one the column lies deepest in says how far its side is.
+                if (in > inside) { inside = in; under = true; }
+            }
+            // Youngest first: the first flow found is the one on top.
+            if (under) return new Over(f.age, inside, f.flow);
         }
-        return best == null ? null : new Over(best.age, inside, best.flow);
+        return null;
     }
 
-    private Piece[] tile(Heights heights, Heights metres, int tx, int tz) {
+    /** As far from a piece of this half width as it can cover ground; noise reaches a hair over 1. */
+    private static double reach(double radius) { return (1.01 + BULGE) * radius + 1.2 * ROUGH; }
+
+    /** How much of that flow a voxel is too coarse for. Measured on slopes and cones, where it hardly differs. */
+    static double gone(int voxel) { return voxel < 32 ? 0 : voxel < 64 ? 0.15 : voxel < UNSEEN ? 0.565 : 1; }
+
+    private Flow[] tile(Heights heights, Heights metres, int tx, int tz) {
         return keep.get(tiles, tilesInFlight, (long) tx << 32 | tz & 0xFFFFFFFFL, () -> gather(heights, metres, tx, tz));
     }
 
-    private Piece[] gather(Heights heights, Heights metres, int tx, int tz) {
-        double west = (double) tx * TILE, north = (double) tz * TILE, reach = LONGEST + WIDEST;
-        List<Piece> here = new ArrayList<>();
-        for (int i = Mth.floor((west - reach) / CELL); i <= Mth.floor((west + TILE + reach) / CELL); i++)
-            for (int j = Mth.floor((north - reach) / CELL); j <= Mth.floor((north + TILE + reach) / CELL); j++) {
+    private Flow[] gather(Heights heights, Heights metres, int tx, int tz) {
+        double west = (double) tx * TILE, north = (double) tz * TILE, far = LONGEST + WIDEST;
+        List<Flow> here = new ArrayList<>();
+        List<Piece> pieces = new ArrayList<>();
+        for (int i = Mth.floor((west - far) / CELL); i <= Mth.floor((west + TILE + far) / CELL); i++)
+            for (int j = Mth.floor((north - far) / CELL); j <= Mth.floor((north + TILE + far) / CELL); j++) {
                 Source from = source(i, j);
-                // Most sources are too far off for their own length: no height is read for those.
+                // Most sources are too far off for their own length and width: no height is read for those.
                 double east = Math.max(Math.max(west - from.x, from.x - west - TILE), 0), south = Math.max(Math.max(north - from.z, from.z - north - TILE), 0);
-                if (Math.hypot(east, south) > from.length + 1.5 * WIDEST) continue;
-                for (Piece p : keep.get(flows, flowsInFlight, (long) i << 32 | j & 0xFFFFFFFFL, () -> flow(heights, metres, from)))
-                    if (Math.max(p.x0, p.x1) + WIDEST > west && Math.min(p.x0, p.x1) - WIDEST < west + TILE
-                            && Math.max(p.z0, p.z1) + WIDEST > north && Math.min(p.z0, p.z1) - WIDEST < north + TILE) here.add(p);
+                double most = from.length + reach(FRONT * from.wide);
+                if (east * east + south * south > most * most) continue;
+                for (Flow f : keep.get(flows, flowsInFlight, (long) i << 32 | j & 0xFFFFFFFFL, () -> flow(heights, metres, from))) {
+                    if (!f.meets(west, north, west + TILE, north + TILE)) continue;
+                    for (Piece p : f.pieces) {
+                        double reach = reach(Math.max(p.r0, p.r1));
+                        if (Math.max(p.x0, p.x1) + reach > west && Math.min(p.x0, p.x1) - reach < west + TILE
+                                && Math.max(p.z0, p.z1) + reach > north && Math.min(p.z0, p.z1) - reach < north + TILE) pieces.add(p);
+                    }
+                    if (!pieces.isEmpty()) here.add(Flow.of(pieces));
+                    pieces.clear();
+                }
             }
         // Youngest first, so most columns are done after a few.
-        here.sort(java.util.Comparator.comparingDouble(Piece::age).thenComparingLong(Piece::flow));
+        here.sort(java.util.Comparator.comparingDouble(Flow::age).thenComparingLong(Flow::flow));
         return here.toArray(NONE);
     }
 
     /** The flow from a source, with its fork, or nothing where the ground is too level. */
-    private static Piece[] flow(Heights heights, Heights metres, Source from) {
+    private static Flow[] flow(Heights heights, Heights metres, Source from) {
         double scale = metres.at(from.x, from.z);
         if (!(scale > 0)) return NONE;
         List<double[]> path = run(heights, scale, from.x, from.z, 0, 0, from.length, from.bend);
@@ -143,7 +192,7 @@ final class LavaFlows {
             List<double[]> arm = run(heights, scale, at[0], at[1], ax * cos - az * sin, ax * sin + az * cos, length, from.armBend);
             if (arm.size() > 4) lay(pieces, arm, 0.45 * from.wide, 0.8 * from.wide, from.age, from.flow);
         }
-        return pieces.toArray(NONE);
+        return new Flow[] {Flow.of(pieces)};
     }
 
     /** Lays pieces along a path: a narrow channel at first, then ever wider, and broadest just before the front. */
@@ -156,7 +205,7 @@ final class LavaFlows {
     }
 
     private static double width(double from, double to, double along) {
-        return from + (to - from) * Math.sqrt(along) * (along > 0.8 ? 1 + 0.25 * (along - 0.8) / 0.2 : 1);
+        return from + (to - from) * Math.sqrt(along) * (along > 0.8 ? 1 + (FRONT - 1) * (along - 0.8) / 0.2 : 1);
     }
 
     /** The way down from a point, a step at a time, until the length is used up or the ground is too level. {@code alongX} and {@code alongZ}: the way it sets out, or 0. */

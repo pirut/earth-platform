@@ -169,6 +169,45 @@ class RockFacesTest {
         });
     }
 
+    /** Real ground from afar, and the quick stand-ins drawn before it: black flows on Hawaii gave way to plain grey rock, and the two did not match. */
+    @Test void volcanoesKeepTheirColourFromAfar() throws Exception {
+        DoubleBinaryOperator cone = (dx, dz) -> 300 + Math.max(0, 2100 - 0.25 * Math.hypot(dx, dz));
+        // Lava is weathered on a listed volcano such as Etna, and fresh on other warm basalt.
+        for (boolean young : new boolean[] {true, false}) at(young ? lava(5400) : new double[] {37.73, 15.0}, ClimateSource.CSA, 2951, 500, cone, (world, earth) -> {
+            double near = 0;
+            // What the list of volcanoes calls Etna is narrower.
+            int reach = young ? 5600 : 3200;
+            for (int level : new int[] {0, 5, 6, 7, 8}) {
+                Map<Block, Integer> seen = new HashMap<>();
+                Map<List<Integer>, Block> full = new HashMap<>();
+                for (int dx = -reach; dx < reach; dx += reach / 40) for (int dz = -reach; dz < reach; dz += reach / 40) {
+                    Surface ground = top(world, earth, dx, dz, cone.applyAsDouble(dx, dz), 0, 1 << level);
+                    if (!ground.under().is(Blocks.SMOOTH_BASALT)) continue;
+                    seen.merge(ground.top().getBlock(), 1, Integer::sum);
+                    full.put(List.of(dx, dz), ground.top().getBlock());
+                }
+                // From 128-block voxels on the quick stand-in is what comes after it. It does not know every old volcano.
+                int other = 0, all = 0;
+                if (level >= 7 && young) {
+                    earth.previewing(level);
+                    try {
+                        for (var e : full.entrySet()) {
+                            int dx = e.getKey().get(0), dz = e.getKey().get(1);
+                            all++;
+                            if (e.getValue() != earth.previewSurface(level, world.homeX + dx, world.homeZ + dz, EarthGenerator.SEA + (int) cone.applyAsDouble(dx, dz), EarthGenerator.DRY, 0).top().getBlock()) other++;
+                        }
+                    } finally { earth.previewing(0); }
+                }
+                double black = share(seen, Set.of(Blocks.BLACKSTONE)), pale = share(seen, Set.of(Blocks.TUFF, Blocks.MOSS_BLOCK)), bright = 72 - 36 * black + 37 * pale;
+                String said = (young ? "young" : "old") + " volcano, level " + level + ": brightness " + bright + ", quick other " + other + " of " + all + " " + seen;
+                System.out.println(said);
+                assertTrue(full.size() > 1500 && other <= 0.03 * all, said);
+                if (level == 0) { near = bright; assertTrue(young ? black > 0.2 : pale > 0.1, said); }
+                else assertEquals(near, bright, 0.06 * near, said);
+            }
+        });
+    }
+
     /** Giza's plateau was strewn with single blocks of red sand. Where the land is red it stays red. */
     @Test void paleDesertsHaveNoSpecksOfRedSand() throws Exception {
         for (double[] place : new double[][] {{29.976, 31.13}, {-24.75, 15.3}}) at(place, ClimateSource.BWH, 2951, 60, (dx, dz) -> 120 + 0.03 * dx, (world, earth) -> {
@@ -453,6 +492,8 @@ class RockFacesTest {
                 }
                 whole.ground(x, home[1], ground);
                 assertSame(whole.surface(x, home[1], ground[0], ground[1], slope4, 1, null).biome(), biome);
+                // Nor does the server thread at spawn, which asks whether trees grow here.
+                assertEquals(whole.wooded(x, home[1]), earth.wooded(x, home[1]));
             }
         });
     }
@@ -502,6 +543,22 @@ class RockFacesTest {
                 }
             });
         }
+    }
+
+    /** The gentle foot of a basalt cliff, where scree gathers, was a wedge of grey gravel under a dark wall. */
+    @Test void theBareFootOfABasaltCliffIsBasalt() throws Exception {
+        // Ground that rises 11 in 20 for 60 m, below a wall.
+        DoubleBinaryOperator coast = (dx, dz) -> dx < 60 ? Math.max(0, 0.55 * dx) : Math.min(165, 33 + 1.7 * (dx - 60));
+        for (double[] place : new double[][] {{62.36, -6.8}, {65.5, -24.5}})
+            at(place, ClimateSource.CFB, 2801, 41, 1200, coast, (dx, dz) -> dx < 0 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND, (world, earth) -> {
+                for (int voxel : new int[] {1, 4}) {
+                    Map<Block, Integer> seen = new HashMap<>();
+                    for (int dx = 42; dx < 54; dx += 2) for (int dz = -300; dz < 300; dz += 10)
+                        seen.merge(top(world, earth, dx, dz, coast.applyAsDouble(dx, dz), 1, voxel).top().getBlock(), 1, Integer::sum);
+                    System.out.println("bare foot, " + place[0] + " voxel " + voxel + " " + seen);
+                    assertTrue(share(seen, Set.of(Blocks.SMOOTH_BASALT)) > 0.75, place[0] + ", voxel " + voxel + ": " + seen);
+                }
+            });
     }
 
     /** Low dry land at the foot of a bluff is no sea, and the bluff keeps its grass. */

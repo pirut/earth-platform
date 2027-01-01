@@ -201,4 +201,52 @@ class LavaFlowsTest {
         for (int x = 0; x < 4000; x += 50) assertSame(null, flows(5L).over((p, q) -> 0.02 * p, metres, (p, q) -> 0, x, 300, 1));
     }
 
+    /** How bright the game draws blackstone, smooth basalt, tuff and moss. */
+    private static final Map<net.minecraft.world.level.block.Block, Integer> ROCKS = Map.of(net.minecraft.world.level.block.Blocks.BLACKSTONE, 0,
+            net.minecraft.world.level.block.Blocks.SMOOTH_BASALT, 1, net.minecraft.world.level.block.Blocks.TUFF, 2, net.minecraft.world.level.block.Blocks.MOSS_BLOCK, 3);
+    private static final double[] BRIGHT = {36, 72, 109, 109};
+
+    /** Flows drop out as voxels grow. Hawaii's black lava turned to plain grey rock on the way out, and Etna darker. */
+    @Test void farLavaIsOfTheSameRockAsNearLava() throws Exception {
+        EarthShorelineTest.bootRegistries();
+        LavaFlows.Heights mountain = (x, z) -> Math.max(0, 3300 - 0.3 * Math.hypot(x, z));
+        for (boolean old : new boolean[] {false, true}) for (boolean quick : new boolean[] {false, true}) {
+            double[] near = null;
+            for (int level = 0; level <= 8; level++) {
+                int voxel = 1 << level;
+                // A quick stand-in follows no flow, and up close draws streaks instead.
+                if (quick && level > 0 && LavaFlows.gone(voxel) == 0) continue;
+                double[] seen = new double[4];
+                int all = 0;
+                for (int s = 0; s < 8; s++) {
+                    LavaFlows flows = flows(40 + s);
+                    MountainGround.Noise noise = new net.minecraft.world.level.levelgen.synth.SimplexNoise(new net.minecraft.world.level.levelgen.LegacyRandomSource(s))::getValue;
+                    for (int x = -5600; x < 5600; x += 128) for (int z = -5600; z < 5600; z += 128) {
+                        boolean far = quick && level > 0;
+                        LavaFlows.Over over = far ? null : flows.over(mountain, (a, b) -> 1, noise, x, z, voxel);
+                        seen[ROCKS.get(MountainGround.slope(noise, x, z, over, 0.3, far ? 1 : LavaFlows.gone(voxel), old, 0.3, voxel).getBlock())]++;
+                        all++;
+                    }
+                }
+                double bright = 0;
+                for (int k = 0; k < 4; k++) bright += BRIGHT[k] * (seen[k] /= all);
+                String said = (old ? "old" : "young") + (quick ? " quick" : "") + " lava at voxel " + voxel + ": brightness " + bright + ", " + java.util.Arrays.toString(seen);
+                System.out.println(said);
+                if (near == null) { near = new double[] {seen[0], seen[1], seen[2], seen[3], bright}; continue; }
+                for (int k = 0; k < 4; k++) assertEquals(near[k], seen[k], 0.06, said);
+                assertEquals(near[4], bright, 0.03 * near[4], said);
+            }
+        }
+    }
+
+    /** Patches cover as much ground as they are meant to only if smooth noise is ranked rightly. */
+    @Test void smoothNoiseIsRankedEvenly() throws Exception {
+        int[] tenths = new int[10];
+        for (int s = 0; s < 8; s++) {
+            var noise = new net.minecraft.world.level.levelgen.synth.SimplexNoise(new net.minecraft.world.level.levelgen.LegacyRandomSource(s));
+            for (int k = 0; k < 40000; k++) tenths[Math.min(9, (int) (10 * MountainGround.rank(noise.getValue(k % 200 * 1.37, k / 200 * 1.73))))]++;
+        }
+        for (int n : tenths) assertEquals(32000, n, 1600, java.util.Arrays.toString(tenths));
+        for (double v = -1; v < 1; v += 0.01) assertTrue(MountainGround.rank(v) <= MountainGround.rank(v + 0.01) && MountainGround.rank(v) >= 0 && MountainGround.rank(v + 0.01) <= 1, "" + v);
+    }
 }

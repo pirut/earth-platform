@@ -7821,8 +7821,9 @@ public class EarthGenerator extends SurfaceGenerator {
     // near column's cover, which has the fields, is not used.
     @Override protected Surface woodedSurface(int x, int z, int ground, int water, @Nullable Surface kept) {
         FieldRules rules = fields;
-        if (rules == null) return super.woodedSurface(x, z, ground, water, kept);
-        return rules.probing(() -> super.woodedSurface(x, z, ground, water, null));
+        // Only its plants are asked for, and no face adds any: the server thread asks at spawn, and must not follow cold lava flows.
+        return biomeOnly(() -> rules == null ? super.woodedSurface(x, z, ground, water, kept)
+                : rules.probing(() -> super.woodedSurface(x, z, ground, water, null)));
     }
 
     /**
@@ -8548,7 +8549,8 @@ public class EarthGenerator extends SurfaceGenerator {
                     ground = new Surface(ground.biome(), MountainGround.duff(patches::getValue, x, z, voxel), ground.under(), ground.trees(), ground.spruce(), ground.birch(), ground.grass(), ground.flowers(), ground.ferns(), ground.broadleaf(), ground.scrub());
                 ground = alpineTurf(ground, code, local, x, z, y, steep, roll, slope, voxel, modded);
                 Surface cliff = seaCliff(ground, code, local, x, z, y, voxel);
-                // A cliff of basalt is done, and no lava ground. Faces never change the biome, and a cold flow costs far too much to find for that alone.
+                // A cliff of basalt is done, and no lava ground. Whoever asks only for the biome gets no faces, for a cold flow costs far too much. They
+                // change it in one place: a dry island's shrubland has a mod's dryland biome by its coarse dirt, and is told so even where lava lies there instead.
                 ground = cliff != ground && cliff.top() == BASALT || columnMemo.get().biomeOnly ? cliff : faces(cliff, code, local, x, z, steps, voxel);
             }
             Surface dressed = lone && ground.under() != modded.driedSalt && standsOut(x, z, y) ? wall(ground, rock.at(y), badlands)
@@ -9820,18 +9822,15 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         if (streams) {
             boolean old = weathered(x, z, local.temperature());
-            // Lava's rock lay in clumps of four kinds a few blocks across, which far terrain evens out into blots like camouflage. A quick
-            // stand-in reads no heights kilometres off, so it follows no flow and draws streaks instead.
-            if (quick()) {
-                if (fall == null) fall = fall(x, z, voxel);
-                return new Surface(s.biome(), MountainGround.lava(patches::getValue, x, z, fall.dx(), fall.dz(), fall.slope(), old, voxel), BASALT, 0, 0, 0, 0, 0, false);
-            }
             if (fall == null) fall = fall(x, z, voxel);
-            LavaFlows.Over over = lavaFlows.over(broad::metres, (bx, bz) -> grid.groundMetresPerBlock(bx, bz), patches::getValue, x, z, voxel);
+            // Lava's rock lay in clumps of four kinds a few blocks across, which far terrain evens out into blots like camouflage. A quick
+            // stand-in reads no heights kilometres off, so it follows no flow and draws streaks instead, or what far ground shows in their place.
+            boolean quick = quick();
+            LavaFlows.Over over = quick ? null : lavaFlows.over(broad::metres, (bx, bz) -> grid.groundMetresPerBlock(bx, bz), patches::getValue, x, z, voxel);
             // Between flows lies older ground. Moss takes the oldest flows first, lower down where it is warm and not dry.
-            double green = Mth.clamp((local.temperature() - 5) / 11, 0, 0.75) * Mth.clamp((local.rain() - 250) / 600, 0, 1);
-            BlockState laid = over == null ? MountainGround.between(patches::getValue, x, z, fall.slope(), old, voxel)
-                    : MountainGround.flow(patches::getValue, x, z, over, old, green, voxel);
+            double green = Mth.clamp((local.temperature() - 5) / 11, 0, 0.75) * Mth.clamp((local.rain() - 250) / 600, 0, 1), gone = LavaFlows.gone(voxel);
+            BlockState laid = quick && gone == 0 ? MountainGround.lava(patches::getValue, x, z, fall.dx(), fall.dz(), fall.slope(), old, voxel)
+                    : MountainGround.slope(patches::getValue, x, z, over, fall.slope(), quick ? 1 : gone, old, green, voxel);
             return new Surface(s.biome(), laid, BASALT, 0, 0, 0, 0, 0, false);
         }
         if (sheer && (top == SANDSTONE || top == TERRACOTTA)) return wall(s, top);
@@ -9998,9 +9997,11 @@ public class EarthGenerator extends SurfaceGenerator {
         BlockState top = s.top();
         boolean bare = s.under() == STONE && (top == STONE || top == ANDESITE || top == DIORITE || top == TUFF || top == CALCITE || top == GRAVEL);
         if (s.under() != DIRT && !bare || y <= SEA + 4 || y > SEA + 400 || local.warmest() >= 17) return s;
-        // Rock that is bare already is its own but for chalk and limestone, pale from rim to foot.
+        // Rock that is bare already is its own but for chalk and limestone, pale from rim to foot, and basalt, whose gentle foot lay under grey scree.
         Fall fall = fall(x, z, voxel);
-        if (fall.slope() < CLIFF_REST || bare && wallRock(x, z) != EarthMaps.CARBONATE) return s;
+        if (fall.slope() < CLIFF_REST) return s;
+        int kind = wallRock(x, z);
+        if (bare && kind != EarthMaps.CARBONATE && kind != EarthMaps.BASIC_VOLCANIC) return s;
         double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5), run = Math.hypot(fall.dx(), fall.dz());
         if (!(mpb > 0) || !(run > 0)) return s;
         GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM);
@@ -10014,7 +10015,6 @@ public class EarthGenerator extends SurfaceGenerator {
             int there = cover(Mth.floor(ax), Mth.floor(az), voxel);
             if (there != WorldCoverSource.WATER && there != WorldCoverSource.NO_DATA) continue;
             if (steepest < CLIFF_STEEP) return s;
-            int kind = wallRock(x, z);
             return wall(s, kind == EarthMaps.BASIC_VOLCANIC ? MountainGround.basaltWall(patches::getValue, x, z, wallStreaks(fall, x, z, voxel), voxel)
                     : kind == EarthMaps.CARBONATE ? MountainGround.limestoneWall(patches::getValue, x, z, wallStreaks(fall, x, z, voxel), voxel) : STONE);
         }
