@@ -166,7 +166,7 @@ final class FarColumnMesh {
         FarMesher.fillNormals(groundHeights.height(), groundHeights.known(), voxel, normals);
         this.cover = job.level() >= COVER_FROM
                 ? FarMesher.evenCoverFromGround(scratch.groundState, scratch.groundAboveFoliage, groundRows,
-                job.drops(), groundHeights, job.level(), FarMesher.naturalTable(),
+                job.drops(), scratch.coverEdge, job.level(), FarMesher.naturalTable(),
                 scratch.coverA, scratch.coverB, scratch.coverSeen, scratch.coverCounts)
                 : null;
         this.extendedTops = !smooth && hasDrawn ? computeExtendedTops() : null;
@@ -370,6 +370,8 @@ final class FarColumnMesh {
         BlockState[] sideColState = scratch.sideColourState;
         Holder<Biome>[] sideColBiome = scratch.sideColourBiome;
         boolean[] sideColKnown = scratch.sideColourKnown;
+        FarMesher.CoverEdge edge = scratch.coverEdge;
+        byte[] naturalTbl = FarMesher.naturalTable();
 
         for (int wall = 0; wall < 4; wall++) {
             Side next = sides == null ? null : sides[wall];
@@ -380,6 +382,7 @@ final class FarColumnMesh {
                 Arrays.fill(sSolidFloor[wall], Integer.MIN_VALUE);
                 Arrays.fill(sFullFloor[wall], Integer.MIN_VALUE);
                 sideColKnown[wall] = false;
+                edge.unseen(wall);
                 continue;
             }
             sideColKnown[wall] = true;
@@ -395,9 +398,9 @@ final class FarColumnMesh {
                     int nCell = (sz << 4) | sx;
                     int top = -1, solidTop = -1, ground = -1;
                     int sFloor = 0, fFloor = 0;
-                    boolean sOpen = true, fOpen = true;
-                    BlockState topState = null, solidState = GROUND;
-                    int after = pkt.afterLastRun(nCell);
+                    boolean sOpen = true, fOpen = true, aboveFol = false;
+                    BlockState topState = null, solidState = GROUND, groundSt = null;
+                    int prevEnd = 0, after = pkt.afterLastRun(nCell);
                     for (int r = pkt.firstRun(nCell); r < after; r++) {
                         int end = pkt.runEnd(r);
                         BlockState state = pkt.runState(r);
@@ -419,8 +422,15 @@ final class FarColumnMesh {
                             topState = state;
                             solidTop = end - 1;
                             solidState = state;
-                            if (!isFoliage(state)) ground = end - 1;
+                            if (!isFoliage(state)) {
+                                ground = end - 1;
+                                groundSt = state;
+                                aboveFol = false;
+                            } else if (ground >= 0 && prevEnd == ground + 1) {
+                                aboveFol = true;
+                            }
                         }
+                        prevEnd = end;
                     }
                     sideTops[wall][along] = solidTop + rowShift;
                     sideSurfaces[wall][along] = top < 0 ? Integer.MIN_VALUE
@@ -439,6 +449,7 @@ final class FarColumnMesh {
                     gHeight[gIdx] = (ground + rowShift + 1) * voxel - solidDrop;
                     sHeight[gIdx] = solidTop < 0 ? Integer.MIN_VALUE : (solidTop + rowShift + 1) * voxel - solidDrop;
                     gKnown[gIdx] = true;
+                    edge.set(wall << 4 | along, (ground + rowShift) * voxel - nextDrops[nCell], groundSt, aboveFol, job.level(), naturalTbl);
                     if (needColours) {
                         sideColState[colourBase | along] = solidState;
                         sideColBiome[colourBase | along] = solidTop < 0 ? null : pkt.biome(sx, sz);
@@ -453,8 +464,8 @@ final class FarColumnMesh {
                     int nCell = (sz << 4) | sx;
                     int top = -1, solidTop = -1, ground = -1;
                     int sFloor = 0, fFloor = 0;
-                    boolean sOpen = true, fOpen = true;
-                    BlockState topState = null, solidState = GROUND;
+                    boolean sOpen = true, fOpen = true, aboveFol = false;
+                    BlockState topState = null, solidState = GROUND, groundSt = null;
                     for (int row = 0; row < pHeight; row++) {
                         BlockState state = pkt.block(sx, row, sz);
                         if (state.isAir()) {
@@ -475,7 +486,13 @@ final class FarColumnMesh {
                             topState = state;
                             solidTop = row;
                             solidState = state;
-                            if (!isFoliage(state)) ground = row;
+                            if (!isFoliage(state)) {
+                                ground = row;
+                                groundSt = state;
+                                aboveFol = false;
+                            } else if (ground >= 0 && row == ground + 1) {
+                                aboveFol = true;
+                            }
                         }
                     }
                     sideTops[wall][along] = solidTop + rowShift;
@@ -489,6 +506,7 @@ final class FarColumnMesh {
                     gHeight[gIdx] = (ground + rowShift + 1) * voxel - nextDrops[nCell];
                     sHeight[gIdx] = solidTop < 0 ? Integer.MIN_VALUE : (solidTop + rowShift + 1) * voxel - nextDrops[nCell];
                     gKnown[gIdx] = true;
+                    edge.set(wall << 4 | along, (ground + rowShift) * voxel - nextDrops[nCell], groundSt, aboveFol, job.level(), naturalTbl);
                     if (needColours) {
                         sideColState[colourBase | along] = solidState;
                         sideColBiome[colourBase | along] = solidTop < 0 ? null : pkt.biome(sx, sz);
@@ -500,7 +518,8 @@ final class FarColumnMesh {
                 int[] sTop = scratch.sTop, sSolidTop = scratch.sSolidTop, sGround = scratch.sGround;
                 int[] sSFloor = scratch.sSFloor, sFFloor = scratch.sFFloor;
                 boolean[] sSOpen = scratch.sSOpen, sFOpen = scratch.sFOpen;
-                BlockState[] sTopSt = scratch.sTopState, sSolidSt = scratch.sSolidTopState;
+                BlockState[] sTopSt = scratch.sTopState, sSolidSt = scratch.sSolidTopState, sGroundSt = scratch.sGroundState;
+                boolean[] sAboveFol = scratch.sAboveFoliage;
                 Arrays.fill(sTop, -1);
                 Arrays.fill(sSolidTop, -1);
                 Arrays.fill(sGround, -1);
@@ -510,6 +529,8 @@ final class FarColumnMesh {
                 Arrays.fill(sFOpen, true);
                 Arrays.fill(sTopSt, null);
                 Arrays.fill(sSolidSt, GROUND);
+                Arrays.fill(sGroundSt, null);
+                Arrays.fill(sAboveFol, false);
                 for (int si = 0; si < secs.length; si++) {
                     LevelChunkSection sec = secs[si];
                     if (sec == null || sec.hasOnlyAir()) {
@@ -542,7 +563,13 @@ final class FarColumnMesh {
                                 sTopSt[along] = state;
                                 sSolidTop[along] = row;
                                 sSolidSt[along] = state;
-                                if (!isFoliage(state)) sGround[along] = row;
+                                if (!isFoliage(state)) {
+                                    sGround[along] = row;
+                                    sGroundSt[along] = state;
+                                    sAboveFol[along] = false;
+                                } else if (sGround[along] >= 0 && row == sGround[along] + 1) {
+                                    sAboveFol[along] = true;
+                                }
                             }
                         }
                     }
@@ -563,6 +590,7 @@ final class FarColumnMesh {
                     gHeight[gIdx] = (ground + rowShift + 1) * voxel - nextDrops[nCell];
                     sHeight[gIdx] = solidTop < 0 ? Integer.MIN_VALUE : (solidTop + rowShift + 1) * voxel - nextDrops[nCell];
                     gKnown[gIdx] = true;
+                    edge.set(wall << 4 | along, (ground + rowShift) * voxel - nextDrops[nCell], sGroundSt[along], sAboveFol[along], job.level(), naturalTbl);
                     if (needColours) {
                         sideColState[colourBase | along] = sSolidSt[along];
                         sideColBiome[colourBase | along] = solidTop < 0 ? null
@@ -2051,6 +2079,7 @@ final class FarColumnMesh {
         final int[][] sideFloor = new int[4][16], sideFloorRow = new int[4][16];
         final int[] nbFloor = new int[4], nbFloorRow = new int[4];
         final int[] denseLastSolid = new int[256];
+        final FarMesher.CoverEdge coverEdge = new FarMesher.CoverEdge();
         final BlockState[] coverA = new BlockState[256];
         final BlockState[] coverB = new BlockState[256];
         final BlockState[] coverSeen = new BlockState[8];
@@ -2065,7 +2094,8 @@ final class FarColumnMesh {
         final boolean[] denseFOpen = new boolean[256];
         final int[] sTop = new int[16], sSolidTop = new int[16], sGround = new int[16], sSFloor = new int[16], sFFloor = new int[16];
         final boolean[] sSOpen = new boolean[16], sFOpen = new boolean[16];
-        final BlockState[] sTopState = new BlockState[16], sSolidTopState = new BlockState[16];
+        final BlockState[] sTopState = new BlockState[16], sSolidTopState = new BlockState[16], sGroundState = new BlockState[16];
+        final boolean[] sAboveFoliage = new boolean[16];
         final int[] nbRun = new int[4], nbEnd = new int[4], nbHeight = new int[4];
         final int[] nbShift = new int[4], nbDrop = new int[4], nbCell = new int[4];
         final int[] nbWall = new int[4], nbX = new int[4], nbZ = new int[4];

@@ -357,10 +357,109 @@ class FarCoverTest {
     /** On level streets a low roof keeps its colour at the edges and corners of a column too. */
     @Test void aLowRoofKeepsItsColourAtTheEdgeOfAColumn() {
         BlockState paving = Blocks.SMOOTH_STONE.defaultBlockState(), tiles = Blocks.BRICKS.defaultBlockState();
-        for (int level : new int[] {3, 4}) for (int roof : new int[] {0, 7, 15, 7 * 16, 7 * 16 + 15, 15 * 16, 15 * 16 + 7, 15 * 16 + 15}) {
-            for (BlockState[] cover : among(level, (x, z) -> x == (roof & 15) && z == roof >> 4 ? tiles : paving, (x, z) -> x == (roof & 15) && z == roof >> 4 ? 4 : 0, true))
-                assertEquals(tiles, cover[roof], "level " + level + ", cell " + roof);
+        for (int level : new int[] {3, 4}) for (boolean known : new boolean[] {true, false}) for (int roof : new int[] {0, 7, 15, 7 * 16, 7 * 16 + 15, 15 * 16, 15 * 16 + 7, 15 * 16 + 15}) {
+            for (BlockState[] cover : among(level, (x, z) -> x == (roof & 15) && z == roof >> 4 ? tiles : paving, (x, z) -> x == (roof & 15) && z == roof >> 4 ? 4 : 0, known))
+                assertEquals(tiles, cover[roof], "level " + level + ", cell " + roof + ", neighbours " + known);
         }
+    }
+
+    /** On level ground a house at the edge looks the same before the columns beside it come as after. */
+    @Test void aTownOnLevelGroundDoesNotChangeWhenItsNeighboursCome() {
+        BlockState paving = Blocks.SMOOTH_STONE.defaultBlockState(), tiles = Blocks.BRICKS.defaultBlockState();
+        for (int town = 0; town < 60; town++) {
+            int seed = town, houses = 4 + town % 3 * 6;
+            java.util.function.IntBinaryOperator height = (x, z) -> {
+                var random = new java.util.Random((seed * 31L + x * 7919L + z * 104729L) * 0x9E3779B97F4A7C15L);
+                return random.nextInt(houses) == 0 ? 3 + random.nextInt(4) : 0;
+            };
+            Blocks2D ground = (x, z) -> height.applyAsInt(x, z) > 0 ? tiles : paving;
+            var alone = among(3, ground, height, false);
+            var among = among(3, ground, height, true);
+            for (int i = 0; i < 2; i++) for (int cell = 0; cell < 256; cell++) {
+                assertEquals(among.get(i)[cell], alone.get(i)[cell], "town " + town + ", cell " + cell);
+                if (ground.at(cell & 15, cell >> 4) == tiles) assertEquals(tiles, alone.get(i)[cell], "town " + town + ", roof " + cell);
+            }
+        }
+    }
+
+    /** What a voxel column holds: ground that ends at {@code top}, in {@link Far#DROP_UNIT}, and what lies on it, water so deep or a tree top. */
+    private record Spot(BlockState ground, int top, BlockState above, int depth) {
+        Spot(BlockState ground, int blocks) { this(ground, blocks * Far.DROP_UNIT, null, 0); }
+    }
+
+    /**
+     * Something 16 blocks high with a wall of four paving stones 20 high round three of its sides, and the spots all along its west. What it shows
+     * comes out the same in the middle of a column as at each of its edges, with the west in the next column.
+     */
+    private static void sameAtTheEdge(String what, BlockState own, BlockState shown, Spot west) {
+        BlockState paving = Blocks.SMOOTH_STONE.defaultBlockState();
+        Spot street = new Spot(paving, 16), wall = new Spot(paving, 20), middle = new Spot(own, 16);
+        for (int turn = 0; turn < 4; turn++) for (int at : new int[] {8 * 16 + 8, turn(8 * 16, turn)}) for (String sent : List.of("sections", "runs", "runs and edits")) {
+            int quarters = turn;
+            java.util.function.IntFunction<java.util.function.IntFunction<Spot>> spots = x -> z -> {
+                int dx = x - (at & 15), dz = z - (at >> 4);
+                for (int i = quarters; i < 4; i++) { int was = dx; dx = -dz; dz = was; }
+                if (dx < 0) return west;
+                return dx > 1 || Math.abs(dz) > 1 ? street : dz != 0 ? wall : dx == 0 ? middle : street;
+            };
+            FarMesher.Side here = column(spots, 0, 0, sent.equals("sections") ? sent : "runs");
+            FarMesher.Side[] sides = {column(spots, 0, -16, sent), column(spots, 0, 16, sent), column(spots, -16, 0, sent), column(spots, 16, 0, sent)};
+            FarMesher.Job job = new FarMesher.Job(1, 1, 3, 0, 0, 0, 0, here.sections(), here.drops(), sides, null, null, false, new FarLooks(), new FarFaces(), null,
+                    new float[6], new float[4], here.packet(), Integer.MAX_VALUE, false, here.depths());
+            int[] rows = new int[256];
+            for (int cell = 0; cell < 256; cell++) rows[cell] = FarMesher.groundRow(job, cell & 15, cell >> 4);
+            String where = what + ", cell " + at + ", turned " + 90 * turn + " degrees, sent as " + sent;
+            assertEquals(shown, FarMesher.evenCover(job, rows)[at], where + ", the helper");
+            assertEquals(shown, new FarColumnMesh(job).cover[at], where);
+        }
+    }
+
+    /** One column of them at level 3, as sections or as the runs the server sends, with its water's depths, and with a block someone changed under the ground. */
+    private static FarMesher.Side column(java.util.function.IntFunction<java.util.function.IntFunction<Spot>> spots, int x0, int z0, String sent) {
+        LevelChunkSection section = new LevelChunkSection(SurfacePacketFixtures.biomes());
+        char[] drops = new char[256];
+        byte[] depths = new byte[256];
+        int voxel = Far.DROP_UNIT << 3;
+        for (int cell = 0; cell < 256; cell++) {
+            Spot spot = spots.apply(x0 + (cell & 15)).apply(z0 + (cell >> 4));
+            int row = (spot.top - 1) / voxel;
+            for (int y = 0; y <= row; y++) section.setBlockState(cell & 15, y, cell >> 4, spot.ground, false);
+            if (spot.above != null) section.setBlockState(cell & 15, row + 1, cell >> 4, spot.above, false);
+            drops[cell] = (char) ((row + 1) * voxel - spot.top);
+            depths[cell] = (byte) spot.depth;
+        }
+        section.recalcBlockCounts();
+        LevelChunkSection[] sections = {section};
+        if (sent.equals("sections")) return new FarMesher.Side(sections, 0, drops);
+        var packet = java.util.Objects.requireNonNull(io.earthplatform.minecraft.cubic.gen.FarSurfacePacket.fromDense(3, 0, sections, drops));
+        if (!sent.equals("runs")) packet = packet.withEdits(0, 1, List.of(new io.earthplatform.minecraft.cubic.gen.FarSurfacePacket.Edit(5, 0, 5, Blocks.GOLD_BLOCK.defaultBlockState())));
+        return new FarMesher.Side(null, 0, drops, packet, null, depths);
+    }
+
+    /** A bed lies as low by its voxels past the edge as inside, where the cover has always gone by those, though the mesh draws it where it is. */
+    @Test void shallowWaterPastTheEdgeCountsAsItDoesInside() {
+        var fluids = BuiltInRegistries.FLUID;
+        var before = fluids.getTags().collect(java.util.stream.Collectors.toMap(tag -> tag.getFirst(), tag -> tag.getSecond().stream().toList()));
+        var tags = new java.util.HashMap<>(before);
+        tags.put(net.minecraft.tags.FluidTags.WATER, List.of(fluids.wrapAsHolder(net.minecraft.world.level.material.Fluids.WATER)));
+        fluids.bindTags(tags);
+        try {
+            // A block of water over sand, whose voxel ends eight blocks further down.
+            Spot bed = new Spot(Blocks.SAND.defaultBlockState(), 8 * Far.DROP_UNIT - Math.round((1 - Far.WATER_SURFACE) * Far.DROP_UNIT), Blocks.WATER.defaultBlockState(), 1);
+            var sea = column(x -> z -> bed, 0, 0, "runs");
+            assertEquals(15 * Far.DROP_UNIT, FarMesher.floor(sea.packet(), sea.drops(), sea.depths(), 0, 0, Far.DROP_UNIT << 3), "where the bed is drawn");
+            sameAtTheEdge("beside water", Blocks.BRICKS.defaultBlockState(), Blocks.SMOOTH_STONE.defaultBlockState(), bed);
+        } finally {
+            fluids.bindTags(before);
+        }
+    }
+
+    /** One natural ground over another is no storey, nor does ground under a tree top have a say, past the edge as inside. */
+    @Test void naturalGroundPastTheEdgeCountsAsItDoesInside() {
+        BlockState grass = Blocks.GRASS_BLOCK.defaultBlockState(), brick = Blocks.BRICKS.defaultBlockState();
+        sameAtTheEdge("over sand", grass, grass, new Spot(Blocks.SAND.defaultBlockState(), 12));
+        sameAtTheEdge("over bricks", grass, Blocks.SMOOTH_STONE.defaultBlockState(), new Spot(brick, 12));
+        sameAtTheEdge("beside trees", brick, brick, new Spot(Blocks.STONE.defaultBlockState(), 8 * Far.DROP_UNIT, Blocks.JUNGLE_LEAVES.defaultBlockState(), 0));
     }
 
     private interface Blocks2D { BlockState at(int x, int z); }
