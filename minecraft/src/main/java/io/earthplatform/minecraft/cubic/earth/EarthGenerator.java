@@ -6812,26 +6812,42 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /**
      * Whether the water that drowned the land at a column to {@code level}, by the walk of {@link #drownedLake}, is a lagoon with the
-     * sea's level over ground that tells nothing ({@link LakeLevels.Answer#unmeasured}). Near and far alike: such land was dry near by and flooded from afar.
+     * sea's level over ground that tells nothing ({@link LakeLevels.Answer#unmeasured}). A cell judges drowned water by its own
+     * surroundings, so the next one may give the same water a level a little off: of several waters, that whose level lies nearest
+     * counts. Near and far alike: such land was dry near by and flooded from afar.
      */
     private boolean drownedByLagoon(int x, int z, int voxel, double level) {
         if (lakeLevels == null || quick()) return false;
-        int spacing = WATER_CELL / WATER_SAMPLES, sx = Math.floorDiv(x - spacing / 2, spacing), sz = Math.floorDiv(z - spacing / 2, spacing);
+        int spacing = WATER_CELL / WATER_SAMPLES, sx = Math.floorDiv(x - spacing / 2, spacing), sz = Math.floorDiv(z - spacing / 2, spacing), count = 0;
+        int[] xs = new int[16], zs = new int[16];
+        double[] off = new double[16];
         for (int c = 0; c < 4; c++) for (int d = 0; d < 4; d++) for (int step = 0; step <= ENCLOSED; step++) {
             int px = sx + (c & 1) + (int) RING_X[2 * d] * step, pz = sz + (c >> 1) + (int) RING_Z[2 * d] * step;
             int cx = Math.floorDiv(px, WATER_SAMPLES), cz = Math.floorDiv(pz, WATER_SAMPLES), k = Math.floorMod(pz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(px, WATER_SAMPLES);
             if (survey(cx, cz).kind[k] == DRY_LAND) continue;
             Reaches reaches = reachLevels(cx, cz);
-            if ((reaches.drowned[k >> 6] >>> (k & 63) & 1) != 0 && reaches.samples[k] == level) {
-                int wx = px * spacing + spacing / 2, wz = pz * spacing + spacing / 2;
-                // Far off only where the sea is near, as in farLagoon.
-                if (voxel > LAKE_VOXEL) {
-                    Boolean near = level > LAGOON_OVER || level < -LAGOON_UNDER ? Boolean.FALSE : unlessRefused(() -> seaNear(wx, wz, SEA_ABOUT));
-                    if (near == null || !near) break;
-                }
-                if (foundLake(wx, wz, 1).unmeasured()) return true;
-            }
+            int at = count++;
+            // What the next cell judged not drowned comes last: its level tells nothing of this one.
+            double far = (reaches.drowned[k >> 6] >>> (k & 63) & 1) != 0 ? Math.abs(reaches.samples[k] - level) : Double.POSITIVE_INFINITY;
+            for (; at > 0 && off[at - 1] > far; at--) { off[at] = off[at - 1]; xs[at] = xs[at - 1]; zs[at] = zs[at - 1]; }
+            off[at] = far;
+            xs[at] = px * spacing + spacing / 2;
+            zs[at] = pz * spacing + spacing / 2;
             break;
+        }
+        double other = Double.POSITIVE_INFINITY;
+        for (int k = 0; k < count && off[k] <= other; k++) {
+            int wx = xs[k], wz = zs[k];
+            // Far off only where the sea is near, as in farLagoon.
+            if (k == 0 && voxel > LAKE_VOXEL) {
+                Boolean near = level > LAGOON_OVER || level < -LAGOON_UNDER ? Boolean.FALSE : unlessRefused(() -> seaNear(wx, wz, SEA_ABOUT));
+                if (near == null || !near) return false;
+            }
+            LakeLevels.Answer lake = foundLake(wx, wz, 1);
+            // A sample of the coarser cover may have its middle on land: its water is then within half a sample, all of which four voxels hold.
+            for (int q = 0; q < 4 && lake.why() == LakeLevels.Why.NOT_WATER; q++) lake = foundLake(wx + ((q & 1) * 2 - 1) * LAKE_VOXEL / 2, wz + ((q >> 1) * 2 - 1) * LAKE_VOXEL / 2, LAKE_VOXEL);
+            if (lake.unmeasured()) return true;
+            if (lake.why() != LakeLevels.Why.NOT_WATER) other = off[k];
         }
         return false;
     }

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.TerrariumTileSource;
@@ -319,8 +320,13 @@ class EarthLakeLevelsTest {
     }
 
     /** Has the generator take both waters for drowned, and the land between them for land under the reservoir. */
-    @SuppressWarnings("unchecked")
     static void drown(EarthGenerator generator, SyntheticWorld world, IntBinaryOperator water, DoubleBinaryOperator ground) throws Exception {
+        drown(generator, world, water, ground, (x, z) -> x < 0 ? 100 : 125, (x, z) -> x >= 0 && x < 225 && Math.abs(z) < 290 ? 100 : Double.NaN);
+    }
+
+    /** As above, with the level each sample of water drowned at, and each of land was drowned to, or NaN. */
+    @SuppressWarnings("unchecked")
+    private static void drown(EarthGenerator generator, SyntheticWorld world, IntBinaryOperator water, DoubleBinaryOperator ground, DoubleBinaryOperator levels, DoubleBinaryOperator lands) throws Exception {
         var field = EarthGenerator.class.getDeclaredField("surveys");
         field.setAccessible(true);
         var surveys = (EarthGenerator.HydroCache<Object>) field.get(generator);
@@ -333,13 +339,16 @@ class EarthLakeLevelsTest {
             long[] drowned = new long[4], mapped = new long[8];
             for (int k = 0; k < 256; k++) {
                 int x = cx * 1024 + k % 16 * 64 + 32 - world.homeX, z = cz * 1024 + k / 16 * 64 + 32 - world.homeZ;
-                boolean wet = water.applyAsInt(x, z) == WorldCoverSource.WATER;
+                int code = water.applyAsInt(x, z);
+                if (code == WorldCoverSource.NO_DATA) mapped[4 + (k >> 6)] |= 1L << (k & 63);
+                boolean wet = code == WorldCoverSource.WATER;
+                double level = wet ? levels.applyAsDouble(x, z) : Double.NaN;
                 heights[k] = (float) ground.applyAsDouble(x, z);
-                samples[k] = wet ? x < 0 ? 100 : 125 : Float.NaN;
-                land[k] = !wet && x >= 0 && x < 225 && Math.abs(z) < 290 ? 100 : Float.NaN;
+                samples[k] = (float) level;
+                land[k] = wet ? Float.NaN : (float) lands.applyAsDouble(x, z);
                 kinds[k] = (byte) (wet ? 1 : 0);
                 if (!wet) continue;
-                drowned[k >> 6] |= 1L << (k & 63);
+                if (!Double.isNaN(level)) drowned[k >> 6] |= 1L << (k & 63);
                 mapped[k >> 6] |= 1L << (k & 63);
             }
             long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
@@ -384,6 +393,32 @@ class EarthLakeLevelsTest {
             for (int k = 0; k < side * side; k += 97) if (after[2 * k + 1] != DRY)
                 colors.add(generator.surface(world.homeX - HALF + k % side, world.homeZ - HALF + k / side, after[2 * k], after[2 * k + 1], 0).biome().unwrapKey().orElseThrow().location().getPath());
             assertFalse(colors.contains("river"), "colors " + colors);
+        }
+    }
+
+    /**
+     * Each cell judges drowned water by its own surroundings, so the land beside a lagoon may have been drowned to a level none of the lagoon's
+     * samples has, or none of them may be drowned in the next cell, or those nearest may have their middle on land. It is the lagoon's
+     * bank all the same. Land another water drowned to that very level stays that water's.
+     */
+    @Test
+    void aBankIsTheLagoonsWhateverTheNextCellReadUnlessAnotherWaterDrownedIt() throws Exception {
+        for (double level : new double[] {8.5, 6.8, Double.NaN}) for (int coarse : new int[] {0, 24}) for (boolean pond : new boolean[] {false, true}) {
+            IntBinaryOperator seen = (x, z) -> x >= 600 ? WorldCoverSource.NO_DATA : Math.hypot(x, z) < RADIUS + coarse || pond && x < -350 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+            DoubleBinaryOperator ground = (x, z) -> x < -300 ? 5 : BLURRED.applyAsDouble(x, z);
+            try (SyntheticWorld world = new SyntheticWorld(ground, (x, z) -> pond && x < -350 && x > -900 ? WorldCoverSource.WATER : LAGOON.applyAsInt(x, z))) {
+                EarthGenerator generator = generator(world, 4);
+                drown(generator, world, seen, ground, (x, z) -> x < -300 ? 8.5 : level, (x, z) -> x < 250 ? 8.5 : Double.NaN);
+                int[] out = new int[2];
+                int flooded = 0;
+                for (int z = -240; z <= 240; z += 8) for (int x = -300; x <= 200; x += 4) {
+                    double off = Math.hypot(x, z);
+                    if (off < RADIUS + 12 || off > 230) continue;
+                    generator.ground(world.homeX + x, world.homeZ + z, out);
+                    if (out[1] != DRY) { flooded++; if (!pond) fail("lagoon at " + level + ", coarse " + coarse + ": water " + out[1] + " at " + x + ", " + z); }
+                }
+                if (pond && level != 8.5) assertTrue(flooded > 0, "the other water keeps its land");
+            }
         }
     }
 
