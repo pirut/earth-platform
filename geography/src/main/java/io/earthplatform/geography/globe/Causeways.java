@@ -26,7 +26,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * <ul>
  * <li>it runs on in line into a mapped bridge over the same water ({@link #MEETS}), as fill is laid from bridge to bridge;
  * <li>the road takes up much of it: at least {@link #BUILT} of its land is built-up in the land cover, where roads are, and
- *     hardly any is wild ({@link #WILD});
+ *     little is wild ({@link #WILD}); or a little less is built-up ({@link #MOWN_BUILT}), and hardly any is wild
+ *     ({@link #MOWN_WILD}), as the rest of it is mown grass;
  * <li>the map has no homes, works or graves on it, and no beach or marsh of its own ({@link #MAPPED}), nor a park or a reserve
  *     unless the road takes up most of that ({@link #PARK_BUILT}), and hardly a building ({@link #HOUSES});
  * <li>the water stands as high on both sides ({@link #LEVELS}), and the strip is low ({@link #HIGHEST}): a tall one was built to
@@ -61,12 +62,20 @@ final class Causeways {
     static final double HIGHEST = 4.5;
     /** Metres from a strip to the end of its bridge. */
     static final double MEETS = 60;
-    /** Least share of its land that is built-up: fill has 0.33 and more, natural strips with a bridge at their end 0.27 and less. */
+    /** Least share of its land that is built-up: most fill has 0.33 and more. */
     static final double BUILT = 0.3;
+    /**
+     * The same where no more than {@link #MOWN_WILD} of it is wild: Clearwater's Memorial Causeway has 0.29997 built-up and 0.09
+     * wild. Of the natural strips that run into a bridge and have nothing else against them, the most built-up of those with less
+     * than {@link #BUILT} has 0.16 and is 0.49 wild; without a bridge Notsuke, a spit in Japan, has 0.23 and 0.12.
+     */
+    static final double MOWN_BUILT = 0.27;
     /** The same where it is a park or a reserve of its own: the NASA Causeway, in a refuge, has 0.55, the drawbridge road of Oak Bluffs 0.45. */
     static final double PARK_BUILT = 0.5;
     /** Share of its land that may be trees, mangrove, marsh or bare sand. */
     static final double WILD = 0.35;
+    /** The same where less than {@link #BUILT} of it is built-up. */
+    static final double MOWN_WILD = 0.2;
     /** Share of its road that may run through mapped land of a kind that speaks against fill. */
     static final double MAPPED = 0.2;
     /** Buildings to a kilometre of strip, over one: a fishing pier's kiosk, a toll house. */
@@ -492,7 +501,8 @@ final class Causeways {
         }
         for (int k = 0; k < wide.length; k++) wide[k] = road.get(k).left + road.get(k).right;
         Arrays.sort(wide);
-        if (built < BUILT * land || wild > WILD * land || wide[wide.length / 2] < NARROWEST) return false;
+        boolean mown = built < BUILT * land;
+        if (built < (mown ? MOWN_BUILT : BUILT) * land || wild > (mown ? MOWN_WILD : WILD) * land || wide[wide.length / 2] < NARROWEST) return false;
         RoadMap.Leaning map = this.map.new Leaning();
         boolean fill = meets(strip, road, reading, map) && low(road) && bare(road, built >= PARK_BUILT * land, map) && empty(strip, road, map);
         strip.leans |= map.lacks;
