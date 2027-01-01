@@ -5,6 +5,7 @@ import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.geography.globe.SurfaceWaterSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator.HydroCache;
+import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.Arrays;
@@ -37,8 +38,13 @@ import java.util.concurrent.ConcurrentHashMap;
  * middle of the ground {@value #RING} pixels round a river in the hills lies well above it. Water that the river map laid to join
  * such shade to others goes with it, as far as {@value #LAID} pixels off: nobody saw it, and no stream drains there.
  *
- * <p>Patches of more than {@value #MOST} pixels stay, as does everything else. The whole patch is followed from any pixel of it, so
- * the answer is the same whichever column or level of detail asks, or first.
+ * <p>Where more than {@value #SPECK} pixels that touch are water on both maps, they are a lake, whatever shade lies against it, and stay
+ * with the pixels next to them. What the land cover has in the midst of shade goes only from ground as steep as where it lies alone.
+ * A patch that only the land cover has where its data ends at the open sea is a cove, and stays.
+ *
+ * <p>Patches of more than {@value #MOST} pixels stay, as does everything else, and all beyond the latitudes the record was made for,
+ * where nothing but the land cover could have water. The whole patch is followed from any pixel of it, so the answer is the same
+ * whichever column or level of detail asks, or first, and from both sides of the date line.
  */
 final class LoneWater {
     /** What is known of the record's pixels, by column and row, and by their nine parts. A read that a server refused throws, so that no answer is kept without it. */
@@ -65,6 +71,11 @@ final class LoneWater {
     static final int CELL = 16, PARTS = 9, MIDDLE = 4, MOST = 1024, BOTH = 4, DRAINED = 10, WIDE = 4, RING = 8, LAID = 3, SPECK = 8;
     static final int STEEP = 15, CLIFF = 40;
     static final double RISE = 5, VALLEY = 10;
+    /** The record's first row with data, at 78 N, and the first after its last: its satellites never looked straight down farther north. */
+    static final int FIRST = 2 * SurfaceWaterSource.PIXELS_PER_DEGREE, LAST = SurfaceWaterSource.DOWN;
+    /** Metres over the sea up to which water by the open sea, where the land cover's data ends, is the sea's. */
+    private static final double COVE = 10;
+    private static final byte RIVER = 1, COVERED = 2, SEEN = 4;
     /** Metres from the middle of a part to that of the next to its south. */
     private static final double PART = Math.PI / 180 * 6_371_008.8 / SurfaceWaterSource.PIXELS_PER_DEGREE / 3;
     /** Most pixels of a patch whose ground is read. */
@@ -94,10 +105,14 @@ final class LoneWater {
         return any;
     }
 
-    /** What the land cover's water at a place is: the land that there is most of round it, or water. */
+    /**
+     * What the land cover's water at a place is: the land that there is most of round it, or water. A far level reads the land cover by
+     * coarser pixels, whose water may lie beside the place: there all of the water next to it must be land.
+     */
     int cover(double latitude, double longitude) {
         int column = (int) Math.floor(column(longitude)), row = (int) Math.floor(row(latitude));
-        if (!land(column, row)) return WorldCoverSource.WATER;
+        if (amidLake(column, row)) return WorldCoverSource.WATER;
+        if (!(covered(column, row) ? land(column, row) : landBeside(column, row))) return WorldCoverSource.WATER;
         int[] votes = new int[256];
         int best = WorldCoverSource.BARE;
         for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) for (int part = 0; part < PARTS; part++) {
@@ -105,6 +120,25 @@ final class LoneWater {
             if (code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA && ++votes[code] > votes[best]) best = code;
         }
         return best;
+    }
+
+    /** Whether a pixel and all round it are water on both maps, which is more than {@value #SPECK} that touch: told without the river map. */
+    private boolean amidLake(int column, int row) {
+        for (int k = 0; k < 9; k++) {
+            int x = column(pixel(column + k % 3 - 1, 0)), y = row + k / 3 - 1;
+            if (!covered(x, y) || site.seen(x, y) == 0) return false;
+        }
+        return true;
+    }
+
+    private boolean landBeside(int column, int row) {
+        boolean any = false;
+        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+            if (!covered(column + i, row + j)) continue;
+            if (!land(column + i, row + j)) return false;
+            any = true;
+        }
+        return any;
     }
 
     private static double column(double longitude) { return (longitude + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE; }
@@ -118,15 +152,16 @@ final class LoneWater {
     }
 
     private boolean land(int column, int row) {
-        int cx = Math.floorDiv(column, CELL), cy = Math.floorDiv(row, CELL);
-        long key = (long) Math.floorMod(cx, SurfaceWaterSource.ACROSS / CELL) << 32 | cy & 0xFFFFFFFFL;
+        if (row < FIRST || row >= LAST) return false;
+        int cx = Math.floorMod(column, SurfaceWaterSource.ACROSS) / CELL, cy = Math.floorDiv(row, CELL);
+        long key = (long) cx << 32 | cy & 0xFFFFFFFFL;
         long[] cell = cells.get(key);
         if (cell == null) cell = RotatingCache.singleDownload(inFlight, key, () -> {
             long[] made = cells.get(key);
             if (made == null) cells.put(key, made = judge(cx, cy));
             return made;
         });
-        int bit = bit(column - cx * CELL, row - cy * CELL);
+        int bit = bit(Math.floorMod(column, CELL), row - cy * CELL);
         return (cell[bit >> 6] >>> (bit & 63) & 1) != 0;
     }
 
@@ -136,54 +171,95 @@ final class LoneWater {
     private long[] judge(int cx, int cy) {
         int left = cx * CELL, top = cy * CELL;
         long[] out = null;
-        Patches whole = new Patches(false), seen = new Patches(true);
+        Water water = new Water();
         for (int y = 0; y < CELL; y++) for (int x = 0; x < CELL; x++) {
-            if (!whole.land(left + x, top + y) && !seen.land(left + x, top + y) && !laid(seen, left + x, top + y)) continue;
+            if (water.at(left + x, top + y) == 0 || !water.land(left + x, top + y)) continue;
             if (out == null) out = new long[NONE.length];
             out[bit(x, y) >> 6] |= 1L << (bit(x, y) & 63);
         }
         return out == null ? NONE : out;
     }
 
-    /** Whether the river map laid water there to join shade that is land. */
-    private boolean laid(Patches seen, int column, int row) {
-        if (!river(column, row) || site.seen(column, row) > 0 || site.drained(column, row) || covered(column, row)) return false;
-        for (int j = -LAID; j <= LAID; j++) for (int i = -LAID; i <= LAID; i++) if (seen.land(column + i, row + j)) return true;
-        return false;
-    }
-
-    private static long pixel(int column, int row) { return (long) row << 32 | column & 0xFFFFFFFFL; }
+    /** A pixel's key: the same from both sides of the date line, so that a patch over it is one. */
+    private static long pixel(int column, int row) { return (long) row << 32 | Math.floorMod(column, SurfaceWaterSource.ACROSS); }
     private static int column(long pixel) { return (int) pixel; }
     private static int row(long pixel) { return (int) (pixel >> 32); }
 
-    /** The patches met while a cell is judged: whole ones, or what was seen of them. */
-    private final class Patches {
-        private final boolean seenOnly;
-        private final LongOpenHashSet stays = new LongOpenHashSet(), goes = new LongOpenHashSet();
+    /** The water met while a cell is judged. */
+    private final class Water {
+        private final Long2ByteOpenHashMap known = new Long2ByteOpenHashMap();
+        private final Patches whole = new Patches(this, 0), seen = new Patches(this, 1), lakes = new Patches(this, 2), cliffs = new Patches(this, 3);
 
-        Patches(boolean seenOnly) { this.seenOnly = seenOnly; }
+        Water() { known.defaultReturnValue((byte) -1); }
 
-        private boolean wet(int column, int row) {
-            return river(column, row) && (!seenOnly || site.seen(column, row) > 0) || covered(column, row);
+        /** Which maps have water at a pixel: {@link #RIVER}, {@link #COVERED}, and where either, {@link #SEEN}. */
+        byte at(int column, int row) {
+            long pixel = pixel(column, row);
+            byte at = known.get(pixel);
+            if (at >= 0) return at;
+            column = column(pixel);
+            at = (byte) ((river(column, row) ? RIVER : 0) | (covered(column, row) ? COVERED : 0));
+            if (at != 0 && site.seen(column, row) > 0) at |= SEEN;
+            known.put(pixel, at);
+            return at;
         }
 
+        /** Whether the water of a pixel is land. */
         boolean land(int column, int row) {
+            if (!whole.holds(column, row) && !seen.holds(column, row) && !laid(column, row)) return false;
+            if ((at(column, row) & COVERED) != 0 && !cliffs.holds(column, row)) return false;
+            for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) if (lakes.holds(column + i, row + j)) return false;
+            return true;
+        }
+
+        /** Whether the river map laid water there to join shade that is land. */
+        private boolean laid(int column, int row) {
+            if (at(column, row) != RIVER || site.drained(column, row)) return false;
+            for (int j = -LAID; j <= LAID; j++) for (int i = -LAID; i <= LAID; i++) if (seen.holds(column + i, row + j)) return true;
+            return false;
+        }
+    }
+
+    /** Patches of water, and whether they are shade, whole (0) or what was seen of them (1); or whether they are a lake on both maps (2), or the land cover's own water on a cliff (3). */
+    private final class Patches {
+        private final Water water;
+        private final int kind;
+        private final LongOpenHashSet not = new LongOpenHashSet(), are = new LongOpenHashSet();
+
+        Patches(Water water, int kind) {
+            this.water = water;
+            this.kind = kind;
+        }
+
+        private boolean wet(int column, int row) {
+            byte at = water.at(column, row);
+            return switch (kind) {
+                case 0 -> at != 0;
+                case 1 -> (at & COVERED) != 0 || (at & SEEN) != 0;
+                case 3 -> (at & COVERED) != 0;
+                default -> (at & (COVERED | SEEN)) == (COVERED | SEEN);
+            };
+        }
+
+        boolean holds(int column, int row) {
             long start = pixel(column, row);
-            if (goes.contains(start)) return true;
-            if (stays.contains(start) || !wet(column, row)) return false;
+            if (are.contains(start)) return true;
+            if (not.contains(start) || !wet(column, row)) return false;
             LongArrayList patch = new LongArrayList();
             LongOpenHashSet in = new LongOpenHashSet();
             patch.add(start);
             in.add(start);
-            for (int head = 0; head < patch.size() && patch.size() <= MOST; head++) for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+            int most = kind == 2 ? SPECK : MOST;
+            for (int head = 0; head < patch.size() && patch.size() <= most; head++) for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
                 int x = column(patch.getLong(head)) + i, y = row(patch.getLong(head)) + j;
-                if (in.contains(pixel(x, y)) || !wet(x, y)) continue;
-                in.add(pixel(x, y));
-                patch.add(pixel(x, y));
+                long pixel = pixel(x, y);
+                if (in.contains(pixel) || !wet(x, y)) continue;
+                in.add(pixel);
+                patch.add(pixel);
             }
-            boolean land = patch.size() <= MOST && lone(patch, in);
-            (land ? goes : stays).addAll(in);
-            return land;
+            boolean are = kind == 2 ? patch.size() > SPECK : patch.size() <= MOST && lone(patch, in);
+            (are ? this.are : not).addAll(in);
+            return are;
         }
 
         /** What takes the fewest reads is asked first. The order of a patch's pixels hangs on where it was met, so they are sorted. */
@@ -191,21 +267,43 @@ final class LoneWater {
             int covered = 0, recorded = 0, drained = 0;
             for (long at : patch) {
                 int x = column(at), y = row(at);
-                if (covered(x, y)) covered++;
-                if (river(x, y) || site.seen(x, y) > 0) recorded++;
-                if (river(x, y) && site.drained(x, y)) drained++;
+                if (y < FIRST || y >= LAST) return false;
+                byte maps = water.at(x, y);
+                if ((maps & COVERED) != 0) covered++;
+                if ((maps & (RIVER | SEEN)) != 0) recorded++;
+                if ((maps & RIVER) != 0 && site.drained(x, y)) drained++;
             }
-            if (BOTH * Math.min(covered, recorded) > patch.size()) return false;
-            if (seenOnly ? !wide(patch, in) : DRAINED * drained >= patch.size()) return false;
+            boolean cover = covered > recorded;
+            if (kind != 3 && BOTH * Math.min(covered, recorded) > patch.size()) return false;
+            // What only the land cover has is judged whole: seen alone it would be cut off from the stream that runs to it.
+            if (kind != 3 && (kind == 1 ? cover || !wide(patch, in) : DRAINED * drained >= patch.size())) return false;
             long[] sorted = patch.toLongArray();
             Arrays.sort(sorted);
             int every = (sorted.length + READ - 1) / READ, count = (sorted.length + every - 1) / every;
             long[] some = new long[count];
             for (int k = 0; k < count; k++) some[k] = sorted[k * every];
-            boolean cover = covered > recorded;
-            return steep(some, cover ? CLIFF : STEEP) && !((seenOnly || cover && patch.size() > SPECK) && inValley(some));
+            if (kind == 3) return steep(some, CLIFF);
+            return steep(some, cover ? CLIFF : STEEP) && !((kind == 1 || cover && patch.size() > SPECK) && inValley(some)) && !(cover && cove(sorted));
         }
     }
+
+    /** Whether the land cover's water there goes on into the open sea, which it has no data of. */
+    private boolean cove(long[] patch) {
+        for (long at : patch) {
+            int x = column(at), y = row(at);
+            for (int k = 0; k < 25; k++) {
+                int px = 3 * x + k % 5 - 1, py = 3 * y + k / 5 - 1;
+                if (cover(px, py) != WorldCoverSource.NO_DATA) continue;
+                boolean touches = false;
+                for (int q = 0; q < 9 && !touches; q++) touches = cover(px + q % 3 - 1, py + q / 3 - 1) == WorldCoverSource.WATER;
+                if (touches && site.metres(x, y, MIDDLE) <= COVE) return true;
+            }
+        }
+        return false;
+    }
+
+    /** The land cover by its own pixels, three to one of the record's. */
+    private int cover(int x, int y) { return site.cover(Math.floorMod(Math.floorDiv(x, 3), SurfaceWaterSource.ACROSS), Math.floorDiv(y, 3), Math.floorMod(y, 3) * 3 + Math.floorMod(x, 3)); }
 
     /** Whether a square of {@value #WIDE} pixels lies in a patch. */
     private static boolean wide(LongArrayList patch, LongOpenHashSet in) {
@@ -218,13 +316,11 @@ final class LoneWater {
     }
 
     private boolean steep(long[] pixels, int percent) {
-        int steep = 0, land = 0, fields = 0;
+        int steep = 0;
         double low = Double.MAX_VALUE, high = -Double.MAX_VALUE;
         double[] m = new double[PARTS];
         for (long at : pixels) {
-            int x = column(at), y = row(at), code = site.cover(x, y, MIDDLE);
-            if (code != WorldCoverSource.WATER) land++;
-            if (code == WorldCoverSource.CROPLAND) fields++;
+            int x = column(at), y = row(at);
             for (int part = 0; part < PARTS; part++) {
                 m[part] = site.metres(x, y, part);
                 low = Math.min(low, m[part]);
@@ -233,7 +329,20 @@ final class LoneWater {
             double east = (m[2] + m[5] + m[8] - m[0] - m[3] - m[6]) / (6 * site.partEast(y)), south = (m[6] + m[7] + m[8] - m[0] - m[1] - m[2]) / (6 * PART);
             if (100 * Math.hypot(east, south) >= percent) steep++;
         }
-        return 2 * steep >= pixels.length && high - low >= RISE && (land == 0 || 2 * fields < land);
+        return 2 * steep >= pixels.length && high - low >= RISE && !amongFields(pixels);
+    }
+
+    /** Whether most of the land in a patch is fields, or where it is water throughout, of the land beside it. */
+    private boolean amongFields(long[] pixels) {
+        int land = 0, fields = 0;
+        for (int beside = 0; beside <= 1 && land == 0; beside++) for (long at : pixels) for (int k = 0; k < 9; k++) {
+            if (beside == 0 && k != MIDDLE) continue;
+            int code = site.cover(column(pixel(column(at) + k % 3 - 1, row(at))), row(at) + k / 3 - 1, MIDDLE);
+            if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA) continue;
+            land++;
+            if (code == WorldCoverSource.CROPLAND) fields++;
+        }
+        return land > 0 && 2 * fields >= land;
     }
 
     private boolean inValley(long[] pixels) {
@@ -241,7 +350,7 @@ final class LoneWater {
         double[] ring = new double[16];
         for (long at : pixels) {
             for (int k = 0; k < ring.length; k++)
-                ring[k] = site.metres(column(at) + (int) Math.round(RING * Math.cos(k * Math.PI / 8)), row(at) + (int) Math.round(RING * Math.sin(k * Math.PI / 8)), MIDDLE);
+                ring[k] = site.metres(column(pixel(column(at) + (int) Math.round(RING * Math.cos(k * Math.PI / 8)), 0)), row(at) + (int) Math.round(RING * Math.sin(k * Math.PI / 8)), MIDDLE);
             Arrays.sort(ring);
             if (ring[ring.length / 2] - site.metres(column(at), row(at), MIDDLE) >= VALLEY) deep++;
         }

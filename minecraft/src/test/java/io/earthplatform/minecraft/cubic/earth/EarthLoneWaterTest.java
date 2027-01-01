@@ -66,4 +66,27 @@ class EarthLoneWaterTest {
             assertArrayEquals(new int[4], wetColumns(world, line, 4));
         }
     }
+
+    /** The land cover alone is asked by {@link LoneWater} as far as lakes are, where the river map is no longer drawn. */
+    @Test
+    void aPatchOfTheLandCoverOnACliffIsGroundFromAfarToo() throws Exception {
+        IntBinaryOperator patch = (x, z) -> Math.abs(x) < 32 && Math.abs(z - 105) < 28 ? WorldCoverSource.WATER : WorldCoverSource.BARE;
+        try (SyntheticWorld steep = slope(60, patch); SyntheticWorld level = slope(10, patch); Line line = new Line(steep, 0); Line same = new Line(level, 0)) {
+            for (int far = 4; far <= 5; far++) {
+                assertTrue(wetFrom(steep, generator(steep, line, 3), far) > 50, "older worlds keep it at level " + far);
+                assertEquals(0, wetFrom(steep, generator(steep, line, 4), far), "level " + far);
+                assertEquals(wetFrom(level, generator(level, same, 3), far), wetFrom(level, generator(level, same, 4), far), "nearly level ground at level " + far);
+            }
+        }
+    }
+
+    private static int wetFrom(SyntheticWorld world, EarthGenerator generator, int level) {
+        int wet = 0;
+        int[] out = new int[2];
+        for (int z = 60; z < 150; z += 4) for (int x = -60; x < 60; x += 4) {
+            generator.farGround(level, world.homeX + x, world.homeZ + z, out);
+            if (out[1] != EarthGenerator.DRY) wet++;
+        }
+        return wet;
+    }
 }

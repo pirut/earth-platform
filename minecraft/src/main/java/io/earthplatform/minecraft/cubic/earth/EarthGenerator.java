@@ -3451,7 +3451,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // L0 previews are not quick(), and fine full-cover reads can replace buildings with rivers
         // or stray water with land. Never fill the full-cover memo with this raw answer.
         // Nor does shore v2's cover, whose waterline moves pixels.
-        if ((voxel & (voxel - 1)) == 0 && voxel > Math.max(RIVER_VOXEL, STRAY_VOXEL) && shoreV2(voxel) == null) {
+        if ((voxel & (voxel - 1)) == 0 && voxel > (loneWater == null ? Math.max(RIVER_VOXEL, STRAY_VOXEL) : LAKE_VOXEL) && shoreV2(voxel) == null) {
             CoverMemo memo = coverMemo();
             long key = coverKey(x, z, voxel);
             int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
@@ -3685,11 +3685,12 @@ public class EarthGenerator extends SurfaceGenerator {
             if (voxel <= STRAY_VOXEL && !quick()) {
                 if (point == null) point = new GeoPoint(lat, lon);
                 code = strayWater(x, z, point);
-                if (code == WorldCoverSource.WATER && loneWater != null) {
-                    double latitude = lat, longitude = lon;
-                    Integer land = certain(() -> loneWater.cover(latitude, longitude));
-                    if (land != null) code = land;
-                }
+            }
+            // As far as lakes are. Farther off hardly any of it shows, and every shore in sight would take the finest tiles.
+            if (code == WorldCoverSource.WATER && loneWater != null && voxel <= LAKE_VOXEL && !quick()) {
+                double latitude = lat, longitude = lon;
+                Integer land = certain(() -> loneWater.cover(latitude, longitude));
+                if (land != null) code = land;
             }
             if (code == WorldCoverSource.WATER) return code;
         }
