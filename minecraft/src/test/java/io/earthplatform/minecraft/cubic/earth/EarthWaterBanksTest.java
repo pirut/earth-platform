@@ -4,14 +4,20 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.earthplatform.geography.globe.RoadFixture;
+import io.earthplatform.geography.globe.RoadMap;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.DoubleBinaryOperator;
 import java.util.function.IntBinaryOperator;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -37,13 +43,23 @@ class EarthWaterBanksTest {
 
     /** The same round a point so far south of the middle. */
     private static int[] window(SyntheticWorld world, int hydrology, int level, boolean backwards, int south) {
-        EarthGenerator generator = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(), world.tiles, world.cover, null, null);
+        return window(world, generator(world, null, hydrology), level, backwards, south);
+    }
+
+    private static EarthGenerator generator(SyntheticWorld world, RoadMap roads, int hydrology) {
+        EarthGenerator generator = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(), world.tiles, world.cover, null, null, null, null, roads);
         if (hydrology == 4) generator.enableHydrologyV4(); else generator.enableHydrologyV3();
-        int side = 2 * HALF >> level;
+        return generator;
+    }
+
+    private static int[] window(SyntheticWorld world, EarthGenerator generator, int level, boolean backwards, int south) { return window(world, generator, level, backwards, south, HALF); }
+
+    private static int[] window(SyntheticWorld world, EarthGenerator generator, int level, boolean backwards, int south, int half) {
+        int side = 2 * half >> level;
         int[] all = new int[2 * side * side];
         IntStream.range(0, side * side).map(k -> backwards ? side * side - 1 - k : k).parallel().forEach(k -> {
             int[] out = new int[2];
-            generator.farGround(level, (world.homeX - HALF >> level << level) + (k % side << level), (world.homeZ + south - HALF >> level << level) + (k / side << level), out);
+            generator.farGround(level, (world.homeX - half >> level << level) + (k % side << level), (world.homeZ + south - half >> level << level) + (k / side << level), out);
             all[2 * k] = out[0];
             all[2 * k + 1] = out[1];
         });
@@ -152,6 +168,133 @@ class EarthWaterBanksTest {
             int[] now = window(world, 4, 0, false);
             assertEquals(SEA, now[2 * (HALF * 2 * HALF + HALF) + 1], "the sea under the bridge");
             assertEquals(0, highestWall(now));
+        }
+    }
+
+    /** A river from north to south at 30 m, with a bridge over it from west to east, and its decks so many blocks wide. */
+    private static RoadMap bridge(Path folder, SyntheticWorld world, int wide) throws Exception {
+        List<Object[]> lanes = new ArrayList<>();
+        for (int z = -wide / 2 + 10; z <= wide / 2 - 10; z += 20) lanes.add(EarthRoadlessTest.piece(world, "bridge", "motorway", -170, 170, z));
+        lanes.add(EarthRoadlessTest.piece(world, "", "motorway", -1500, -170, 0));
+        lanes.add(EarthRoadlessTest.piece(world, "", "motorway", 170, 1500, 0));
+        return RoadFixture.map(folder, lanes.toArray(Object[][]::new));
+    }
+
+    /** What one column's shore found is not taken for another's that asked for the water under a bridge meanwhile. */
+    @Test
+    void besideABridgeByAShadowTooItDoesNotMatterWhoAsks(@TempDir Path folder) throws Exception {
+        // East of the river a slope stands in shadow, mapped as water, right behind the bridge's landing, with a pool on the ledge above it.
+        DoubleBinaryOperator gorge = (x, z) -> Math.abs(x) < 62 ? 30 : x < 0 ? 33 : x < 69 ? 28 : x < 81 ? 28 + 15 * (x - 69) / 12 : x < 113 ? 43 : 43 + 3 * (x - 113);
+        IntBinaryOperator land = (x, z) -> Math.abs(z) < 37 && x > -60 && x < 69 ? WorldCoverSource.BUILT_UP : Math.abs(x) < 60 || x >= 69 && x < 173 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        try (SyntheticWorld world = new SyntheticWorld(gorge, land)) {
+            RoadMap map = bridge(folder, world, 70);
+            for (int level = 0; level <= 2; level++) {
+                EarthGenerator one = generator(world, map, 4);
+                int[] first = window(world, one, level, false, 0, 96);
+                assertArrayEquals(first, window(world, one, level, false, 0, 96), "again, level " + level);
+                assertArrayEquals(first, window(world, one, level, true, 0, 96), "backwards and warm, level " + level);
+                assertArrayEquals(first, window(world, generator(world, map, 4), level, true, 0, 96), "backwards, level " + level);
+            }
+        }
+    }
+
+    /** The survey dips under a deck the land cover has for built-up land: that is no bank, and the river runs on level beside it. */
+    @Test
+    void aDeckOverADipIsNoBank() throws Exception {
+        IntBinaryOperator deck = (x, z) -> Math.abs(z) < 60 && Math.abs(x) < 12 ? WorldCoverSource.BUILT_UP : RIVER.applyAsInt(x, z);
+        try (SyntheticWorld world = new SyntheticWorld((x, z) -> Math.abs(z) >= 62 ? 33 : Math.abs(x) < 12 && Math.abs(z) < 50 ? 22 : 30, deck)) {
+            for (int level = 0; level <= 2; level++) {
+                int[] before = window(world, 3, level, false), now = window(world, 4, level, false);
+                if (level == 0) assertTrue(now[2 * (HALF * 2 * HALF + HALF) + 1] != DRY, "water under the deck");
+                for (int k = 1; k < now.length; k += 2) assertEquals(before[k], now[k], "level " + level);
+            }
+        }
+    }
+
+    /** How many blocks more than before the water under decks differs from open water right beside it, at the worst place. */
+    private static int worseAtDeck(SyntheticWorld world, EarthGenerator generator, int[] before, int[] now) {
+        int side = 2 * HALF, worst = 0, pairs = 0;
+        for (int j = 1; j < side - 1; j++) for (int i = 1; i < side - 1; i++) {
+            int at = j * side + i;
+            if (now[2 * at + 1] == DRY || coverAt(world, generator, at) == WorldCoverSource.WATER) continue;
+            for (int n : new int[]{at - 1, at + 1, at - side, at + side}) {
+                if (now[2 * n + 1] == DRY || before[2 * n + 1] == DRY || coverAt(world, generator, n) != WorldCoverSource.WATER) continue;
+                pairs++;
+                worst = Math.max(worst, Math.abs(now[2 * n + 1] - now[2 * at + 1]) - Math.abs(before[2 * n + 1] - before[2 * at + 1]));
+            }
+        }
+        assertTrue(pairs > 50, "open water beside water under the bridge: " + pairs);
+        return worst;
+    }
+
+    private static int coverAt(SyntheticWorld world, EarthGenerator generator, int at) {
+        return generator.cover((double) (world.homeX - HALF + at % (2 * HALF)), (double) (world.homeZ - HALF + at / (2 * HALF)), 1);
+    }
+
+    /** By a hollow bank the open river comes down, and the water under a bridge does not: so neither does the river right beside that. */
+    @Test
+    void besideABridgeByAHollowTheRiverDoesNotComeDown(@TempDir Path folder) throws Exception {
+        // A river from north to south with a hollow in its eastern bank, where the bridge lands.
+        DoubleBinaryOperator hollow = (x, z) -> Math.abs(x) < 54 ? 30 : x > 0 && x < 190 && Math.abs(z) < 50 ? 12 : 33;
+        for (boolean mapped : new boolean[]{false, true}) {
+            // The map knows its bridges whatever the land cover has there; without it a deck is built-up land between water.
+            int deck = mapped ? WorldCoverSource.GRASSLAND : WorldCoverSource.BUILT_UP;
+            IntBinaryOperator land = (x, z) -> Math.abs(x) >= 60 ? WorldCoverSource.GRASSLAND : Math.abs(z) < 12 ? deck : WorldCoverSource.WATER;
+            try (SyntheticWorld world = new SyntheticWorld(hollow, land)) {
+                RoadMap map = mapped ? bridge(folder, world, 40) : null;
+                EarthGenerator generator = generator(world, map, 4);
+                int[] before = window(world, generator(world, map, 3), 0, false, 0), now = window(world, generator, 0, false, 0);
+                assertEquals(0, worseAtDeck(world, generator, before, now), "mapped: " + mapped);
+                int lowered = 0;
+                for (int k = 1; k < now.length; k += 2) if (now[k] != DRY && now[k] < before[k]) lowered++;
+                assertTrue(lowered > 0, "farther off the bank still holds the river");
+            }
+        }
+    }
+
+    /** How many columns of land under the sea's level rose to it, each of them right beside water at that level. */
+    private static int raisedToTheSea(int[] before, int[] now) {
+        int side = 2 * HALF, raised = 0;
+        for (int j = 1; j < side - 1; j++) for (int i = 1; i < side - 1; i++) {
+            int at = j * side + i;
+            if (now[2 * at + 1] != DRY || before[2 * at] >= SEA || now[2 * at] != SEA) continue;
+            boolean sea = false;
+            for (int k = 0; k < 9; k++) sea |= now[2 * (at + k % 3 - 1 + side * (k / 3 - 1)) + 1] == SEA;
+            assertTrue(sea, "raised to a sea that is not there at " + (i - HALF) + ", " + (j - HALF));
+            raised++;
+        }
+        return raised;
+    }
+
+    /** A low causeway is land from end to end: the low ground beside it touches no sea there, and does not rise to one. */
+    @Test
+    void aLowCausewayIsNoSea() throws Exception {
+        IntBinaryOperator fill = (x, z) -> Math.abs(x) > 80 ? WorldCoverSource.NO_DATA : Math.abs(z) >= 25 ? WorldCoverSource.GRASSLAND : Math.abs(x) < 22 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER;
+        DoubleBinaryOperator ground = (x, z) -> Math.abs(x) > 80 ? -2.5 : Math.abs(z) < 24 && Math.abs(x) < 24 ? 2.7 : Math.abs(z) < 25 && Math.abs(x) >= 24 ? -2.5 : -12;
+        try (SyntheticWorld world = new SyntheticWorld(ground, fill)) {
+            int[] now = window(world, 4, 0, false);
+            assertTrue(raisedToTheSea(window(world, 3, 0, false), now) > 0, "beside the real sea it rises");
+            assertEquals(DRY, now[2 * (HALF * 2 * HALF + HALF) + 1], "the causeway");
+        }
+    }
+
+    /** Ten decks side by side: no land cover within reach of the bank between them has water, and the bridge has. */
+    @Test
+    void theBanksUnderAWideBridgeRiseToo(@TempDir Path folder) throws Exception {
+        IntBinaryOperator river = (x, z) -> Math.abs(x) >= 60 ? WorldCoverSource.GRASSLAND : Math.abs(z) < 100 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER;
+        try (SyntheticWorld world = new SyntheticWorld((x, z) -> Math.abs(x) < 62 ? 30 : 27.2, river)) {
+            int[] now = window(world, generator(world, bridge(folder, world, 200), 4), 0, false, 0);
+            assertEquals(SEA + 30, now[2 * (HALF * 2 * HALF + HALF) + 1], "water under the bridge");
+            assertEquals(0, highestWall(now));
+        }
+    }
+
+    /** Antarctica has no land cover: its ice under the sea's level is no sea. */
+    @Test
+    void unmappedIceIsNoSea() throws Exception {
+        IntBinaryOperator edge = (x, z) -> x > 0 ? WorldCoverSource.NO_DATA : x < -40 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        try (SyntheticWorld world = new SyntheticWorld((x, z) -> x > 6 * Math.sin(z / 10.0) ? 40 : -3.2, edge)) {
+            assertTrue(raisedToTheSea(window(world, 3, 0, false), window(world, 4, 0, false)) > 0, "beside the real sea it rises");
         }
     }
 
