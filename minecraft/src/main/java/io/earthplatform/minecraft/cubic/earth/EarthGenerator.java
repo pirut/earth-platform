@@ -1670,8 +1670,9 @@ public class EarthGenerator extends SurfaceGenerator {
             int shore = lakeLevels == null ? shore(dem, memo, x, z, voxel) : beside;
             // In layered rock, terraces and the rock's noise may cut further below it, as along the Colorado.
             if (shore != DRY && y < shore && y >= shore - (rock != null ? 12 : 4)) y = shore;
-            // The survey's own ground says how far it may rise, whatever its noise took from it. Water held by this ground stands
-            // no more than a low bank over it; what stands higher is a lake or reservoir, whose shore rises farther.
+            // The survey's own ground says how far it may rise, whatever its noise took from it. Open water that this ground holds
+            // ({@link #heldByBanks}) stands no more than a low bank over it. A lake, a reservoir and a river by a bridge's deck are
+            // not held and may stand higher: their bank rises as far as a lake's shore, by a deck in places as a ridge one column wide.
             if (wet != DRY && y < wet && bankGround(dem, x, z) >= wet - LAKE_SHORE) y = wet;
             // A speck of land in a lagoon filled with coarse blocks, as a pier or a boat, takes the fill's height, tens
             // of metres up, and stood as a stone pillar out of the sea: it lies just above the water instead. Karst
@@ -1687,8 +1688,16 @@ public class EarthGenerator extends SurfaceGenerator {
             // Nor does it lie under the sea right beside it, or under a river at the sea's level.
             if (lakeLevels != null && voxel <= LAKE_VOXEL && y < SEA && bankGround(dem, x, z) >= SEA - BANK_RISE
                     && (!shoreless(memo, x, z, voxel) || besideSea(x, z)) && touchesSea(dem, memo, x, z, voxel)) y = SEA;
-            // Sea cliffs break back from the water in ledges, coves and headlands rather than standing in a wall.
-            if (y > SEA + 1 && voxel <= CLIFF_VOXEL) { seaCliff(dem, x, z, y, voxel, out); return; }
+            // Sea cliffs break back from the water in ledges, coves and headlands rather than standing in a wall. Not below a river
+            // over the sea right beside it, which would stand in the air again.
+            if (y > SEA + 1 && voxel <= CLIFF_VOXEL) {
+                seaCliff(dem, x, z, y, voxel, out);
+                if (wet > SEA + 1 && y >= wet && out[0] < wet) {
+                    out[0] = wet;
+                    out[1] = DRY;
+                }
+                return;
+            }
         }
         out[0] = y;
         out[1] = DRY;
@@ -1805,8 +1814,9 @@ public class EarthGenerator extends SurfaceGenerator {
                 CoverMemo memo = coverMemo();
                 if (!bridgeDeck(memo, x, z, 1)) return EarthDocks.NO_DECK;
                 GlobalElevation dem = elevation(zoom(1), 1);
-                int surface = deckLevel(dem, memo, x, z, 1, dem.metres(x, z));
-                return surface == DRY ? EarthDocks.NO_DECK : surface - SEA;
+                // Not {@link #deckLevel}: its sum rounds otherwise, and released worlds have this one.
+                int surface = bridged(dem, memo, x, z, 1);
+                return surface == DRY || surface == SEA && causeway(0.5 + dem.metres(x, z)) ? EarthDocks.NO_DECK : surface - SEA;
             }
             @Override public boolean beside(int x, int z) { return besideSea(x, z); }
             @Override public long lackMark() { return EarthGenerator.this.lackMark(); }
@@ -7019,11 +7029,13 @@ public class EarthGenerator extends SurfaceGenerator {
      * down: a low spot in one bank does not drain the river.
      *
      * <p>None comes down by a bridge's deck that is cleared to water. That water has the level of the river's middle on both sides,
-     * and the river right beside it would stand under it in a wall, or in a trench along a deck whose ground reads low.
+     * and the river right beside it would stand under it in a wall, or in a trench along a deck whose ground reads low. A deck
+     * with no water found under it is ground like any other.
      */
     private int heldByBanks(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel, int surface) {
         if (lakeLevels == null || voxel > BANK_VOXEL) return surface;
-        int held = surface;
+        // The rays that met dry ground right beside the column and a voxel farther, and those of the latter that came past water left open.
+        int held = surface, near = 0, far = 0, past = 0;
         double[] sample = null;
         for (int k = 0; k < 8; k++) {
             // Whether mapped water is a shadow takes long to tell, and is left open until something hangs on it.
@@ -7035,19 +7047,30 @@ public class EarthGenerator extends SurfaceGenerator {
                 // A mountainside's shadow, mapped as water, comes out as dry ground. Flatter land has none.
                 if (water && relief(nx, nz) <= SlopeWater.CLIMB) continue;
                 int level = bankGround(dem, nx, nz) + BANK_RISE * step;
-                boolean deck = !water && cleared(dem, memo, nx, nz, voxel);
-                if (level >= held && !deck) {
+                if (!water) {
+                    if (step == 1) near |= 1 << k;
+                    else {
+                        far |= 1 << k;
+                        if (open) past |= 1 << k;
+                    }
+                }
+                if (level >= held) {
                     if (!water) break;
                     open = true;
                     continue;
                 }
                 if (sample == null) sample = new double[3];
                 if (open && step == 2 && shadowGround(dem, memo, x + BESIDE_X[k] * voxel, z + BESIDE_Z[k] * voxel, voxel, sample)) break;
-                if (deck) return surface;
                 if (water && !shadowGround(dem, memo, nx, nz, voxel, sample)) continue;
                 held = level;
                 break;
             }
+        }
+        // The water under a deck takes longest to tell, and is asked only where the column would come down.
+        if (held < surface) for (int k = 0; k < 8; k++) {
+            int step = (near >>> k & 1) != 0 ? 1 : (far >>> k & 1) != 0 ? 2 : 0;
+            if (step == 0 || (past >>> k & 1) != 0 && shadowGround(dem, memo, x + BESIDE_X[k] * voxel, z + BESIDE_Z[k] * voxel, voxel, sample)) continue;
+            if (deckWater(dem, memo, x + BESIDE_X[k] * step * voxel, z + BESIDE_Z[k] * step * voxel, voxel) != DRY) return surface;
         }
         return held;
     }
@@ -7073,13 +7096,10 @@ public class EarthGenerator extends SurfaceGenerator {
         return dry;
     }
 
-    /** Whether a column that is no water in the land cover is a bridge's deck that {@link #surveyed} clears: the map's own, or one between water on both sides. No level asked here hangs on a bank. */
-    private boolean cleared(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel) {
-        return bridges != null && underDeck(x, z, voxel) || bridgeDeck(memo, x, z, voxel) && deckLevel(dem, memo, x, z, voxel, dem.metres(x + 0.5, z + 0.5)) != DRY;
-    }
-
-    /** Water under the bridge a column is mapped as, or {@link #DRY}: {@link #surveyed} clears the deck back to it. */
+    /** Water under the bridge a column is mapped as, or {@link #DRY}: {@link #surveyed} clears the deck back to it. None of it hangs on a bank. */
     private int deckWater(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel) {
+        // Before the first question: a refused file of the map or the cover beside it must keep the answer from being kept.
+        long mark = lackMark();
         boolean deck = bridgeDeck(memo, x, z, voxel), mapped = bridges != null && underDeck(x, z, voxel);
         if (!deck && !mapped || cover(memo, x, z, voxel) == WorldCoverSource.WATER) return DRY;
         // The water under a bridge asks columns round about, whose land would ask for bridges again; that changes no water.
@@ -7094,7 +7114,6 @@ public class EarthGenerator extends SurfaceGenerator {
             memo.decks = new int[COVER_MEMO_SIZE];
         }
         if (memo.deckKeys[slot] == key && memo.deckTiles[slot] == dem) return memo.decks[slot];
-        long mark = lackMark();
         int surface = DRY;
         int[] under = new int[2];
         memo.decking = true;
@@ -7311,8 +7330,9 @@ public class EarthGenerator extends SurfaceGenerator {
         if (memo.shoreKeys[slot] == key && memo.shoreTiles[slot] == dem) return memo.shoreLevels[slot];
         long mark = lackMark();
         int surface = shoreWaterAt(dem, memo, sx, sz, sx, sz, voxel, sample);
-        // Not kept where a refused file was lacking: it is worked out anew when that comes.
-        if (lackMark() != mark) return surface;
+        // Not kept where a refused file was lacking: it is worked out anew when that comes. Nor while the water under a deck is
+        // looked for, when no bank asks for decks.
+        if (memo.decking || lackMark() != mark) return surface;
         memo.shoreKeys[slot] = key;
         memo.shoreTiles[slot] = dem;
         memo.shoreLevels[slot] = surface;
