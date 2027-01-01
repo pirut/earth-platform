@@ -444,6 +444,25 @@ class FarServerEditsTest {
         }
     }
 
+    /** A shelf a block deep beside water 31 deep: half way between them lies far under the shelf, but its voxel column's middle is the shelf's own, and that was dug away. */
+    @Test void aShelfDugDownBesideTheDeepHasNoDepth(@TempDir Path world) throws Exception {
+        Pool shelf = new Pool() { @Override protected void ground(int x, int z, int[] out) { out[0] = POOL - (x < 16 ? 1 : 31); out[1] = POOL; } };
+        everywhere(1, world.resolve("as it was"), shelf, 2, 3, (x, y, z) -> null);
+        // All sixteen blocks of the one saved cube, over the untouched one below.
+        everywhere(0, world.resolve("dug"), shelf, 3, 3, (x, y, z) -> sea(y, 47, POOL));
+    }
+
+    /** A bed that falls away to both sides at once is as far off at a voxel column's corner as both slopes together. */
+    @Test void anUntouchedSlopeAcrossTheGridKeepsItsDepths(@TempDir Path world) throws Exception {
+        Pool slope = new Pool() { @Override protected void ground(int x, int z, int[] out) { out[0] = POOL - 1 - Math.floorDiv(x + z, 2); out[1] = POOL; } };
+        byte[][] as = made(slope), saved = depths(world, slope, 2, 3, (x, y, z) -> null);
+        for (int level = 1; level <= Far.EDIT_LEVELS; level++) {
+            int v = 1 << level;
+            assertEquals(1 + v / 2, as[level][0], "the depth at the middle, level " + level);
+            org.junit.jupiter.api.Assertions.assertArrayEquals(as[level], saved[level], "level " + level);
+        }
+    }
+
     /** The world closes while the last saved cube is read, and that one holds no build: the scan comes to its end as if all were well. */
     @Test void aScanCutShortByTheWorldClosingIsNotMarkedDone(@TempDir Path world) throws Exception {
         CubeCodec codec = new CubeCodec(biomes);

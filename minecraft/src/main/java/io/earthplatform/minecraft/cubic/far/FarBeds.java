@@ -21,7 +21,7 @@ final class FarBeds {
     private static final int NONE = Integer.MIN_VALUE, CORAL = 4;
     private final FarColumn column;
     private final int level, minX, minZ;
-    /** Each voxel column's highest block of water, or NONE for one without a depth; its bed; and how far off that the bed may be at any place. */
+    /** Each voxel column's highest block of water, or NONE for one without a depth; its bed; and how far off that the bed may be at any place but the middle. */
     private final int[] water = new int[256], bed = new int[256], uneven = new int[256];
 
     private FarBeds(int level, int columnX, int columnZ, FarColumn column) {
@@ -40,13 +40,13 @@ final class FarBeds {
             bed[cell] = water[cell] - (deep == 255 ? deep : deep - poured);
         }
         for (int cell = 0; cell < 256; cell++) if (water[cell] != NONE) {
-            // The ground is uneven within a voxel, and more so on a slope: half way to the next voxel columns' beds.
-            int slope = 0;
-            if ((cell & 15) > 0) slope = Math.max(slope, slope(cell, cell - 1));
-            if ((cell & 15) < 15) slope = Math.max(slope, slope(cell, cell + 1));
-            if (cell >= 16) slope = Math.max(slope, slope(cell, cell - 16));
-            if (cell < 240) slope = Math.max(slope, slope(cell, cell + 16));
-            uneven[cell] = Math.max(Math.max(1, voxel >> 2), (slope + 1) / 2);
+            // The ground is uneven within a voxel, and more so on a slope: half way to the next voxel columns' beds, along both axes.
+            int alongX = 0, alongZ = 0;
+            if ((cell & 15) > 0) alongX = slope(cell, cell - 1);
+            if ((cell & 15) < 15) alongX = Math.max(alongX, slope(cell, cell + 1));
+            if (cell >= 16) alongZ = slope(cell, cell - 16);
+            if (cell < 240) alongZ = Math.max(alongZ, slope(cell, cell + 16));
+            uneven[cell] = Math.max(Math.max(1, voxel >> 2), (alongX + 1) / 2 + (alongZ + 1) / 2);
         }
     }
 
@@ -71,24 +71,29 @@ final class FarBeds {
 
     /** A saved cube, as it is folded in; in any order. */
     void cube(int cubeX, int cubeY, int cubeZ, LevelChunkSection cube) {
-        int step = Math.max(1, (1 << level) >> 2), x0 = (cubeX - minX) * 16, z0 = (cubeZ - minZ) * 16;
+        int voxel = 1 << level, step = Math.max(1, voxel >> 2), x0 = (cubeX - minX) * 16, z0 = (cubeZ - minZ) * 16;
         for (int z = step >> 1; z < 16; z += step) for (int x = step >> 1; x < 16; x += step) {
             int cell = (z0 + z >> level) << 4 | x0 + x >> level;
-            if (water[cell] != NONE && column.depths[cell] != 0 && !asGenerated(cell, cube, x, cubeY * 16, z)) column.depths[cell] = 0;
+            if (water[cell] != NONE && column.depths[cell] != 0 && !asGenerated(cell, uneven[cell], cube, x, cubeY * 16, z)) column.depths[cell] = 0;
+        }
+        // At a voxel column's middle, where the generator took its depth, no slope is an excuse.
+        for (int z = Math.floorMod((voxel >> 1) - z0, voxel); z < 16; z += voxel) for (int x = Math.floorMod((voxel >> 1) - x0, voxel); x < 16; x += voxel) {
+            int cell = (z0 + z >> level) << 4 | x0 + x >> level;
+            if (water[cell] != NONE && column.depths[cell] != 0 && !asGenerated(cell, step, cube, x, cubeY * 16, z)) column.depths[cell] = 0;
         }
     }
 
-    private boolean asGenerated(int cell, LevelChunkSection cube, int x, int y0, int z) {
-        int top = water[cell], low = bed[cell] - uneven[cell], over = top + poured(cell) + 1;
+    private boolean asGenerated(int cell, int uneven, LevelChunkSection cube, int x, int y0, int z) {
+        int top = water[cell], low = bed[cell] - uneven, over = top + poured(cell) + 1;
         if (over >= y0 && over < y0 + 16 && wet(cube.getBlockState(x, over - y0, z))) return false;
         for (int y = Math.min(top, y0 + 15); y >= Math.max(low, y0); y--) {
             BlockState state = cube.getBlockState(x, y - y0, z);
             if (y == top) {
                 // Ice that came on the water since is no change to its depth.
                 if (!wet(state) && !(state.getBlock() instanceof IceBlock)) return false;
-            } else if (y > bed[cell] + uneven[cell]) {
+            } else if (y > bed[cell] + uneven) {
                 // Live coral grows on the bed after the far terrain is made.
-                if (!wet(state) && !(state.getBlock() instanceof CoralBlock && y <= bed[cell] + uneven[cell] + CORAL)) return false;
+                if (!wet(state) && !(state.getBlock() instanceof CoralBlock && y <= bed[cell] + uneven + CORAL)) return false;
             } else if (y == low && top - low < 255 && (state.isAir() || wet(state))) return false;
         }
         return true;
