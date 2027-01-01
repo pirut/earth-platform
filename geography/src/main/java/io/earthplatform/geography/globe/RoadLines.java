@@ -44,32 +44,36 @@ final class RoadLines {
     /** Kinds of land that say a strip is no mere fill: people live or work on it, it is a beach or a marsh, or it is a park or a reserve. */
     static final byte SETTLED = 1, SHORE = 2, PARK = 3;
 
-    /** Land of one of those kinds. */
-    record Area(List<int[]> rings, byte kind) {
+    /** Land of one of those kinds, and whether people have their homes there. */
+    record Area(List<int[]> rings, byte kind, boolean homes) {
         boolean has(double x, double y) { return new Water(rings, 0).has(x, y); }
     }
 
-    static final RoadLines NONE = new RoadLines(List.of(), List.of(), List.of(), List.of());
+    static final RoadLines NONE = new RoadLines(List.of(), List.of(), List.of(), List.of(), List.of());
     final List<Line> lines;
     final List<Water> waters;
     private final List<Water> large;
     /** The land that is lived on or natural, or none where the tile has no graded road. */
     final List<Area> areas;
+    /** The land people live on, for {@link HarborWalls}: every tile has it, with roads or without. */
+    final List<Area> homes;
     /** The middles of the buildings, which only tiles read for them have. */
     final List<int[]> houses;
 
-    private RoadLines(List<Line> lines, List<Water> waters, List<Area> areas, List<int[]> houses) {
+    private RoadLines(List<Line> lines, List<Water> waters, List<Area> areas, List<Area> homes, List<int[]> houses) {
         this.lines = lines;
         this.waters = waters;
         this.large = waters.stream().filter(Water::large).toList();
         this.areas = areas;
+        this.homes = homes;
         this.houses = houses;
     }
 
     private static RoadLines of(List<Line> lines, List<Water> waters, List<Area> areas) {
+        List<Area> homes = areas.stream().filter(Area::homes).toList();
         // The waters of a tile without roads are kept: a dam or a causeway may end at its edge.
-        return lines.isEmpty() && waters.isEmpty() ? NONE
-                : new RoadLines(List.copyOf(lines), List.copyOf(waters), lines.stream().anyMatch(Line::graded) ? List.copyOf(areas) : List.of(), List.of());
+        return lines.isEmpty() && waters.isEmpty() && homes.isEmpty() ? NONE
+                : new RoadLines(List.copyOf(lines), List.copyOf(waters), lines.stream().anyMatch(Line::graded) ? List.copyOf(areas) : List.of(), homes, List.of());
     }
 
     /** The number of the sea or the lake at a place of the tile, or 0 for none. */
@@ -105,7 +109,7 @@ final class RoadLines {
             if (tag == 26) layer(input.message(), null, null, null, houses);
             else input.skip(tag);
         }
-        return houses.isEmpty() ? NONE : new RoadLines(List.of(), List.of(), List.of(), List.copyOf(houses));
+        return houses.isEmpty() ? NONE : new RoadLines(List.of(), List.of(), List.of(), List.of(), List.copyOf(houses));
     }
 
     private static void layer(CityTile.Reader layer, List<Line> out, List<Water> waters, List<Area> areas, List<int[]> houses) throws IOException {
@@ -217,7 +221,7 @@ final class RoadLines {
         };
         if (what == 0) return 0;
         List<int[]> rings = rings(geometry);
-        out.add(new Area(rings, what));
+        out.add(new Area(rings, what, kind.equals("residential") && what == SETTLED));
         return size(rings);
     }
 
