@@ -23,6 +23,7 @@ class SunkStreamsTest {
         Pixel<Boolean> stream = (x, y) -> y == 0 && x >= 0 && x < LENGTH, drained = (x, y) -> Math.abs(y) < 4, mapped = (x, y) -> false;
         Pixel<Integer> seen = (x, y) -> 0, cover = (x, y) -> BARE;
         Pixel<Double> metres = (x, y) -> y == 0 ? 91.0 : 100;
+        Pixel<Boolean> rock = (x, y) -> true;
         boolean basalt = true, surveyed, refused;
         double warmth = 20, asked;
 
@@ -35,7 +36,7 @@ class SunkStreamsTest {
         }
         @Override public boolean drained(int column, int row) { return drained.at(x(column), row - LINE); }
         @Override public int cover(int column, int row, int part) { return cover.at(x(column), row - LINE); }
-        @Override public boolean basalt(int column, int row) { return basalt; }
+        @Override public boolean basalt(int column, int row) { return basalt && rock.at(x(column), row - LINE); }
         @Override public double warmth(int column, int row) { return warmth; }
         @Override public double metres(int column, int row) { return metres.at(x(column), row - LINE); }
         @Override public boolean surveyed(int column, int row) { return surveyed; }
@@ -142,14 +143,53 @@ class SunkStreamsTest {
                 for (double y = away - 1; y < away + 5; y += 0.5) assertFalse(ground.ground(streams, x, y), away + " away: the river at " + x + ", " + y);
             }
         }
-        Ground crossed = new Ground();
-        crossed.stream = (x, y) -> y == 0 && x >= 0 && x < LENGTH || x >= 100 && x < 104 && Math.abs(y) < 60;
-        crossed.drained = (x, y) -> y == 0 && (x < 100 || x >= 104);
-        crossed.seen = (x, y) -> x >= 100 && x < 104 ? 100 : 0;
-        SunkStreams streams = new SunkStreams(crossed);
-        for (int y = -58; y < 58; y++) for (int x = 100; x < 104; x++) assertFalse(crossed.ground(streams, x, y), "the river at " + x + ", " + y);
-        assertTrue(crossed.ground(streams, 90, 0));
-        assertTrue(crossed.ground(streams, 110, 0));
+        // A broad river keeps the cells at its crossing as they are, a narrow one only its own pixels.
+        for (int wide : new int[] {2, 4}) {
+            Ground crossed = new Ground();
+            crossed.stream = (x, y) -> y == 0 && x >= 0 && x < LENGTH || x >= 100 && x < 100 + wide && Math.abs(y) < 60;
+            // The river map marks the pixels three to each side of a stream as drained too, and so a piece of the river it crosses.
+            crossed.drained = (x, y) -> Math.abs(y) <= 3;
+            crossed.seen = (x, y) -> x >= 100 && x < 100 + wide ? 100 : 0;
+            SunkStreams streams = new SunkStreams(crossed);
+            for (int y = -58; y < 58; y++) for (int x = 100; x < 100 + wide; x++) assertFalse(crossed.ground(streams, x, y), wide + " wide: the river at " + x + ", " + y);
+            for (int x : wide == 2 ? new int[] {70, 90, 110, 140} : new int[] {70, 140}) assertTrue(crossed.ground(streams, x, 0), wide + " wide: the stream at " + x);
+        }
+    }
+
+    /** A river the record saw in stretches, whose course the elevation has too, beside a stream as long that nobody saw: too few are seen for the cells, and what was seen in one run has its say. */
+    @Test
+    void whatWasSeenInOneRunStays() {
+        Ground ground = new Ground();
+        ground.stream = (x, y) -> x >= 0 && x < LENGTH && (y == 0 || y == 20);
+        ground.drained = (x, y) -> Math.abs(y) <= 3 || Math.abs(y - 20) <= 3;
+        ground.metres = (x, y) -> y == 0 || y == 20 ? 91.0 : 100;
+        ground.seen = (x, y) -> y == 20 && x % 50 < 14 ? 80 : 0;
+        SunkStreams streams = new SunkStreams(ground);
+        for (int x = 0; x < LENGTH; x++) {
+            if (x % 50 < 14) assertFalse(ground.ground(streams, x, 20), "the river at " + x);
+            assertTrue(ground.ground(streams, x, 0), "the stream at " + x);
+        }
+        for (int length : new int[] {SunkStreams.RUN, SunkStreams.RUN + 1}) {
+            // Across the edge of a cell at 80.
+            ground.seen = (x, y) -> y == 20 && x >= 75 && x < 75 + length ? 80 : 0;
+            SunkStreams there = new SunkStreams(ground), back = new SunkStreams(ground);
+            for (int k = 0; k < length; k++) {
+                assertEquals(length == SunkStreams.RUN, ground.ground(there, 75 + k, 20), length + " pixels, at " + k);
+                assertEquals(length == SunkStreams.RUN, ground.ground(back, 75 + length - 1 - k, 20), length + " pixels, backwards, at " + k);
+            }
+        }
+    }
+
+    /** A short piece that runs on over rock that is not judged is left whole, not cut where the rock changes. */
+    @Test
+    void aPieceIsNotCutWhereTheRockChanges() {
+        for (int edge : new int[] {1000, 88}) {
+            Ground ground = new Ground();
+            ground.metres = (x, y) -> y != 0 ? 100.0 : x >= 64 && x < 76 || x >= 100 && x < 112 ? 90.0 : 91;
+            ground.rock = (x, y) -> x != edge;
+            SunkStreams streams = new SunkStreams(ground);
+            for (int x = 80; x < 96; x++) assertEquals(edge != 88, ground.ground(streams, x, 0), "edge " + edge + ", at " + x);
+        }
     }
 
     /** Cloud or a bridge hid some pixels of it, and a dry gully runs 700 metres away. */

@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.RiverMap;
+import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.geography.globe.SurfaceWaterSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator.HydroCache;
@@ -27,9 +28,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * </ul>
  *
  * <p>What is left beside the streams that sink is judged by the piece, all its pixels that touch. Water that the river map laid
- * between streams, and that nobody saw, goes with them. So does a piece of stream shorter than {@value #PIECE} pixels between two
+ * between streams, and that nobody saw, goes with them. So does a piece of stream of {@value #PIECE} pixels at most between two
  * ends that sink: no water comes to it or leaves it. A piece that the record saw water in, or the land cover or a map of rivers
- * has, stays.
+ * has, or that runs on over rock that is not judged, stays.
+ *
+ * <p>More than {@value #RUN} pixels seen wet that touch each other are a river, and stay whatever becomes of the stream they lie in:
+ * the map marks a stream three pixels to each side, and so a part of every river it crosses. Fewer may be a shadow on dark lava.
  *
  * <p>Everything else stays: what grows by a stream drinks from it, so none under trees or in grass is judged but in Iceland.
  *
@@ -64,6 +68,8 @@ final class SunkStreams {
     static final double SEA = 2;
     /** Most pixels of a piece of stream between two that sink, and of water laid between them. */
     static final int PIECE = 30, MOST = 1024;
+    /** Most pixels seen wet, each touching the next, that may be shadows. */
+    static final int RUN = 10;
     private static final int[] RING_X = new int[16], RING_Y = new int[16];
     static {
         for (int k = 0; k < 16; k++) {
@@ -136,7 +142,7 @@ final class SunkStreams {
     private static long[] shared(HydroCache<long[]> kept, ConcurrentHashMap<Long, CompletableFuture<long[]>> inFlight, int cx, int cy, Judge judge) {
         long key = key(cx, cy);
         long[] known = kept.get(key);
-        return known != null ? known : EarthGenerator.singleFlight(inFlight, key, () -> {
+        return known != null ? known : RotatingCache.singleDownload(inFlight, key, () -> {
             long[] made = kept.get(key);
             if (made == null) kept.put(key, made = judge.of(cx, cy));
             return made;
@@ -187,7 +193,7 @@ final class SunkStreams {
         for (int head = 0; head < piece.size(); head++) {
             int x = column(piece.getLong(head)), y = row(piece.getLong(head));
             streams |= site.drained(x, y);
-            if (piece.size() > (streams ? PIECE : MOST) || site.seen(x, y) >= SEEN) return false;
+            if (piece.size() > (streams ? PIECE : MOST) || site.seen(x, y) >= SEEN || !judged(x, y)) return false;
             for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
                 long next = pixel(x + i, y + j);
                 if (in.contains(next) || !river(x + i, y + j)) continue;
@@ -237,8 +243,25 @@ final class SunkStreams {
         if (!surveyed && !(mostlyBare(cx, cy) && shallow(cx, cy, pixels) && site.warmth(midX, midY) >= COLD && !watered(cx, cy))) return NONE;
         long[] out = new long[NONE.length];
         for (int y = 0; y < CELL; y++) for (int x = 0; x < CELL; x++)
-            if (stream(left + x, top + y) && !(surveyed && site.mapped(left + x, top + y, MAPPED))) mark(out, x, y);
+            if (stream(left + x, top + y) && !(surveyed && site.mapped(left + x, top + y, MAPPED)) && !seenRiver(left + x, top + y)) mark(out, x, y);
         return out;
+    }
+
+    /** Whether a pixel is one of more than {@value #RUN} of a river that were seen wet and touch. Asked of any of them the answer is the same. */
+    private boolean seenRiver(int column, int row) {
+        if (site.seen(column, row) < SEEN) return false;
+        LongArrayList run = new LongArrayList();
+        LongOpenHashSet in = new LongOpenHashSet();
+        run.add(pixel(column, row));
+        in.add(pixel(column, row));
+        for (int head = 0; head < run.size(); head++) for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+            int x = column(run.getLong(head)) + i, y = row(run.getLong(head)) + j;
+            if (in.contains(pixel(x, y)) || !river(x, y) || site.seen(x, y) < SEEN) continue;
+            if (run.size() == RUN) return true;
+            in.add(pixel(x, y));
+            run.add(pixel(x, y));
+        }
+        return false;
     }
 
     /** Whether the land cover has water by the stream, here and there for some way up and down it: far enough that no cell between two that have it is cut out. */
