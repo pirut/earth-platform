@@ -22,5 +22,5 @@ All landmarks but the pyramids together. Counted offline with plain greedy mergi
 | Far level | Voxel | Before | Now | Change |
 | --- | --- | --- | --- | --- |
 | 1 | 2 m | 19,926 | 19,887 | -39 |
-| 2 | 4 m | 4,386 | 4,346 | -40 |
+| 2 | 4 m | 4,386 | 4,347 | -39 |
 | 3 | 8 m | 1,281 | 1,279 | -2 |
