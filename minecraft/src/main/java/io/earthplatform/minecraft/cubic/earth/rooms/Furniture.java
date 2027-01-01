@@ -11,9 +11,11 @@ package io.earthplatform.minecraft.cubic.earth.rooms;
 public enum Furniture {
     /** Part 0 is the pillow, part 1 the foot. A double bed is two of these side by side. */
     BED(1, 2, 1, true),
+    /** A low cabinet beside a bed. */
     NIGHTSTAND(1, 1, 1),
-    WARDROBE(1, 1, 2),
-    WIDE_WARDROBE(2, 1, 2),
+    /** Doors between two sides as high as they are. */
+    WARDROBE(3, 1, 2),
+    WIDE_WARDROBE(4, 1, 2),
     BOOKSHELF(1, 1, 2),
     DESK(2, 1, 1),
     CHAIR(1, 1, 1),
@@ -37,8 +39,41 @@ public enum Furniture {
     /** Rugs lie on the floor and are walked on. */
     RUG(2, 2, 1),
     BIG_RUG(3, 2, 1),
+    LARGE_RUG(4, 3, 1),
     /** Stops people walking into the stair opening it faces. A fence in the game. */
-    RAILING(1, 1, 1);
+    RAILING(1, 1, 1),
+    /** A low cabinet to put things on. */
+    DRESSER(2, 1, 1),
+    /** A sideboard with shelves over it. */
+    CABINET(1, 1, 2),
+    /** A chimney breast up to the ceiling with the fire in the middle of its lowest row, or a sideboard where homes have no fires. */
+    FIREPLACE(3, 1, 3),
+    /** A bush in a tub. */
+    BIG_PLANT(1, 1, 2),
+    /** Flowers on a table. */
+    VASE(1, 1, 1),
+    /** On the wall over a sink, a basin or a bath. Thin, like the next two: people walk past them. */
+    TAP(1, 1, 1),
+    /** One of the two halves beside a window, a block high. */
+    CURTAIN(1, 1, 1),
+    /** A banner in the game, so it needs a block entity. Hangs down into the block under it. */
+    PICTURE(1, 1, 1, true),
+    /** On the wall over a worktop, a stove and a desk, above people's heads. */
+    CUPBOARD(1, 1, 1),
+    HOOD(1, 1, 1),
+    WALL_SHELF(1, 1, 1),
+    /** The rest is for buildings that are no homes. A flat screen on a desk. */
+    SCREEN(1, 1, 1),
+    /** Goods on a shelf in a shop. */
+    GOODS(1, 1, 2),
+    /** Boxes on a rack in a warehouse. */
+    RACK(1, 1, 3),
+    /** The shut doors of a lift, which goes nowhere. */
+    LIFT(2, 1, 2),
+    /** What a lamp hangs from in a high hall. */
+    CHAIN(1, 1, 1),
+    /** Three candles on a table. */
+    CANDLES(1, 1, 1);
 
     private static final Furniture[] ALL = values();
     public final int width, depth, height;
@@ -56,11 +91,13 @@ public enum Furniture {
 
     static Furniture of(int index) { return ALL[index]; }
     public int parts() { return width * depth * height; }
-    public boolean walkable() { return this == RUG || this == BIG_RUG; }
+    public boolean walkable() { return this == RUG || this == BIG_RUG || this == LARGE_RUG; }
+    /** True for a flat thing on a wall that leaves its block free to walk through. */
+    public boolean thin() { return this == TAP || this == CURTAIN || this == PICTURE; }
     /** True if a lamp can stand on it. These must be placed as blocks with a flat top at full height. */
     public boolean flat() {
         return switch (this) {
-            case NIGHTSTAND, DESK, SMALL_TABLE, TABLE, BIG_TABLE, COUNTER -> true;
+            case NIGHTSTAND, DRESSER, DESK, SMALL_TABLE, TABLE, BIG_TABLE, COUNTER -> true;
             default -> false;
         };
     }

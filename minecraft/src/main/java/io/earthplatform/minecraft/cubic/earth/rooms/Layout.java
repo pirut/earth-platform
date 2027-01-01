@@ -11,6 +11,10 @@ final class Layout {
     private static final int MAX = 16;
     /** The share of a floor that may be given up. */
     private static final float MOST_LOST = .06f;
+    /** Rooms to live in are at least this wide and long, all but the bath, the hall and the closets. */
+    private static final int WIDE = 3;
+    /** Floors up to this area are not cut up: a small home is one open living room and kitchen below, and bedrooms above. */
+    private static final int SMALL = 66;
     /** What a wall block that parts nothing costs. */
     private static final float IDLE = 1.2f;
 
@@ -36,8 +40,8 @@ final class Layout {
     Stairs owner;
     /** Set if no lower floor has a bathroom. */
     boolean needsBath;
-    /** Set when nothing better was found. In the narrowest houses the stairs always cut a few blocks off. */
-    boolean lastResort;
+    /** Counts up when nothing better was found. In the narrowest houses the stairs always cut a few blocks off, and in slanted ones a corner. */
+    int resort;
     /** Fit for use, but worth a few more tries: a bathroom or bedroom is missing, or a bedroom leads to another. */
     boolean flawed;
 
@@ -98,12 +102,13 @@ final class Layout {
             x0 = Math.min(x0, site.x(c)); x1 = Math.max(x1, site.x(c));
             z0 = Math.min(z0, site.z(c)); z1 = Math.max(z1, site.z(c));
         }
-        if (floor > 0) for (int i : site.blocks) if (use[i] != Stairs.NONE) {
+        if (floor > 0) for (int i : site.blocks) if (Stairs.taken(use[i])) {
             x0 = Math.min(x0, site.x(i)); x1 = Math.max(x1, site.x(i));
             z0 = Math.min(z0, site.z(i)); z1 = Math.max(z1, site.z(i));
         }
-        boolean lounge = floor == 0 && dice.chance(site.area < 50 ? .9f : site.shape.use == HomeUse.TERRACED ? .6f : .45f);
-        float reach = lounge ? .4f : floor == 0 ? .2f : .1f;
+        boolean small = floor == 0 && site.area <= SMALL;
+        boolean lounge = floor == 0 && dice.chance(small ? .95f : site.shape.use == HomeUse.TERRACED ? .6f : .45f);
+        float reach = small && lounge ? .8f : lounge ? Math.min(.4f, 36f / site.area) : floor == 0 ? .2f : .05f;
         int grow = lounge ? 6 : 2;
         x0 = dice.chance(reach) ? site.minX : Math.max(site.minX, x0 - grow(grow, dice));
         x1 = dice.chance(reach) ? site.maxX : Math.min(site.maxX, x1 + grow(grow, dice));
@@ -123,12 +128,12 @@ final class Layout {
             cut(x0, z1 + 1, x1, site.maxZ, target, dice);
         }
         paint(x0, z0, x1, z1, 0);
-        for (int i : site.blocks) if (use[i] != Stairs.NONE) label[i] = 0;
+        for (int i : site.blocks) if (Stairs.taken(use[i])) label[i] = 0;
     }
 
     private void paint(int x0, int z0, int x1, int z1, int value) {
         for (int z = z0; z <= z1; z++) for (int i = z * site.stride + x0, end = i + x1 - x0; i <= end; i++)
-            if (site.inside[i]) label[i] = (byte) value;
+            if (site.inside[i] && !site.low(floor, i)) label[i] = (byte) value;
     }
 
     private static int grow(int most, Dice dice) { return dice.chance(.5f) ? 0 : dice.below(most + 1); }
@@ -139,9 +144,8 @@ final class Layout {
         if (w <= 0 || d <= 0) return;
         int longest = Math.max(w, d);
         if (w * d > target && longest >= 7 && labels < MAX - 6) {
-            // Every so often cut off a strip the size of a bathroom instead of cutting near the middle.
-            int at = dice.chance(.35f) ? dice.chance(.5f) ? 3 + dice.below(2) : longest - 3 - dice.below(2)
-                    : 3 + dice.below(longest - 5);
+            // Every so often cut off a strip the size of a bathroom. Both parts of any other cut are wide enough to live in.
+            int at = longest == 7 || dice.chance(.25f) ? dice.chance(.5f) ? WIDE : longest - WIDE : WIDE + 1 + dice.below(longest - 2 * WIDE - 1);
             if (w >= d) {
                 cut(x0, z0, x0 + at - 1, z1, target, dice);
                 cut(x0 + at, z0, x1, z1, target, dice);
@@ -161,7 +165,7 @@ final class Layout {
         boolean changed = false;
         Arrays.fill(seen, false);
         for (int i : site.blocks) {
-            if (seen[i]) continue;
+            if (seen[i] || label[i] < 0) continue;
             byte own = label[i];
             int count = 0, head = 0, x0 = site.maxX, x1 = 0, z0 = site.maxZ, z1 = 0;
             boolean fixed = false;
@@ -173,7 +177,7 @@ final class Layout {
                 x0 = Math.min(x0, x); x1 = Math.max(x1, x);
                 z0 = Math.min(z0, z); z1 = Math.max(z1, z);
                 if (own == 0 && !fixed) {
-                    fixed = use[at] != Stairs.NONE || at == entrance;
+                    fixed = Stairs.taken(use[at]) || at == entrance;
                     for (int end : ends) fixed |= at == end;
                 }
                 for (int s = 0; s < 4; s++) {
@@ -275,7 +279,7 @@ final class Layout {
                     s += Math.min(squares[i - 1], Math.min(squares[i - site.stride], squares[i - site.stride - 1]));
                 squares[i] = (byte) Math.min(s, 100);
                 if (s > square[r]) square[r] = s;
-            } else {
+            } else if (!site.low(floor, i)) {
                 boolean wall = !stairs(i);
                 if (wall && (site.beside[i] >> floor & 1) != 0) blinded++;
                 for (int s = 1; s <= 2; s++) {
@@ -314,6 +318,7 @@ final class Layout {
 
     /** True if a door in this wall block, passed along the given side, would have solid wall to its left and right. */
     boolean doorway(int cell, int side) {
+        if (site.low(floor, cell)) return false;
         int across = site.step[side + 1 & 3];
         return jamb(cell + across) && jamb(cell - across);
     }
@@ -321,13 +326,13 @@ final class Layout {
     /** True if this wall block could at least be left out, for a way through with no door in it. */
     boolean opening(int cell, int side) {
         int across = site.step[side + 1 & 3];
-        return !stairs(cell) && !stairs(cell + across) && !stairs(cell - across);
+        return !site.low(floor, cell) && !stairs(cell) && !stairs(cell + across) && !stairs(cell - across);
     }
 
     // Stairs have no room either, but nobody can hang a door on them.
     private boolean jamb(int cell) { return room[cell] < 0 && (site.inside[cell] ? !stairs(cell) : site.outerWall[cell]); }
 
-    private boolean stairs(int cell) { return owner.use[floor][cell] != Stairs.NONE; }
+    private boolean stairs(int cell) { return Stairs.taken(owner.use[floor][cell]); }
 
     /** The unassigned room that suits a purpose best, or -1. */
     private int pick(float ideal, int minSquare, int least, float windowWorth, float closeWorth, int closeTo) {
@@ -350,6 +355,16 @@ final class Layout {
         return (ratio - 1) * 5;
     }
 
+    /** How many rooms from this one on are wide and large enough for a bed. */
+    private int fit(int first) {
+        int count = 0;
+        for (int r = first; r < rooms; r++) if (square[r] >= WIDE && area[r] >= 9) count++;
+        return count;
+    }
+
+    /** Whether this is the last floor of a high house that has no bath yet. The floors below have the beds. */
+    private boolean washes() { return needsBath && floor > 1 && floor == site.shape.floors() - 1; }
+
     private void assign() {
         Arrays.fill(type, null);
         dining = -1;
@@ -359,14 +374,14 @@ final class Layout {
             type[0] = Room.LANDING;
             // In a narrow house the stairs come up into the bedroom, which leaves the other room for the bath. Only on
             // the top floor: anywhere else people would have to walk through it to get further up.
-            boolean loft = floor == floors - 1 && area[0] >= 9 && square[0] >= 2 && (rooms == 1 || (floor == 1 || needsBath) && rooms == 2 && area[0] >= 11 && area[1] <= 14);
+            boolean loft = floor == floors - 1 && area[0] >= 9 && square[0] >= WIDE && (fit(1) == 0 || (floor == 1 || needsBath) && rooms == 2 && area[0] >= 11 && area[1] <= 14);
             if (loft) type[0] = Room.BEDROOM;
             int bath = floor == 1 || floor == 3 || rooms > 4 || needsBath ? pick(8, 2, 4, 0, 1, 0) : -1;
-            // A floor with a single room is worth more as a bedroom.
-            if (bath >= 0 && (rooms > 2 || loft)) type[bath] = Room.BATHROOM;
+            // A floor with a single room is worth more as a bedroom, but in a high narrow house the last one is the bath if there is none yet.
+            if (bath >= 0 && (rooms > 2 || loft || washes() && area[bath] <= 16)) type[bath] = Room.BATHROOM;
             int beds = loft ? 1 : 0;
-            for (int r = pick(400, 2, 6, 0, 0, -1); r >= 0; r = pick(400, 2, 6, 0, 0, -1)) {
-                type[r] = beds >= 4 || beds >= 1 && floor >= 2 && area[r] < 14 || square[r] < 3 && beds > 0 && area[r] < 8 ? Room.STUDY : Room.BEDROOM;
+            for (int r = pick(400, WIDE, 9, 0, 0, -1); r >= 0; r = pick(400, WIDE, 9, 0, 0, -1)) {
+                type[r] = beds >= 4 || beds >= 1 && floor >= 2 && area[r] < 14 ? Room.STUDY : Room.BEDROOM;
                 beds++;
             }
         } else if (floors == 1) {
@@ -378,14 +393,15 @@ final class Layout {
                 living = pick(32, 3, 12, 4, 2, 0);
                 if (living >= 0) type[living] = Room.LIVING;
             }
-            int bed = pick(16, 2, 6, 3, 0, -1);
+            int bed = pick(16, WIDE, 9, 3, 0, -1);
             if (bed >= 0) type[bed] = Room.BEDROOM;
             int kitchen = living < 0 ? -1 : pick(14, 3, 9, 1, 3, living);
             if (kitchen >= 0 && (area[living] < 40 || rooms > 4)) type[kitchen] = Room.KITCHEN;
             else if (living >= 0) type[living] = Room.GREAT_ROOM;
             if (living < 0 && core) type[0] = Room.GREAT_ROOM;
-            if (bed < 0) type[Math.max(living, 0)] = area[Math.max(living, 0)] >= 12 ? Room.STUDIO : type[Math.max(living, 0)];
-            for (int r = pick(400, 2, 6, 0, 0, -1), n = 0; r >= 0; r = pick(400, 2, 6, 0, 0, -1), n++)
+            int only = Math.max(living, 0);
+            if (bed < 0 && area[only] >= 12 && square[only] >= WIDE) type[only] = Room.STUDIO;
+            for (int r = pick(400, WIDE, 9, 0, 0, -1), n = 0; r >= 0; r = pick(400, WIDE, 9, 0, 0, -1), n++)
                 type[r] = n < 2 ? Room.BEDROOM : Room.STUDY;
         } else {
             type[0] = core ? Room.LIVING : Room.HALL;
@@ -403,7 +419,7 @@ final class Layout {
             if (toilet >= 0) type[toilet] = Room.TOILET;
             int table = pick(16, 3, 9, 2, 4, kitchen);
             if (table >= 0) type[table] = Room.DINING;
-            for (int r = pick(400, 2, 6, 0, 0, -1), n = 0; r >= 0; r = pick(400, 2, 6, 0, 0, -1), n++)
+            for (int r = pick(400, WIDE, 9, 0, 0, -1), n = 0; r >= 0; r = pick(400, WIDE, 9, 0, 0, -1), n++)
                 type[r] = n == 0 ? Room.STUDY : Room.BEDROOM;
         }
         for (int r = 0; r < rooms; r++) if (type[r] == null) type[r] = Room.STORE;
@@ -414,19 +430,20 @@ final class Layout {
     }
 
     private void rate() {
-        int beds = 0, baths = 0, kitchens = 0, lounges = 0, open = 0;
+        int stores = 0, beds = 0, baths = 0, kitchens = 0, lounges = 0, floorSpace = 0;
         for (int r = 0; r < rooms; r++) {
             Room t = type[r];
-            open += area[r];
-            if (t == Room.BEDROOM || t == Room.STUDIO) beds++;
+            floorSpace += area[r];
+            if (sleeps(t)) beds++;
             if (t == Room.BATHROOM || t == Room.TOILET) baths++;
             if (t == Room.KITCHEN || t == Room.GREAT_ROOM || t == Room.STUDIO) kitchens++;
             if (t.lounge()) lounges++;
+            boolean open = floor == 0 && site.area <= SMALL;
             float ideal = switch (t) {
                 case HALL -> 9;
                 case LANDING -> 8;
                 case LIVING -> 28;
-                case GREAT_ROOM, STUDIO -> 36;
+                case GREAT_ROOM, STUDIO -> open ? Math.max(30, site.area * .85f) : 36;
                 case KITCHEN -> 15;
                 case DINING -> 15;
                 case BATHROOM -> 8;
@@ -443,7 +460,8 @@ final class Layout {
             cost += (1 - (float) area[r] / box) * (r == 0 ? 3 : 8);
             int wanted = switch (t) {
                 case LIVING, GREAT_ROOM, STUDIO, BEDROOM, DINING, KITCHEN -> 3;
-                case BATHROOM, STUDY -> 2;
+                case STUDY -> WIDE;
+                case BATHROOM -> 2;
                 default -> 1;
             };
             if (square[r] < wanted) cost += 5 * (wanted - square[r]);
@@ -455,24 +473,25 @@ final class Layout {
                 default -> 0;
             };
             if (t == Room.BATHROOM && area[r] > 9) cost += (area[r] - 9) * .8f;
-            if (t == Room.STORE) cost += area[r] < 2 ? 1 : 3;
+            if (t == Room.STORE) cost += 3 + 4 * stores++;
             score -= cost;
         }
         if (floor == 0) score -= (kitchens == 0 ? 25 : 0) + (lounges == 0 ? 25 : 0) + (baths == 0 ? 9 : 0);
         boolean bath = baths > 0 || floor != 1 && !needsBath && site.shape.floors() > 1;
-        flawed = !bath || beds == 0 && (floor > 0 || site.shape.floors() == 1);
+        flawed = !bath || beds == 0 && !(baths > 0 && washes()) && (floor > 0 || site.shape.floors() == 1);
         if (!bath) score -= 22;
-        score -= blinded * .5f;
-        if (floor > 0 || site.shape.floors() == 1) score -= beds == 0 ? 25 : 0;
+        // There are few windows under a slope, and each is missed.
+        score -= blinded * (site.slopes(floor) ? 40 : 5);
+        if (floor > 0 || site.shape.floors() == 1) score -= beds > 0 || baths > 0 && washes() ? 0 : 25;
         // Only small houses do without a kitchen of their own.
         if (floor == 0 && dining >= 0 && (type[dining] == Room.STUDIO || type[dining] == Room.GREAT_ROOM)) {
-            int fine = type[dining] == Room.STUDIO || site.shape.floors() > 1 ? 34 : 60;
+            int fine = type[dining] == Room.STUDIO || site.shape.floors() > 1 ? SMALL : 60;
             score -= Math.clamp((site.area - fine) * .6f, 0, 40);
         }
         // More bedrooms are better, up to a point, so big floors are not cut into a few halls.
         if (floor > 0) score += Math.min(beds, 4) * 5;
-        else score += Math.min(rooms, 6) * 2;
-        score += 30f * open / site.area;
+        else if (site.area > SMALL) score += Math.min(rooms, 6) * 2;
+        score += 30f * floorSpace / site.area;
     }
 
     /**
@@ -489,6 +508,8 @@ final class Layout {
             int a = -1, b = -1;
             float least = 1000;
             for (int k = 0; k < reached; k++) for (int r = 0; r < rooms; r++) {
+                // A closet with room for nothing but its door is better as wall.
+                if (type[r] == Room.STORE && area[r] < 2) continue;
                 int doors = contact[order[k] * MAX + r];
                 if ((done >> r & 1) != 0 || doors == 0 && loose[order[k] * MAX + r] == 0) continue;
                 float cost = passing(type[order[k]], type[r]) - Math.min(doors, 4) * .1f + (doors == 0 ? 4 : 0);
@@ -501,7 +522,7 @@ final class Layout {
             if (a < 0) break;
             if (closed(type[a]) && (type[b] == Room.BEDROOM || type[b] == Room.STUDY)) {
                 boolean wasBed = type[b] == Room.BEDROOM;
-                if (type[a] == Room.BATHROOM && !closed(type[from[a]]) && area[a] >= 8 && square[a] >= 2 && area[b] >= 4 && area[b] <= 14) {
+                if (type[a] == Room.BATHROOM && !closed(type[from[a]]) && area[a] >= 9 && square[a] >= WIDE && area[b] >= 4 && area[b] <= 14) {
                     // Better to walk through the bedroom to the bath than the other way round.
                     type[a] = Room.BEDROOM;
                     type[b] = Room.BATHROOM;
@@ -524,7 +545,7 @@ final class Layout {
         }
         if (floor > 0 || site.shape.floors() == 1) {
             boolean bed = false;
-            for (int k = 0; k < reached; k++) bed |= type[order[k]] == Room.BEDROOM || type[order[k]] == Room.STUDIO;
+            for (int k = 0; k < reached; k++) bed |= sleeps(type[order[k]]) || type[order[k]] == Room.BATHROOM && washes();
             if (!bed) {
                 flawed = true;
                 score -= 30;
@@ -536,17 +557,22 @@ final class Layout {
         int lost = -kept;
         for (int i : site.blocks) if (label[i] >= 0 && !stairs(i) && !divides(i, done)) lost++;
         score -= lost * 3 + idle() * IDLE;
-        if (lost > mostLost(site, lastResort)) score -= 1000;
+        if (lost > mostLost(site, resort)) score -= 1000;
     }
 
     /** How many blocks of a floor may be left out of reach. */
-    static float mostLost(Site site, boolean lastResort) { return Math.max(lastResort && site.area < 45 ? 5 : 3, site.area * MOST_LOST); }
+    static float mostLost(Site site, int resort) {
+        return Math.max(resort > 0 && site.area < 45 ? 5 : 3, site.area * (resort > 1 ? .22f : MOST_LOST));
+    }
+
+    /** Whether people have their beds there. All in one room is for small homes: any other has a bedroom with a door. */
+    private boolean sleeps(Room room) { return room == Room.BEDROOM || room == Room.STUDIO && site.area <= SMALL; }
 
     /** Counts wall blocks that part no two rooms, such as the middle of a thick wall. */
     private int idle() {
         int count = 0, down = site.stride;
         for (int i : site.blocks) {
-            if (room[i] >= 0 || stairs(i)) continue;
+            if (room[i] >= 0 || stairs(i) || site.low(floor, i)) continue;
             int one = -1;
             boolean needed = false;
             for (int row = i - down; row <= i + down && !needed; row += down) for (int c = row - 1; c <= row + 1; c++) {
