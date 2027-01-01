@@ -4350,7 +4350,7 @@ public class EarthGenerator extends SurfaceGenerator {
         return townCell(wildCells, wildCellsInFlight, townKey(cx, cz, read), () -> {
             double x = (cx + 0.5) * size, z = (cz + 0.5) * size;
             int[] with = new int[256], without = new int[256];
-            double[] lowland = new double[WILD_RINGS.length * 8], field = new double[WILD_RINGS.length * 8];
+            double[] lowland = new double[WILD_RINGS.length * 16], field = new double[WILD_RINGS.length * 8];
             int lows = 0, fields = 0;
             int open = WorldCoverSource.NO_DATA, green = WorldCoverSource.NO_DATA;
             // The tiles as they are: no roofs stand where the map shows green land, and working out the ground under a town
@@ -4381,6 +4381,17 @@ public class EarthGenerator extends SurfaceGenerator {
                 }
                 // The land near by says best how high the valley lies.
                 if (!near && nearLows >= VALLEY_POINTS) lows = nearLows;
+            }
+            // In the midst of a big city between river and desert too few may be found: look between those points as well.
+            int eco = lows < VALLEY_POINTS ? ecoregion(Mth.floor(x), Mth.floor(z)) : 0;
+            if (eco != 0 && Ecoregions.get().biome(eco) == Ecoregions.FLOODED_GRASSLAND) for (int ring = VALLEY_RINGS - 1; ring < WILD_RINGS.length && lows < VALLEY_POINTS; ring++) {
+                int radius = WILD_RINGS[ring], width = Math.max(read, Integer.highestOneBit(radius / 16));
+                for (int i = 0; i < 8; i++) {
+                    double angle = (i + 0.5) * Math.PI / 4, px = x + Math.cos(angle) * radius, pz = z + Math.sin(angle) * radius;
+                    int code = cover(px, pz, width);
+                    if (code == WorldCoverSource.TREE_COVER || code == WorldCoverSource.GRASSLAND || code == WorldCoverSource.CROPLAND)
+                        lowland[lows++] = (ring < VALLEY_RINGS ? dem : survey(WIDE_ZOOM)).metres(px, pz);
+                }
             }
             return new WildCell(open, green, lows, middle(lowland, lows), fields, middle(field, fields), (float) lowGround(dem, x, z));
         });
