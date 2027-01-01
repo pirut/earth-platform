@@ -343,9 +343,8 @@ final class StoreyMaker {
     private final class Pieces {
         final int[] of = new int[size], list = new int[size];
         final int glass = 1 << p.tier()[floor];
-        /** The lowest block, and how many blocks and windows it has. A piece that is gone has no blocks. */
-        int[] first = new int[64], area = new int[64], light = new int[64];
-        boolean[] way = new boolean[64];
+        /** The lowest block, and how many blocks, windows and places for a door it has. A piece that is gone has no blocks. */
+        int[] first = new int[64], area = new int[64], light = new int[64], ways = new int[64];
         int count;
 
         void all() {
@@ -359,10 +358,9 @@ final class StoreyMaker {
                 first = Arrays.copyOf(first, count * 2);
                 area = Arrays.copyOf(area, count * 2);
                 light = Arrays.copyOf(light, count * 2);
-                way = Arrays.copyOf(way, count * 2);
+                ways = Arrays.copyOf(ways, count * 2);
             }
-            int blocks = 0, lowest = start, windows = 0;
-            boolean door = false;
+            int blocks = 0, lowest = start, windows = 0, doors = 0;
             queue[blocks++] = start;
             of[start] = count;
             for (int head = 0; head < blocks; head++) {
@@ -370,7 +368,7 @@ final class StoreyMaker {
                 lowest = Math.min(lowest, at);
                 for (int s : step) {
                     int next = at + s;
-                    if (label[next] == OPEN && !door) door = doorway(at, s);
+                    if (label[next] == OPEN && doorway(at, s)) doors++;
                     if (in[next] == HomeShape.OUTER_WALL && (p.glass()[next] & glass) != 0) windows++;
                     if (label[next] != label[start] || of[next] != 0) continue;
                     of[next] = count;
@@ -380,32 +378,68 @@ final class StoreyMaker {
             first[count] = lowest;
             area[count] = blocks;
             light[count] = windows;
-            way[count] = door;
+            ways[count] = doors;
         }
 
-        /** The blocks of a piece in reading order, which also takes them out of it. */
-        private int take(int k, int[] into, int at) {
-            int from = at;
-            into[at++] = first[k];
+        /** The blocks of a piece in reading order. */
+        int[] blocks(int k) {
+            int[] found = new int[area[k]];
+            int[] left = list;
+            int count = 0;
+            left[count++] = first[k];
             of[first[k]] = 0;
-            for (int head = from; head < at; head++) for (int s : step) if (of[into[head] + s] == k) {
-                of[into[head] + s] = 0;
-                into[at++] = into[head] + s;
+            for (int head = 0; head < count; head++) for (int s : step) if (of[left[head] + s] == k) {
+                of[left[head] + s] = 0;
+                left[count++] = left[head] + s;
             }
-            Arrays.sort(into, from, at);
-            area[k] = 0;
-            return at;
+            System.arraycopy(left, 0, found, 0, count);
+            for (int i : found) of[i] = k;
+            Arrays.sort(found);
+            return found;
         }
 
-        /** Looks again at some blocks that have a new label, and at all pieces beside them. */
-        void changed(int[] blocks) {
-            int listed = 0;
-            for (int i : blocks) list[listed++] = i;
-            for (int i : blocks) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
-                int k = of[i + dz * width + dx];
-                if (k != 0) listed = take(k, list, listed);
+        /** Gives all blocks of a piece another label, that of the piece {@code into} or, if that is 0, one that is no flat. Only what is near is looked at again. */
+        void change(int k, int[] mine, int into, short to) {
+            int x0 = width, x1 = 0, z0 = mine[0] / width, z1 = mine[mine.length - 1] / width;
+            for (int i : mine) {
+                x0 = Math.min(x0, i % width);
+                x1 = Math.max(x1, i % width);
             }
-            for (int k = 0; k < listed; k++) if (label[list[k]] >= FLATS && of[list[k]] == 0) measure(list[k]);
+            // A door looks five blocks into a flat, and what is wall there hangs on the blocks beside.
+            x0 = Math.max(0, x0 - 6);
+            x1 = Math.min(width - 1, x1 + 6);
+            z0 = Math.max(0, z0 - 6);
+            z1 = Math.min(size / width - 1, z1 + 6);
+            doors(x0, x1, z0, z1, -1);
+            for (int i : mine) {
+                label[i] = to;
+                of[i] = into;
+            }
+            if (into > 0) {
+                add(k, into);
+                // It can lie between two pieces of the same flat.
+                for (int i : mine) for (int s : step) {
+                    int other = of[i + s];
+                    if (other == 0 || other == into || label[i + s] != to) continue;
+                    for (int j : blocks(other)) of[j] = into;
+                    add(other, into);
+                }
+            }
+            area[k] = 0;
+            doors(x0, x1, z0, z1, 1);
+        }
+
+        private void add(int k, int into) {
+            first[into] = Math.min(first[into], first[k]);
+            area[into] += area[k];
+            light[into] += light[k];
+            ways[into] += ways[k];
+            area[k] = 0;
+        }
+
+        private void doors(int x0, int x1, int z0, int z1, int more) {
+            for (int z = z0; z <= z1; z++) for (int i = z * width + x0; i <= z * width + x1; i++) if (of[i] != 0)
+                for (int s : step) if (label[i + s] == OPEN && doorway(i, s)) ways[of[i]] += more;
         }
     }
 
@@ -420,23 +454,21 @@ final class StoreyMaker {
             // The smallest first, so that two halves of a flat find each other.
             for (int k = 1; k <= pieces.count; k++) {
                 int area = pieces.area[k];
-                if (area == 0 || area >= LEAST && pieces.light[k] > 0 && pieces.way[k]) continue;
+                if (area == 0 || area >= LEAST && pieces.light[k] > 0 && pieces.ways[k] > 0) continue;
                 if (own == 0 || area < pieces.area[own] || area == pieces.area[own] && pieces.first[k] < pieces.first[own]) own = k;
             }
             if (own == 0) break;
             int badArea = pieces.area[own];
-            boolean badWay = pieces.way[own], badGlass = pieces.light[own] > 0, digs = badArea >= LEAST && badGlass;
-            int[] mine = new int[badArea], border = new int[pieces.count + 1];
-            pieces.take(own, mine, 0);
+            boolean badWay = pieces.ways[own] > 0, badGlass = pieces.light[own] > 0, digs = badArea >= LEAST && badGlass;
+            int[] mine = pieces.blocks(own), border = new int[pieces.count + 1];
             // The piece beside it with the longest border.
             for (int i : mine) for (int s : step) border[piece[i + s]]++;
+            border[own] = 0;
             int best = 0;
             for (int k = 1; k <= pieces.count; k++) if (border[k] > 2 && pieces.area[k] + badArea <= MOST
                     && (best == 0 || border[k] > border[best] || border[k] == border[best] && pieces.first[k] < pieces.first[best])) best = k;
             if (best > 0 && !(digs && badArea > 60)) {
-                short into = label[pieces.first[best]];
-                for (int i : mine) label[i] = into;
-                pieces.changed(mine);
+                pieces.change(own, mine, best, label[pieces.first[best]]);
                 continue;
             }
             if (digs) {
@@ -451,8 +483,7 @@ final class StoreyMaker {
             boolean corridor = false, between = false;
             for (int i : mine) for (int s : step) corridor |= label[i + s] == OPEN;
             for (int k = 1; k < border.length; k++) between |= border[k] > 0;
-            for (int i : mine) label[i] = badWay && (badGlass || badArea > 3) || corridor && between ? OPEN : SOLID;
-            pieces.changed(mine);
+            pieces.change(own, mine, 0, badWay && (badGlass || badArea > 3) || corridor && between ? OPEN : SOLID);
         }
         // Numbered in reading order.
         Arrays.fill(piece, 0);

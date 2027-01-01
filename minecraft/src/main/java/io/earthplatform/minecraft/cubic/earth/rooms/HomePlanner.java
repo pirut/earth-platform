@@ -503,7 +503,7 @@ public final class HomePlanner {
             }
             // A narrow or odd shape falls between the lights of the pattern. Each block that is still dark gets one as close as can be.
             for (int i : all) if (near[i] == 0) {
-                int best = -1, most = -1, length = spread(i, open, null, line);
+                int best = -1, most = -1, length = spread(i, height, open, null, line);
                 for (int k = 0; k < length; k++) {
                     int at = line[k], free = 0;
                     if (at == entrance && count > 1) continue;
@@ -525,21 +525,19 @@ public final class HomePlanner {
 
     private void light(int floor, int cell, boolean[] open, byte[] near, int[] line) {
         int height = shape.floorHeight(floor), wall = height > 3 ? -1 : torch(floor, cell);
-        if (height > 3) {
-            put(floor, Math.min(height - 1, 4), cell, HomeCell.light(Mount.CEILING, Side.NORTH));
-            for (int h = 5; h < height; h++) put(floor, h, cell, HomeCell.piece(Furniture.CHAIN, Side.NORTH, 0));
-        }
+        if (height > 3) put(floor, height - 1, cell, HomeCell.light(Mount.CEILING, Side.NORTH));
         else if (wall >= 0) put(floor, 2, cell, HomeCell.light(Mount.WALL, Side.of(wall).opposite()));
         else put(floor, 1, cell, HomeCell.light(Mount.TABLE, Side.NORTH));
-        spread(cell, open, near, line);
+        spread(cell, height, open, near, line);
     }
 
     /** Lists the blocks a light reaches across the floor, closest first, and marks them. */
-    private int spread(int from, boolean[] open, byte[] near, int[] line) {
+    private int spread(int from, int height, boolean[] open, byte[] near, int[] line) {
         byte[] far = new byte[site.size];
         int count = 0;
         line[count++] = from;
-        far[from] = 1;
+        // Under a ceiling of six blocks and more some of the light is lost on the way down.
+        far[from] = (byte) (1 + Math.clamp(height - 5, 0, 4));
         for (int head = 0; head < count; head++) {
             if (near != null) near[line[head]] = 1;
             if (far[line[head]] > SHINES) continue;

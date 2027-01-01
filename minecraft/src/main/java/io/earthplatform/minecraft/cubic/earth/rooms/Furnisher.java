@@ -810,22 +810,43 @@ final class Furnisher {
                 best = line[k];
                 way = side;
             }
+            // No place under the ceiling: the nearest one on a wall.
+            for (int k = 0; k < seen && best < 0; k++) {
+                int cell = line[k] % plane;
+                if (line[k] / plane != 2 || room[cell] < 0 || high[cell] || plan.get(floor, 2, cell) != HomeCell.AIR) continue;
+                for (int s = 0; s < 4; s++) if (holds(2, cell + site.step[s])) {
+                    best = line[k];
+                    way = s;
+                }
+            }
             if (best >= 0) {
                 int cell = best % plane;
                 if (way < 0) lantern(cell);
                 else plan.put(floor, 2, cell, HomeCell.light(Mount.WALL, Side.of(way).opposite()));
             } else {
-                // No place on a wall or under the ceiling. A corner can have one on the floor.
+                // None there either. A corner can have a standing one, if that is not where one gets to a piece of furniture.
                 int ways = 0;
                 for (int s : site.step) if (clears(1, dark + s)) ways++;
-                if (ways > 1 || keep[dark] || plan.get(floor, 1, dark) != HomeCell.AIR) continue;
-                plan.put(floor, 1, dark, HomeCell.light(Mount.TABLE, Side.NORTH));
-                best = plane + dark;
+                if (ways != 1 || keep[dark] || site.clear(floor, dark) < 2 || plan.get(floor, 1, dark) != HomeCell.AIR || plan.get(floor, 2, dark) != HomeCell.AIR || serves(dark)) continue;
+                write(Furniture.FLOOR_LAMP, dark, Side.NORTH);
+                best = 2 * plane + dark;
             }
             light[best] = SHINES;
             line[0] = best;
             spread(light, line, 1);
         }
+    }
+
+    /** Whether a piece of furniture beside a block could not be got at without it. */
+    private boolean serves(int cell) {
+        for (int s : site.step) {
+            int there = plan.get(floor, 1, cell + s);
+            if (HomeCell.element(there) != Element.FURNITURE || HomeCell.furniture(there).walkable()) continue;
+            boolean other = false;
+            for (int t : site.step) other |= cell + s + t != cell && room[cell + s + t] >= 0 && clears(1, cell + s + t);
+            if (!other) return true;
+        }
+        return false;
     }
 
     /** How bright a lamp is, and how near the next one comes to a dark place. */
