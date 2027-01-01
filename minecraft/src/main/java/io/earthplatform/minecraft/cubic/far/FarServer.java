@@ -1326,6 +1326,8 @@ public final class FarServer {
             updated[updated.length - 1] = session;
             lanes = updated;
             if (generator instanceof EarthGenerator earth) Platform.INSTANCE.sendToPlayer(player, new CubePayloads.EarthScale(earth.grid().metresPerBlock(), previews, earth.grid().id()));
+            java.util.List<Far.Sight> sights = generator.sights();
+            if (!sights.isEmpty() && Platform.INSTANCE.canSendToPlayer(player, CubePayloads.FarSights.TYPE)) Platform.INSTANCE.sendToPlayer(player, new CubePayloads.FarSights(sights));
         }
         return session;
     }
