@@ -12,7 +12,7 @@ New city saves pin `earth.cityStyle=horizon-v3`; older city saves retain their e
 
 ### Experimental: streets-v4
 
-`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default. Near by, from outside, it looks the same as `horizon-v3`, except that the front door of a home faces the street, and that its windows start over a sill. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
+`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default. Its buildings look the same from outside as those of `horizon-v3`, except that the front door of a home faces the street, and that its windows start over a sill. Its streets are new. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
 
 Homes have rooms: a front door on the street, a hall, kitchen, living room, bedrooms and bathrooms, with doors, stairs, lights and furniture. On a slope the door gets up to four stone steps, or a small cut into the hillside. If no wall can have a way in, the home gets no door. Everything is made of ordinary blocks, and nothing holds loot. A building is a home if the map says so or says nothing, it covers 30 to 240 square metres (up to 420 if it is low), and it has at most six storeys. From three storeys up, a shop or office on the map counts as a tenant downstairs. Homes that are too narrow for stairs and rooms, often old terraces that stand at an angle to the block grid, keep their open floors and get a door and lights. The space under a pitched roof is filled in, so nothing can spawn there. A home with open water running through it stays empty, and so does one with a raised road running through it. Nothing is furnished where another part of the building starts within its walls. The wall between two homes has the finish of the rooms; an outer wall is one block thick, so inside it looks as it does from the street. All other buildings are empty as before. A server keeps up to 64 MB of room plans and works out dropped ones again when needed, with the same result.
 
@@ -25,6 +25,16 @@ Its distant skyline (far levels 4–8 and quick previews) uses measured building
 ![New York from the harbour, drawn offline: the old skyline, the new one and the mapped buildings](images/skyline-new-york-harbour.png)
 
 `CitySkylineBench` in the tests draws these pictures and compares the skyline with the mapped buildings of eleven cities.
+
+Its streets are level across, climb in half blocks and are as wide as their class and the houses beside them allow. Paving meets the doorsteps and the ends of bridges, which are those of `horizon-v3`. Town centres are paved from front to front: dark setts with lighter pavements in the old towns of continental Europe, brick carriageways in the Netherlands, Belgium and northern Germany, asphalt with pavements elsewhere. Mapped parks and lawns stay green, and so do the gardens of suburbs. [The rules](ROAD-DESIGN.md#streets-v4) are in the road design notes. In these drawings, cut off a storey above the street, `horizon-v3` is on the left and `streets-v4` on the right.
+
+![The centre of Sydney with the old and the new streets](images/streets-sydney.jpg)
+
+![Rothenburg's old town with the old and the new streets](images/streets-rothenburg.jpg)
+
+![Edam with the old and the new streets](images/streets-edam.jpg)
+
+`CityStreetsBench` in the tests draws these and measures the streets.
 
 ## Landmarks
 

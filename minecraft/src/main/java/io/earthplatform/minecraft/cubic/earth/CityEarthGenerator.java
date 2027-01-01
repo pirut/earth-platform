@@ -47,7 +47,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     /** A missing saved style is the original city generator, never today's creation default. */
     public enum Style {
         V1(""), WATERFRONT_V2("waterfront-v2"), HORIZON_V3("horizon-v3"),
-        /** Experimental: starts as horizon-v3. Never a default, and may change until its first public release. */
+        /** Experimental: horizon-v3 with the streets of {@link CityStreets}. Never a default, and may change until its first public release. */
         STREETS_V4("streets-v4");
 
         private final String pin;
@@ -71,6 +71,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private final CityBridges bridges;
     @Nullable private final ClimateSource cityClimate;
     @Nullable private final WorldCoverSource cityCover;
+    @Nullable private final CityStreets streets;
     @Nullable private final Landmarks landmarks;
     @Nullable private StructureSites structureSites;
     /** What a bamboo jungle is where a landmark keeps it clear. Grass has nearly the same green in both. */
@@ -87,12 +88,15 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private final RotatingCache<Long, List<CitySource.Building>> massings = new RotatingCache<>(4096);
     /** Streets-v4 only: chunks before their buildings, as a front door has to know the finished ground in chunks not made yet. */
     private final RotatingCache<Long, CityPlan.Ground> grounds = new RotatingCache<>(1024);
+    /** Whether a bridge can reach a chunk. Homes ask it of every block, and most need no streets laid for the answer. */
+    private final RotatingCache<Long, Boolean> bridged = new RotatingCache<>(1024);
     private final RoomPlans roomPlans = new RoomPlans(RoomPlans.LIMIT);
     private final ConcurrentHashMap<Long, CompletableFuture<CityPlan>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
         roomPlans.shed();
         plans.shed();
         grounds.shed();
+        bridged.shed();
         buildings.shed();
         massings.shed();
         districts.shed();
@@ -102,6 +106,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         towns.shed();
         strands.shed();
         urbanMarkers.shed();
+        shedStreets();
         shedLandmarks();
     });
     /** The hook above is made before the landmarks are. */
@@ -150,6 +155,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         this.heights = this.skyline == null ? CityHeightSource.INFERRED : new CitySkyline(grid(), skyline, this::onTick);
         this.detailed = style.atLeast(Style.WATERFRONT_V2);
         this.bridges = this.detailed ? new CityBridges(source) : null;
+        this.streets = style.atLeast(Style.STREETS_V4) ? new CityStreets(this, source::query, (x, z, width) -> refine(source.query(x, z, width)), this::building) : null;
         this.cityClimate = climate;
         this.cityCover = cover;
         lawn = biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.SPARSE_JUNGLE);
@@ -158,7 +164,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
 
     /** Before the world opens: keeps Minecraft's own surface buildings clear of the real ones. Not in styles before horizon-v3. */
     public void enableClearStructures() {
-        if (horizonCities()) structureSites = new StructureSites(source, landmarks, grid(), this::onTick);
+        if (horizonCities()) structureSites = new StructureSites(source, landmarks, grid(), this::onTick, streets != null);
     }
     public boolean keepsStructuresClear() { return structureSites != null; }
 
@@ -190,7 +196,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,skyline=" + heights.stamp();
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,skyline=" + heights.stamp() + ",streets=v1";
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -253,6 +259,17 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Override public boolean horizonCities() { return style.atLeast(Style.HORIZON_V3); }
     @Override public boolean streetCities() { return style.atLeast(Style.STREETS_V4); }
     @Override public CityBridges bridges() { return bridges; }
+    @Override public CityStreets streets() { return streets; }
+    private void shedStreets() { if (streets != null) streets.shed(); }
+    @Override public String country(int x, int z) {
+        var p = grid().tryBlockCentre(x, z);
+        return p == null ? "" : CityRegions.at(p.latitude(), p.longitude());
+    }
+    @Override public BlockState[] cover(int x, int z) {
+        int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
+        Surface natural = super.surface(x, z, surfaceY(x, z), waterY(x, z), slope);
+        return new BlockState[] {natural.top(), natural.under()};
+    }
     @Override public CitySource.Features surroundings(int x0, int z0, int width) {
         if (!detailed) return null;
         // Fixed shoreline evidence windows are shared by nearby chunks and their far levels.
@@ -424,6 +441,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         @Override public double latitude(int x,int z) { return CityEarthGenerator.this.latitude(x,z); }
         @Override public double scale(int x,int z) { return CityEarthGenerator.this.scale(x,z); }
         @Override public boolean detailedCities() { return detailed; }
+        @Override public CityStreets streets() { return streets; }
         @Override public boolean horizonCities() { return CityEarthGenerator.this.horizonCities(); }
         @Override public boolean streetCities() { return CityEarthGenerator.this.streetCities(); }
         @Override public boolean warmCoast(int x,int z) { return CityEarthGenerator.this.warmCoast(x,z); }
@@ -443,6 +461,11 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
 
     @Override public int land(int x, int z) { return surfaceY(x, z); }
     @Override public int water(int x, int z) { return waterY(x, z); }
+    @Override public int[] groundAndWater(int x, int z) {
+        int[] out = new int[2];
+        farGround(0, x, z, out);
+        return out;
+    }
     @Override public double latitude(int x, int z) {
         var p = grid().tryBlockCentre(x, z);
         return p == null ? 0 : p.latitude();
@@ -534,7 +557,17 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Override public boolean carriageway(int x, int z) { return ground(x >> 4, z >> 4).carriageway(x, z); }
     @Override public int standingWater(int x, int z) { return Math.max(water(x, z), ground(x >> 4, z >> 4).mappedWater(x, z)); }
     @Override public boolean cleared(int x, int z, int roof) {
-        return CityPlan.Terrain.super.cleared(x, z, roof) || ground(x >> 4, z >> 4).spanned(this, x, z, roof);
+        return CityPlan.Terrain.super.cleared(x, z, roof) || bridged(x >> 4, z >> 4) && ground(x >> 4, z >> 4).spanned(this, x, z, roof);
+    }
+    private boolean bridged(int cx, int cz) {
+        long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+        Boolean known = bridged.get(key);
+        if (known == null) {
+            CitySource.Features features = features(cx * 16, cz * 16, 16);
+            known = CityBridges.candidate(features) || features.roads().stream().anyMatch(CitySource.Road::bridge);
+            bridged.putIfAbsent(key, known);
+        }
+        return known;
     }
 
     private CityPlan plan(int cx, int cz) {
@@ -660,12 +693,12 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         CityPlan layout = plans.get(((long) (x >> 4) << 32) ^ ((z >> 4) & 0xffffffffL));
         if (layout == null) return UNKNOWN_Y;
         CityPlan.Cell cell = layout.cells[(z & 15)*16 + (x & 15)];
-        return cell == null ? UNKNOWN_Y : cell.top();
+        return cell == null ? UNKNOWN_Y : cell.sky();
     }
 
     @Override public int skyTopY(int x, int z) {
         var c = plan(x >> 4, z >> 4).cells[(z & 15)*16 + (x & 15)];
-        if (c != null) return c.top();
+        if (c != null) return c.sky();
         MinecraftServer current = server;
         if (current == null || !current.isSameThread()) return surfaceY(x, z);
         int h = surfaceYIfKnown(x, z);
@@ -676,7 +709,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Override public int[] skyTopsColumn(int cx, int cz) {
         CityPlan layout = plan(cx, cz);
         int[] tops = super.skyTopsColumn(cx, cz);
-        for (int i = 0; i < 256; i++) if (layout.cells[i] != null) tops[i] = layout.cells[i].top();
+        for (int i = 0; i < 256; i++) if (layout.cells[i] != null) tops[i] = layout.cells[i].sky();
         return tops;
     }
 
