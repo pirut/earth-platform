@@ -34,13 +34,18 @@ final class StructureSites implements Predicate<List<BoundingBox>> {
     @Nullable private final Landmarks landmarks;
     private final GlobeProjection grid;
     private final BooleanSupplier onTick;
+    private final boolean wide;
 
     /** @param onTick whether the calling thread is the server's, which never waits for the map */
-    StructureSites(CitySource map, @Nullable Landmarks landmarks, GlobeProjection grid, BooleanSupplier onTick) {
+    StructureSites(CitySource map, @Nullable Landmarks landmarks, GlobeProjection grid, BooleanSupplier onTick) { this(map, landmarks, grid, onTick, false); }
+
+    /** @param wide whether streets have the width of streets-v4 */
+    StructureSites(CitySource map, @Nullable Landmarks landmarks, GlobeProjection grid, BooleanSupplier onTick, boolean wide) {
         this.map = map;
         this.landmarks = landmarks;
         this.grid = grid;
         this.onTick = onTick;
+        this.wide = wide;
     }
 
     @Override public boolean test(List<BoundingBox> ground) {
@@ -59,7 +64,7 @@ final class StructureSites implements Predicate<List<BoundingBox>> {
         double beside = BESIDE / block, apart = BUILT_UP / block;
         CitySource.Features near = map.on(all, apart, !onTick.getAsBoolean());
         for (CitySource.Road road : near.roads()) {
-            double half = halfWidth(road, block);
+            double half = halfWidth(road, block, wide);
             for (Rectangle2D floor : floors) if (distance(floor, road.x(), road.z(), road.endX(), road.endZ()) <= half) return false;
         }
         int houses = 0;
@@ -88,8 +93,12 @@ final class StructureSites implements Predicate<List<BoundingBox>> {
     }
 
     /** From a street's middle to the outer edge of its verge or pavement, as it is drawn, in blocks. */
-    static double halfWidth(CitySource.Road road, double metresPerBlock) {
-        return CityRoads.design(road, CityPlan.rank(road.kind()), metresPerBlock).extent;
+    static double halfWidth(CitySource.Road road, double metresPerBlock) { return halfWidth(road, metresPerBlock, false); }
+
+    /** In streets-v4 houses make some streets narrower or pave them to the fronts. Nothing stands that near to houses. */
+    static double halfWidth(CitySource.Road road, double metresPerBlock, boolean wide) {
+        int rank = CityPlan.rank(road.kind());
+        return (wide ? CityStreets.open(road, rank, metresPerBlock) : CityRoads.design(road, rank, metresPerBlock)).extent;
     }
 
     /** How far a line is from a rectangle, 0 if they touch. */
