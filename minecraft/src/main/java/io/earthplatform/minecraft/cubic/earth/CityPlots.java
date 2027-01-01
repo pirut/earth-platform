@@ -336,7 +336,8 @@ final class CityPlots {
             {PACKED_MUD.defaultBlockState(), SANDSTONE.defaultBlockState()}, {SMOOTH_SANDSTONE.defaultBlockState(), SANDSTONE.defaultBlockState()}};
 
     /** Blocks across a neighbourhood whose dry yards look alike, and of a hundred houses in it those that differ. */
-    private static final int ALIKE = 192, ODD = 15;
+    static final int ALIKE = 192;
+    private static final int ODD = 15;
 
     /** What a yard in dry country is covered with: one thing for each house, and mostly what the houses round it have. */
     BlockState[] desert(int x, int z) {
@@ -350,6 +351,9 @@ final class CityPlots {
         }
         return CRUSHED[Math.floorMod(roll, CRUSHED.length)];
     }
+
+    /** Whether the yards of a country are paved or bare rather than green. */
+    static boolean bare(@Nullable String country) { return country != null && BARE.contains(country); }
 
     /** What grows in a dry yard at a column: a plant, how tall, and what it needs under it. */
     record Shrub(BlockState plant, int tall, BlockState[] on) {}

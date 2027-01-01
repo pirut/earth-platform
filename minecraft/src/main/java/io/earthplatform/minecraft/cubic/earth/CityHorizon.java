@@ -27,6 +27,8 @@ public final class CityHorizon {
 
     static final int MIN_LIFT = 4;
     static final int MAX_LIFT = 72;
+    /** As high as streets-v4 builds a town it knows no heights of, but for a quarter of what horizon-v3 puts on top. */
+    private static final int LOW = 9;
 
     private static final long SALT_CLUSTER = 0x517CC1B727220A95L;
     private static final long SALT_PRECINCT = 0x94D049BB133111EBL;
@@ -66,9 +68,13 @@ public final class CityHorizon {
         Blocks.POLISHED_ANDESITE.defaultBlockState()
     };
 
-    private static final java.util.Map<CityRoofKit, BlockState[]> TOPS = new java.util.concurrent.ConcurrentHashMap<>();
-    /** Where the kinds of roofs come from in streets-v4, and what they and the walls of the column are like, looked up with its first roof. */
+    /** Where streets-v4 learns what the buildings of a place are like, and what they are like in this column, looked up with its first one. */
     private CityPlan.Terrain roofed;
+    private long seed;
+    /** What each cell shows in streets-v4, and what says so. */
+    private CityGrain.Piece[] pieces;
+    private CityGrain grain;
+    private CityPlan.Looks grained;
     private CityPlan.Looks looks;
     private boolean looked;
     private final EarthGenerator generator;
@@ -154,9 +160,10 @@ public final class CityHorizon {
         return this;
     }
 
-    /** Gives houses and blocks the roofs they have close up, by what is usual at a place. The highest buildings are flat and pale everywhere. */
-    CityHorizon roofs(CityPlan.Terrain terrain) {
+    /** Shows roofs, streets and yards as they are close up, by what is usual at a place, rather than a roof for every cell. */
+    CityHorizon roofs(CityPlan.Terrain terrain, long seed) {
         roofed = terrain;
+        this.seed = seed;
         return this;
     }
 
@@ -171,21 +178,6 @@ public final class CityHorizon {
             looked = true;
         }
         return looks != null ? looks : roofed.looks(x, z);
-    }
-
-    static BlockState[] tops(CityRoofKit kit) {
-        return TOPS.computeIfAbsent(kit, k -> {
-            BlockState[] tops = ROOF_TOP.clone();
-            // Four looks for each kind, as many of them tiled as buildings have a pitched roof. Where larger ones are flat, so are
-            // some of the lower ones between them.
-            for (int i = 0; i < 4; i++) {
-                tops[1 + i] = (k.houses() < i*25 + 12 || i > 1 && k.blocks() < 20 ? k.flats()[i] : k.tiles()[i * k.tiles().length / 4].full()).defaultBlockState();
-                tops[5 + i] = (k.blocks() < i*25 + 12 ? k.flats()[i] : k.blockTiles()[i * k.blockTiles().length / 4].full()).defaultBlockState();
-            }
-            // Few towers are dark, close up or from here.
-            tops[12] = Blocks.SMOOTH_STONE.defaultBlockState();
-            return tops;
-        });
     }
 
     /** Whether the column was raised without heights that are still to come. */
@@ -205,18 +197,18 @@ public final class CityHorizon {
         if (!active || sample == null || sample.length < 2) return;
         int slot = latticeSlot(x, z);
         if (slot >= 0 && roofs != null) roofs[slot] = 0;
+        if (slot >= 0 && pieces != null) pieces[slot] = null;
         if (sample[1] != SurfaceGenerator.DRY) return;
 
         int mx = x >> macroShift;
         int mz = z >> macroShift;
-        if (level >= 4 && slot >= 0 && macroBuilt != null) {
-            if (!macroIsBuilt(mx, mz)) return;
-        } else {
-            if (!isBuilt(x, z)) return;
-        }
+        boolean built = level >= 4 && slot >= 0 && macroBuilt != null ? macroIsBuilt(mx, mz) : isBuilt(x, z);
+        // In streets-v4 a house can stand between trees or on grass, as far as the land cover knows.
+        if (!built && (roofed == null || slot < 0)) return;
 
         ensureScratch();
-        if (level >= 4 && slot >= 0) setMacroBuilt(mx, mz, true);
+        if (level >= 4 && slot >= 0) setMacroBuilt(mx, mz, built);
+        if (!built && (!nearby(mx, mz) || looks(x, z) == null)) return;
 
         int rs = ringStep;
         int n = macroIsBuilt(mx, mz - rs) ? 1 : 0;
@@ -244,12 +236,42 @@ public final class CityHorizon {
         inferRing = ring1;
         int lift = heights().lift(x, z, voxel, inferred);
         if (lift <= 0) return;
+        if (slot >= 0) {
+            CityGrain grain = grain(x, z);
+            if (grain != null) {
+                CityGrain.Piece piece = grain.at(x, z, lift, built, ring1, heights().tower());
+                if (piece == null) return;
+                if (pieces == null) pieces = new CityGrain.Piece[LATTICE * LATTICE];
+                pieces[slot] = piece;
+                // A street or a yard is as high as the land.
+                if (piece.roof()) sample[0] += lift;
+                return;
+            }
+        }
         sample[0] += lift;
 
         if (slot >= 0) {
             if (roofs == null) roofs = new byte[LATTICE * LATTICE];
             roofs[slot] = chooseRoof(x, z, lift);
         }
+    }
+
+    /** Whether any of the nine nearest points of a coarse grid is built up, which asks for few cells where nothing is. */
+    private boolean nearby(int mx, int mz) {
+        int r = ringStep << 1, x = Math.floorDiv(mx + (r >> 1), r) * r, z = Math.floorDiv(mz + (r >> 1), r) * r;
+        for (int j = -r; j <= r; j += r) for (int i = -r; i <= r; i += r) if (macroIsBuilt(x + i, z + j)) return true;
+        return false;
+    }
+
+    @Nullable private CityGrain grain(int x, int z) {
+        CityPlan.Looks here = looks(x, z);
+        if (here == null) return null;
+        if (grain == null || !here.equals(grained)) {
+            int width = Far.SIZE << level;
+            grain = new CityGrain(here, roofed.latitude(x0 + (width >> 1), z0 + (width >> 1)), roofed.dry(x0 + (width >> 1), z0 + (width >> 1)), seed, level, x0, z0);
+            grained = here;
+        }
+        return grain;
     }
 
     /** The horizon-v3 height of the cell being raised, from the built-up land in and round it. */
@@ -297,19 +319,22 @@ public final class CityHorizon {
         } else {
             density = 0.25 * localFrac + 0.45 * nearFrac + 0.30 * broadFrac;
         }
-        return computeLift(x, z, density, voxel);
+        int lift = computeLift(x, z, density, voxel);
+        // That makes towers of every dense town. Most are low, and where nothing was measured streets-v4 takes them to be.
+        return lift <= LOW || looks(x, z) == null ? lift : LOW + (lift - LOW) / 4;
     }
 
     /** Returns the remembered roof surface (preserving biome, no trees/scrub), or {@code original}. */
     public Surface surface(int x, int z, int ground, int water, int slope, Surface original) {
-        if (original == null || !active || roofs == null || water != SurfaceGenerator.DRY) return original;
+        if (original == null || !active || roofs == null && pieces == null || water != SurfaceGenerator.DRY) return original;
         int slot = latticeSlot(x, z);
         if (slot < 0) return original;
+        CityGrain.Piece piece = pieces == null ? null : pieces[slot];
+        if (piece != null) return new Surface(original.biome(), piece.top(), piece.under(), 0, 0, 0, 0, 0, false);
+        if (roofs == null) return original;
         int roofId = roofs[slot];
         if (roofId <= 0 || roofId >= ROOF_TOP.length) return original;
-        CityPlan.Looks here = looks(x, z);
-        return new Surface(original.biome(), (here == null ? ROOF_TOP : tops(here.roofs()))[roofId],
-                here == null ? ROOF_UNDER[roofId] : roofId == 9 ? Blocks.CLAY.defaultBlockState() : roofId < 9 ? CityFront.unders(here.fronts())[roofId] : ROOF_UNDER[roofId], 0, 0, 0, 0, 0, false);
+        return new Surface(original.biome(), ROOF_TOP[roofId], ROOF_UNDER[roofId], 0, 0, 0, 0, 0, false);
     }
 
     private void ensureScratch() {

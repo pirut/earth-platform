@@ -22,6 +22,9 @@ interface CityHeightSource {
     /** {@link #lift}, where working out the inferred height is left until it is wanted. */
     default int lift(int x, int z, int voxel, IntSupplier inferred) { return lift(x, z, voxel, inferred.getAsInt()); }
 
+    /** Whether the cell {@link #lift} was last asked about is taken by a tower rather than by what stands round it. */
+    default boolean tower() { return false; }
+
     /** Whether buildings are known to stand at a block, so a built-up cell with few such neighbours is raised as well. */
     default boolean stands(int x, int z) { return false; }
 
