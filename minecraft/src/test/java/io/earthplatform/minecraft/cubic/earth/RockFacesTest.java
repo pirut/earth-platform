@@ -210,6 +210,24 @@ class RockFacesTest {
         assertTrue(moss[0] > 2500 && moss[1] == 0 && moss[2] == 0, java.util.Arrays.toString(moss));
     }
 
+    /** Etna's ground itself, near and far: lobes lie on plain basalt, and the oldest are green. The older rule had no green and mixed its rocks everywhere. */
+    @Test void lavaFlowsLieOnEtna() throws Exception {
+        DoubleBinaryOperator cone = (dx, dz) -> 300 + Math.max(0, 1800 - 0.3 * Math.hypot(dx, dz));
+        at(new double[] {37.73, 15.0}, ClimateSource.CSA, 2951, 900, cone, (world, earth) -> {
+            for (int voxel : new int[] {1, 4}) {
+                List<Map<Block, Integer>> seen = List.of(new HashMap<>(), new HashMap<>());
+                for (int pass = 0; pass < 2; pass++) {
+                    if (pass == 0) earth.enableReliefV2(); else earth.enableReliefV3();
+                    for (int dx = 1600; dx < 3600; dx += 20) for (int dz = -1000; dz < 1000; dz += 20)
+                        seen.get(pass).merge(top(world, earth, dx, dz, cone.applyAsDouble(dx, dz), 0, voxel).top().getBlock(), 1, Integer::sum);
+                }
+                System.out.println("etna, voxel " + voxel + " v2 " + seen.get(0) + " v3 " + seen.get(1));
+                assertFalse(seen.get(0).containsKey(Blocks.MOSS_BLOCK), seen.toString());
+                assertTrue(share(seen.get(1), Set.of(Blocks.MOSS_BLOCK)) > 0.01 && share(seen.get(1), Set.of(Blocks.SMOOTH_BASALT)) > 0.3 && share(seen.get(1), Set.of(Blocks.BLACKSTONE, Blocks.TUFF)) > 0.1, seen.toString());
+            }
+        });
+    }
+
     /** Giza's plateau was strewn with single blocks of red sand. Where the land is red it stays red. */
     @Test void paleDesertsHaveNoSpecksOfRedSand() throws Exception {
         for (double[] place : new double[][] {{29.976, 31.13}, {-24.75, 15.3}}) at(place, ClimateSource.BWH, 2951, 60, (dx, dz) -> 120 + 0.03 * dx, (world, earth) -> {
