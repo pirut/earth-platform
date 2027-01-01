@@ -39,8 +39,8 @@ final class RoomPlans {
     /** Keeps rooms a cube is using, past the ones no cube has used lately. */
     synchronized void use(CityRooms rooms) {
         expire();
-        if (awaited.containsKey(rooms)) return;
         add(rooms);
+        if (awaited.containsKey(rooms)) return;
         free.remove(rooms);
         free.add(rooms);
         trim(rooms);
@@ -55,7 +55,7 @@ final class RoomPlans {
         expire();
         add(rooms);
         free.remove(rooms);
-        if (awaited.remove(rooms) == null) awaitedBytes += rooms.bytes();
+        if (awaited.remove(rooms) == null) awaitedBytes += rooms.counted;
         awaited.put(rooms, System.nanoTime() + AWAITED);
         while (awaitedBytes > mostAwaited && awaited.size() > 1) letGo(awaited.firstEntry().getKey());
         trim(rooms);
@@ -73,14 +73,17 @@ final class RoomPlans {
 
     private void letGo(CityRooms rooms) {
         awaited.remove(rooms);
-        awaitedBytes -= rooms.bytes();
+        awaitedBytes -= rooms.counted;
         free.add(rooms);
     }
 
+    /** Counts rooms at what they take now. Those of a large building grow as its storeys are planned. */
     private void add(CityRooms rooms) {
-        if (rooms.kept) return;
+        long now = rooms.bytes(), more = now - rooms.counted;
         rooms.kept = true;
-        bytes += rooms.bytes();
+        rooms.counted = now;
+        bytes += more;
+        if (awaited.containsKey(rooms)) awaitedBytes += more;
     }
 
     /** Drops the oldest until the rest is within the limit, but not the rooms in use. */
@@ -90,7 +93,8 @@ final class RoomPlans {
 
     private void drop(CityRooms rooms) {
         rooms.kept = false;
-        bytes -= rooms.bytes();
+        bytes -= rooms.counted;
+        rooms.counted = 0;
     }
 
     /** Lets go of everything memory can be short of, but the few rooms the server thread still has to come back for. */

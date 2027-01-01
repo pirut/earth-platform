@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth.rooms;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
@@ -19,6 +20,11 @@ record HomeFixture(int index, String name, String kind, int angle, HomeShape sha
     }
 
     static HomeFixture of(Marks marks, String kind, double[] outline, int angle, int street, boolean terraced, int bay, long seed, int... floors) {
+        return sloped(marks, kind, outline, angle, street, terraced, bay, seed, 99, floors);
+    }
+
+    /** @param eaves how many clear blocks the highest storey has along its walls. Every block further in there is one more, up to its height. */
+    static HomeFixture sloped(Marks marks, String kind, double[] outline, int angle, int street, boolean terraced, int bay, long seed, int eaves, int... floors) {
         double cos = Math.cos(Math.toRadians(angle)), sin = Math.sin(Math.toRadians(angle));
         double[] ring = new double[outline.length];
         double x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
@@ -56,6 +62,8 @@ record HomeFixture(int index, String name, String kind, int angle, HomeShape sha
             if (!in) continue;
             if (closest >= 1.05) {
                 b.inside(x, z);
+                int top = floors.length - 1, clear = eaves + (int) Math.floor(closest - .55);
+                if (clear < floors[top] - 1) b.lower(x, top, z, floors[top] - 1 - clear);
                 continue;
             }
             b.outerWall(x, z);
@@ -77,9 +85,11 @@ record HomeFixture(int index, String name, String kind, int angle, HomeShape sha
         return new double[]{-w/2, -d/2, w/2, -d/2, w/2, d/2 - cutD, w/2 - cutW, d/2 - cutD, w/2 - cutW, d/2, -w/2, d/2};
     }
 
+    /** As the city builder has them: four blocks a storey, what is left over in the last one, and two low storeys where there is no room for more. */
     static int[] storeys(int floors, int style) {
         int[] heights = new int[floors];
-        for (int f = 0; f < floors; f++) heights[f] = style == 0 ? 4 : style == 1 && f == 0 ? 4 : 3;
+        Arrays.fill(heights, style == 4 && floors == 2 ? 3 : 4);
+        if (style == 2 || style == 3) heights[floors - 1] = style == 2 ? 3 : 5;
         return heights;
     }
 

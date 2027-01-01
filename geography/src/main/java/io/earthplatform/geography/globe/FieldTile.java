@@ -36,6 +36,8 @@ final class FieldTile {
         private final double[][] rings;
         /** Four numbers to a segment: the field's own edges, without the cut's. */
         private final double[] edges;
+        /** Whether the cut drew a line along one of the tile's sides, where the field goes on. */
+        final boolean cut;
         /** By cell, where each segment that reaches it starts in {@link #edges}, or null to look at every edge. */
         final int[][] cells;
 
@@ -46,17 +48,21 @@ final class FieldTile {
             for (Ring ring : parts) points += ring.cut().length;
             double[] own = new double[points * 4];
             int n = 0;
+            boolean onASide = false;
             rings = new double[parts.size()][];
             for (int r = 0; r < rings.length; r++) {
                 double[] p = rings[r] = parts.get(r).points();
-                boolean[] cut = parts.get(r).cut();
+                boolean[] drawn = parts.get(r).cut();
                 for (int i = 0; i < p.length; i += 2) {
                     x0 = Math.min(x0, p[i]);
                     y0 = Math.min(y0, p[i + 1]);
                     x1 = Math.max(x1, p[i]);
                     y1 = Math.max(y1, p[i + 1]);
-                    if (cut[i / 2]) continue;
                     int next = i + 2 == p.length ? 0 : i + 2;
+                    if (drawn[i / 2]) {
+                        onASide |= onASide(p[i], p[next]) || onASide(p[i + 1], p[next + 1]);
+                        continue;
+                    }
                     own[n++] = p[i];
                     own[n++] = p[i + 1];
                     own[n++] = p[next];
@@ -67,9 +73,12 @@ final class FieldTile {
             minY = y0;
             maxX = x1;
             maxY = y1;
+            cut = onASide;
             edges = Arrays.copyOf(own, n);
             cells = n / 4 < SORTED_FROM ? null : sort(edges);
         }
+
+        private static boolean onASide(double from, double to) { return from == to && (from == 0 || from == EXTENT); }
 
         /** Null when the edges are so long that listing each in every cell it spans would take too much memory. */
         private static int[][] sort(double[] edges) {
