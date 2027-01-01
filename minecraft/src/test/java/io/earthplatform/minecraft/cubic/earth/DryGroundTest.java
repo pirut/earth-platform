@@ -160,9 +160,19 @@ class DryGroundTest {
         });
     }
 
-    /** Dune seas on loose sand, pale, tan and red: from a slope of 0.14 on their sides showed banded rock, and from 0.36 nothing else. */
-    private static final Map<String, double[]> DUNES = Map.of("Liwa", new double[] {22.88, 53.78}, "Erg Chebbi", new double[] {31.15, -3.98}, "Badain Jaran", new double[] {39.85, 102.1}, "Huacachina", new double[] {-14.09, -75.77},
-            "Ubari", new double[] {26.9, 13.2}, "Dunhuang", new double[] {40.04, 94.62}, "pale Namib", new double[] {-24.3, 14.9});
+    /** Sand seas, pale, tan and red, two of them rock on both maps: from a slope of 0.14 on their sides showed banded rock, and from 0.36 nothing else. */
+    private static final Map<String, double[]> DUNES = Map.ofEntries(Map.entry("Liwa", new double[] {22.88, 53.78}), Map.entry("Erg Chebbi", new double[] {31.15, -3.98}), Map.entry("Grand Erg Oriental", new double[] {31.0, 7.5}),
+            Map.entry("Nafud", new double[] {28.3, 40.5}), Map.entry("Taklamakan", new double[] {38.5, 82.0}), Map.entry("Badain Jaran", new double[] {39.85, 102.1}), Map.entry("Great Sand Sea", new double[] {26.6, 26.3}),
+            Map.entry("Wahiba", new double[] {22.0, 58.7}), Map.entry("Ubari", new double[] {26.9, 13.2}), Map.entry("Algodones", new double[] {32.95, -115.1}), Map.entry("Huacachina", new double[] {-14.09, -75.77}),
+            Map.entry("White Sands", new double[] {32.82, -106.27}), Map.entry("Sossusvlei", new double[] {-24.73, 15.30}), Map.entry("pale Namib", new double[] {-24.3, 14.9}), Map.entry("Dunhuang", new double[] {40.04, 94.62}),
+            Map.entry("Rig-e Yalan", new double[] {30.3, 59.45}), Map.entry("Erg Iguidi", new double[] {27.6, -4.6}), Map.entry("Cerro Blanco", new double[] {-14.87, -74.83}), Map.entry("Kelso", new double[] {34.91, -115.74}));
+
+    /** Rock as bright as sand or on ground mapped as loose, and hills that stand in the sand or beside it. */
+    private static final Map<String, double[]> NO_DUNES = Map.ofEntries(Map.entry("Wadi Rum", new double[] {29.57, 35.42}), Map.entry("Hisma", new double[] {28.6, 35.5}), Map.entry("AlUla", new double[] {26.62, 37.93}),
+            Map.entry("Tassili", new double[] {25.6, 9.0}), Map.entry("Ennedi", new double[] {17.05, 21.9}), Map.entry("Monument Valley", new double[] {36.98, -110.10}), Map.entry("Fossil Rock", new double[] {25.155, 55.838}),
+            Map.entry("Jebel Faya", new double[] {25.10, 55.835}), Map.entry("Jebel Buhais", new double[] {25.02, 55.795}), Map.entry("Mides", new double[] {34.40, 7.92}), Map.entry("Font's Point", new double[] {33.26, -116.23}),
+            Map.entry("Theban Hills", new double[] {25.72, 32.58}), Map.entry("Valley of the Kings", new double[] {25.74, 32.60}), Map.entry("White Desert", new double[] {27.3, 28.1}), Map.entry("Lut kaluts", new double[] {30.6, 58.0}),
+            Map.entry("Siwa escarpment", new double[] {29.3, 25.5}), Map.entry("Paracas", new double[] {-13.85, -76.3}), Map.entry("Umm Sinman", new double[] {28.01, 40.91}));
 
     @Test void dunesAreSandAsFarAsSandCanLie() throws Exception {
         for (var place : DUNES.entrySet()) for (double rise : new double[] {0.16, 0.3, 0.5, 0.65}) slopes(place.getValue(), rise, WorldCoverSource.BARE, (v2, v3, x, z) -> {
@@ -175,15 +185,39 @@ class DryGroundTest {
         });
     }
 
-    /** The coarse map calls the sandstone of Wadi Rum and the Hisma loose sand as well. Its slopes stay rock, and so do all of them where a wall stands near. */
-    @Test void sandstoneCountryIsNoDuneSea() throws Exception {
-        for (double[] at : new double[][] {{29.57, 35.42}, {29.45, 35.3}, {28.6, 35.5}, {26.62, 37.93}, {36.98, -110.10}}) slopes(at, 0.5, WorldCoverSource.BARE, (v2, v3, x, z) -> {
-            for (int level = 0; level <= 3; level++) assertTrue(of(slope(v3, x, z, 0.5, level, false), Blocks.SAND, Blocks.RED_SAND) < 0.02, at[0] + " level " + level + ": " + slope(v3, x, z, 0.5, level, false));
+    /** No measure told sand from rock: a rule by brightness, loose ground and walls near by took these hills for dunes, or those dunes for rock. Where the seas are is known by name now. */
+    @Test void rockOutsideTheSandSeasStaysRock() throws Exception {
+        for (var place : NO_DUNES.entrySet()) for (double rise : new double[] {0.4, 0.65}) slopes(place.getValue(), rise, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+            for (int level = 0; level <= 3; level++) {
+                var seen = slope(v3, x, z, rise, level, false);
+                assertTrue(of(seen, Blocks.SAND, Blocks.RED_SAND) < 0.02, place.getKey() + " rise " + rise + " level " + level + ": " + seen);
+            }
         });
-        // A hillside with a cliff 400 m high a kilometre off.
-        CanyonBedsTest.worlds(DUNES.get("Liwa"), (dx, dz) -> 1000 + Math.max(-500, Math.min(500, dz * 0.5)) + Math.max(0, Math.min(400, (dz - 1000) * 2)), ClimateSource.BWH, 23, 32, 100, WorldCoverSource.BARE, (v2, v3, x, z) -> {
-            for (int level = 0; level <= 3; level++) assertEquals(0, of(slope(v3, x, z, 0.5, level, false), Blocks.SAND, Blocks.RED_SAND), "level " + level);
-        });
+    }
+
+    /** At the edge of a sea its sand runs out over some kilometres, at every level alike, and no answer depends on the one before. */
+    @Test void aSandSeaHasASoftEdge() throws Exception {
+        int mixed = 0;
+        for (double lat = 23.46; lat < 23.62; lat += 0.04) {
+            int[] found = new int[1];
+            slopes(new double[] {lat, 53.3}, 0.5, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+                int n = 400, near = 0, far = 0;
+                boolean[] sand = new boolean[n];
+                for (int k = 0; k < n; k++) {
+                    int bx = Math.floorDiv(x - 700 + k * 389 % 1400, 8) * 8 + 4, bz = Math.floorDiv(z - 300 + k * 97 % 600, 8) * 8 + 4;
+                    if (sand[k] = sand(v3.surface(bx, bz, v3.surfaceY(bx, bz), Integer.MIN_VALUE, 1, 1, null).top())) near++;
+                    if (sand(v3.surface(bx, bz, v3.surfaceY(bx, bz), Integer.MIN_VALUE, 1, 8, null).top())) far++;
+                }
+                for (int k = n - 1; k >= 0; k--) {
+                    int bx = Math.floorDiv(x - 700 + k * 389 % 1400, 8) * 8 + 4, bz = Math.floorDiv(z - 300 + k * 97 % 600, 8) * 8 + 4;
+                    assertEquals(sand[k], sand(v3.surface(bx, bz, v3.surfaceY(bx, bz), Integer.MIN_VALUE, 1, 1, null).top()));
+                }
+                assertEquals(near, far, 0.12 * n);
+                found[0] = near;
+            });
+            if (found[0] > 20 && found[0] < 380) mixed++;
+        }
+        assertTrue(mixed > 0);
     }
 
     /** Young lava under scrub and grass was painted from the coarse map, which has sandstone there, and in old lava's brown clay. */

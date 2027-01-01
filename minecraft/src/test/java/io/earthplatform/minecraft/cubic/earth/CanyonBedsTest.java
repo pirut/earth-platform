@@ -432,7 +432,7 @@ private static void assertMostly(EarthGenerator earth, int x, int z, int from, i
     }
 
     /** A dune is sand whichever way it faces and however steep it is, and the line where it rains too much for dunes is
-     * frayed. That line is asked for in the Simpson Desert: the baked map names the sand sea of the Namib, whatever the rain. */
+     * frayed. That line is asked for in the Tanami: the sand seas that are known by name have dunes whatever the rain. */
     @Test void dunesEndAtAFrayedLine() throws Exception {
         for (double rise : new double[] {0.62, 0.73}) for (double turn : new double[] {0, 45, 90}) {
             double east = rise * Math.cos(Math.toRadians(turn)), south = rise * Math.sin(Math.toRadians(turn));
@@ -445,7 +445,7 @@ private static void assertMostly(EarthGenerator earth, int x, int z, int from, i
                 assertEquals(400, sand, rise + " towards " + turn);
             });
         }
-        for (int rain : new int[] {130, 150, 170}) worlds(new double[] {-24.5, 137.5}, CanyonBedsTest::dunes, ClimateSource.BWH, 30, 33, rain, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+        for (int rain : new int[] {130, 150, 170}) worlds(new double[] {-20.0, 131.0}, CanyonBedsTest::dunes, ClimateSource.BWH, 30, 33, rain, WorldCoverSource.BARE, (v2, v3, x, z) -> {
             int dunes = 0, all = 0;
             for (int k = 0; k < 900; k++) {
                 int bx = x + k % 30 * 97, bz = z + k / 30 * 97;

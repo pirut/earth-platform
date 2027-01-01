@@ -67,12 +67,6 @@ final class DryGroundMaps {
     /** Where all beds are pale limestone, and red from orbit by the earth of other rock beside them, as round Socotra's Haggier: latitude, longitude, degrees round them. */
     private static final double[][] PALE_BEDS = {{12.50, 53.90, 0.75}};
 
-    /** Dunes that one map or the other takes for the rock beside them: Morocco's Erg Chebbi, and the Singing Sands south of Dunhuang, granite by the map of the world. */
-    private static final double[][] DUNES = {{31.11, -3.985, 0.07}, {31.19, -3.975, 0.07}, {40.03, 94.60, 0.09}, {40.02, 94.42, 0.08}, {40.05, 94.76, 0.07}};
-
-    /** The Namib's sand sea, half of it red and half not: what is red and loose there is its dunes, and not rock. */
-    private static final double[][] NAMIB = {{-24.20, 15.10, 0.70}, {-25.20, 15.20, 0.60}, {-26.00, 15.30, 0.50}};
-
     public static void main(String[] args) throws Exception {
         Path in = Path.of(args[0]), out = Path.of(args[1]);
         var drawn = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
@@ -181,7 +175,6 @@ final class DryGroundMaps {
                     if (within(RED_CLIFFS, x, y)) kind = 3;
                     if (within(PALE_BEDS, x, y)) kind = 1;
                 }
-                if (within(DUNES, x, y) || kind == 3 && g == 1 && within(NAMIB, x, y)) kind = 8;
                 kinds[i] = (byte) kind;
             }
         });

@@ -517,9 +517,9 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean lone;
         /** Whether {@link #dryGround} laid the ground asked for last, rock and all. */
         boolean dryLaid;
-        /** The column last asked whether it lies among dunes, and the answers. */
-        int duneX = Integer.MIN_VALUE, duneZ = Integer.MIN_VALUE, duneAge;
-        double duneSea, duneFloor;
+        /** The column last asked whether it lies in a sand sea, and the answer. */
+        int duneX = Integer.MIN_VALUE, duneZ = Integer.MIN_VALUE;
+        double duneShare;
         int nearX = Integer.MIN_VALUE, nearZ = Integer.MIN_VALUE, nearY, nearWater, nearSlope;
         /** What footpaths are laid in, by cell of {@link #LEDGE_CELL} blocks: a rock, or NO_LEDGE for their own surface. */
         final long[] ledgeKeys = new long[LEDGE_MEMO];
@@ -564,7 +564,7 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean lone = sand && redCountry(x, z);
         columnMemo.get().lone = lone;
         if (lone) return layers.with(canyonBeds.ribbed(x, z));
-        if (kind != DryMaps.UNKNOWN && !DryMaps.bedded(kind) || duneSea(x, z)) return null;
+        if (kind != DryMaps.UNKNOWN && !DryMaps.bedded(kind) || inDunes(x, z)) return null;
         // Strata finds layered country by its shape, and gives all of it a canyon of the American Southwest.
         return layers.with(canyonBeds.at(kind == DryMaps.RED || kind == DryMaps.UNKNOWN ? layers.sequenceName() : beds(kind, x, z), x, z));
     }
@@ -573,7 +573,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private String beds(int kind, int x, int z) {
         return switch (kind) {
             case DryMaps.PALE -> frayed(brightness(x, z) / 100, x, z, 0.5) < 0.95 ? CanyonBeds.GREY_LIMESTONE : CanyonBeds.PALE_LIMESTONE;
-            case DryMaps.TAN, DryMaps.DUNES -> CanyonBeds.TAN_SANDSTONE;
+            case DryMaps.TAN -> CanyonBeds.TAN_SANDSTONE;
             default -> CanyonBeds.RED_BEDS;
         };
     }
@@ -584,7 +584,7 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     @Nullable private Strata.Layers hillBeds(int x, int z) {
         int kind = bedrock(x, z);
-        if (!DryMaps.bedded(kind) || fall(plain[FAR_ZOOM], x, z, HILL_ROUND).slope() < HILLY || sandPlain(x, z) || duneSea(x, z) || !arid(local(x, z, SEA + Mth.floor(plain[FAR_ZOOM].metres(x + 0.5, z + 0.5))).zone()) || cone(x, z)) return null;
+        if (!DryMaps.bedded(kind) || fall(plain[FAR_ZOOM], x, z, HILL_ROUND).slope() < HILLY || sandPlain(x, z) || inDunes(x, z) || !arid(local(x, z, SEA + Mth.floor(plain[FAR_ZOOM].metres(x + 0.5, z + 0.5))).zone()) || cone(x, z)) return null;
         return HillBeds.of(canyonBeds.hillside(beds(kind, x, z), x, z), SEA);
     }
 
@@ -605,7 +605,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** What the finer map says dry country is made of, where it has the last word: {@link DryMaps#UNKNOWN} too on young lava and volcanic cones, which have rules of their own. */
     private int dryRockKind(Local local, int x, int z) {
-        if (dryMaps() == null || !arid(local.zone())) return DryMaps.UNKNOWN;
+        if (dryMaps() == null || !arid(local.zone()) && !inDunes(x, z)) return DryMaps.UNKNOWN;
         int kind = bedrock(x, z);
         return kind == DryMaps.LAVA || kind != DryMaps.UNKNOWN && cone(x, z) ? DryMaps.UNKNOWN : kind;
     }
@@ -678,14 +678,14 @@ public class EarthGenerator extends SurfaceGenerator {
         // A dune has no rock in it, however steep.
         if (dunes(x, z)) return drySand(kind, x, z, 0, voxel, modded);
         Fall fall = dryFall(x, z, voxel);
-        boolean sea = duneSea(x, z);
-        if (sea && fall.slope() >= DryGround.ROCKY && lies(x, z, fall)) return drySand(kind, x, z, 0, voxel, modded);
+        // In a sand sea the slopes are sand as far as it can lie, and most of the floor between them; under scrub the floor is the plain the dunes lie on.
+        double dune = duneShare(x, z), slopes = Mth.clamp((fall.slope() - SAND_SLOPES) / (DryGround.ROCKY - SAND_SLOPES), 0, 1);
+        if (dune > 0) dune *= scrub ? slopes : Mth.lerp(slopes, DUNE_FLOOR, 1);
+        if (dune > 0 && lies(x, z, fall) && DryGround.sand(patches::getValue, x, z, dune, fall.slope(), voxel)) return drySand(kind, x, z, 0, voxel, modded);
         // Young lava lies bare on gentler slopes than older rock. Close by a cliff can stand between two heights of the survey.
         if (steep > 0.9 && voxel <= 2 && fall.slope() > DryGround.ROCKY || DryGround.rocky(patches::getValue, x, z, kind == DryMaps.LAVA ? 1.3 * fall.slope() : fall.slope(), voxel)) return dryRock(kind, x, z, y, fall, voxel);
         double light = brightness(x, z), sandy = DryGround.sandy(kind == DryMaps.PALE && rock(x, z) != EarthMaps.SEDIMENT, light, sandRed(kind, x, z));
         if (DryMaps.bedded(kind) && fall.slope() < DryGround.ROCKY && !quick() && cachedStrata(x, z) != null) sandy = 1 - (1 - sandy) * (1 - DryGround.gathered(hollow(x, z), fall.slope()));
-        // Between high dunes the ground is sand too. Under scrub it is the plain the dunes lie on.
-        if (sea && !scrub) sandy = Math.max(sandy, duneFloor(x, z));
         if (redCountry(x, z) || DryGround.sand(patches::getValue, x, z, sandy, fall.slope(), voxel)) return drySand(kind, x, z, fall.slope(), voxel, modded);
         if (scrub && cacti(x, z) && DryGround.pocket(patches::getValue, x, z, voxel)) return new Surface(desert, SAND, SANDSTONE, 0, 0, 0, 0, 0, false);
         BlockState top = scrub ? DryGround.scrub(patches::getValue, kind, x, z, light, redness(x, z), fall.slope(), voxel) : DryGround.stony(patches::getValue, kind, x, z, light, redness(x, z), fall.slope(), voxel);
@@ -696,7 +696,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private Surface drySand(int kind, int x, int z, double slope, int voxel, ModdedBiomes modded) {
         BlockState top = DryGround.sandOf(patches::getValue, kind == DryMaps.RED, x, z, sandRed(kind, x, z), slope, voxel);
         // The pink of sand between red rocks is clay, and dunes are sand.
-        if (top == SAND || top.is(Blocks.WHITE_TERRACOTTA) && duneSea(x, z)) return new Surface(desert, SAND, SANDSTONE, 0, 0, 0, 0, 0, false);
+        if (top == SAND || top.is(Blocks.WHITE_TERRACOTTA) && inDunes(x, z)) return new Surface(desert, SAND, SANDSTONE, 0, 0, 0, 0, 0, false);
         // Biomes O' Plenty's orange sand lies between the two.
         if (top == RED_SAND && modded.hasOrangeSand() && DryGround.drift(patches::getValue, x + 9000, z, slope, voxel)) return new Surface(desert, modded.orangeSand, modded.orangeSandstone, 0, 0, 0, 0, 0, false);
         return new Surface(desert, top, top == RED_SAND ? RED_SANDSTONE : top, 0, 0, 0, 0, 0, false);
@@ -727,110 +727,30 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Whether a column's high ground is dunes. No quick stand-in asks, which has no such climate row. */
     private boolean dunes(int x, int z) { return reliefV3 && !quick() && sandPlain(x, z) && hardlyRains(x, z); }
 
-    /** Cells a {@link #duneSea} is told by, in metres, and how many of them round a cell are asked for walls. */
-    private static final int DUNE_CELL = 256, DUNE_ROUND = 6;
-    private final HydroCache<float[]> duneCells = new HydroCache<>(1 << 14, age);
-    /** The steepest rise per run in a cell. */
-    private final HydroCache<Float> duneSlopes = new HydroCache<>(1 << 16, age);
-    private static final float[] NO_DUNES = {0, 0};
+    /** How much of the floor between the dunes of a sand sea is sand, and the rise per run from which its slopes have more, up to all of {@link DryGround#ROCKY}. */
+    private static final double DUNE_FLOOR = 0.62, SAND_SLOPES = 0.08;
 
-    /**
-     * Whether a column lies among dunes: on loose sand as the coarse map has it, as bright from orbit as sand is, with no wall near by. Sand lies no steeper than 34
-     * degrees, and the dunes of Liwa, the Nafud and the Badain Jaran show the survey nothing steeper, while Wadi Rum and Petra, which that map calls loose
-     * sand too, are full of cliffs. Cells are blended along a wandering line, and every level asks the same ones.
-     */
-    private boolean duneSea(int x, int z) { return duneShare(x, z, 0) > 0.5; }
-
-    /** How much of the gentle ground between dunes is sand, 0 to 0.9: the more of the country round stands in slopes, the more. */
-    private double duneFloor(int x, int z) { return duneShare(x, z, 1); }
-
-    private double duneShare(int x, int z, int which) {
-        if (dryMaps() == null || !DryMaps.bedded(bedrock(x, z))) return 0;
-        // A quick stand-in has no tiles to look for walls in.
-        if (quick()) return which == 0 ? looseSand(x, z) : 0;
+    /** How sure a column is to lie in one of the {@link SandSeas}, 0 to 1. A matter of its place alone: no level, quick stand-in or order of loading has another answer. */
+    private double duneShare(int x, int z) {
+        if (dryMaps() == null) return 0;
         ColumnMemo memo = columnMemo.get();
-        int now = age();
-        if (memo.duneX != x || memo.duneZ != z || memo.duneAge != now) {
-            int cell = duneCell();
-            double fx = x / (double) cell - 0.5 + 0.4 * warpX.getValue(x / (0.8 * cell), z / (0.8 * cell)) + 0.1 * warpX.getValue(x / (0.15 * cell), z / (0.15 * cell));
-            double fz = z / (double) cell - 0.5 + 0.4 * warpZ.getValue(x / (0.8 * cell), z / (0.8 * cell)) + 0.1 * warpZ.getValue(x / (0.15 * cell), z / (0.15 * cell));
-            int ix = Mth.floor(fx), iz = Mth.floor(fz);
-            double tx = fx - ix, tz = fz - iz, sea = 0, floor = 0;
-            for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
-                float[] c = duneCell(ix + i, iz + j);
-                double part = (i == 0 ? 1 - tx : tx) * (j == 0 ? 1 - tz : tz);
-                sea += c[0] * part;
-                floor += c[1] * part;
-            }
-            memo.duneSea = sea;
-            memo.duneFloor = floor;
+        if (memo.duneX != x || memo.duneZ != z) {
+            GeoPoint p = grid.tryGeographic(x + 0.5, z + 0.5);
+            memo.duneShare = p == null ? 0 : SandSeas.share(p.latitude(), p.longitude(), (north, wide) -> {
+                double marks = wide * 1000 / settings.metresPerBlock();
+                SimplexNoise warp = north ? warpZ : warpX;
+                return 0.8 * warp.getValue(x / marks + 5.3, z / marks - 9.1) + 0.2 * warp.getValue(7 * x / marks - 3.7, 7 * z / marks + 2.2);
+            });
             memo.duneX = x;
             memo.duneZ = z;
-            memo.duneAge = now;
         }
-        return which == 0 ? memo.duneSea : memo.duneFloor;
+        return memo.duneShare;
     }
 
-    /** Blocks across a cell of {@link #duneSea}. */
-    private int duneCell() { return Math.max(1, (int) Math.round(DUNE_CELL / settings.metresPerBlock())); }
-
-    /** How sure it is that a cell is {@link #duneSea}, and how much of its gentle ground is sand, 0 to 1. */
-    private float[] duneCell(int cx, int cz) {
-        long key = (long) cx << 32 | cz & 0xFFFFFFFFL;
-        float[] known = duneCells.get(key);
-        if (known != null) return known;
-        int made = age(), cell = duneCell();
-        double sea = looseSand(cx * cell + cell / 2, cz * cell + cell / 2);
-        float[] found = NO_DUNES;
-        if (sea > 0) {
-            double walls = 0;
-            int hills = 0, n = 0;
-            for (int j = -DUNE_ROUND; j <= DUNE_ROUND; j++) for (int i = -DUNE_ROUND; i <= DUNE_ROUND; i++) {
-                if (i * i + j * j > DUNE_ROUND * DUNE_ROUND + 1) continue;
-                double steepest = duneSlope(cx + i, cz + j);
-                n++;
-                if (steepest > DryGround.ROCKY) hills++;
-                walls += Math.max(0, steepest - WALL);
-            }
-            found = new float[] {(float) Math.min(sea, Mth.clamp((0.75 - walls) / 0.4, 0, 1)), (float) Mth.clamp((hills / (double) n - 0.25) / 0.4, 0, 0.9)};
-        }
-        duneCells.put(key, found, made);
-        return found;
-    }
-
-    /** Rise per run over 80 m from which a slope is a wall: the slip faces of the Badain Jaran, the highest dunes there are, reach 0.87 in a place or two. */
-    private static final double WALL = 0.8;
-
-    private double duneSlope(int cx, int cz) {
-        long key = (long) cx << 32 | cz & 0xFFFFFFFFL;
-        Float known = duneSlopes.get(key);
-        if (known != null) return known;
-        int made = age(), cell = duneCell();
-        GlobalElevation dem = plain[FAR_ZOOM];
-        double mpb = grid.groundMetresPerBlock((cx + 0.5) * cell, (cz + 0.5) * cell), steepest = 0;
-        if (mpb > 0) for (int k = 0; k < 16; k++) {
-            double x = (cx + (k % 4 + 0.5) / 4) * cell, z = (cz + (k / 4 + 0.5) / 4) * cell, out = 40 / mpb;
-            steepest = Math.max(steepest, Math.hypot(dem.metres(x + out, z) - dem.metres(x - out, z), dem.metres(x, z + out) - dem.metres(x, z - out)) / 80);
-        }
-        duneSlopes.put(key, (float) steepest, made);
-        return steepest;
-    }
-
-    /**
-     * How sure the maps are that a place is loose sand, 0 to 1: most of the coarse rock map round it is, and it is brighter from orbit than gravel
-     * and fans, 112 and more where those have 97. The sandstone of Wadi Rum, AlUla and the Flaming Mountains is mapped as loose sand as well: in red country sand is brighter
-     * still, and as red as the rock, as in the Sahara's Ubari and Issaouane, at 144 and more where Wadi Rum has 128 to 139.
-     */
-    private double looseSand(int x, int z) {
-        int kind = bedrock(x, z);
-        if (kind == DryMaps.DUNES) return 1;
-        if (maps == null || !DryMaps.bedded(kind)) return 0;
-        double light = brightness(x, z), sure = kind == DryMaps.RED ? Math.min((light - 139) / 4, (redness(x, z) - 0.2) / 0.06) : (light - 104) / 6;
-        if (sure <= 0) return 0;
-        int cell = Mth.floor(ROCK_CELL / grid.groundMetresPerBlock(x, z)), loose = rock(x, z) == EarthMaps.SEDIMENT ? 1 : 0;
-        for (int k = 0; k < 8; k++) if (rock(x + Mth.floor(RING_X[k] * cell), z + Mth.floor(RING_Z[k] * cell)) == EarthMaps.SEDIMENT) loose++;
-        // Sand as dull as a fan has to lie on loose ground all round.
-        return Mth.clamp(Math.min(sure, (loose - Mth.clamp(3.5 + (130 - light) / 5, 3.5, 6.5)) / 2), 0, 1);
+    /** Whether a column's slopes are dunes of a sand sea. Along its edge the sand runs out in the patches that {@link #dryGround} lays, at every level the same. */
+    private boolean inDunes(int x, int z) {
+        double share = duneShare(x, z);
+        return share > 0 && DryGround.sand(patches::getValue, x, z, share, DryGround.ROCKY, 1);
     }
 
     /** Whether sand can lie on a slope, by a line that wanders a little over {@link #SLIDING}. */
@@ -3795,7 +3715,7 @@ public class EarthGenerator extends SurfaceGenerator {
             int now = age.now;
             age.now = now + 1;
             for (HydroCache<?> cache : new HydroCache<?>[] {reaches, waterCells, strayCells, coverWater, riverNodes, townClimbs, crests, mayDrown,
-                    openSea, slopeTiles, slopes, icyCells, glacierFed, levelCells, saltPans, duneCells, duneSlopes, surveys}) cache.clear();
+                    openSea, slopeTiles, slopes, icyCells, glacierFed, levelCells, saltPans, surveys}) cache.clear();
             dryCells.clear();
             seaAround.clear();
             horizonSeaAround.clear();
@@ -8359,7 +8279,7 @@ public class EarthGenerator extends SurfaceGenerator {
             double broad = broadSteep(x, z);
             // Steep only over a few blocks, as at a road cut, embankment or ditch: ground, not bare rock. Sand slides from 34 degrees
             // on, so on dunes all that is no steeper is sand: the ledges their ground has where it passes for a canyon's drew lines of rock.
-            if (broad < 0.55 || (dunes(x, z) || local != null && arid(local.zone()) && duneSea(x, z)) && gradient(x, z) < SLIDING) {
+            if (broad < 0.55 || (dunes(x, z) || inDunes(x, z)) && gradient(x, z) < SLIDING) {
                 steep = 0.6;
                 slope = 1;
             }
@@ -9083,7 +9003,7 @@ public class EarthGenerator extends SurfaceGenerator {
             return new Surface(modded.volcanicPlains, patch > 0 ? MOSS : patch < -0.4 ? TUFF : cinder, BASALT, 0, 0, 0, 0, 0, false);
         }
         // Relief v3 knows dry country's rock better: old volcanic hills are brown, and much that the coarse map calls lava is none.
-        int dryKind = code == WorldCoverSource.BARE && arid(zone) || code == WorldCoverSource.SHRUBLAND && zone == ClimateZone.HOT_DESERT ? bedrock(x, z) : DryMaps.UNKNOWN;
+        int dryKind = code == WorldCoverSource.BARE && (arid(zone) || inDunes(x, z)) || code == WorldCoverSource.SHRUBLAND && zone == ClimateZone.HOT_DESERT ? bedrock(x, z) : DryMaps.UNKNOWN;
         if (code == WorldCoverSource.BARE && (dryKind == DryMaps.UNKNOWN ? bareLava(x, z) : dryKind == DryMaps.LAVA || cone(x, z))) {
             // Fresh flows, as on Hawaii, are black; Iceland's older lava and ash deserts are grey and brown.
             // Cinders, ash and flows each lie in clumps and streaks, never diced block by block.
@@ -9616,7 +9536,7 @@ public class EarthGenerator extends SurfaceGenerator {
         Fall fall = dryFall(x, z, voxel);
         // Gravel on a plain is gravel.
         if (top == GRAVEL && fall.slope() < DryGround.ROCKY) return s;
-        Surface rock = duneSea(x, z) && lies(x, z, fall) ? drySand(kind, x, z, 0, voxel, modded) : dryRock(kind, x, z, y, fall, voxel);
+        Surface rock = inDunes(x, z) && lies(x, z, fall) ? drySand(kind, x, z, 0, voxel, modded) : dryRock(kind, x, z, y, fall, voxel);
         return new Surface(s.biome(), rock.top(), rock.under(), 0, 0, 0, 0, 0, false);
     }
 

@@ -72,13 +72,6 @@ class DryMapsTest {
         assertTrue(rock > 1500, "pale " + rock);
     }
 
-    /** Dunes that one map or the other has as red beds or granite. */
-    @Test void dunesTheMapsTakeForRockAreDunes() {
-        for (double[] at : new double[][] {{31.15, -3.98}, {31.10, -4.0}, {40.04, 94.62}, {-25.0, 15.5}, {-24.3, 15.4}}) assertEquals(DryMaps.DUNES, DryMaps.get().rock(at[0], at[1]), at[0] + ", " + at[1]);
-        // The hamada beside them, and the oasis of Dunhuang.
-        for (double[] at : new double[][] {{31.15, -4.25}, {40.20, 94.66}}) assertTrue(DryMaps.get().rock(at[0], at[1]) != DryMaps.DUNES, at[0] + ", " + at[1]);
-    }
-
     /** Whoever made the maps is named in the game's mod list on both loaders, and where a world names its data. */
     @Test void theModListCreditsTheMapsOfDryCountry() throws Exception {
         Path project = Path.of(System.getProperty("earthplatform.test.projectDirectory", "."));

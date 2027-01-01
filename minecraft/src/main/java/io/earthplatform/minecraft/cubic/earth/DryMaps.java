@@ -12,8 +12,8 @@ import org.slf4j.LoggerFactory;
  * {@code minecraft/scripts/DryGroundMaps.java} bakes them and says how each kind is told.
  */
 final class DryMaps {
-    /** What the hills are made of: limestone and other pale beds, tan beds, red beds, old volcanic rock, granite and its kin, gneiss and schist, young lava, and dunes that other maps take for rock. */
-    static final int UNKNOWN = 0, PALE = 1, TAN = 2, RED = 3, VOLCANIC = 4, PLUTONIC = 5, METAMORPHIC = 6, LAVA = 7, DUNES = 8;
+    /** What the hills are made of: limestone and other pale beds, tan beds, red beds, old volcanic rock, granite and its kin, gneiss and schist, and young lava. */
+    static final int UNKNOWN = 0, PALE = 1, TAN = 2, RED = 3, VOLCANIC = 4, PLUTONIC = 5, METAMORPHIC = 6, LAVA = 7;
 
     static final String ATTRIBUTION = "Dry country's rock: Generalized Geology of the World, Geological Survey of Canada Open File 5529 (contains information licensed under the "
             + "Open Government Licence - Canada), Geologic Map of North America, USGS Data Series 424, both via Macrostrat (CC BY 4.0), and State Geologic Map Compilation, USGS Data Series 1052; "
@@ -51,6 +51,6 @@ final class DryMaps {
     /** Whether a kind of rock is lava or ash, old or young. */
     static boolean volcanic(int rock) { return rock == VOLCANIC || rock == LAVA; }
 
-    /** Whether a kind of rock lies in beds, as what little shows between dunes does. */
-    static boolean bedded(int rock) { return rock == PALE || rock == TAN || rock == RED || rock == DUNES; }
+    /** Whether a kind of rock lies in beds. */
+    static boolean bedded(int rock) { return rock == PALE || rock == TAN || rock == RED; }
 }
