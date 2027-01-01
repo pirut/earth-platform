@@ -17,6 +17,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ForkJoinPool;
 import java.util.function.DoubleBinaryOperator;
 import java.util.function.Predicate;
 import net.minecraft.world.level.block.Block;
@@ -48,7 +50,9 @@ class CanyonBedsTest {
                 if (k == 0) earth.enableReliefV2(); else earth.enableReliefV3();
                 made.add(earth);
             }
-            use.run(made.get(0), made.get(1), world.homeX, world.homeZ);
+            // On threads of its own, few and gone afterwards: each thread that asked a generator keeps what it read, and the common pool's outlive every world.
+            try (var threads = new ForkJoinPool(8)) { threads.submit(() -> { use.run(made.get(0), made.get(1), world.homeX, world.homeZ); return null; }).get(); }
+            catch (ExecutionException e) { for (Throwable t = e.getCause(); ; t = t.getCause()) { if (t instanceof Error error) throw error; if (t.getCause() == null) throw (Exception) t; } }
         } finally { chelsa.stop(0); }
     }
 
@@ -111,7 +115,8 @@ class CanyonBedsTest {
                 if (seen.size() > 1) change++;
             }
             assertTrue(same > all * 0.985, "torn: " + (1 - same / (double) all));
-            assertTrue(change > depths * 0.15, "beds that end somewhere along the wall: " + change + " of " + depths);
+            // The bands 8 blocks high and more never end; the thinner beds do.
+            assertTrue(change > depths * 0.12, "beds that end somewhere along the wall: " + change + " of " + depths);
         });
     }
 
@@ -120,9 +125,13 @@ class CanyonBedsTest {
         grandCanyon((v2, v3, x, z) -> {
             assertMostly(v3, x, z, 0, 90, 0.6, Blocks.WHITE_TERRACOTTA, Blocks.SANDSTONE);
             assertMostly(v3, x, z, 160, 260, 0.8, Blocks.SANDSTONE, Blocks.SMOOTH_SANDSTONE);
-            assertMostly(v3, x, z, 260, 360, 0.7, Blocks.RED_TERRACOTTA);
-            assertMostly(v3, x, z, 360, 660, 0.8, Blocks.RED_TERRACOTTA, Blocks.TERRACOTTA, Blocks.ORANGE_TERRACOTTA);
-            assertMostly(v3, x, z, 660, 810, 0.75, Blocks.TERRACOTTA);
+            assertMostly(v3, x, z, 260, 360, 0.6, Blocks.RED_TERRACOTTA);
+            assertMostly(v3, x, z, 360, 660, 0.9, Blocks.TERRACOTTA, Blocks.PACKED_MUD, Blocks.RED_TERRACOTTA, Blocks.ORANGE_TERRACOTTA);
+            assertMostly(v3, x, z, 660, 810, 0.85, Blocks.TERRACOTTA);
+            // The Hermit is deep red and the ledges under it have bands of that, but no more: behind a few miles of blue air dark red is purple.
+            int red = 0;
+            for (int k = 0; k < 24; k++) for (int d = 360; d < 810; d++) if (at(v3, x + k * 97, z + 700, d).is(Blocks.RED_TERRACOTTA)) red++;
+            assertTrue(red > 0.04 * 24 * 450 && red < 0.2 * 24 * 450, "red " + red);
             assertMostly(v3, x, z, 810, 930, 0.45, Blocks.LIGHT_GRAY_TERRACOTTA);
             assertMostly(v3, x, z, 930, 1030, 0.55, Blocks.TUFF);
             assertMostly(v3, x, z, 930, 1030, 0.95, Blocks.TUFF, Blocks.DRIPSTONE_BLOCK, Blocks.LIGHT_GRAY_TERRACOTTA, Blocks.BROWN_TERRACOTTA);
@@ -139,7 +148,40 @@ class CanyonBedsTest {
         });
     }
 
-    private static void assertMostly(EarthGenerator earth, int x, int z, int from, int to, double share, Block... rocks) throws Exception {
+/** From across a canyon its walls are bands of different rocks, 8 blocks high and more, that run on along the wall: with nothing but thin beds in them they were one brown. */
+@Test void wallsHaveBandsToBeSeenFromAfar() {
+    var noise = new net.minecraft.world.level.levelgen.synth.SimplexNoise(new net.minecraft.world.level.levelgen.LegacyRandomSource(5));
+    var beds = new CanyonBeds(noise::getValue);
+    // Where the red rock of each lies, and how many bands it has at least.
+    Object[][] walls = {{"Grand Canyon", 260, 660, 14}, {"Zion", 690, 980, 9}, {"Zion", 1100, 1400, 9}, {"Monument Valley", 300, 500, 6}, {"Canyonlands", 500, 620, 5}};
+    for (Object[] wall : walls) for (int k = 0; k < 40; k++) {
+        var rock = beds.at((String) wall[0], k * 171, 500 - k * 33);
+        int bands = 0, from = (int) wall[1], to = (int) wall[2];
+        BlockState last = null;
+        for (int d = from, n = 1; d < to; d++, n++) if (d + 1 == to || rock.at(d) != rock.at(d + 1)) {
+            if (n >= 8 && rock.at(d) != last) { bands++; last = rock.at(d); }
+            n = 0;
+        }
+        assertTrue(bands >= (int) wall[3], wall[0] + " from " + from + ": " + bands + " bands at " + k);
+    }
+}
+
+/** The grass and trees on the canyon's benches and slopes are where the land cover has them, as they were. */
+@Test void plantsStayOnTheCanyonsSlopes() throws Exception {
+    worlds(CANYON, (dx, dz) -> Math.max(700, Math.min(2200, 700 + (Math.abs(dz) - 200) * 0.45)), ClimateSource.BSK, 10, 22, 380, WorldCoverSource.GRASSLAND, (v2, v3, x, z) -> {
+        int before = 0, after = 0;
+        for (int k = 0; k < 2500; k++) {
+            int bx = x + k % 50 * 13, bz = z + 400 + k / 50 * 23, y = v3.surfaceY(bx, bz);
+            boolean was = v2.surface(bx, bz, y, Integer.MIN_VALUE, 1, 1, null).top().is(Blocks.GRASS_BLOCK);
+            if (!was) continue;
+            before++;
+            if (v3.surface(bx, bz, y, Integer.MIN_VALUE, 1, 1, null).top().is(Blocks.GRASS_BLOCK)) after++;
+        }
+        assertTrue(before > 300 && after > 0.9 * before, before + " before, " + after + " after");
+    });
+}
+
+private static void assertMostly(EarthGenerator earth, int x, int z, int from, int to, double share, Block... rocks) throws Exception {
         int of = 0, all = 0;
         for (int k = 0; k < 24; k++) for (int d = from; d < to; d++) {
             BlockState s = at(earth, x + k * 97, z + 700, d);
@@ -173,7 +215,7 @@ class CanyonBedsTest {
     @Test void bandsAgreeWithEveryDepth() throws Exception {
         var noise = new net.minecraft.world.level.levelgen.synth.SimplexNoise(new net.minecraft.world.level.levelgen.LegacyRandomSource(5));
         var beds = new CanyonBeds(noise::getValue);
-        for (String sequence : List.of("Grand Canyon", "Zion", "Bryce Canyon", "Monument Valley", "Canyonlands")) for (int k = 0; k < 200; k++) {
+        for (String sequence : List.of("Grand Canyon", "Zion", "Bryce Canyon", "Monument Valley", "Canyonlands", CanyonBeds.PALE_LIMESTONE, CanyonBeds.GREY_LIMESTONE, CanyonBeds.TAN_SANDSTONE, CanyonBeds.RED_BEDS)) for (int k = 0; k < 200; k++) {
             var rock = k == 199 ? beds.ribbed(k, k) : beds.at(sequence, k * 37 - 3000, k * 91 + 77);
             for (int d = 0; d < 1900; d++) {
                 int top = rock.top(d);
@@ -309,8 +351,10 @@ class CanyonBedsTest {
         for (double[] at : new double[][] {ULURU, KATA_TJUTA}) worlds(at, CanyonBedsTest::loneRock, ClimateSource.BWH, 300, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
             for (int level = 0; level <= 3; level++) {
                 double rock = tops(v3, x, z, level, CanyonBedsTest::ribs), sand = tops(v3, x - 2600, z, level, s -> s.is(Blocks.RED_SAND));
+                // Deep red earth lies among the sand of Australia's centre.
+                double plain = sand + tops(v3, x - 2600, z, level, CanyonBedsTest::ribs);
                 assertTrue(rock > 0.95, "level " + level + " rock " + rock);
-                assertTrue(sand > 0.8, "level " + level + " sand " + sand);
+                assertTrue(sand > 0.35 && plain > 0.95, "level " + level + " sand " + sand + ", with earth " + plain);
             }
             assertTrue(tops(v2, x, z, 0, CanyonBedsTest::ribs) < 0.1);
         });
@@ -318,11 +362,12 @@ class CanyonBedsTest {
 
     private static boolean rock(BlockState s) { return s.getBlock().getDescriptionId().endsWith("terracotta") || s.getBlock().getDescriptionId().endsWith("sandstone"); }
 
-    /** A gentle slope of sand, one block up in three, keeps its sand at the first far level as it does up close; a steep one shows its rock at both. */
+    /** A gentle slope of sand, one block up in eight, keeps its sand at the first far level as it does up close; a steep one shows its rock at both. */
     @Test void gentleSlopesHaveNoRockLinesAtTheFirstFarLevel() throws Exception {
-        for (double rise : new double[] {0.24, 1.2}) worlds(MONUMENT_VALLEY, (dx, dz) -> 1500 + Math.max(-400, Math.min(400, (dx + dz) * rise)), ClimateSource.BWK, 200, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
+        for (double rise : new double[] {0.09, 0.24, 1.2}) worlds(MONUMENT_VALLEY, (dx, dz) -> 1500 + Math.max(-400, Math.min(400, (dx + dz) * rise)), ClimateSource.BWK, 200, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) -> {
             double near = tops(v3, x, z, 0, CanyonBedsTest::rock), first = tops(v3, x, z, 1, CanyonBedsTest::rock), before = tops(v2, x, z, 1, CanyonBedsTest::rock);
-            if (rise < 1) assertTrue(near < 0.02 && first < 0.02 && before > 0.1, near + " " + first + " " + before);
+            // The red earth among its sand lies in the same clumps at both.
+            if (rise < 1) assertTrue((rise > 0.1 ? before > 0.1 : near < 0.25) && Math.abs(first - near) < 0.05, rise + ": " + near + " " + first + " " + before);
             else assertTrue(near > 0.7 && first > 0.7, near + " " + first);
         });
     }
@@ -331,6 +376,12 @@ class CanyonBedsTest {
     private static double dunes(double dx, double dz) {
         double wave = Math.abs(Math.floorMod((long) Math.floor(dx + dz * 0.1), 1800L) - 900);
         return 560 + Math.max(0, 280 - wave * 0.4);
+    }
+
+    private static int bedrock(EarthGenerator earth, int x, int z) throws Exception {
+        var bedrock = EarthGenerator.class.getDeclaredMethod("bedrock", int.class, int.class);
+        bedrock.setAccessible(true);
+        return (int) bedrock.invoke(earth, x, z);
     }
 
     /** The Namib's great dunes lie on red sand as Uluru does, but where it hardly ever rains: they are sand, near and far, and no rock. */
@@ -343,7 +394,7 @@ class CanyonBedsTest {
                 if (level > 0) assertTrue(tops(v2, x + 500, z, level, CanyonBedsTest::rock) > 0.25, "v2 level " + level);
             }
         });
-        // Where the canyon ledges cut a step in a slope sand still lies on, it is sand as well; a face too steep for sand is not.
+        // So is every step the canyon ledges cut in one, and the steepest face the survey has: there is no rock in a dune.
         for (double rise : new double[] {0.5, 1.2}) worlds(new double[] {-24.73, 15.47}, (dx, dz) -> 900 + dx * rise + dz * 0.25, ClimateSource.BWH, 30, 33, 45, WorldCoverSource.BARE, (v2, v3, x, z) -> {
             int sand = 0;
             for (int k = 0; k < 400; k++) {
@@ -351,7 +402,7 @@ class CanyonBedsTest {
                 if (v3.surface(bx, bz, v3.surfaceY(bx, bz), Integer.MIN_VALUE, 4, 1, null).top().is(Blocks.RED_SAND)) sand++;
                 assertTrue(!v2.surface(bx, bz, v2.surfaceY(bx, bz), Integer.MIN_VALUE, 4, 1, null).top().is(Blocks.RED_SAND));
             }
-            assertEquals(rise < 1 ? 400 : 0, sand);
+            assertEquals(400, sand, "rise " + rise);
         });
         // The same place with Uluru's rain has its bare rock.
         worlds(new double[] {-24.73, 15.47}, CanyonBedsTest::loneRock, ClimateSource.BWH, 300, WorldCoverSource.SHRUBLAND, (v2, v3, x, z) ->
@@ -360,7 +411,7 @@ class CanyonBedsTest {
 
     /**
      * The rock map calls the sandstone of southern Wadi Rum and the Hisma loose sand as well, and it hardly ever rains there either. Only
-     * its paler red tells it from the Namib's dunes: all of it keeps its beds.
+     * its paler red tells it from the Namib's dunes: all of it keeps its beds, but for the granite under it, which has none.
      */
     @Test void desertSandstoneIsNoDune() throws Exception {
         for (double[] at : new double[][] {{29.45, 35.35}, {29.28, 35.35}, {29.20, 35.28}, {28.55, 35.85}, {28.6, 35.9}}) worlds(at, CanyonBedsTest::canyon, ClimateSource.BWH, 35, WorldCoverSource.BARE, (v2, v3, x, z) -> {
@@ -368,19 +419,21 @@ class CanyonBedsTest {
             for (int dx = -6000; dx <= 6000; dx += 400) for (int dz = -6000; dz <= 6000; dz += 400) {
                 if (v2.layers(x + dx, z + dz) == null) continue;
                 layered++;
-                assertNotNull(v3.layers(x + dx, z + dz), at[0] + ", " + at[1] + ": " + dx + ", " + dz);
+                int rock = bedrock(v3, x + dx, z + dz);
+                assertEquals(rock == DryMaps.UNKNOWN || DryMaps.bedded(rock), v3.layers(x + dx, z + dz) != null, at[0] + ", " + at[1] + ": " + dx + ", " + dz + " on " + rock);
             }
             assertTrue(layered > 500, "layered " + layered);
             // The valley's side shows them, at the far levels too.
             for (int voxel = 1; voxel <= 8; voxel *= 2) for (int k = 0; k < 400; k++) {
                 int bx = x + k % 20 * 45, bz = z + 400 + k / 20 * 40, y = v3.surfaceY(bx, bz);
-                assertEquals(v3.layers(bx, bz).at(y), v3.surface(bx, bz, y, Integer.MIN_VALUE, 4, voxel, null).top(), "voxel " + voxel);
+                if (v3.layers(bx, bz) != null) assertEquals(v3.layers(bx, bz).at(y), v3.surface(bx, bz, y, Integer.MIN_VALUE, 4, voxel, null).top(), "voxel " + voxel);
             }
         });
     }
 
-    /** Sand slides at the same slope whichever way it faces, and the line where it rains too much for dunes is frayed. */
-    @Test void dunesEndAtSlidingSandAndAtAFrayedLine() throws Exception {
+    /** A dune is sand whichever way it faces and however steep it is, and the line where it rains too much for dunes is
+     * frayed. That line is asked for in the Tanami: the sand seas that are known by name have dunes whatever the rain. */
+    @Test void dunesEndAtAFrayedLine() throws Exception {
         for (double rise : new double[] {0.62, 0.73}) for (double turn : new double[] {0, 45, 90}) {
             double east = rise * Math.cos(Math.toRadians(turn)), south = rise * Math.sin(Math.toRadians(turn));
             worlds(new double[] {-24.73, 15.47}, (dx, dz) -> 900 + dx * east + dz * south, ClimateSource.BWH, 30, 33, 45, WorldCoverSource.BARE, (v2, v3, x, z) -> {
@@ -389,10 +442,10 @@ class CanyonBedsTest {
                     int bx = x + k % 20 * 5, bz = z + k / 20 * 5;
                     if (v3.surface(bx, bz, v3.surfaceY(bx, bz), Integer.MIN_VALUE, 4, 1, null).top().is(Blocks.RED_SAND)) sand++;
                 }
-                assertEquals(rise < 0.675 ? 400 : 0, sand, rise + " towards " + turn);
+                assertEquals(400, sand, rise + " towards " + turn);
             });
         }
-        for (int rain : new int[] {130, 150, 170}) worlds(new double[] {-24.73, 15.47}, CanyonBedsTest::dunes, ClimateSource.BWH, 30, 33, rain, WorldCoverSource.BARE, (v2, v3, x, z) -> {
+        for (int rain : new int[] {130, 150, 170}) worlds(new double[] {-20.0, 131.0}, CanyonBedsTest::dunes, ClimateSource.BWH, 30, 33, rain, WorldCoverSource.BARE, (v2, v3, x, z) -> {
             int dunes = 0, all = 0;
             for (int k = 0; k < 900; k++) {
                 int bx = x + k % 30 * 97, bz = z + k / 30 * 97;
@@ -410,14 +463,14 @@ class CanyonBedsTest {
             assertTrue(tops(v3, x, z, 0, CanyonBedsTest::ribs) > 0.95);
             for (int level = 0; level <= 1; level++) {
                 double sand = tops(v3, x - 2600, z, level, s -> s.is(Blocks.RED_SAND));
-                assertTrue(sand > 0.95, "level " + level + " " + sand);
+                assertTrue(sand > 0.35, "level " + level + " " + sand);
             }
         });
     }
 
     /**
      * A quick stand-in of an island without a rock class asks for no elevation finer than its own level's and no climate row it does not
-     * hold, and still shows the lava the finished terrain has. Low islands, as sand on a reef, are no lava.
+     * hold, and still shows the lava the finished terrain has. Low islands no map knows, as sand on a reef, are no lava.
      */
     @Test void quickStandInsOfUnmappedIslandsReadNothingFine() throws Exception {
         var zoom = EarthGenerator.class.getDeclaredMethod("zoom", int.class);
@@ -426,7 +479,7 @@ class CanyonBedsTest {
             // Shrubland in a climate of dry summers, whose pale rock asks for lava too.
             boolean shrubs = cover == WorldCoverSource.SHRUBLAND;
             HttpServer chelsa = EarthForestPlacementTest.chelsa(2932, 2982, 3000, shrubs ? ClimateSource.CSA : ClimateSource.BSH);
-            double[] at = {17.07, -25.17};
+            double[] at = height > 100 ? new double[] {17.07, -25.17} : new double[] {1.87, -157.4};
             try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, at[0], at[1], (dx, dz) -> height, (dx, dz) -> cover);
                  var climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10))) {
                 var earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(at[0], at[1]), world.tiles, world.cover, climate, null);

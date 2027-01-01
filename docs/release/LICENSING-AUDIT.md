@@ -22,6 +22,8 @@ First checked on 2026-10-13 against the cubic engine branch (PR #2) and the feat
 | Rock map from GLiM via HydroATLAS (build 70) | OK | HydroATLAS CC BY 4.0, gridded GLiM CC BY 3.0; both credited, derived raster noted. The full-detail GLiM polygons state no license and are not used |
 | Volcano list from Wikidata (PR #460) | OK | CC0 1.0; credited, what is left out is noted. Coordinates only, bundled; nothing is fetched while the game runs |
 | Red ground map from NASA Blue Marble (build 70) | OK | Public domain; credited, no-endorsement line |
+| Dry country's rock from GSC Open File 5529, USGS DS 424 and DS 1052 via Macrostrat (new worlds) | OK | Open Government Licence - Canada, US public domain, Macrostrat CC BY 4.0; all credited, derived raster noted. Macrostrat's other sources are not read |
+| Tint and brightness of dry ground from NASA Blue Marble and the MODIS water mask (new worlds) | OK | Public domain; credited, no-endorsement line |
 | Soil carbon map from ISRIC SoilGrids 2.0 (build 70) | OK | CC BY 4.0; credited, derived raster noted |
 | Copernicus GLO-30 elevation fill (PR #22) | OK | Same license as the bundled crop; credited with the liability and no-endorsement lines |
 | River channels (PR #19) | **OK: JRC Global Surface Water v1.4** | JRC GSW is free without restriction of use, with a citation. HydroRIVERS' license forbids open redistribution of its data, so it can't ship in an LGPL mod (details below) |
@@ -80,6 +82,13 @@ Needs a decision or a code change (handed to the engine work, not changed here):
 - Red ground: NASA Blue Marble: Next Generation from NASA GIBS, public domain.
 - Soil: ISRIC SoilGrids 2.0, 5 km aggregated organic carbon 0-5 cm ([CC BY 4.0](https://www.isric.org/explore/soilgrids/faq-soilgrids)).
 - Done: all four credited in game, CREDITS.md and notices with the derived rasters noted. New worlds only, pinned as `earth.maps`.
+
+### Dry country's rock, tint and brightness (bundled, relief v3)
+- Code: `DryMaps`, three small PNGs in the jar (about 1.1 MB), baked by `minecraft/scripts/DryGroundMaps.java`. Nothing is downloaded while the game runs.
+- World: GSC Open File 5529 ([Open Government Licence - Canada](https://open.canada.ca/en/open-government-licence-canada)); North America: USGS Data Series 424, public domain. Both as vector tiles from Macrostrat ([CC BY 4.0](https://macrostrat.org/)); the baker reads only these two of its sources, by number, because others carry terms of their own.
+- United States: State Geologic Map Compilation, USGS Data Series 1052, public domain.
+- Colour: NASA Blue Marble: Next Generation and the MODIS Water Mask from NASA GIBS, public domain.
+- Done: credited in game, CREDITS.md and notices with the derived rasters noted.
 
 ### CHELSA V2.1 climatologies 1981-2010 (climate)
 - Code: `ClimateSource`, HTTP range reads from `https://zhc-c.s3.cloud.switch.ch/chelsav2/GLOBAL/...`.
