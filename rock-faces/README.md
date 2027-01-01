@@ -9,7 +9,8 @@ Before (integration) and after, at the real places. These are **drawings made by
 | [sugarloaf](sugarloaf.png), [preikestolen](preikestolen.png) | Pale granite walls |
 | [geiranger](geiranger.png) | Pale grey gneiss with dark streaks |
 | [etna](etna.png), [etnatop](etnatop.png), [maunaloa](maunaloa.png), [kilauea](kilauea.png), [fournaise](fournaise.png) | Painted stripes of lava are lobes that wind, fork and end in a rounded front |
+| [far-etna](far-etna.png), [far-maunaloa](far-maunaloa.png) | Maps, this round against the last: lava keeps its colour as voxels grow |
 | [moher](moher.png) | Bare from rim to foot. The height is the survey's and still too low |
-| [kallur](kallur.png), [latrabjarg](latrabjarg.png) | Basalt sea cliffs are dark from rim to foot, without a grey rim and foot |
+| [kallur](kallur.png), [latrabjarg](latrabjarg.png) | Basalt sea cliffs are dark from rim to foot, without a grey rim and foot. Green on the sand is the sea floor's growth from a later change, drawn without water |
 | [giza-close](giza-close.png), [i15-close](i15-close.png) | No single blocks of red sand |
 | [rushmore](rushmore.png), [civetta](civetta.png), [glarus](glarus.png) | For comparison: no granite where the map shows other rock |
