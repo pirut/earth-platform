@@ -336,7 +336,7 @@ class VanillaStructureSitesTest {
     @Test void wrecksAndRuinsEndUpWhereVanillaSetsThem() throws Exception {
         VanillaData data = VanillaData.get();
         Holder<Biome> ocean = data.registries.registryOrThrow(Registries.BIOME).getHolderOrThrow(Biomes.OCEAN);
-        int moved = 0;
+        int moved = 0, higher = 0;
         for (String id : List.of("minecraft:shipwreck", "minecraft:ocean_ruin_cold", "minecraft:ocean_ruin_warm")) {
             Structure structure = data.registries.registryOrThrow(Registries.STRUCTURE).get(ResourceLocation.parse(id));
             for (int seed = 0; seed < 24; seed++) {
@@ -353,9 +353,13 @@ class VanillaStructureSitesTest {
                 for (int k = 0; start == null && k < 4; k++) start = structures.placed(structure, new ChunkPos(3 * roll + k, -5 * roll));
                 assertNotNull(start, id);
                 for (StructurePiece piece : start.getPieces()) {
-                    int settled = (int) call(structures, "settled", structure, piece);
+                    int settled = (int) call(structures, "settled", structure, piece), highest = (int) call(structures, "highest", structure, piece);
+                    BoundingBox box = piece.getBoundingBox();
+                    boolean again = (box.minX() >> 4 != box.maxX() >> 4 || box.minZ() >> 4 != box.maxZ() >> 4);
+                    int tall = box.getYSpan();
+                    AtomicBoolean stands = new AtomicBoolean();
                     var level = new StructureLevel(null, data.registries.registryOrThrow(Registries.BIOME), new StructureLevel.Terrain() {
-                        @Override public BlockState block(int x, int y, int z) { return (y <= floor.applyAsInt(x, z) ? Blocks.STONE : y <= 62 ? Blocks.WATER : Blocks.AIR).defaultBlockState(); }
+                        @Override public BlockState block(int x, int y, int z) { return (stands.get() && y >= settled && y < settled + tall || y <= floor.applyAsInt(x, z) ? Blocks.STONE : y <= 62 ? Blocks.WATER : Blocks.AIR).defaultBlockState(); }
                         @Override public int ground(int x, int z) { return floor.applyAsInt(x, z); }
                         @Override public int water(int x, int z) { return 62; }
                         @Override public Holder<Biome> biome(int x, int y, int z) { return ocean; }
@@ -365,10 +369,22 @@ class VanillaStructureSitesTest {
                     catch (RuntimeException | LinkageError needsLevel) { /* it is set down before its blocks are placed */ }
                     assertEquals(((net.minecraft.world.level.levelgen.structure.TemplateStructurePiece) piece).templatePosition().getY(), settled, id + " " + roll);
                     moved++;
+                    if (!again) {
+                        assertEquals(settled, highest, id + " " + roll);
+                        continue;
+                    }
+                    // In the next chunk it is set down again, among the blocks it has by then.
+                    stands.set(true);
+                    try { piece.postProcess(level, null, structures.view(), RandomSource.create(roll), new BoundingBox(0, 0, 0, 0, 0, 0), start.getChunkPos(), at); }
+                    catch (RuntimeException | LinkageError needsLevel) { /* as above */ }
+                    int then = ((net.minecraft.world.level.levelgen.structure.TemplateStructurePiece) piece).templatePosition().getY();
+                    assertEquals(Math.max(settled, then), highest, id + " " + roll);
+                    if (then > settled) higher++;
                 }
             }
         }
         assertTrue(moved > 72, "no cluster of ruins among them: " + moved);
+        assertTrue(higher > 0, "no ruin ends up higher in its second chunk");
     }
 
     /** Ruins lie in clusters. Each is asked about for itself: how deep the water over it is, and what is built there. */
@@ -431,6 +447,93 @@ class VanillaStructureSitesTest {
             int then = read.get();
             for (int i = 0; i < 3; i++) structures.startsAt(at.x, at.z);
             assertEquals(then, read.get(), "kept for good");
+        }
+    }
+
+    /** A floor that hides a wreck once its data is there, and until then is so high that the wreck stands out of the water and is left out. */
+    private static Forwarding lacking(AtomicBoolean there, java.util.concurrent.atomic.AtomicLong lacks) {
+        return new Forwarding(host(null, () -> {}, (x, z) -> 100)) {
+            @Override public int ground(int x, int z) {
+                if (there.get()) return 40;
+                lacks.incrementAndGet();
+                return 60;
+            }
+            @Override public boolean drowns() { return true; }
+            @Override public long lackMark() { return lacks.get(); }
+            @Nullable @Override public java.util.function.BooleanSupplier lackedSince(long mark) {
+                if (lacks.get() == mark) return null;
+                return () -> {
+                    if (there.get()) return false;
+                    lacks.incrementAndGet();
+                    return true;
+                };
+            }
+        };
+    }
+
+    /** A thread has laid out a start without the data and told those who wait for it, but not yet taken it off the list, when the data comes. */
+    @Test void whoeverWaitedForAStartThatNoLongerHoldsLaysItOutAnew() throws Exception {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        Structure wreck = new Wreck(false);
+        AtomicBoolean there = new AtomicBoolean();
+        CountDownLatch reading = new CountDownLatch(1), read = new CountDownLatch(1), told = new CountDownLatch(1), on = new CountDownLatch(1);
+        var host = new Forwarding(lacking(there, new java.util.concurrent.atomic.AtomicLong())) {
+            @Override public int ground(int x, int z) {
+                if (!there.get()) {
+                    reading.countDown();
+                    try { read.await(); } catch (InterruptedException e) { throw new AssertionError(e); }
+                }
+                return super.ground(x, z);
+            }
+        };
+        VanillaStructures structures = over("minecraft:shipwrecks", wreck, host);
+        var field = VanillaStructures.class.getDeclaredField("computingStarts");
+        field.setAccessible(true);
+        var flights = (Map<?, ?>) field.get(structures);
+        var threads = Executors.newFixedThreadPool(2);
+        try {
+            var first = threads.submit(() -> structures.startOf(wreck, at.x, at.z));
+            assertTrue(reading.await(30, TimeUnit.SECONDS));
+            // Runs as the first thread says that it is done, before it goes on.
+            ((java.util.concurrent.CompletableFuture<?>) flights.values().iterator().next()).thenRun(() -> {
+                there.set(true);
+                told.countDown();
+                try { on.await(); } catch (InterruptedException e) { throw new AssertionError(e); }
+            });
+            read.countDown();
+            assertTrue(told.await(30, TimeUnit.SECONDS));
+            assertFalse(flights.isEmpty(), "still on the list");
+            assertNotNull(threads.submit(() -> structures.startOf(wreck, at.x, at.z)).get(30, TimeUnit.SECONDS), "by the floor as it is");
+            on.countDown();
+            first.get(30, TimeUnit.SECONDS);
+            assertTrue(flights.isEmpty());
+            assertNotNull(structures.startOf(wreck, at.x, at.z), "kept");
+        } finally {
+            read.countDown();
+            on.countDown();
+            threads.shutdownNow();
+        }
+    }
+
+    /** A wreck left out because of a floor that lacks data may be there after all, so a search does not say that there is none. */
+    @Test void aWreckLeftOutForWantOfDataIsNotTakenForNone() throws Exception {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        int x = at.getMiddleBlockX(), z = at.getMiddleBlockZ();
+        for (boolean server : new boolean[]{false, true}) {
+            Structure wreck = new Wreck(false);
+            AtomicBoolean there = new AtomicBoolean(), onServer = new AtomicBoolean();
+            VanillaStructures structures = over("minecraft:shipwrecks", wreck, lacking(there, new java.util.concurrent.atomic.AtomicLong()));
+            structures.serverThread(onServer::get);
+            assertNull(structures.startOf(wreck, at.x, at.z));
+            onServer.set(server);
+            assertEquals(new SurfaceGenerator.Located(null, null, false, true), structures.search(s -> s == wreck, x, z, 1), "on the server's thread: " + server);
+            there.set(true);
+            onServer.set(false);
+            assertNotNull(structures.startOf(wreck, at.x, at.z));
+            onServer.set(server);
+            SurfaceGenerator.Located found = structures.search(s -> s == wreck, x, z, 1);
+            assertSame(wreck, found.structure());
+            assertTrue(found.complete());
         }
     }
 
@@ -737,6 +840,9 @@ class VanillaStructureSitesTest {
         @Override public int seaLevel() { return to.seaLevel(); }
         @Override public Stream<Holder<Biome>> possibleBiomes() { return to.possibleBiomes(); }
         @Override public Predicate<List<BoundingBox>> sites() { return to.sites(); }
+        @Override public boolean drowns() { return to.drowns(); }
+        @Override public long lackMark() { return to.lackMark(); }
+        @Nullable @Override public java.util.function.BooleanSupplier lackedSince(long mark) { return to.lackedSince(mark); }
     }
 
     private static VanillaStructures.Host host(@Nullable Predicate<List<BoundingBox>> sites, Runnable reads, java.util.function.IntBinaryOperator height) {

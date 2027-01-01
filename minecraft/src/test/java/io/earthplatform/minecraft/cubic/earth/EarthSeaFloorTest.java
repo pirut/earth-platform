@@ -848,6 +848,13 @@ class EarthSeaFloorTest {
             }
             assertTrue(shore > last + 0.25, "sand at the shore: " + shore + ", and farther out: " + last);
             assertEquals(last, pinned.sand(x, world.homeZ + 12, 12, pinned.clean(x, world.homeZ + 12), 1), 0.1, "no beach goes down so deep");
+            // Nor does it end at one depth, which would be a line along the floor.
+            double above = pinned.sand(x, world.homeZ + 12, 0, pinned.clean(x, world.homeZ + 12), 1), strip = above - last;
+            for (int depth = 1; depth <= 14; depth++) {
+                double now = pinned.sand(x, world.homeZ + 12, depth, pinned.clean(x, world.homeZ + 12), 1);
+                assertTrue(now <= above && above - now < 0.45 * strip, "from " + above + " to " + now + " at the depth of " + depth);
+                above = now;
+            }
         }
     }
 

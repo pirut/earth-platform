@@ -549,7 +549,14 @@ final class VanillaStructures {
                     continue;
                 }
                 start = cached.value.orElse(null);
-                if (start == null || !wanted.test(start.start.getStructure())) continue;
+                if (start == null || !wanted.test(start.start.getStructure())) {
+                    // Left out by ground that lacks data, it is not known to be none.
+                    if (cached.good != null) {
+                        unknown = Math.min(unknown, c[0]);
+                        waiting = true;
+                    }
+                    continue;
+                }
                 if (!standsForLookup(start)) {
                     // A worker can have found it free since. Only one that is known to be refused is none.
                     if (start.site != null && !Boolean.FALSE.equals(start.site.free)) {
@@ -559,12 +566,20 @@ final class VanillaStructures {
                     continue;
                 }
             } else {
+                boolean passing;
                 try {
                     if (!startsIn(kind, chunkX, chunkZ)) continue;
-                    start = start(kind, chunkX, chunkZ);
+                    Kept<Optional<Start>> laid = laidOut(kind, chunkX, chunkZ);
+                    start = laid.value.orElse(null);
+                    passing = laid.good != null && (start == null || !wanted.test(start.start.getStructure()));
+                    if (start != null && !stands(start)) start = null;
                 }
                 catch (StartFailed | MissingTerrainException failed) { unknown = Math.min(unknown, c[0]); continue; } // asked again next time
                 catch (RuntimeException e) { if (isMissingTerrain(e)) { unknown = Math.min(unknown, c[0]); continue; } throw e; }
+                if (passing) {
+                    unknown = Math.min(unknown, c[0]);
+                    waiting = true;
+                }
                 if (start == null || !wanted.test(start.start.getStructure())) continue;
             }
             Structure structure = start.start.getStructure();
@@ -1113,25 +1128,41 @@ final class VanillaStructures {
      * {@link #MOST_START_FAILURES} non-terrain failure windows is a start given up and left out.
      * One laid out on ground that lacked data, or left out for it, is kept as long as that ground is.
      */
-    @Nullable private Start laid(Kind kind, int chunkX, int chunkZ) {
+    @Nullable private Start laid(Kind kind, int chunkX, int chunkZ) { return laidOut(kind, chunkX, chunkZ).value.orElse(null); }
+
+    private static final Kept<Optional<Start>> NO_START = new Kept<>(Optional.empty(), null);
+
+    /** {@link #laid} with how long that holds: for good, or while the ground it was judged by lacks data. */
+    private Kept<Optional<Start>> laidOut(Kind kind, int chunkX, int chunkZ) {
         long key = startKey(kind.index, chunkX, chunkZ);
-        Kept<Optional<Start>> cached = kept(starts, key);
-        if (cached != null) return cached.value.orElse(null);
-        // Reentrant calls from inside makeStart / synchronized(STARTS) must stay cache-only to avoid
-        // self-join deadlocks and AB-BA lock inversion across computingStarts and STARTS.
-        if (isReentrantStart()) return null;
-        CompletableFuture<Kept<Optional<Start>>> inFlight = computingStarts.get(key);
-        if (inFlight != null) return joined(inFlight, kind, chunkX, chunkZ);
-        StartFailure recent = startFailures.get(key);
-        if (recent != null && System.nanoTime() - recent.at < startRetryNanos) throw new StartFailed(null); // inside its backoff: not tried
-        CompletableFuture<Kept<Optional<Start>>> mine = new CompletableFuture<>();
-        inFlight = computingStarts.putIfAbsent(key, mine);
-        if (inFlight != null) return joined(inFlight, kind, chunkX, chunkZ);
+        while (true) {
+            Kept<Optional<Start>> cached = kept(starts, key);
+            if (cached != null) return cached;
+            // Reentrant calls from inside makeStart / synchronized(STARTS) must stay cache-only to avoid
+            // self-join deadlocks and AB-BA lock inversion across computingStarts and STARTS.
+            if (isReentrantStart()) return NO_START;
+            CompletableFuture<Kept<Optional<Start>>> flight = computingStarts.get(key);
+            if (flight == null) {
+                StartFailure recent = startFailures.get(key);
+                if (recent != null && System.nanoTime() - recent.at < startRetryNanos) throw new StartFailed(null); // inside its backoff: not tried
+                CompletableFuture<Kept<Optional<Start>>> mine = new CompletableFuture<>();
+                flight = computingStarts.putIfAbsent(key, mine);
+                if (flight == null) return layOut(key, mine, kind, chunkX, chunkZ);
+            }
+            // What this thread made of a start another one lays out would lack the same data.
+            Kept<Optional<Start>> made = joinUnwrapping(flight);
+            if (made.holds()) return made;
+            // The data has come since, so it is laid out anew, though the other thread may not have taken its own away yet.
+            computingStarts.remove(key, flight);
+        }
+    }
+
+    private Kept<Optional<Start>> layOut(long key, CompletableFuture<Kept<Optional<Start>>> mine, Kind kind, int chunkX, int chunkZ) {
         try {
             Kept<Optional<Start>> afterLock = kept(starts, key);
             if (afterLock != null) {
                 mine.complete(afterLock);
-                return afterLock.value.orElse(null);
+                return afterLock;
             }
             long mark = host.lackMark();
             Start made = null;
@@ -1179,7 +1210,7 @@ final class VanillaStructures {
             }
             Kept<Optional<Start>> kept = keep(starts, key, new Kept<>(Optional.ofNullable(made), good));
             mine.complete(kept);
-            return kept.value.orElse(null);
+            return kept;
         } finally {
             if (!mine.isDone()) {
                 mine.completeExceptionally(new IllegalStateException("single-flight terminated without completion"));
@@ -1190,12 +1221,6 @@ final class VanillaStructures {
 
     /** The set index, which no set has, of the keys for starts on ground that lacked data. */
     private static final int PASSING = 0xFFFFF;
-
-    /** The start another thread is laying out. What this one makes of it lacks the same data; has that come meanwhile, it is laid out anew. */
-    @Nullable private Start joined(CompletableFuture<Kept<Optional<Start>>> flight, Kind kind, int chunkX, int chunkZ) {
-        Kept<Optional<Start>> made = joinUnwrapping(flight);
-        return made.holds() ? made.value.orElse(null) : laid(kind, chunkX, chunkZ);
-    }
 
     private static <T> T joinUnwrapping(CompletableFuture<T> future) {
         try {
@@ -1330,10 +1355,23 @@ final class VanillaStructures {
     /** Whether any part of a wreck or ruin reaches over the water it lies in, or takes the place of its topmost block, once vanilla has set it on the floor. */
     private boolean standsOut(StructureStart made) {
         for (StructurePiece piece : made.getPieces()) {
-            BlockPos middle = piece.getBoundingBox().getCenter();
-            if (settled(made.getStructure(), piece) + piece.getBoundingBox().getYSpan() > host.water(middle.getX(), middle.getZ())) return true;
+            BoundingBox box = piece.getBoundingBox();
+            BlockPos middle = box.getCenter();
+            if (highest(made.getStructure(), piece) + box.getYSpan() > host.water(middle.getX(), middle.getZ())) return true;
         }
         return false;
+    }
+
+    /**
+     * The highest that vanilla sets any part of a piece at. It sets a ruin down anew in every chunk it reaches into, and from the second on
+     * the ruin's own blocks are under it, so it hangs over nothing and that part is not lowered.
+     */
+    private int highest(Structure structure, StructurePiece piece) {
+        int settled = settled(structure, piece);
+        BoundingBox box = piece.getBoundingBox();
+        if (!(structure instanceof OceanRuinStructure && piece instanceof TemplateStructurePiece part)
+                || box.minX() >> 4 == box.maxX() >> 4 && box.minZ() >> 4 == box.maxZ() >> 4) return settled;
+        return Math.max(settled, host.ground(part.templatePosition().getX(), part.templatePosition().getZ()) + 1);
     }
 
     /**

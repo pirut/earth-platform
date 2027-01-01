@@ -40,6 +40,13 @@ final class ReefWaters {
     /** Metres over open water after which a way counts as free, the rays looked along, and the most of the floor's points each is followed. */
     static final double FREE = 10_000;
     private static final int RAYS = 16, FARTHEST = 160;
+    private static final double[] RAY_X = new double[RAYS], RAY_Z = new double[RAYS];
+    static {
+        for (int ray = 0; ray < RAYS; ray++) {
+            RAY_X[ray] = Math.cos(ray * 2 * Math.PI / RAYS);
+            RAY_Z[ray] = Math.sin(ray * 2 * Math.PI / RAYS);
+        }
+    }
     /** The floor's points from one whose ways are looked along to the next. */
     private static final int APART = 4;
     /** Such points each way in a square whose ways are looked along together, for they cross the same water, and the cells that takes. */
@@ -94,6 +101,9 @@ final class ReefWaters {
         @Nullable private float[] ways;
         private int closeX, closeZ;
         @Nullable private float[] closes;
+        /** {@link #outside} at the place asked for last, which the floor asks for more than once; not if it lacked data. */
+        private double outX = Double.NaN, outZ, out;
+        private boolean lacks;
     }
 
     /** How clear the water is at a point, 0 to 1, by the sea round it. @param warmest mean of the warmest quarter, in degrees */
@@ -141,7 +151,7 @@ final class ReefWaters {
     }
 
     /** {@link MuddyCoasts} at a place. */
-    double mud(double x, double z, Spot spot) { return round(x, z, spot).mud; }
+    double mud(double x, double z) { return mud.at(x, z); }
 
     /**
      * How surely a coast faces the sea, 0 to 1: off a straight one the half of the round before it is all sea. In San Francisco Bay, off Mumbai and
@@ -181,10 +191,15 @@ final class ReefWaters {
     private double outside(double x, double z, Spot spot) {
         double ocean = SeaFloor.ramp(spot.round.open, 0.6, 0.72);
         if (ocean == 1) return 1;
+        if (spot.outX == x && spot.outZ == z) return spot.out;
+        spot.lacks = false;
         double unenclosed = unenclosed(way(x, z, spot));
         // However open it looks from the points wide apart: all of them can lie in the water, and a wall run between them.
         if (unenclosed > 0) unenclosed = Math.min(unenclosed, unenclosed(close(x, z, spot)));
-        return ocean + (1 - ocean) * unenclosed;
+        spot.out = ocean + (1 - ocean) * unenclosed;
+        spot.outX = spot.lacks ? Double.NaN : x;
+        spot.outZ = z;
+        return spot.out;
     }
 
     private Round round(double x, double z, Spot spot) {
@@ -201,6 +216,7 @@ final class ReefWaters {
                 lasts &= made.good() == null;
             }
             spot.nine = lasts ? nine : null;
+            if (!lasts) spot.outX = Double.NaN;
             spot.ix = ix;
             spot.iz = iz;
         }
@@ -238,6 +254,7 @@ final class ReefWaters {
                 lasts &= made.good() == null;
             }
             spot.ways = lasts ? nine : null;
+            spot.lacks |= !lasts;
             spot.wayX = ix;
             spot.wayZ = iz;
         }
@@ -262,6 +279,7 @@ final class ReefWaters {
                 lasts &= made.good() == null;
             }
             spot.closes = lasts ? nine : null;
+            spot.lacks |= !lasts;
             spot.closeX = ix;
             spot.closeZ = iz;
         }
@@ -317,7 +335,7 @@ final class ReefWaters {
         if (!masks.water(ox, oz)) return -1;
         double most = Math.min(farthest, FREE / scale.metresPerBlock((ox + 0.5) * SeaFloor.STEP, (oz + 0.5) * SeaFloor.STEP) / SeaFloor.STEP), sum = 0;
         for (int ray = 0; ray < RAYS; ray++) {
-            double dx = Math.cos(ray * 2 * Math.PI / RAYS), dz = Math.sin(ray * 2 * Math.PI / RAYS);
+            double dx = RAY_X[ray], dz = RAY_Z[ray];
             int k = 1;
             while (k <= most) {
                 int x = Mth.floor(ox + 0.5 + k * dx), z = Mth.floor(oz + 0.5 + k * dz);

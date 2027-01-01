@@ -8711,18 +8711,19 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** A lagoon that stands over the sea has neither harbour nor tide. What can fill it with mud is a great river. */
-    private double lagoonClean(int x, int z) { return 1 - reefWaters.mud(x + 0.5, z + 0.5, reefAt.get()); }
+    private double lagoonClean(int x, int z) { return 1 - reefWaters.mud(x + 0.5, z + 0.5); }
 
-    /** Blocks from the shore within which a beach's sand goes on under the water, from which there is none of it, and how deep that is at most. */
+    /** Blocks from the shore within which a beach's sand goes on under the water, and from which there is none of it. */
     private static final double STRAND = 30, OFF_STRAND = 75;
-    private static final int STRAND_FOOT = 8;
+    /** The same by depth: the sand thins out from the one, and ends at the other. */
+    private static final int STRAND_FALLS = 5, STRAND_FOOT = 9;
 
     /** How much of a soft floor is sand, by {@link #clean} there, which has to be asked first: {@link ReefWaters#sand}, and the strip along a beach. */
     double sand(int x, int z, int depth, double clean, int voxel) {
         ReefWaters.Spot at = reefAt.get();
         double sand = reefWaters.sand(x + 0.5, z + 0.5, clean, at);
-        if (sand == 1 || depth > STRAND_FOOT) return sand;
-        double beach = reefWaters.beach(x + 0.5, z + 0.5, at);
+        if (sand == 1 || depth >= STRAND_FOOT) return sand;
+        double beach = reefWaters.beach(x + 0.5, z + 0.5, at) * (1 - SeaFloor.ramp(depth, STRAND_FALLS, STRAND_FOOT));
         return beach <= sand ? sand : Math.max(sand, beach * (1 - SeaFloor.ramp(seaFloorAt(x, z, voxel).shore, STRAND, OFF_STRAND)));
     }
 

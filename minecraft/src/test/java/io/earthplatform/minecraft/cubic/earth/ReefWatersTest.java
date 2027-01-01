@@ -184,7 +184,7 @@ class ReefWatersTest {
             new Floor("Lisbon, Tagus", Bed.MUD, Life.LITTLE, 0.45, 1, new ReefWaters.Round(0, 0, 0.25f, 0.35f, 0, 0, 0), 16.55, 21.17, 679),
             new Floor("Arcachon", Bed.MUD, Life.LITTLE, 0.58, 1, new ReefWaters.Round(0, 0.07f, 0.39f, 0.53f, 0, 0, 0), 14.25, 20.45, 890),
             new Floor("Mumbai", Bed.MUD, Life.LITTLE, 0.68, 1, new ReefWaters.Round(0, 0, 0.57f, 0.75f, 0, 0, 0), 26.55, 28.06, 2622),
-            new Floor("Hong Kong", Bed.MUD, Life.LITTLE, 0.18, 0.37, new ReefWaters.Round(0, 0.01f, 0.28f, 0.47f, 0, 0.07f, 0.94f), 23.16, 28.27, 2191),
+            new Floor("Hong Kong", Bed.MUD, Life.LITTLE, 0.18, 0.37, new ReefWaters.Round(0, 0.01f, 0.28f, 0.47f, 0, 0.07f, 0), 23.16, 28.27, 2191),
             new Floor("Shanghai", Bed.MUD, Life.LITTLE, 0.05, 0.15, new ReefWaters.Round(0, 0, 0.01f, 0.02f, 0, 0, 1), 16.6, 26.76, 1408),
             new Floor("Yangtze mouth", Bed.MUD, Life.LITTLE, 0.48, 0.72, new ReefWaters.Round(0, 0, 0.54f, 0.62f, 0, 0, 1), 16.35, 26.35, 1266),
             new Floor("Tokyo Bay", Bed.MUD, Life.LITTLE, 0.36, 0.54, new ReefWaters.Round(0, 0.09f, 0.43f, 0.8f, 0.01f, 0, 0), 15.69, 24.88, 1533),
@@ -206,7 +206,7 @@ class ReefWatersTest {
             new Floor("Orinoco", Bed.MUD, Life.LITTLE, 0.05, 0.15, new ReefWaters.Round(0, 0, 0, 0.01f, 0, 0, 1), 25.95, 26.74, 2192),
             new Floor("Danube", Bed.MUD, Life.LITTLE, 0.92, 1, new ReefWaters.Round(0.3f, 0.54f, 0.83f, 1, 0.57f, 0, 1), 12.55, 22.45, 280),
             new Floor("Po", Bed.MUD, Life.LITTLE, 0.65, 1, new ReefWaters.Round(0.03f, 0.47f, 0.96f, 1, 0.26f, 0, 1), 15.35, 23.45, 714),
-            new Floor("Karachi", Bed.MIXED, Life.SOME, 0.68, 1, new ReefWaters.Round(0, 0, 0.58f, 0.98f, 0, 0, 0.51f), 26.05, 29.54, 174),
+            new Floor("Karachi", Bed.MIXED, Life.SOME, 0.68, 1, new ReefWaters.Round(0, 0, 0.58f, 0.98f, 0, 0, 0.29f), 26.05, 29.54, 174),
             new Floor("Monterey", Bed.SAND, Life.KELP, 0.5, 0.68, new ReefWaters.Round(0.54f, 0.57f, 0.61f, 0.97f, 0.58f, 0.01f, 0), 12.85, 14.75, 517),
             new Floor("Cape Town", Bed.SAND, Life.KELP, 0.68, 1, new ReefWaters.Round(0.45f, 0.52f, 0.62f, 0.98f, 0.57f, 0.07f, 0), 16.25, 18.86, 910),
             new Floor("Kommetjie", Bed.SAND, Life.KELP, 0.76, 1, new ReefWaters.Round(0.55f, 0.62f, 0.67f, 1, 0.62f, 0.05f, 0), 16.35, 18.55, 797),
@@ -295,6 +295,12 @@ class ReefWatersTest {
         // Galveston's beach and Corpus Christi, Tampa Bay, Florida Bay, Apalachicola, Shark Bay, Arguin, Rimini, Chennai, Goa, the Lido.
         for (double[] at : new double[][] {{29.25, -94.8}, {27.75, -97.3}, {27.7, -82.55}, {24.95, -80.9}, {29.65, -85.0}, {-25.8, 113.8}, {19.8, -16.4}, {44.07, 12.6}, {13.05, 80.3}, {15.55, 73.74}, {45.41, 12.39}})
             assertTrue(MuddyCoasts.at(at[0], at[1]) < 0.35, "none at " + at[0] + ", " + at[1] + ": " + MuddyCoasts.at(at[0], at[1]));
+        // The beaches by the towns beside those rivers: Alexandria's, Port Said and Ras El Bar, Vung Tau and Ho Coc, Dauphin Island and Crystal Beach, Mayaro,
+        // Mafia, Hong Kong's and Macau's, Do Son, Bang Saen, Ngwesaung and Chaung Tha, Kuakata, Suryalanka, Mandvi, Rosolina Mare and Lido di Volano.
+        for (double[] at : new double[][] {{31.235, 29.95}, {31.1, 29.76}, {31.29, 30.02}, {31.27, 32.3}, {31.52, 31.84}, {10.33, 107.09}, {10.5, 107.47}, {30.25, -88.11}, {29.45, -94.64}, {10.27, -61.0},
+                {-7.91, 39.65}, {-7.97, 39.77}, {22.236, 114.197}, {22.23, 113.95}, {22.12, 113.57}, {20.7, 106.79}, {13.28, 100.92}, {16.85, 94.39}, {16.97, 94.45}, {21.81, 90.12}, {15.84, 80.5},
+                {22.82, 69.35}, {45.13, 12.33}, {44.8, 12.28}})
+            assertTrue(MuddyCoasts.at(at[0], at[1]) < 0.12, "a beach at " + at[0] + ", " + at[1] + ": " + MuddyCoasts.at(at[0], at[1]));
         double last = MuddyCoasts.at(-17, 178);
         assertEquals(0, last);
         // No line at its edge, nor where the degrees of longitude begin again.
