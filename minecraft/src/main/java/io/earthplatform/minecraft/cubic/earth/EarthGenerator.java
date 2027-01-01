@@ -1294,8 +1294,10 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Level 0 stands for cubes: one-block voxels, read like far level 1. */
     @Override protected void farGround(int level, int x, int z, int[] out) {
+        long mark = lackMark();
         farGround(elevation(zoom(Math.max(1, level)), 1 << level), level, x, z, out);
-        if (level == 0 && fields != null) sampledGrounds.get().keep(x, z, out[0]);
+        // A height made while data was missing is made again, not kept for the columns beside it.
+        if (level == 0 && fields != null && lackMark() == mark) sampled().keep(x, z, out[0]);
     }
 
     /**
@@ -1306,6 +1308,10 @@ public class EarthGenerator extends SurfaceGenerator {
         // Room for the 18 by 18 columns a cube column or a far column samples, each in a place of its own.
         private final int[] xs = new int[2048], zs = new int[2048], ys = new int[2048];
         private final boolean[] held = new boolean[2048];
+        /** The {@link Age} these were made in. */
+        private final int made;
+
+        Sampled(int made) { this.made = made; }
 
         private static int slot(int x, int z) { return x & 63 | (z & 31) << 6; }
 
@@ -1318,10 +1324,17 @@ public class EarthGenerator extends SurfaceGenerator {
         }
     }
 
-    private final ThreadLocal<Sampled> sampledGrounds = ThreadLocal.withInitial(Sampled::new);
+    private final ThreadLocal<Sampled> sampledGrounds = new ThreadLocal<>();
+
+    private Sampled sampled() {
+        int now = age();
+        Sampled sampled = sampledGrounds.get();
+        if (sampled == null || sampled.made != now) sampledGrounds.set(sampled = new Sampled(now));
+        return sampled;
+    }
 
     private int groundBeside(int x, int z) {
-        Sampled sampled = sampledGrounds.get();
+        Sampled sampled = sampled();
         int at = Sampled.slot(x, z);
         return sampled.held[at] && sampled.xs[at] == x && sampled.zs[at] == z ? sampled.ys[at] : surfaceY(x, z);
     }
@@ -7440,7 +7453,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 return new FieldRules.Lookup() {
                     @Override public FieldShapes.Hit at(double latitude, double longitude) { return area.at(latitude, longitude); }
                     @Override public FieldShapes.Hit at(double latitude, double longitude, double reach) { return area.at(latitude, longitude, reach); }
-                    @Override public boolean eastWest(String name) { return area.eastWest(name); }
+                    @Override public void settle() { area.settle(); }
                 };
             }
 
@@ -8990,7 +9003,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 FieldRules rules = fields;
                 if (rules != null) {
                     Surface plot = rules.cropland(x, z, t, local.rain(), slope, rocky != null, voxel, quick(), plains, () -> hillside(x, z));
-                    if (plot != null) return voxel == 1 ? rules.edged(plot, x, z, this::groundBeside, this::fieldsOpen) : plot;
+                    if (plot != null) return voxel == 1 ? rules.edged(plot, x, z, this::groundBeside) : plot;
                 }
                 if (cliff) return rock(x, z, y, voxel);
                 // Farmland in a dry climate is watered, as along the Nile, the Indus and in the Imperial Valley: lush and green.
@@ -9024,7 +9037,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 FieldRules rules = fields;
                 if (rules == null) return made;
                 Surface meadow = rules.pasture(made, x, z, t, local.rain(), voxel, quick(), () -> hillside(x, z));
-                return voxel == 1 ? rules.edged(meadow, x, z, this::groundBeside, this::fieldsOpen) : meadow;
+                return voxel == 1 ? rules.edged(meadow, x, z, this::groundBeside) : meadow;
             }
             case WorldCoverSource.BARE -> {
                 // Bare ground low by the sea is beach and dune, as Whitehaven's silica sand, not rock: the beach rule

@@ -8,7 +8,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Which farm field a point is in, and how far that field's edge is: Fields of The World's predicted
@@ -39,21 +38,20 @@ public final class FieldShapes implements AutoCloseable {
      * @param id         a number for the field, the same from every tile and session, for choosing its crop
      * @param name       the data's own name for the field, or null outside every field
      * @param edgeMetres metres to the field's edge, at most {@link #REACH}; 0 outside every field
+     * @param eastWest   whether the box round the whole field is wider from east to west than from north to south. A
+     *                   field that a tile cut needs {@link Area#settle} for it; until then its number decides.
      */
-    public record Hit(long id, String name, double edgeMetres) {
+    public record Hit(long id, String name, double edgeMetres, boolean eastWest) {
         public static final Hit NONE = new Hit(0, null, 0);
+        public Hit(long id, String name, double edgeMetres) { this(id, name, edgeMetres, true); }
         public boolean inField() { return name != null; }
     }
 
-    /** Tiles a field is followed through, at most, to learn its shape: far past any field's size. */
+    /** Tiles a field is followed through, at most, to learn its shape: far past any real field's size. */
     private static final int MOST_PARTS = 32;
-    /** Fields whose long side is remembered, past which all are forgotten and worked out again. */
-    private static final int MOST_AXES = 1 << 16;
 
     private final FieldArchive archive;
     private final int zoom;
-    /** By name, whether each field asked about is longer from east to west than from north to south. */
-    private final ConcurrentHashMap<String, Boolean> axes = new ConcurrentHashMap<>();
 
     /** The host answered, but what it sent does not read as the field file: asking again is unlikely to help. */
     public static final class Unreadable extends MissingTerrainException {
@@ -96,7 +94,7 @@ public final class FieldShapes implements AutoCloseable {
         long world = (1L << zoom) * FieldTile.EXTENT;
         // Past the map's own limit there are no tiles, and so no fields.
         double top = Math.min(north, LIMIT), bottom = Math.max(south, -LIMIT);
-        if (bottom > top) return new Area(this, world, south, west, north, east, 0, 0, 0, 0, List.of());
+        if (bottom > top) return new Area(this, null, world, south, west, north, east, 0, 0, 0, 0, List.of());
         double reach = REACH / metresPerUnit(Math.max(Math.abs(top), Math.abs(bottom)), world) + 1;
         int x0 = tile(column(west, world) - reach), x1 = tile(column(east, world) + reach);
         int y0 = Math.max(0, tile(row(top, world) - reach)), y1 = Math.min((1 << zoom) - 1, tile(row(bottom, world) + reach));
@@ -110,23 +108,15 @@ public final class FieldShapes implements AutoCloseable {
             loads.add(() -> tiles[at] = archive.tile(edition, zoom, x, y));
         }
         RangeFiles.all(loads);
-        return new Area(this, world, south, west, north, east, x0, y0, wide, high, List.of(tiles));
+        return new Area(this, edition, world, south, west, north, east, x0, y0, wide, high, List.of(tiles));
     }
 
     /**
-     * Whether the whole of the field in this tile is longer from east to west than from north to south. Its parts are
-     * followed through every tile it was cut by, so the answer is the same from whichever of them it is asked.
+     * Whether the whole of the field in this tile is wider from east to west than from north to south. Its parts are
+     * followed through every tile it was cut by, so the answer is the same from whichever of them it is asked. Null
+     * for one that goes through more than {@link #MOST_PARTS} tiles, whichever is asked.
      */
-    private boolean eastWest(String name, int tx, int ty) {
-        try {
-            return span(archive.edition(), name, tx, ty);
-        } catch (RangeFiles.EditionChanged replaced) {
-            try { return span(archive.edition(), name, tx, ty); }
-            catch (RangeFiles.EditionChanged again) { throw new MissingTerrainException(again.getMessage()); }
-        }
-    }
-
-    private boolean span(FieldArchive.Edition edition, String name, int tx, int ty) {
+    private Boolean span(FieldArchive.Edition edition, String name, int tx, int ty) {
         int across = 1 << zoom;
         double west = Double.MAX_VALUE, east = -Double.MAX_VALUE, north = Double.MAX_VALUE, south = -Double.MAX_VALUE;
         // Tiles by their place from the first one, x in the high half, so that a field over the date line stays whole.
@@ -145,6 +135,7 @@ public final class FieldShapes implements AutoCloseable {
                 if ((field.cutSides & FieldTile.EAST) != 0) next(found, dx + 1, dy);
                 if ((field.cutSides & FieldTile.NORTH) != 0) next(found, dx, dy - 1);
                 if ((field.cutSides & FieldTile.SOUTH) != 0) next(found, dx, dy + 1);
+                if (found.size() > MOST_PARTS) return null;
             }
         }
         return east - west >= south - north;
@@ -152,7 +143,7 @@ public final class FieldShapes implements AutoCloseable {
 
     private static void next(List<Long> found, int dx, int dy) {
         long at = (long) dx << 32 | dy & 0xFFFFFFFFL;
-        if (found.size() < MOST_PARTS && !found.contains(at)) found.add(at);
+        if (!found.contains(at)) found.add(at);
     }
 
     private static int tile(double units) { return (int) Math.floor(units / FieldTile.EXTENT); }
@@ -194,6 +185,10 @@ public final class FieldShapes implements AutoCloseable {
     /** The fields over one box, ready to answer column by column. Immutable, and safe on any thread. */
     public static final class Area {
         private final FieldShapes shapes;
+        private final FieldArchive.Edition edition;
+        private final List<FieldTile> tiles;
+        /** The long sides of the cut fields, once {@link #settle} has found them. */
+        private volatile Map<FieldTile.Field, Boolean> settled = Map.of();
         private final double south, west, north, east;
         private final int x0, y0, wide, high;
         private final long world;
@@ -201,9 +196,11 @@ public final class FieldShapes implements AutoCloseable {
         private final Piece[][][] index;
         private final List<String> names;
 
-        private Area(FieldShapes owner, long world, double south, double west, double north, double east, int x0, int y0, int wide, int high,
+        private Area(FieldShapes owner, FieldArchive.Edition edition, long world, double south, double west, double north, double east, int x0, int y0, int wide, int high,
                      List<FieldTile> tiles) {
             this.shapes = owner;
+            this.edition = edition;
+            this.tiles = tiles;
             this.world = world;
             this.south = south;
             this.west = west;
@@ -241,25 +238,28 @@ public final class FieldShapes implements AutoCloseable {
         public List<String> names() { return names; }
 
         /**
-         * Whether the field of this name, one of {@link #names}, is longer from east to west than from north to south,
-         * by the box round the whole field. Worked out once for each field; it may read further tiles.
+         * Finds the long sides of the fields in the box that a tile cut, which may read further tiles: {@link #at}
+         * never does. Throws where one cannot be had; those found before it are kept.
          */
-        public boolean eastWest(String name) {
-            Boolean known = shapes.axes.get(name);
-            if (known != null) return known;
-            for (int t = 0; t < index.length; t++) {
-                for (Piece[] cell : index[t]) {
-                    if (cell == null) continue;
-                    for (Piece piece : cell) {
-                        if (!piece.shape.name.equals(name)) continue;
-                        boolean along = shapes.eastWest(name, x0 + t % wide, y0 + t / wide);
-                        if (shapes.axes.size() >= MOST_AXES) shapes.axes.clear();
-                        shapes.axes.put(name, along);
-                        return along;
+        public void settle() {
+            Map<FieldTile.Field, Boolean> found = new java.util.HashMap<>();
+            try {
+                for (int t = 0; t < tiles.size(); t++) {
+                    int tx = x0 + t % wide, ty = y0 + t / wide;
+                    double left = column(west, world) - (double) tx * FieldTile.EXTENT, right = column(east, world) - (double) tx * FieldTile.EXTENT;
+                    double top = row(north, world) - (double) ty * FieldTile.EXTENT, bottom = row(south, world) - (double) ty * FieldTile.EXTENT;
+                    for (FieldTile.Field field : tiles.get(t).fields) {
+                        if (field.cutSides == 0 || field.maxX < left || field.minX > right || field.maxY < top || field.minY > bottom) continue;
+                        Boolean along = shapes.span(edition, field.name, tx, ty);
+                        if (along != null) found.put(field, along);
                     }
                 }
+            } catch (RangeFiles.EditionChanged replaced) {
+                // The square is asked for again, and reads the new file from the start.
+                throw new MissingTerrainException(replaced.getMessage());
+            } finally {
+                settled = found;
             }
-            return true;
         }
 
         /**
@@ -289,9 +289,19 @@ public final class FieldShapes implements AutoCloseable {
             if (here == null) return Hit.NONE;
             // Two predictions can overlap; the first name wins, whatever order the tiles arrived in.
             for (Piece piece : here) {
-                if (piece.field.contains(x, y)) return new Hit(piece.shape.id, piece.shape.name, reachMetres > 0 ? edge(piece.shape, tx, ty, x, y, latitude, Math.min(reachMetres, REACH)) : REACH);
+                if (piece.field.contains(x, y)) return new Hit(piece.shape.id, piece.shape.name, reachMetres > 0 ? edge(piece.shape, tx, ty, x, y, latitude, Math.min(reachMetres, REACH)) : REACH,
+                        eastWest(piece));
             }
             return Hit.NONE;
+        }
+
+        /** A field no side of its tile cuts is all there, and its own box tells. */
+        private boolean eastWest(Piece piece) {
+            FieldTile.Field field = piece.field;
+            if (field.cutSides == 0) return field.maxX - field.minX >= field.maxY - field.minY;
+            Boolean known = settled.get(field);
+            // The one fixed answer for a field whose shape is not to be had.
+            return known != null ? known : (piece.shape.id >>> 33 & 1) == 0;
         }
 
         private double edge(Shape shape, int tx, int ty, double x, double y, double latitude, double reach) {
