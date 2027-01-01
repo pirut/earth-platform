@@ -858,6 +858,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     private void fillFarColumn(int level, int columnX, int columnZ, FarColumn out, boolean packets,
                                boolean materialize, boolean dense, boolean preview, FarGrid grid) {
         out.packet = null;
+        out.depths = null;
         out.provisional = false;
         int v = 1 << level, width = 16 * v, x0 = columnX * width, z0 = columnZ * width, half = v >> 1;
         // Level 0 shares the exact 18x18 ground + 16x16 surface + layers cache with near cubes.
@@ -875,8 +876,9 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             for (int j = 0; j < 18; j++) for (int i = 0; i < 18; i++) {
                 if (preview) previewGround(level, x0 + (i - 1) * v + half, z0 + (j - 1) * v + half, sample);
                 else farGround(level, x0 + (i - 1) * v + half, z0 + (j - 1) * v + half, sample);
-                // Far below a water surface nothing shows, so deep seabeds are raised to save sections.
-                int floor = sample[1] == DRY ? Integer.MIN_VALUE : sample[1] - width;
+                // Far below a water surface nothing shows, so deep seabeds are raised to save sections, but not to where the
+                // water over them would look shallower than it does a level further out.
+                int floor = sample[1] == DRY ? Integer.MIN_VALUE : sample[1] - Math.max(width, FarColumn.DEEPEST);
                 ground[j * 18 + i] = Math.max(sample[0], floor);
                 water[j * 18 + i] = sample[1];
             }
@@ -968,6 +970,11 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         for (int cz = 0; cz < 16; cz++) for (int cx = 0; cx < 16; cx++) {
             int g = (cz + 1) * 18 + cx + 1;
             out.drops[cz * 16 + cx] = drop(ground[g], water[g], base, v);
+            // At one block to a voxel the voxels say it themselves.
+            if (v > 1 && water[g] != DRY && water[g] > ground[g] && !ice[cz * 16 + cx]) {
+                if (out.depths == null) out.depths = new byte[256];
+                out.depths[cz * 16 + cx] = (byte) Math.min(255L, (long) water[g] - ground[g]);
+            }
         }
         boolean ranTrees = !preview && (giants || (v <= 4 && (anyTrees || mayHaveTreesNear(x0, z0, width))));
         // Sample the surface and its material boundaries. Exceptionally fragmented columns

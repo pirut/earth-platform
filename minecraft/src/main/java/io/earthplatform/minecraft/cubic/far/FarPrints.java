@@ -176,8 +176,15 @@ final class FarPrints {
 
     /** A 64-bit fingerprint of a column's contents, in whichever form it is sent. */
     static long of(io.earthplatform.minecraft.cubic.net.CubePayloads.FarColumnData column) {
-        return column.compact() ? of(column.bottom(), List.of(column.packet()), column.drops()) ^ 0x52554E53L
-                : of(column.bottom(), column.sections(), column.drops());
+        return withDepths(column.compact() ? of(column.bottom(), List.of(column.packet()), column.drops()) ^ 0x52554E53L
+                : of(column.bottom(), column.sections(), column.drops()), column.deep() ? column.depths() : null);
+    }
+
+    /** A column's fingerprint carried on with its water's depths, which can change where no voxel does. */
+    static long withDepths(long print, @Nullable byte[] depths) {
+        if (depths == null) return print;
+        for (int i = 0; i + 8 <= depths.length; i += 8) print = mix(print ^ (long) LONGS.get(depths, i));
+        return print;
     }
 
     /** Direct structural fingerprint of an in-memory column without forcing wire byte serialization. */

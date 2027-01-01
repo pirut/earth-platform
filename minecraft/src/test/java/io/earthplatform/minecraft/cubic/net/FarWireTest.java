@@ -38,6 +38,32 @@ class FarWireTest {
         }
     }
 
+    @Test void theDepthOfAColumnsWaterGoesOnlyToClientsThatKnowIt() {
+        byte[] depths = new byte[256];
+        for (int i = 0; i < 256; i++) depths[i] = (byte) (i * 7);
+        long key = Far.key(5, 12, -9);
+        var deep = new CubePayloads.FarColumnData(key, -3, List.of(new byte[] {1, 2, 3}), new short[256], new byte[0], true, depths);
+        var flat = new CubePayloads.FarColumnData(key, -3, List.of(new byte[] {1, 2, 3}), new short[256], true);
+        assertTrue(deep.deep() && !flat.deep());
+        // The older payload says nothing of it, byte for byte.
+        var old = buffer();
+        var now = buffer();
+        CubePayloads.FarColumnData.CODEC.encode(old, flat);
+        CubePayloads.FarColumnData.CODEC.encode(now, deep);
+        assertEquals(old, now);
+        assertFalse(CubePayloads.FarColumnData.CODEC.decode(now).deep());
+        var buffer = buffer();
+        CubePayloads.FarDeepColumn.CODEC.encode(buffer, new CubePayloads.FarDeepColumn(deep));
+        assertEquals(old.writerIndex() + 256, buffer.readableBytes());
+        var back = CubePayloads.FarDeepColumn.CODEC.decode(buffer).column();
+        assertEquals(0, buffer.readableBytes());
+        assertEquals(key, back.key());
+        assertTrue(back.preview());
+        assertArrayEquals(depths, back.depths());
+        assertArrayEquals(new byte[] {1, 2, 3}, back.sections().get(0));
+        assertThrows(IllegalArgumentException.class, () -> CubePayloads.FarDeepColumn.CODEC.encode(buffer(), new CubePayloads.FarDeepColumn(flat)));
+    }
+
     @Test void scaleSaysWhetherStandInsAreToBeHad() {
         for (String projectionId : new String[] {MercatorGrid.PROJECTION_ID, BteDymaxionProjection.PROJECTION_ID}) {
             for (boolean previews : new boolean[] {false, true}) {

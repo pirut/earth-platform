@@ -116,16 +116,21 @@ public final class CubePayloads {
      * A column sent as runs has no sections and its runs in {@code packet} (see
      * {@link io.earthplatform.minecraft.cubic.gen.FarSurfacePacket#encode}), which is empty otherwise.
      * {@code preview} marks a quick stand-in (see {@link FarPreviewRequest}), which the client shows
-     * and goes on asking for the real column in place of.
+     * and goes on asking for the real column in place of. {@code depths}, empty for none, is how deep its water
+     * really is (see {@link io.earthplatform.minecraft.cubic.gen.FarColumn#depths}); it is not part of this payload, which
+     * older clients and servers read and write as ever, but of {@link FarDeepColumn}.
      */
-    public record FarColumnData(long key, int bottom, List<byte[]> sections, short[] drops, byte[] packet, boolean preview) implements CustomPacketPayload {
+    public record FarColumnData(long key, int bottom, List<byte[]> sections, short[] drops, byte[] packet, boolean preview, byte[] depths) implements CustomPacketPayload {
         private static final byte[] NONE = new byte[0];
         /** In place of the section count, which never passes {@link Far#MAX_SECTIONS}: runs follow, not sections. */
         private static final int RUNS = 0x7FFF;
+        public FarColumnData(long key, int bottom, List<byte[]> sections, short[] drops, byte[] packet, boolean preview) { this(key, bottom, sections, drops, packet, preview, NONE); }
         public FarColumnData(long key, int bottom, List<byte[]> sections, short[] drops) { this(key, bottom, sections, drops, NONE, false); }
         public FarColumnData(long key, int bottom, List<byte[]> sections, short[] drops, byte[] packet) { this(key, bottom, sections, drops, packet, false); }
         public FarColumnData(long key, int bottom, List<byte[]> sections, short[] drops, boolean preview) { this(key, bottom, sections, drops, NONE, preview); }
         public boolean compact() { return packet.length > 0; }
+        /** Whether it has water whose depth is known. */
+        public boolean deep() { return depths.length == 256; }
         public static final Type<FarColumnData> TYPE = new Type<>(id("far_column"));
         public static final StreamCodec<RegistryFriendlyByteBuf, FarColumnData> CODEC = StreamCodec.of((buf, p) -> {
             buf.writeLong(p.key);
@@ -151,11 +156,30 @@ public final class CubePayloads {
         });
         /** Rough size on the wire, for pacing. */
         public int size() {
-            int size = 528 + packet.length;
+            int size = 528 + packet.length + depths.length;
             for (byte[] section : sections) size += 4 + section.length;
             return size;
         }
         @Override public Type<FarColumnData> type() { return TYPE; }
+    }
+
+    /**
+     * A {@link FarColumnData} and the depth of its water, a byte a voxel column, on an optional channel: sent in its
+     * place to clients that know it, where the column has water. Others get the column alone, and go by its voxels.
+     */
+    public record FarDeepColumn(FarColumnData column) implements CustomPacketPayload {
+        public static final Type<FarDeepColumn> TYPE = new Type<>(id("far_deep_column"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, FarDeepColumn> CODEC = StreamCodec.of((buf, p) -> {
+            if (!p.column.deep()) throw new IllegalArgumentException("Far column without water depths");
+            FarColumnData.CODEC.encode(buf, p.column);
+            buf.writeBytes(p.column.depths);
+        }, buf -> {
+            FarColumnData column = FarColumnData.CODEC.decode(buf);
+            byte[] depths = new byte[256];
+            buf.readBytes(depths);
+            return new FarDeepColumn(new FarColumnData(column.key, column.bottom, column.sections, column.drops, column.packet, column.preview, depths));
+        });
+        @Override public Type<FarDeepColumn> type() { return TYPE; }
     }
 
     /**
@@ -504,6 +528,8 @@ public final class CubePayloads {
         registrar.optionalToServer(FarForget.TYPE, FarForget.CODEC, (p, player) -> {
             if (CubicLevel.of(player.serverLevel()) instanceof ServerCubeWorld world) world.far().forget(player, p.keys());
         });
+        // Without it far water goes by the voxels its column came in, as before.
+        registrar.optionalToClient(FarDeepColumn.TYPE, FarDeepColumn.CODEC, p -> { if (Loader.INSTANCE.isClient()) CubicClientReceiver.far(p.column()); });
         // Without these the server sends again whatever is asked for, as before.
         registrar.optionalToClient(FarAsOf.TYPE, FarAsOf.CODEC, p -> { if (Loader.INSTANCE.isClient()) CubicClientReceiver.farAsOf(p); });
         registrar.optionalToClient(FarSame.TYPE, FarSame.CODEC, p -> { if (Loader.INSTANCE.isClient()) CubicClientReceiver.farSame(p); });

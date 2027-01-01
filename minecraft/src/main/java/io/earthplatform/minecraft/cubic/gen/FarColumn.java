@@ -21,6 +21,14 @@ public final class FarColumn {
      * or water height; from 0 up to one voxel.
      */
     public final short[] drops = new short[256];
+    /** Blocks of water past which more looks no different; the ground under deeper water may be raised to this far below it. */
+    public static final int DEEPEST = 32;
+    /**
+     * For each voxel column (x + 16 z), how many blocks of water stand over its ground, as the two really stand rather
+     * than in whole voxels: 0 where there is none or it is not known, 255 for that many and more. Null when no voxel
+     * column has any, and from a generator that does not say; the water then goes by its voxels.
+     */
+    @javax.annotation.Nullable public byte[] depths;
     /**
      * Set by the generator where the terrain is real but one input was guessed, as its data could not be had. The
      * column is sent as any other, is neither cached nor kept on disk, and is made again once
