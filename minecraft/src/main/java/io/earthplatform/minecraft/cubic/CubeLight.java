@@ -35,6 +35,8 @@ public final class CubeLight {
         public final byte[] sky = new byte[VOLUME], block = new byte[VOLUME];
         private final byte[] reducedOpacity = new byte[VOLUME];
         private int[] queue = new int[VOLUME];
+        /** Each column's sky top (see {@link #fillTops}). */
+        private final int[] tops = new int[SIZE * SIZE];
         /** Each column's lowest sky block, or {@link #SIZE} with none. */
         private final int[] lowest = new int[SIZE * SIZE];
     }
@@ -43,7 +45,8 @@ public final class CubeLight {
 
     /**
      * Lights the neighbourhood of a cube at cube Y {@code cy}. {@code states} holds the 27 cubes
-     * ordered y, then z, then x (missing cubes read as air); {@code tops} the 9 columns' sky tops.
+     * ordered y, then z, then x (missing cubes read as air); {@code tops} the 9 columns' sky tops, null for one
+     * not known, which is taken to go on as the known ones beside it do.
      */
     public static Field light(@Nullable PalettedContainer<BlockState>[] states, @Nullable int[][] tops, int cy) {
         return light(states, tops, cy, FAST_LIGHT);
@@ -121,6 +124,27 @@ public final class CubeLight {
         }
     }
 
+    /**
+     * Each column's sky top. One of a cube column not loaded is that of the nearest loaded one's edge. With its sky open
+     * to the bottom, as if nothing were there, full daylight came in from the side under water and ground: a bright rim
+     * on the sea floor all round what is loaded.
+     */
+    private static void fillTops(Field field, @Nullable int[][] tops) {
+        for (int cz = 0; cz < 3; cz++) for (int cx = 0; cx < 3; cx++) {
+            int fromX = cx, fromZ = cz;
+            if (tops[cz * 3 + cx] == null) {
+                if (cx != 1 && tops[cz * 3 + 1] != null) fromX = 1;
+                else if (cz != 1 && tops[3 + cx] != null) fromZ = 1;
+                else fromX = fromZ = 1;
+            }
+            int[] column = tops[fromZ * 3 + fromX];
+            for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                int atX = fromX == cx ? x : cx < fromX ? 0 : 15, atZ = fromZ == cz ? z : cz < fromZ ? 0 : 15;
+                field.tops[(cz * 16 + z) * SIZE + cx * 16 + x] = column == null ? CubeWorld.MIN_Y - 1 : column[atZ << 4 | atX];
+            }
+        }
+    }
+
     /** How much light a block takes on top of the one level every step costs. */
     public static int opacity(BlockState state) {
         return state.isAir() ? 0 : state.getLightBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
@@ -131,9 +155,9 @@ public final class CubeLight {
         Arrays.fill(sky, (byte) 0);
         Arrays.fill(block, (byte) 0);
         int baseY = (cy - 1) << 4;
+        fillTops(field, tops);
         for (int z = 0; z < SIZE; z++) for (int x = 0; x < SIZE; x++) {
-            int[] column = tops[(z >> 4) * 3 + (x >> 4)];
-            int top = column == null ? CubeWorld.MIN_Y - 1 : column[(z & 15) << 4 | (x & 15)];
+            int top = field.tops[z * SIZE + x];
             for (int y = SIZE - 1; y >= 0 && baseY + y > top; y--) sky[index(x, y, z)] = 15;
         }
         int tail = 0;
@@ -175,9 +199,9 @@ public final class CubeLight {
         Arrays.fill(block, (byte) 0);
         int baseY = (cy - 1) << 4;
         int[] lowest = field.lowest;
+        fillTops(field, tops);
         for (int z = 0; z < SIZE; z++) for (int x = 0; x < SIZE; x++) {
-            int[] column = tops[(z >> 4) * 3 + (x >> 4)];
-            int top = column == null ? CubeWorld.MIN_Y - 1 : column[(z & 15) << 4 | (x & 15)];
+            int top = field.tops[z * SIZE + x];
             int y = SIZE - 1;
             for (; y >= 0 && baseY + y > top; y--) sky[index(x, y, z)] = 15;
             lowest[z * SIZE + x] = y + 1;
@@ -325,9 +349,9 @@ public final class CubeLight {
         spreadReduced(field, block, blockTail);
 
         int baseY = (cy - 1) << 4;
+        fillTops(field, tops);
         for (int z = 0; z < SIZE; z++) for (int x = 0; x < SIZE; x++) {
-            int[] column = tops[(z >> 4) * 3 + (x >> 4)];
-            int top = column == null ? CubeWorld.MIN_Y - 1 : column[(z & 15) << 4 | (x & 15)];
+            int top = field.tops[z * SIZE + x];
             for (int y = SIZE - 1; y >= 0 && baseY + y > top; y--) sky[index(x, y, z)] = 15;
         }
         int skyTail = 0;

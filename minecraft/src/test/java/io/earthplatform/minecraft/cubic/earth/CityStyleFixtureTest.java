@@ -301,35 +301,33 @@ class CityStyleFixtureTest {
                 Path town = save.resolve("town-" + furnished);
                 if (furnished) writeFurnishedTown(town);
                 else writeTown(town);
-                var v3 = digests(city(map, town, CityEarthGenerator.Style.HORIZON_V3));
+                CityEarthGenerator horizon = city(map, town, CityEarthGenerator.Style.HORIZON_V3);
+                var v3 = digests(horizon);
                 CityEarthGenerator streets = city(map, town, CityEarthGenerator.Style.STREETS_V4);
                 // CityRoofTest has those.
                 streets.regionalRoofs = false;
                 var v4 = digests(streets);
-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,roofs=v1,fronts=v1,turbines=v1,skyline=") + ",streets=v1,rails=v1", v4.remove("stamp"));
+                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v2,roofs=v1,fronts=v1,interiors=v1,turbines=v1,skyline=") + ",streets=v1,rails=v1", v4.remove("stamp"));
                 assertEquals(2 + 3 * 9, v3.size());
-                // Homes change the views that show their doors, with the old streets.
+                // Homes and the other buildings change the views that show their doors, with the old streets.
                 CityEarthGenerator homes = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));
                 homes.regionalRoofs = false;
                 var doors = digests(homes);
                 doors.remove("stamp");
                 assertEquals(1, buildings(homes).stream().filter(b -> b.home).count(), "the low lot");
                 for (String part : WITH_DOORS) assertNotEquals(v3.get(part), doors.get(part), part);
-                // With its home made an ordinary building nothing at all is different.
-                CityEarthGenerator plain = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));
-                plain.regionalRoofs = false;
-                digests(plain);
-                for (CityBuilding b : buildings(plain)) HOME.set(b, false);
-                for (CityBuilding b : buildings(plain)) for (Field rooms : List.of(ROOMS, OWN)) rooms.set(b, null);
-                field(CityEarthGenerator.class, "plans").set(plain, new io.earthplatform.geography.globe.RotatingCache<Long, CityPlan>(4096));
-                var without = digests(plain);
+                // With its home and all that people can enter made ordinary buildings nothing at all is different.
+                var without = asBefore(withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4)), horizon, true);
                 without.remove("stamp");
                 assertEquals(v3, without, "furnished " + furnished);
-                var rest = new java.util.TreeMap<>(v3);
-                rest.keySet().removeAll(WITH_DOORS);
-                doors.keySet().removeAll(WITH_DOORS);
-                assertEquals(rest, new java.util.TreeMap<>(doors), "homes, furnished " + furnished);
+                // From afar the only thing to see is that windows are in rows four blocks apart, as the storeys behind them are.
+                v3.keySet().removeAll(WITH_DOORS);
+                var rows = asBefore(withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4)), horizon, false);
+                rows.remove("stamp");
+                rows.keySet().removeAll(WITH_DOORS);
+                assertEquals(v3, rows, "windows, furnished " + furnished);
                 // The streets change every mapped level, and nothing else.
+                v3 = doors;
                 for (String part : WITH_STREETS) assertNotEquals(v3.remove(part), v4.remove(part), part);
                 assertEquals(9 + 2 * 5, v3.size());
                 assertEquals(v3, v4, "furnished " + furnished);
@@ -338,6 +336,23 @@ class CityStyleFixtureTest {
                 assertEquals(furnished ? Set.of(CityUse.EDUCATION, CityUse.LODGING, CityUse.HOME) : Set.of(CityUse.HOME, CityUse.UNKNOWN), uses);
             }
         }
+    }
+
+    /** The views of a town whose buildings all have the height of storeys they had before, and with nothing in them or with their rooms. */
+    private static Map<String, String> asBefore(CityEarthGenerator city, CityEarthGenerator horizon, boolean bare) throws Exception {
+        city.regionalRoofs = false;
+        digests(city);
+        for (CityBuilding b : buildings(city)) if (b.home || b.entered) {
+            CityBuilding was = buildings(horizon).stream().filter(o -> o.id == b.id && o.minX == b.minX).findFirst().orElseThrow();
+            field(CityBuilding.class, "storey").set(b, was.storey);
+            if (bare) {
+                HOME.set(b, false);
+                field(CityBuilding.class, "entered").set(b, false);
+            }
+        }
+        for (CityBuilding b : buildings(city)) for (Field rooms : List.of(ROOMS, OWN)) rooms.set(b, null);
+        field(CityEarthGenerator.class, "plans").set(city, new io.earthplatform.geography.globe.RotatingCache<Long, CityPlan>(4096));
+        return digests(city);
     }
 
     /** Near and far, a bridge of streets-v4 is block for block the bridge of horizon-v3, also over uneven ground. */

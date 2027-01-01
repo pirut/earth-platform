@@ -6,6 +6,7 @@ import io.earthplatform.minecraft.cubic.CubeCodec;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import java.lang.ref.Reference;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -27,6 +28,8 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
+import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.EntityBlock;
@@ -202,7 +205,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v1,roofs=v1,fronts=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v1,rails=v1";
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v1,rails=v1";
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -274,7 +277,11 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     }
     @Override public BlockState[] cover(int x, int z) {
         int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
-        Surface natural = super.surface(x, z, surfaceY(x, z), waterY(x, z), slope);
+        int y = surfaceY(x, z), water = waterY(x, z);
+        // A plan is made by whoever asks for it first: its ground must not depend on, or touch, what that thread is making.
+        FieldRules fields = rules();
+        Surface natural = fields == null ? super.surface(x, z, y, water, slope)
+                : fields.probing(() -> super.surface(x, z, y, water, slope));
         return new BlockState[] {natural.top(), natural.under()};
     }
     @Override public CitySource.Features surroundings(int x0, int z0, int width) {
@@ -379,6 +386,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Override public boolean harbours() { return shoreV2(); }
     @Override public boolean bare(int x,int z) { return cover(x,z,1) == WorldCoverSource.BARE && strand(x >> 4,z >> 4); }
 
+    @Override public boolean walled(int x,int z) { return landmarks != null && landmarks.grounds(x,z); }
+
     @Override public boolean mayHaveBare(int x0,int z0,int width) {
         for (int j=z0 >> 4; j<=z0+width >> 4; j++) for (int i=x0 >> 4; i<=x0+width >> 4; i++) if (strand(i,j)) return true;
         return false;
@@ -461,6 +470,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         @Override public boolean harbours() { return shoreV2(); }
         @Override public boolean harbour(int x,int z) { return CityEarthGenerator.this.harbour(x,z); }
         @Override public boolean bare(int x,int z) { return CityEarthGenerator.this.bare(x,z); }
+        @Override public boolean walled(int x,int z) { return CityEarthGenerator.this.walled(x,z); }
         @Override public boolean mayHaveBare(int x0,int z0,int width) { return CityEarthGenerator.this.mayHaveBare(x0,z0,width); }
         @Override public CityShore.Town town(int x,int z,CitySource.Features central) {
             return CityEarthGenerator.this.town(x,z,central);
@@ -535,21 +545,22 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         return other == null ? made : other;
     }
 
+    @Override public List<CitySource.Building> parts(CitySource.Building mapped) {
+        if (!detailed || mapped.base() != 0 || mapped.height() < CityMassing.MIN_HEIGHT) return List.of();
+        List<CitySource.Building> parts = massings.get(mapped.id());
+        if (parts != null) return parts;
+        parts = CityHeights.parts(mapped, grid());
+        List<CitySource.Building> raced = massings.putIfAbsent(mapped.id(), parts);
+        return raced == null ? parts : raced;
+    }
+
     private CitySource.Features refine(CitySource.Features features) {
         if (!detailed || features.buildings().isEmpty()) return features;
         List<CitySource.Building> raw = features.buildings();
         List<CitySource.Building> expanded = null;
         for (int i = 0; i < raw.size(); i++) {
             CitySource.Building f = raw.get(i);
-            List<CitySource.Building> parts = List.of();
-            if (f.base() == 0 && f.height() >= CityMassing.MIN_HEIGHT) {
-                parts = massings.get(f.id());
-                if (parts == null) {
-                    parts = CityHeights.parts(f, grid());
-                    List<CitySource.Building> raced = massings.putIfAbsent(f.id(), parts);
-                    if (raced != null) parts = raced;
-                }
-            }
+            List<CitySource.Building> parts = parts(f);
             if (!parts.isEmpty()) {
                 if (expanded == null) {
                     expanded = new ArrayList<>(raw.size() + parts.size());
@@ -628,6 +639,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     // Preview and coarse canopy sampling use farSurface, which never enters this method.
     @Override protected Surface placementSurface(int x, int z, int y, int water, int slope) {
         Surface s = super.placementSurface(x, z, y, water, slope);
+        if (landmarks != null && (s.grass() > 0 || s.flowers() > 0 || s.trees() > 0) && landmarks.grounds(x, z)) s = mown(s);
         // Before all that asks which thread this is: whoever keeps the answer keeps it for all of them.
         if (landmarks != null && overgrown(s) && landmarks.open(x, z, footings)) return bare(s);
         if (s.trees() == 0) return s;
@@ -636,6 +648,16 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         CityPlan.Cell cell = placementCell(x, z);
         if (cell == null || cell.keepsVegetation()) return s;
         return new Surface(s.biome(), s.top(), s.under(), 0, 0, 0, 0, 0, false);
+    }
+
+    /** Wild pumpkins are no part of a mown lawn. */
+    @Override protected boolean pumpkins(int x, int z) { return super.pumpkins(x, z) && (landmarks == null || !landmarks.grounds(x, z)); }
+
+    /** So many of a thousand rolls past those of the flowers give mushrooms, at most, where there are trees enough for shade. */
+    private static final int MUSHROOMS = 60;
+    /** The same ground with short turf, and its trees on it, but no mushrooms under them. */
+    private static Surface mown(Surface s) {
+        return new Surface(s.biome(), s.top(), s.under(), s.trees(), s.spruce(), s.birch(), 0, -MUSHROOMS, s.ferns(), s.broadleaf(), s.scrub(), s.stand());
     }
 
     /** Bamboo grows by its biome alone, also where no tree does. */
@@ -746,8 +768,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
 
     @Override public LevelChunkSection generateZoom(int cx, int cy, int cz) {
         LevelChunkSection section = super.generateZoom(cx, cy, cz);
-        stamp(section, plan(cx, cz), cy, CitySampling.ZOOM, null);
-        return section;
+        LevelChunkSection stamped = stamp(section, plan(cx, cz), cy, CitySampling.ZOOM, null);
+        return stamped == null ? section : stamped;
     }
 
     @Override public LevelChunkSection generate(int cx, int cy, int cz, List<CompoundTag> blockEntities,
@@ -761,7 +783,9 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         // Held until the cube is done, so none is dropped halfway.
         if (early == null && streetCities()) rooms = layout.rooms(cy << 4, (cy << 4) + 15);
         IntArrayList furniture = new IntArrayList(0);
-        if (stamp(section, layout, cy, CitySampling.NEAR, furniture)) {
+        LevelChunkSection stamped = stamp(section, layout, cy, CitySampling.NEAR, furniture);
+        if (stamped != null) {
+            section = stamped;
             if (!blockEntities.isEmpty()) blockEntities.removeIf(tag -> overwritten(layout, cx, cz,
                     tag.getInt("x"), tag.getInt("y"), tag.getInt("z")));
             if (!entities.isEmpty()) entities.removeIf(tag -> {
@@ -825,24 +849,63 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         return c != null && c.state(y, 1, CitySampling.NEAR) != null;
     }
 
-    /** Notes the places of blocks with a block entity, column by column, if there is a list for them. */
-    private static boolean stamp(LevelChunkSection section, CityPlan plan, int cy, CitySampling purpose, @Nullable IntArrayList entities) {
+    /**
+     * The section with the city in it, or null if nothing of the city is in there. Notes the places of blocks with a block entity, column by
+     * column, if there is a list for them. A furnished cube has dozens of kinds of blocks, and a section that gets them one by one makes room for
+     * more kinds again and again, so they are counted first and the section is made at once.
+     */
+    @Nullable private static LevelChunkSection stamp(LevelChunkSection section, CityPlan plan, int cy, CitySampling purpose, @Nullable IntArrayList entities) {
         int y0 = cy << 4;
-        if (plan == CityPlan.EMPTY || y0 > plan.highest + plan.clearance || y0 + 15 < plan.lowest) return false;
-        boolean changed = false;
+        if (plan == CityPlan.EMPTY || y0 > plan.highest + plan.clearance || y0 + 15 < plan.lowest) return null;
+        BlockState[] city = null;
         for (int i = 0; i < 256; i++) {
             CityPlan.Cell cell = plan.cells[i];
             if (cell == null) continue;
             for (int y = 0; y < 16; y++) {
                 BlockState target = cell.state(y0+y, 1, purpose);
                 if (target == null) continue;
-                section.setBlockState(i & 15, y, i >> 4, target, false);
+                if (city == null) city = new BlockState[4096];
+                city[y << 8 | i] = target;
                 if (entities != null && target.hasBlockEntity()) entities.add(i << 4 | y);
-                changed = true;
             }
         }
-        if (changed) section.recalcBlockCounts();
-        return changed;
+        return city == null ? null : filled(section, city);
+    }
+
+    /** A section with other blocks in place of its own, wherever there are any. Leaves the array full. */
+    static LevelChunkSection filled(LevelChunkSection section, BlockState[] blocks) {
+        List<BlockState> kinds = new ArrayList<>();
+        Reference2IntOpenHashMap<BlockState> numbers = new Reference2IntOpenHashMap<>(64);
+        numbers.defaultReturnValue(-1);
+        int[] ids = new int[4096];
+        BlockState last = null;
+        int id = 0;
+        for (int i = 0; i < 4096; i++) {
+            BlockState state = blocks[i];
+            if (state == null) state = blocks[i] = section.getBlockState(i & 15, i >> 8, i >> 4 & 15);
+            if (state != last) {
+                last = state;
+                id = numbers.getInt(state);
+                if (id < 0) {
+                    numbers.put(state, id = kinds.size());
+                    kinds.add(state);
+                }
+            }
+            ids[i] = id;
+        }
+        var layout = PalettedContainer.Strategy.SECTION_STATES;
+        PalettedContainer<BlockState> states;
+        if (kinds.size() == 1) states = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, last, layout);
+        else if (kinds.size() <= 256) {
+            int bits = Math.max(4, Mth.ceillog2(kinds.size()));
+            states = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, layout, layout.getConfiguration(Block.BLOCK_STATE_REGISTRY, bits),
+                    new SimpleBitStorage(bits, 4096, ids), kinds);
+        } else {
+            // More kinds than a list of its own can have.
+            states = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, last, layout);
+            for (int i = 0; i < 4096; i++) states.getAndSetUnchecked(i & 15, i >> 8, i >> 4 & 15, blocks[i]);
+        }
+        return new LevelChunkSection(states, section.getBiomes());
     }
 
     @Override public void farColumn(int level, int cx, int cz, FarColumn out) {
@@ -990,7 +1053,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             }
             if (naturalGround != null) {
                 // Match SurfaceGenerator's deep-bed clipping before reconstructing natural slopes.
-                int floor = sample[1] == DRY ? Integer.MIN_VALUE : sample[1] - 16 * step;
+                int floor = sample[1] == DRY ? Integer.MIN_VALUE : sample[1] - Math.max(16 * step, FarColumn.DEEPEST);
                 naturalGround[groundCursor] = Math.max(sample[0], floor);
             }
             groundCursor++;
@@ -1134,5 +1197,9 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             }
         }
         for (int i = 0; i < changed.length; i++) if (changed[i]) out.sections.get(i).recalcBlockCounts();
+        CityFarOverlay.depths(level, layout, out, (cell, row) -> {
+            LevelChunkSection section = row >> 4 < out.sections.size() ? out.sections.get(row >> 4) : null;
+            return section != null && section.getBlockState(cell & 15, row & 15, cell >> 4).getBlock() == net.minecraft.world.level.block.Blocks.WATER;
+        });
     }
 }
