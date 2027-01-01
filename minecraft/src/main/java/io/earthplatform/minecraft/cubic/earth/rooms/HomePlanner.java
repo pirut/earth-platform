@@ -265,7 +265,7 @@ public final class HomePlanner {
 
     /**
      * How high the rooms or stairs right behind a block of the outer wall reach on the highest floor, in blocks over it: 0 if an inner wall is
-     * there, -1 if there is no more than filled space or a niche that leads nowhere. Only once rooms are settled.
+     * there, also at the end of a niche, -1 if there is no more than filled space. Only once rooms are settled.
      */
     public int behind(int x, int z) {
         int at = (z - shape.minZ + 1) * site.stride + x - shape.minX + 1, floor = shape.floors() - 1, high = -1;
@@ -273,7 +273,7 @@ public final class HomePlanner {
             int cell = at + step;
             if (!site.inside[cell]) continue;
             if (walled(divided[floor].layout, divided[floor].stairs, floor, cell)) high = Math.max(high, 0);
-            else if (used(floor, cell)) high = Math.max(high, site.clear(floor, cell));
+            else high = Math.max(high, used(floor, cell) ? site.clear(floor, cell) : partition(floor, cell) ? 0 : -1);
         }
         return high;
     }
@@ -282,6 +282,12 @@ public final class HomePlanner {
     private boolean used(int floor, int cell) {
         if (lived(floor, cell)) return true;
         for (int step : site.step) if (site.inside[cell + step] && lived(floor, cell + step)) return true;
+        return false;
+    }
+
+    /** Whether a niche ends at an inner wall with a room or stairs on its other side. */
+    private boolean partition(int floor, int cell) {
+        for (int step : site.step) if (site.inside[cell + step] && used(floor, cell + step)) return true;
         return false;
     }
 

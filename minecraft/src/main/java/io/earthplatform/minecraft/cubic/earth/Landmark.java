@@ -32,6 +32,8 @@ record Landmark(String id, double latitude, double longitude, double bearing, Fo
         GROUND(false),
         /** The same, but it is the model's height 0 that is level with that ground, and the model goes on below it, down a cliff. */
         LEDGE(false),
+        /** As GROUND, in the middle of a block, and what hangs out from it leaves alone all that is below: it is far up, and thin. */
+        MAST(false),
         /** The same, for what stands in a hollow of its own: a floor level with that ground, with what is higher round it cut away. */
         FLOOR(true),
         /**
