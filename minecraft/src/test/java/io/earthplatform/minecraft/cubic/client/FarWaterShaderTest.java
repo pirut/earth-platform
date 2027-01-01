@@ -31,6 +31,28 @@ class FarWaterShaderTest {
         for (String held : new String[] {"float farWater = mix(ramp * ramp * (3.0 - 2.0 * ramp) * hold, 1.0, overBlocks);", "* startMask * lowAir;", "* 0.65 * lowAir);"}) assertTrue(fsh.contains(held), held);
     }
 
+    /** The zoom patch draws real blocks' water in the midst of far water, so the two take on the far look by the same lines. */
+    @Test void theZoomPatchsWaterTakesOnTheFarLookAsFarWaterDoes() throws IOException {
+        String fsh = read("earthplatform_water.fsh"), patch = ZoomPatchShader.fragment("#version 330 core\n", true);
+        Pattern line = Pattern.compile("#define EARTH_(?:NEAR_CORNER|NEAR_OVER|LOW_LOOK|AIR_ROWS) .*|float (?:run|overBlocks|byAngle|byBlocks|ramp|hold) = .*|(?<=float )lowAir = .*");
+        Set<String> theirs = lines(line, patch);
+        assertEquals(11, lines(line, fsh).size(), "every line is found");
+        for (String one : lines(line, fsh)) assertTrue(theirs.contains(one) || patch.contains(one), one);
+    }
+
+    /** With -D…cubic.flightSurface=true the game's water stays loaded under a flyer, and far water keeps to its look as far up. */
+    @Test void aFlyersLoadedWaterIsReckonedWith() {
+        assertEquals(io.earthplatform.minecraft.cubic.Cubic.VERTICAL_RADIUS * 16, FarWaterShader.nearHeight(false));
+        assertEquals(io.earthplatform.minecraft.cubic.SurfaceFlight.REACH, FarWaterShader.nearHeight(true));
+        assertTrue(FarWaterShader.RUNTIME_FSH_HEADER.contains("#define EARTH_NEAR_HEIGHT " + FarWaterShader.nearHeight(io.earthplatform.minecraft.cubic.SurfaceFlight.ENABLED) + ".0"));
+    }
+
+    private static Set<String> lines(Pattern line, String source) {
+        Set<String> found = new TreeSet<>();
+        for (java.util.regex.Matcher m = line.matcher(source); m.find(); ) found.add(m.group().strip());
+        return found;
+    }
+
     /** Apart from the curve and the depth bias, it is the game's translucent shader, whose uniforms the game sets. */
     @Test void itTakesTheTranslucentShadersVertexFormat() throws IOException {
         String vertex = read("earthplatform_water.vsh");

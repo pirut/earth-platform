@@ -201,8 +201,14 @@ class FarWaterHandoverGlTest {
 
     /** The blocks end at a distance across, so from higher up their edge is further off: the far look had begun there, and a ring showed. */
     @Test void noStepShowsFromAbove() throws IOException {
-        float highest = io.earthplatform.minecraft.cubic.Cubic.VERTICAL_RADIUS * 16;
-        for (float reach : new float[] {64, 128, 192}) edge(highest, reach, ALPHA, 1, reach == 128 ? "water-above" : null);
+        for (float reach : new float[] {64, 128, 192}) edge(HIGHEST, reach, ALPHA, 1, reach == 128 ? "water-above" : null);
+    }
+
+    private static final float HIGHEST = io.earthplatform.minecraft.cubic.Cubic.VERTICAL_RADIUS * 16;
+
+    /** A cube stays until the eye is more than one past the reach from it, so climbing away its water lies there up to two cubes further: a ring of far look had begun round it. */
+    @Test void noStepShowsWhileClimbingAway() throws IOException {
+        for (float up : new float[] {HIGHEST + 8, HIGHEST + 16, HIGHEST + 32}) for (float reach : new float[] {96, 192}) edge(up, reach, ALPHA, 1, null);
     }
 
     /** A resource pack's clear water stays as clear up to the edge. */
@@ -246,6 +252,10 @@ class FarWaterHandoverGlTest {
         assertTrue(count > 100, "the water shows");
         for (int c = 0; c < 3; c++) sum[c] /= count;
         return sum;
+    }
+
+    @Test void theZoomPatchsShaderLinks() {
+        GL20C.glDeleteProgram(GlShaders.link(ZoomPatchShader.vertex("#version 330 core\n"), ZoomPatchShader.fragment("#version 330 core\n", true), "zoom patch"));
     }
 
     /** What the shader costs a frame: 200 screenfuls of far water. */

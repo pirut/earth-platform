@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.client;
 
 import io.earthplatform.minecraft.EarthPlatformMod;
+import io.earthplatform.minecraft.cubic.SurfaceFlight;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import java.util.Locale;
 import org.lwjgl.opengl.GL11C;
@@ -73,6 +74,7 @@ final class ZoomPatchShader {
 
     static String fragment(String version, boolean atmosphere) {
         return version + (atmosphere ? "#define EARTH_ATMOSPHERE\n" : "")
+                + "#define EARTH_NEAR_HEIGHT " + FarWaterShader.nearHeight(SurfaceFlight.ENABLED) + ".0\n"
                 + FarShaders.BEHIND_BLOCKS + """
                 uniform sampler2D earth_Atlas;
                 uniform vec4 earth_ColorModulator;
@@ -100,7 +102,7 @@ final class ZoomPatchShader {
                 out vec4 earth_fragColor;
 
                 // Analytical Rayleigh + Mie atmospheric scattering using pre-curvature world Y, matching FarShaders.earth_scatter.
-                vec3 earth_scatter(vec3 col, vec3 fogCol, float fogAlpha, float baseFog) {
+                vec3 earth_scatter(vec3 col, vec3 fogCol, float fogAlpha, float baseFog, float air) {
                     vec3 ray = vec3(earth_position.x, earth_worldY, earth_position.z);
                     float dist = length(ray);
                     if (dist <= 1.0) return baseFog > 0.0 ? mix(col, fogCol, clamp(baseFog, 0.0, 1.0) * fogAlpha) : col;
@@ -115,7 +117,7 @@ final class ZoomPatchShader {
                     float edgeScale = clamp(12000.0 / max(earth_Edge, 1024.0), 0.35, 2.2);
                     vec3 betaR = vec3(0.000038, 0.000080, 0.000168) * edgeScale;
                     float betaM = 0.000052 * edgeScale;
-                    vec3 tau = (betaR * rayleighPath + vec3(betaM * miePath)) * startMask;
+                    vec3 tau = (betaR * rayleighPath + vec3(betaM * miePath)) * startMask * air;
                     vec3 transmittance = exp(-tau);
                     float cosTheta = dot(viewDir, earth_Sun.xyz);
                     float g = 0.72;
@@ -140,6 +142,22 @@ final class ZoomPatchShader {
                     return mix(scattered, fogCol, clamp(horizon, 0.0, 1.0) * fogAlpha);
                 }
 
+                // How much of the far look water has, and how much of the haze: as in earthplatform_water.fsh, whose lines these are.
+                #define EARTH_NEAR_CORNER 48.0
+                #define EARTH_NEAR_OVER 34.0
+                #define EARTH_LOW_LOOK 6.0
+                #define EARTH_AIR_ROWS 0.006
+                float earth_farWater(vec3 earthFrom, float nearReach, out float lowAir) {
+                    float run = length(earthFrom.xz), rise = abs(earthFrom.y), nearEdge = nearReach + EARTH_NEAR_CORNER;
+                    float overBlocks = smoothstep(EARTH_NEAR_HEIGHT + EARTH_NEAR_OVER, EARTH_NEAR_HEIGHT * 1.5, rise);
+                    float byAngle = (1.0 - nearEdge / max(run, nearEdge)) * 1.1;
+                    float byBlocks = min(byAngle, max(run - nearEdge, 0.0) / max(384.0 - nearEdge, nearReach));
+                    float ramp = clamp(mix(byAngle, byBlocks, smoothstep(0.2, 0.5, rise / nearReach)), 0.0, 1.0);
+                    float hold = mix(min(rise / length(vec2(nearEdge, rise)) * EARTH_LOW_LOOK, 1.0), 1.0, overBlocks);
+                    lowAir = hold * hold * mix(rise / (rise + run * EARTH_AIR_ROWS), 1.0, overBlocks);
+                    return mix(ramp * ramp * (3.0 - 2.0 * ramp) * hold, 1.0, overBlocks);
+                }
+
                 void main() {
                     if (earth_UseBehindBlocks != 0) earth_behindBlocks();
                     vec4 colour = texture(earth_Atlas, earth_uv) * earth_colour * earth_ColorModulator;
@@ -147,17 +165,18 @@ final class ZoomPatchShader {
                     float fog = earth_distance <= earth_FogStart ? 0.0
                             : earth_distance < earth_FogEnd ? smoothstep(earth_FogStart, earth_FogEnd, earth_distance) : 1.0;
                     fog = max(fog, earth_edge);
+                    bool water = earth_Opaque < 0.5 && earth_normalY > 0.5;
+                    float air = 1.0, farWater = water ? earth_farWater(earth_position, earth_NearReach, air) : 1.0;
                 #ifdef EARTH_ATMOSPHERE
-                    fog = max(fog, earth_Atmosphere * (1.0 - exp(-length(earth_position) / 18000.0)) * 0.65);
+                    fog = max(fog, earth_Atmosphere * (1.0 - exp(-length(earth_position) / 18000.0)) * 0.65 * air);
                 #endif
                     if (earth_Haze > 0.0) {
                         // Match FarWaterShader grazing-angle Fresnel sky reflection on distant translucent water/ice tops.
-                        if (earth_Opaque < 0.5 && earth_normalY > 0.5) {
+                        if (water) {
                             float dist = length(earth_position);
                             if (dist > 1.0) {
                                 float ndv = clamp(-earth_position.y / dist, 0.0, 1.0);
                                 float fresnel = 0.03 + 0.97 * pow(1.0 - ndv, 4.5);
-                                float farWater = smoothstep(max(96.0, earth_NearReach * 0.75), max(260.0, earth_NearReach + 128.0), dist);
                                 float dayFactor = smoothstep(-0.16, 0.16, earth_Sun.w);
                                 float tw = (earth_Sun.w - 0.06) * 4.2;
                                 float twilight = exp(-tw * tw);
@@ -172,7 +191,7 @@ final class ZoomPatchShader {
                                 colour.a = clamp(mix(colour.a, 0.985, fresnel * 0.85 * farWater), 0.55, 0.99);
                             }
                         }
-                        colour.rgb = earth_scatter(colour.rgb, earth_FogColor.rgb, earth_FogColor.a, fog);
+                        colour.rgb = earth_scatter(colour.rgb, earth_FogColor.rgb, earth_FogColor.a, fog, air);
                     } else if (fog > 0.0) {
                         colour.rgb = mix(colour.rgb, earth_FogColor.rgb, clamp(fog, 0.0, 1.0) * earth_FogColor.a);
                     }

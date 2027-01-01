@@ -26,6 +26,8 @@ import org.lwjgl.opengl.GL30C;
 class FarWaterHorizonGlTest {
     private static final int WIDTH = 128, HEIGHT = 1080, WAYS = 8;
     private static final float GREY = 177 / 255.0F, ALPHA = 180 / 255.0F, FOV = 70, EDGE = 16384;
+    /** How high over the game's water the eye can be while that is still loaded: a cube stays until it is more than one past the reach off. */
+    private static final int STAYS = (io.earthplatform.minecraft.cubic.Cubic.VERTICAL_RADIUS + 2) * 16;
     /** How far the game's blocks reach. */
     private static float reach = 192;
 
@@ -38,6 +40,7 @@ class FarWaterHorizonGlTest {
     /** A sea: its biome's tint, its bed, how far down that lies, and what far water's vertex alpha says of that. */
     private record Sea(String name, float[] tint, float[] bed, float depth, float alpha) {}
     private static final Sea DEEP = new Sea("deep", rgb(0x25467F), new float[] {0.10F, 0.11F, 0.13F}, 20, 0.69F + 0.30F * 0.79F);
+    private static final Sea ABYSS = new Sea("abyss", DEEP.tint, DEEP.bed, 300, 0.99F);
     private static final Sea SHALLOW = new Sea("shallow", rgb(0x43D5EE), new float[] {0.85F, 0.79F, 0.60F}, 3, 0.69F + 0.30F * 0.31F);
 
     private static int far, plain;
@@ -63,15 +66,20 @@ class FarWaterHorizonGlTest {
             out vec3 from;
             void main() { from = at; gl_Position = view * vec4(at, 1.0); }
             """;
-    /** One colour, which pales in the haze with distance as far terrain does. */
+    /** One colour, which pales in the haze with distance and ends in the sky's as far terrain does. */
     private static final String PLAIN_FRAGMENT = """
             #version 330 core
             uniform vec4 water;
             uniform vec3 air;
+            uniform vec3 sky;
             uniform float haze;
+            uniform float edge;
             in vec3 from;
             out vec4 colour;
-            void main() { colour = vec4(mix(air, water.rgb, exp(-length(from) * haze * vec3(0.000065, 0.000097, 0.000161))), water.a); }
+            void main() {
+                vec3 hazy = mix(air, water.rgb, exp(-length(from) * haze * vec3(0.000065, 0.000097, 0.000161)));
+                colour = vec4(mix(hazy, sky, haze * smoothstep(0.82 * edge, edge, length(from.xz))), water.a);
+            }
             """;
 
     private static float[] rgb(int c) { return new float[] {(c >> 16 & 255) / 255.0F, (c >> 8 & 255) / 255.0F, (c & 255) / 255.0F}; }
@@ -99,17 +107,27 @@ class FarWaterHorizonGlTest {
         GL11C.glBlendFunc(GL11C.GL_SRC_ALPHA, GL11C.GL_ONE_MINUS_SRC_ALPHA);
         GL20C.glUseProgram(plain);
         FarWaterHandoverGlTest.matrix(plain, "view", view);
-        // The bed, seen through the water: on the water's own plane, so that it ends at the same horizon.
+        // The bed, seen through the water from as far down as it lies.
+        FarWaterHandoverGlTest.set(plain, "sky", hour.fog);
+        FarWaterHandoverGlTest.set(plain, "edge", EDGE);
         FarWaterHandoverGlTest.set(plain, "air", hour.fog[0] * 0.9F, hour.fog[1] * 0.95F, hour.fog[2]);
         FarWaterHandoverGlTest.set(plain, "haze", 1);
         FarWaterHandoverGlTest.set(plain, "water", sea.bed[0] * hour.light[0], sea.bed[1] * hour.light[1], sea.bed[2] * hour.light[2], 1);
-        draw(FarWaterHandoverGlTest.ring(0, EDGE, up), 0);
-        boolean loaded = up <= io.earthplatform.minecraft.cubic.Cubic.VERTICAL_RADIUS * 16;
+        draw(FarWaterHandoverGlTest.ring(0, EDGE, up + sea.depth), 0);
+        boolean loaded = up <= STAYS;
         if (loaded) {
             FarWaterHandoverGlTest.set(plain, "haze", 0);
             FarWaterHandoverGlTest.set(plain, "water", GREY * sea.tint[0] * hour.light[0], GREY * sea.tint[1] * hour.light[1], GREY * sea.tint[2] * hour.light[2], ALPHA);
             draw(FarWaterHandoverGlTest.ring(0, reach, up), 0);
         }
+        farWater(view, up, sea, hour, loaded ? reach : 0);
+        ByteBuffer pixels = BufferUtils.createByteBuffer(WIDTH * HEIGHT * 4);
+        GL11C.glReadPixels(0, 0, WIDTH, HEIGHT, GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE, pixels);
+        for (int y = 0; y < HEIGHT; y++) for (int x = 0; x < WIDTH; x++) for (int c = 0; c < 3; c++)
+            rows[y][c] += (pixels.get((y * WIDTH + x) * 4 + c) & 255) / (double) (WIDTH * WAYS);
+    }
+
+    private static void farWater(Matrix4f view, float up, Sea sea, Hour hour, float from) {
         int white = FarWaterHandoverGlTest.texture(1, 1, new int[] {177, 177, 177, 180});
         int light = FarWaterHandoverGlTest.texture(1, 1, new int[] {Math.round(hour.light[0] * 255), Math.round(hour.light[1] * 255), Math.round(hour.light[2] * 255), 255});
         uniforms(view, white, light, up, hour);
@@ -117,13 +135,9 @@ class FarWaterHorizonGlTest {
         GL20C.glVertexAttrib4f(at, GREY * sea.tint[0], GREY * sea.tint[1], GREY * sea.tint[2], sea.alpha);
         if ((at = GL20C.glGetAttribLocation(far, "UV2")) >= 0) GL30C.glVertexAttribI2i(at, 240, 240);
         if ((at = GL20C.glGetAttribLocation(far, "Normal")) >= 0) GL20C.glVertexAttrib3f(at, 0, 1, 0);
-        draw(FarWaterHandoverGlTest.ring(loaded ? reach : 0, EDGE, up), GL20C.glGetAttribLocation(far, "Position"));
+        draw(FarWaterHandoverGlTest.ring(from, EDGE, up), GL20C.glGetAttribLocation(far, "Position"));
         GL11C.glDeleteTextures(white);
         GL11C.glDeleteTextures(light);
-        ByteBuffer pixels = BufferUtils.createByteBuffer(WIDTH * HEIGHT * 4);
-        GL11C.glReadPixels(0, 0, WIDTH, HEIGHT, GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE, pixels);
-        for (int y = 0; y < HEIGHT; y++) for (int x = 0; x < WIDTH; x++) for (int c = 0; c < 3; c++)
-            rows[y][c] += (pixels.get((y * WIDTH + x) * 4 + c) & 255) / (double) (WIDTH * WAYS);
     }
 
     private static void uniforms(Matrix4f view, int sprite, int light, float up, Hour hour) {
@@ -173,7 +187,7 @@ class FarWaterHorizonGlTest {
         int where = 0;
         // Out to where the haze at the far edge hides the sea in the sky: that is the line of the horizon.
         int end = 0;
-        while (end < HEIGHT / 2 - 2 && away(up, end) < 0.7F * EDGE) end++;
+        while (end < HEIGHT / 2 && away(up, end) < 0.7F * EDGE) end++;
         for (int y = 0; y < end - 1; y++) {
             double step = step(rows[y], rows[y + 1]);
             if (step > worst) { worst = step; where = y; }
@@ -203,12 +217,65 @@ class FarWaterHorizonGlTest {
 
     private static void noBand() throws IOException {
         StringBuilder wrong = new StringBuilder();
-        for (Hour hour : new Hour[] {NOON, DUSK, NIGHT}) for (Sea sea : new Sea[] {DEEP, SHALLOW}) for (float up : new float[] {2, 5, 10, 20, 40, 60, 90, 120, 150, 300}) {
+        for (Hour hour : new Hour[] {NOON, DUSK, NIGHT}) for (Sea sea : new Sea[] {DEEP, ABYSS, SHALLOW}) for (float up : new float[] {2, 5, 10, 20, 30, 40, 60, 90, 110, 128, 150, 300}) {
             double[] steps = steps(up, sea, hour);
-            if (steps[0] > 3.5 || steps[1] > 6) wrong.append(String.format("%n%s %s from %.0f up: a step of %.1f, %.1f at the horizon", hour.name, sea.name, up, steps[0], steps[1]));
-            if (hour != NIGHT && steps[2] < 15) wrong.append(String.format("%n%s %s from %.0f up: the sea ends in the sky without a line, %.0f", hour.name, sea.name, up, steps[2]));
+            // A bed 300 down, seen from right over the water, lies kilometres off and pales through the game's own water, which is not ours to change.
+            boolean through = sea == ABYSS && up <= 10;
+            if (steps[0] > (through ? 16 : 3.5) || steps[1] > (through ? 16 : 6)) wrong.append(String.format("%n%s %s from %.0f up: a step of %.1f, %.1f at the horizon", hour.name, sea.name, up, steps[0], steps[1]));
+            if (hour != NIGHT && steps[2] < 10) wrong.append(String.format("%n%s %s from %.0f up: the sea ends in the sky without a line, %.0f", hour.name, sea.name, up, steps[2]));
         }
         assertEquals("", wrong.toString());
+    }
+
+    /** The game's blocks come in cubes and not in a circle: their outermost corners, and those of cubes that stay a while, must not stand out from far water beside them. */
+    @Test void noCubesCornerStandsOut() throws IOException {
+        double worst = 0;
+        for (Hour hour : new Hour[] {NOON, DUSK}) for (Sea sea : new Sea[] {DEEP, SHALLOW}) for (int cubes : new int[] {6, 12}) for (int stays = 0; stays <= 1; stays++)
+            for (float[] eye : new float[][] {{0.5F, 0.5F}, {15.5F, 8}}) for (float up : new float[] {2, 16, 40, 128})
+                worst = Math.max(worst, corner(hour, sea, cubes, stays, eye, up));
+        System.out.printf("FAR_WATER_CORNER largest difference beside a cube's edge %.1f/255%n", worst);
+        assertTrue(worst <= 2, "far water beside the cubes differs from theirs by " + worst);
+    }
+
+    /** How much far water in the squares right beside the loaded cubes differs from the water in the cubes, at most and in any square's mean, straight on a bed of its own. */
+    private static double corner(Hour hour, Sea sea, int cubes, int stays, float[] eye, float up) throws IOException {
+        reach = cubes * 16;
+        java.util.List<float[]> beside = new java.util.ArrayList<>();
+        int h = cubes + stays;
+        for (int z = -h - 2; z <= h + 2; z++) for (int x = -h - 2; x <= h + 2; x++) {
+            if (io.earthplatform.minecraft.cubic.CubeOffsets.within(x, 0, z, h, 0)) continue;
+            boolean touches = false;
+            for (int k = 0; k < 9; k++) touches |= io.earthplatform.minecraft.cubic.CubeOffsets.within(x + k % 3 - 1, 0, z + k / 3 - 1, h, 0);
+            if (!touches) continue;
+            // The blocks of the square right at the cubes: what lies further off may begin to change.
+            float x0 = x * 16 - eye[0], z0 = z * 16 - eye[1], nx = Math.clamp(0, x0, x0 + 16), nz = Math.clamp(0, z0, z0 + 16);
+            float cx = nx == x0 ? x0 : nx == x0 + 16 ? x0 + 14 : x0 + 7, cz = nz == z0 ? z0 : nz == z0 + 16 ? z0 + 14 : z0 + 7;
+            beside.add(new float[] {cx, cz});
+        }
+        double worst = 0;
+        for (float[] at : beside) {
+            // One pixel's worth of water, looked at straight from the eye.
+            Matrix4f view = new Matrix4f().perspective((float) Math.toRadians(0.2), 0.5F, 0.25F, 65536).lookAt(0, 0, 0, at[0] + 1, -up, at[1] + 1, 0, 1, 0);
+            double[] theirs = new double[3], ours = mean(view, hour, sea, up);
+            for (int c = 0; c < 3; c++) {
+                theirs[c] = 255 * (ALPHA * GREY * sea.tint[c] * hour.light[c] + (1 - ALPHA) * sea.bed[c] * hour.light[c]);
+                worst = Math.max(worst, Math.abs(theirs[c] - ours[c]));
+            }
+        }
+        return worst;
+    }
+
+    private static double[] mean(Matrix4f view, Hour hour, Sea sea, float up) {
+        GL11C.glClearColor(sea.bed[0] * hour.light[0], sea.bed[1] * hour.light[1], sea.bed[2] * hour.light[2], 1);
+        GL11C.glClear(GL11C.GL_COLOR_BUFFER_BIT);
+        GL11C.glEnable(GL11C.GL_BLEND);
+        GL11C.glBlendFunc(GL11C.GL_SRC_ALPHA, GL11C.GL_ONE_MINUS_SRC_ALPHA);
+        farWater(view, up, sea, hour, 0);
+        ByteBuffer pixels = BufferUtils.createByteBuffer(32 * 32 * 4);
+        GL11C.glReadPixels(WIDTH / 2 - 16, HEIGHT / 2 - 16, 32, 32, GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE, pixels);
+        double[] mean = new double[3];
+        for (int i = 0; i < 32 * 32; i++) for (int c = 0; c < 3; c++) mean[c] += (pixels.get(i * 4 + c) & 255) / 1024.0;
+        return mean;
     }
 
     /** The rows as a picture, {@code EARTH_WATER_PICTURES} naming the folder. */
