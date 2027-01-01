@@ -116,6 +116,12 @@ final class VanillaStructures {
         Stream<Holder<Biome>> possibleBiomes();
         /** Makes ahead the base cubes (packed section positions) a layout is about to read. */
         default void prepare(LongCollection cubes) {}
+        /**
+         * Whether a structure that shows on the surface may take some ground: a box for each of its pieces, at real heights,
+         * wider by what it levels round it. Null where any may, as in every world without such a rule. The answer depends on
+         * nothing but the place. While it cannot be had, a {@link MissingTerrainException}; on the server thread it never waits.
+         */
+        @Nullable default Predicate<List<BoundingBox>> sites() { return null; }
     }
 
     /** Structure sets placed at vanilla's fixed depths under the local floor. */
@@ -147,7 +153,13 @@ final class VanillaStructures {
      * {@code low} is the lowest real height its layout may write: in a frame at vanilla's depths, down
      * to the frame's bottom, where YUNG's stronghold legs and zombie dungeon legs reach over a void.
      */
-    private record Start(int kind, int chunkX, int chunkZ, StructureStart start, Frame frame, BoundingBox reach, int low) {}
+    private record Start(int kind, int chunkX, int chunkZ, StructureStart start, Frame frame, BoundingBox reach, int low, @Nullable Site site) {}
+    /** The ground a start would take, where the world has a say in that, and what it said once it did. */
+    private static final class Site {
+        final List<BoundingBox> ground;
+        @Nullable volatile Boolean free;
+        Site(List<BoundingBox> ground) { this.ground = ground; }
+    }
     /** The part of an overlay in one cube: block indices and states, block entity and entity tags, and pending ticks. */
     record Patch(short[] at, BlockState[] states, List<CompoundTag> blockEntities, List<CompoundTag> entities,
                  List<CubeCodec.PendingTick<Block>> blockTicks, List<CubeCodec.PendingTick<Fluid>> fluidTicks) {}
@@ -205,6 +217,7 @@ final class VanillaStructures {
             io.earthplatform.geography.globe.NamedThreads.numbered("Earth structure lookups", Thread.NORM_PRIORITY - 1));
     @Nullable private Frame view;
     @Nullable private StructurePieceSerializationContext testSerializationContext;
+    @Nullable private net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager testTemplates;
 
     /** Whether natural structure generation is enabled for a level's structure manager. */
     static boolean shouldGenerate(@Nullable StructureManager structures) {
@@ -403,23 +416,47 @@ final class VanillaStructures {
     }
 
     /** Lookup-boundary placement check: treats StartFailed and transient MissingTerrainException as absent. */
-    private boolean startsInForLookup(Kind kind, int chunkX, int chunkZ) {
+    private boolean startsInForLookup(Kind kind, int chunkX, int chunkZ) { return Boolean.TRUE.equals(placedIn(kind, chunkX, chunkZ)); }
+
+    /** Whether a structure set's placement allows a start in a chunk, or null if that cannot be told now. */
+    @Nullable private Boolean placedIn(Kind kind, int chunkX, int chunkZ) {
         try {
             return startsIn(kind, chunkX, chunkZ);
         } catch (StartFailed | MissingTerrainException failed) {
-            return false;
+            return null;
         } catch (RuntimeException e) {
-            if (isMissingTerrain(e)) return false;
+            if (isMissingTerrain(e)) return null;
             throw e;
         }
     }
+
+    /** Whether the world has a say in where any structure of a set stands. */
+    private boolean asksForGround(Kind kind) {
+        return host.sites() != null && kind.set.value().structures().stream().anyMatch(e -> canShow(kind, e.structure().value()));
+    }
+
+    /** At most so many starts are laid out aside for one search on the server thread, the nearest ones. */
+    private static final int MOST_LOCATED = 64;
 
     /**
      * The nearest start of a wanted structure within {@code radius} chunks of a block column, as
      * the centre of its pieces at real heights, or null. Slow where starts are not yet known.
      */
-    @Nullable BlockPos locate(java.util.function.Predicate<Structure> wanted, int x, int z, int radius) {
-        if (!generate) return null;
+    @Nullable BlockPos locate(java.util.function.Predicate<Structure> wanted, int x, int z, int radius) { return search(wanted, x, z, radius).at(); }
+
+    /**
+     * The same with what was found, and whether it is sure to be the nearest one.
+     *
+     * <p>In a world with a say in where structures stand, the server thread is told only what is already known of those it
+     * has a say in: whether one stands can take a map that has to come first, so one place after another would be laid out
+     * there for nothing. The nearest unknown ones are laid out aside for the next time.
+     */
+    SurfaceGenerator.Located search(java.util.function.Predicate<Structure> wanted, int x, int z, int radius) {
+        if (!generate) return SurfaceGenerator.Located.NONE;
+        boolean server = host.sites() != null && onServerThread.getAsBoolean();
+        long unknown = Long.MAX_VALUE; // how far the nearest place is that could not be judged
+        boolean waiting = false;
+        int aside = 0;
         int cx = x >> 4, cz = z >> 4;
         // Nearest candidate first, so only the few closest starts are laid out (eyes of ender ask on the server thread)
         List<long[]> candidates = new ArrayList<>();
@@ -430,7 +467,12 @@ final class VanillaStructures {
                 int r = Math.min(radius, OWN_PLACEMENT_SEARCH);
                 for (int qz = cz - r; qz <= cz + r; qz++) for (int qx = cx - r; qx <= cx + r; qx++) {
                     long d = (long) (qx - cx) * (qx - cx) + (long) (qz - cz) * (qz - cz);
-                    if (d <= (long) r * r && startsInForLookup(kind, qx, qz)) candidates.add(new long[]{d, kind.index, qx, qz});
+                    if (d > (long) r * r) continue;
+                    Boolean placed = placedIn(kind, qx, qz);
+                    if (placed == null) {
+                        unknown = Math.min(unknown, d);
+                        waiting |= server && asksForGround(kind);
+                    } else if (placed) candidates.add(new long[]{d, kind.index, qx, qz});
                 }
                 continue;
             }
@@ -445,28 +487,59 @@ final class VanillaStructures {
         candidates.sort(java.util.Comparator.comparingLong(c -> c[0]));
         for (long[] c : candidates) {
             Kind kind = kinds.get((int) c[1]);
+            int chunkX = (int) c[2], chunkZ = (int) c[3];
+            boolean only = server && asksForGround(kind); // what is known
+            if (closed && host.sites() != null) return new SurfaceGenerator.Located(null, null, false, waiting || only);
             Start start;
-            try {
-                if (!startsIn(kind, (int) c[2], (int) c[3])) continue;
-                start = start(kind, (int) c[2], (int) c[3]);
+            if (only) {
+                Boolean placed = placedIn(kind, chunkX, chunkZ);
+                if (Boolean.FALSE.equals(placed)) continue;
+                Optional<Start> cached = placed == null ? null : starts.get(startKey(kind.index, chunkX, chunkZ));
+                if (cached == null) {
+                    unknown = Math.min(unknown, c[0]);
+                    waiting = true;
+                    // Only whether it stands. Its blocks can be a village a kilometre away, ahead of where somebody is.
+                    if (placed != null && aside++ < MOST_LOCATED)
+                        ask(askedStarts, startKey(kind.index, chunkX, chunkZ), () -> start(kind, chunkX, chunkZ), false);
+                    continue;
+                }
+                start = cached.orElse(null);
+                if (start == null || !wanted.test(start.start.getStructure())) continue;
+                if (!standsForLookup(start)) {
+                    // A worker can have found it free since. Only one that is known to be refused is none.
+                    if (start.site != null && !Boolean.FALSE.equals(start.site.free)) {
+                        unknown = Math.min(unknown, c[0]);
+                        waiting = true;
+                    }
+                    continue;
+                }
+            } else {
+                try {
+                    if (!startsIn(kind, chunkX, chunkZ)) continue;
+                    start = start(kind, chunkX, chunkZ);
+                }
+                catch (StartFailed | MissingTerrainException failed) { unknown = Math.min(unknown, c[0]); continue; } // asked again next time
+                catch (RuntimeException e) { if (isMissingTerrain(e)) { unknown = Math.min(unknown, c[0]); continue; } throw e; }
+                if (start == null || !wanted.test(start.start.getStructure())) continue;
             }
-            catch (StartFailed | MissingTerrainException failed) { continue; } // asked again next time
-            catch (RuntimeException e) { if (isMissingTerrain(e)) continue; throw e; }
-            if (start == null || !wanted.test(start.start.getStructure())) continue;
+            Structure structure = start.start.getStructure();
+            boolean sure = unknown > c[0]; // one as near as this may be in its place
             if (start.frame.shift == 0) {
                 StructureStart settled = realStarts.get(startKey(start.kind, start.chunkX, start.chunkZ));
-                if (settled != null) return settled.getBoundingBox().getCenter();
+                if (settled != null) return new SurfaceGenerator.Located(settled.getBoundingBox().getCenter(), structure, sure, waiting);
             }
             BlockPos centre = start.start.getBoundingBox().getCenter().above(start.frame.shift);
+            // At the height it was laid out at: nobody goes there by the height, and the ground may have to be read.
+            if (only) return new SurfaceGenerator.Located(centre, structure, sure, waiting);
             // Pieces that settle onto the ground as they are placed (temples, shipwrecks) still sit at vanilla's start height here
             int ground;
             try { ground = host.ground(centre.getX(), centre.getZ()); }
-            catch (MissingTerrainException failed) { continue; }
-            catch (RuntimeException e) { if (isMissingTerrain(e)) continue; throw e; }
-            return start.frame.shift == 0 && Math.abs(centre.getY() - ground) > 64 && start.start.getPieces().size() == 1
-                    && !(start.start.getStructure() instanceof OceanMonumentStructure) ? centre.atY(ground) : centre;
+            catch (MissingTerrainException failed) { unknown = Math.min(unknown, c[0]); continue; }
+            catch (RuntimeException e) { if (isMissingTerrain(e)) { unknown = Math.min(unknown, c[0]); continue; } throw e; }
+            return new SurfaceGenerator.Located(start.frame.shift == 0 && Math.abs(centre.getY() - ground) > 64 && start.start.getPieces().size() == 1
+                    && !(structure instanceof OceanMonumentStructure) ? centre.atY(ground) : centre, structure, sure, waiting);
         }
-        return null;
+        return unknown == Long.MAX_VALUE ? SurfaceGenerator.Located.NONE : new SurfaceGenerator.Located(null, null, false, waiting);
     }
 
     /**
@@ -679,7 +752,12 @@ final class VanillaStructures {
                     // the world is closing
                 } catch (RuntimeException | LinkageError failure) {
                     // Transient MissingTerrainException must never poison column backoff so lookups recover immediately.
-                    if (pending != askedStarts && !isMissingTerrain(failure)) failedAt(key, failure);
+                    if (!isMissingTerrain(failure)) {
+                        if (pending != askedStarts) failedAt(key, failure);
+                        // One that could not be laid out has been told of and counted there.
+                        else if (!(failure instanceof StartFailed) && failedAside.size() < 64 && failedAside.add(key))
+                            LOGGER.warn("Cubic world: a structure start could not be worked out aside; asked again later (logged once for each)", failure);
+                    }
                 } finally {
                     pending.remove(key);
                     queued.decrementAndGet();
@@ -690,6 +768,9 @@ final class VanillaStructures {
             queued.decrementAndGet();
         }
     }
+
+    /** Starts whose failure aside has been told of. */
+    private final Set<Long> failedAside = ConcurrentHashMap.newKeySet();
 
     /** Drops the lookups queued for this world. */
     void close() { closed = true; }
@@ -712,18 +793,11 @@ final class VanillaStructures {
                 long key = startKey(kind.index, chunkX, chunkZ);
                 Optional<Start> cached = starts.get(key);
                 if (cached == null) {
-                    Kind laying = kind;
-                    ask(askedStarts, key, () -> {
-                        Start made = start(laying, chunkX, chunkZ);
-                        if (made != null) {
-                            if (made.frame.shift != 0) real(made); // a deep start's copy too, so the next ask only reads
-                            else if (realStarts.get(key) == null) overlay(made);
-                        }
-                    }, probe);
+                    layAside(kind, chunkX, chunkZ, probe);
                     continue;
                 }
                 Start start = cached.orElse(null);
-                if (start == null || start.start.getStructure() != structure) continue;
+                if (start == null || start.start.getStructure() != structure || !standsForLookup(start)) continue;
                 StructureStart made = realStarts.get(key);
                 if (made == null) {
                     if (start.frame.shift != 0) {
@@ -746,6 +820,17 @@ final class VanillaStructures {
             if (start != null && start.start.getStructure() == structure) return real(start);
         }
         return null;
+    }
+
+    /** Lays a start out aside for a lookup on the server thread, with what the next ask for it reads. */
+    private void layAside(Kind kind, int chunkX, int chunkZ, boolean probe) {
+        long key = startKey(kind.index, chunkX, chunkZ);
+        ask(askedStarts, key, () -> {
+            Start made = start(kind, chunkX, chunkZ);
+            if (made == null) return;
+            if (made.frame.shift != 0) real(made); // a deep start's copy too, so the next ask only reads
+            else if (realStarts.get(key) == null) overlay(made);
+        }, probe);
     }
 
     /**
@@ -815,12 +900,15 @@ final class VanillaStructures {
         Frame frame = new Frame(deep || relative ? host.floor(chunk.getMiddleBlockX(), chunk.getMiddleBlockZ()) - 64 : 0, deep);
         StructureStart made;
         synchronized (STARTS) {
-            made = structure.generate(registries, frame, frame.getBiomeSource(), randomState, level == null ? null : level.getStructureManager(),
+            made = structure.generate(registries, frame, frame.getBiomeSource(), randomState, level == null ? testTemplates : level.getStructureManager(),
                     seed, chunk, 0, frame.heights, biome -> true);
         }
         if (!made.isValid()) return null;
         return frame.shift == 0 ? made : moved(made, chunk, frame.shift);
     }
+
+    /** For tests without a level: where structures read their templates. */
+    void templates(net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager templates) { testTemplates = templates; }
 
     /** For tests: which thread counts as the server's. */
     void serverThread(java.util.function.BooleanSupplier onServerThread) { this.onServerThread = onServerThread; }
@@ -915,8 +1003,8 @@ final class VanillaStructures {
             if (kind.spread == null) {
                 for (int z = cz - REACH; z <= cz + REACH; z++) for (int x = cx - REACH; x <= cx + REACH; x++) {
                     if (!startsIn(kind, x, z)) continue;
-                    Start start = start(kind, x, z);
-                    if (start != null && start.reach.intersects(x0, z0, x0 + 15, z0 + 15)) found.add(start);
+                    Start start = laid(kind, x, z);
+                    if (start != null && start.reach.intersects(x0, z0, x0 + 15, z0 + 15) && stands(start)) found.add(start);
                 }
                 continue;
             }
@@ -926,22 +1014,55 @@ final class VanillaStructures {
                     ChunkPos chunk = kind.spread.getPotentialStructureChunk(seed, rx * spacing, rz * spacing);
                     if (Math.abs(chunk.x - cx) > REACH || Math.abs(chunk.z - cz) > REACH) continue;
                     if (!startsIn(kind, chunk.x, chunk.z)) continue;
-                    Start start = start(kind, chunk.x, chunk.z);
-                    if (start != null && start.reach.intersects(x0, z0, x0 + 15, z0 + 15)) found.add(start);
+                    Start start = laid(kind, chunk.x, chunk.z);
+                    if (start != null && start.reach.intersects(x0, z0, x0 + 15, z0 + 15) && stands(start)) found.add(start);
                 }
         }
         return List.copyOf(found);
     }
 
+    /** A structure set's start in a chunk, or null where it has none or the world has other use for the ground. */
+    @Nullable private Start start(Kind kind, int chunkX, int chunkZ) {
+        Start laid = laid(kind, chunkX, chunkZ);
+        return laid == null || stands(laid) ? laid : null;
+    }
+
     /**
-     * A structure set's start in a chunk, or null where it has none. Concurrent callers for the
+     * Whether the world leaves a start its ground. Asked after the start is laid out, outside the locks and the single
+     * flights that takes, as the answer can wait for a map: nobody else then waits behind it. Until the map is there
+     * nothing is known and nothing kept, and whatever asked fails like any other place whose data is on its way.
+     */
+    private boolean stands(Start start) {
+        Site site = start.site;
+        if (site == null) return true;
+        Boolean known = site.free;
+        if (known != null) return known;
+        if (isReentrantStart()) return false; // left out, as a start not laid out yet is there
+        try {
+            boolean free = host.sites().test(site.ground);
+            site.free = free;
+            return free;
+        } catch (MissingTerrainException missing) {
+            // The server thread does not wait. It finds the answer there when it asks again.
+            if (onServerThread.getAsBoolean()) ask(askedStarts, startKey(start.kind, start.chunkX, start.chunkZ), () -> stands(start), false);
+            throw missing;
+        }
+    }
+
+    private boolean standsForLookup(Start start) {
+        try { return stands(start); }
+        catch (MissingTerrainException missing) { return false; }
+    }
+
+    /**
+     * A structure set's start in a chunk as laid out, or null where it has none. Concurrent callers for the
      * same cold key share a single computation via {@link #computingStarts}. A start that throws is
      * not taken for none: the layout asking fails (a lookup's column backs off, a cube is made
      * again later), as the failure may pass (map data still coming). Transient
      * {@link MissingTerrainException} never counts toward permanent give-up. Only after
      * {@link #MOST_START_FAILURES} non-terrain failure windows is a start given up and left out.
      */
-    @Nullable private Start start(Kind kind, int chunkX, int chunkZ) {
+    @Nullable private Start laid(Kind kind, int chunkX, int chunkZ) {
         long key = startKey(kind.index, chunkX, chunkZ);
         Optional<Start> cached = starts.get(key);
         if (cached != null) return cached.orElse(null);
@@ -1067,7 +1188,7 @@ final class VanillaStructures {
             if (!made.isValid()) return null;
             if (made.getStructure() instanceof OceanMonumentStructure) {
                 if (!monumentFloor(made.getBoundingBox())) return null;
-            } else if (!surfaceGroundFits(kind, made, frame.shift)) return null;
+            } else if (onSurface(kind, made, frame.shift) && !piecesFit(made.getPieces(), host::ground)) return null;
             BoundingBox box = made.getBoundingBox().moved(0, frame.shift, 0);
             if (made.getStructure().terrainAdaptation() != TerrainAdjustment.NONE) box = box.inflatedBy(ADAPT, ADAPT_FILL + 4, ADAPT);
             else box = box.inflatedBy(4, 4, 4); // features in pieces (trees) reach a little past them
@@ -1081,7 +1202,8 @@ final class VanillaStructures {
                     }
                 box = new BoundingBox(box.minX(), Math.min(box.minY(), low - 48), box.minZ(), box.maxX(), Math.max(box.maxY(), high + 32), box.maxZ());
             }
-            return new Start(kind.index, chunkX, chunkZ, made, frame, box, lowestWrite(box.minY(), frame.minY, frame.shift));
+            Site site = host.sites() != null && shows(kind, made, frame.shift) ? new Site(ground(made, frame.shift)) : null;
+            return new Start(kind.index, chunkX, chunkZ, made, frame, box, lowestWrite(box.minY(), frame.minY, frame.shift), site);
         } finally {
             if (depth == 0) START_DEPTH.remove(); else START_DEPTH.set(depth);
         }
@@ -1118,30 +1240,75 @@ final class VanillaStructures {
 
     private static final int MONUMENT_DEPTH_MIN = 25, MONUMENT_DEPTH_MAX = 75;
 
-    /**
-     * Whether a surface structure sits on gentle enough ground, rejecting cliffs and steep mountain
-     * walls where buildings would jut out of rock or carve deep trenches. Underground and underwater
-     * structures are left alone.
-     */
-    private boolean surfaceGroundFits(Kind kind, StructureStart made, int shift) {
-        if (kind.deep) return true;
-        Structure structure = made.getStructure();
+    private static boolean underground(Structure structure) {
         GenerationStep.Decoration step = structure.step();
-        if (step == GenerationStep.Decoration.UNDERGROUND_STRUCTURES
+        return step == GenerationStep.Decoration.UNDERGROUND_STRUCTURES
                 || step == GenerationStep.Decoration.STRONGHOLDS
-                || step == GenerationStep.Decoration.UNDERGROUND_DECORATION) return true;
-        if (structure instanceof OceanMonumentStructure
+                || step == GenerationStep.Decoration.UNDERGROUND_DECORATION;
+    }
+
+    private static boolean ofTheSea(Structure structure) {
+        return structure instanceof OceanMonumentStructure
                 || structure instanceof OceanRuinStructure
                 || structure instanceof ShipwreckStructure
-                || structure instanceof BuriedTreasureStructure) return true;
+                || structure instanceof BuriedTreasureStructure;
+    }
+
+    /** One that vanilla lays on the beach, where the rest of its kind lie in the sea. */
+    private static boolean beached(Structure structure) { return structure instanceof ShipwreckStructure wreck && wreck.isBeached; }
+
+    /**
+     * Whether a structure of a set can be seen from the surface at all, wherever it is. What vanilla lays at fixed depths
+     * or in the sea never counts, a chest under a beach least of all: a map that leads to one is drawn once.
+     */
+    private static boolean canShow(Kind kind, Structure structure) { return !kind.deep && (!ofTheSea(structure) || beached(structure)); }
+
+    /**
+     * Whether a structure stands on the surface, by what it is and where it ended up, so another mod's counts too. One
+     * there needs gentle enough ground ({@link #piecesFit}): on cliffs and steep mountain walls buildings would jut out
+     * of rock or carve deep trenches. Underground and underwater structures are left alone.
+     */
+    private boolean onSurface(Kind kind, StructureStart made, int shift) {
+        if (kind.deep) return false;
+        Structure structure = made.getStructure();
+        if (underground(structure) || ofTheSea(structure)) return false;
         BoundingBox full = made.getBoundingBox().moved(0, shift, 0);
         int cx = full.getCenter().getX(), cz = full.getCenter().getZ();
         int centerGround = host.ground(cx, cz);
-        if (host.water(cx, cz) > centerGround + 2 && host.biome(cx, centerGround, cz).is(BiomeTags.IS_OCEAN)) return true;
-        if ((kind.relative || structure.terrainAdaptation() == TerrainAdjustment.BURY
+        if (host.water(cx, cz) > centerGround + 2 && host.biome(cx, centerGround, cz).is(BiomeTags.IS_OCEAN)) return false;
+        return !((kind.relative || structure.terrainAdaptation() == TerrainAdjustment.BURY
                 || structure.terrainAdaptation() == TerrainAdjustment.ENCAPSULATE)
-                && full.maxY() < centerGround - 2) return true;
-        return piecesFit(made.getPieces(), host::ground);
+                && full.maxY() < centerGround - 2);
+    }
+
+    /**
+     * Whether a structure can be seen from the surface: one that stands there, or one laid under it whose top comes
+     * through, as trail ruins can. Those at vanilla's fixed depths never count, whatever a cliff lays bare. A wreck on the
+     * beach counts here alone: {@link #onSurface} also decides about steep ground, which would move wrecks in saved worlds.
+     */
+    private boolean shows(Kind kind, StructureStart made, int shift) {
+        if (!canShow(kind, made.getStructure())) return false;
+        if (onSurface(kind, made, shift) || beached(made.getStructure())) return true;
+        if (!underground(made.getStructure())) return false;
+        for (StructurePiece piece : made.getPieces()) {
+            BoundingBox box = piece.getBoundingBox();
+            if (box.maxY() + shift > host.ground(box.getCenter().getX(), box.getCenter().getZ())) return true;
+        }
+        return false;
+    }
+
+    /** The ground each piece of a start takes, with what {@link #adapt} levels round the ones that stand on it. */
+    private static List<BoundingBox> ground(StructureStart made, int shift) {
+        TerrainAdjustment how = made.getStructure().terrainAdaptation();
+        boolean levels = how == TerrainAdjustment.BEARD_THIN || how == TerrainAdjustment.BEARD_BOX;
+        List<BoundingBox> ground = new ArrayList<>(made.getPieces().size());
+        for (StructurePiece piece : made.getPieces()) {
+            boolean rigid = !(piece instanceof PoolElementStructurePiece pool)
+                    || pool.getElement().getProjection() == StructureTemplatePool.Projection.RIGID;
+            BoundingBox box = piece.getBoundingBox().moved(0, shift, 0);
+            ground.add(levels && rigid ? box.inflatedBy(ADAPT, 0, ADAPT) : box);
+        }
+        return List.copyOf(ground);
     }
 
     /** Whether every piece of a surface structure fits the ground under its footprint. */
@@ -1221,7 +1388,7 @@ final class VanillaStructures {
         synchronized (STARTS) {
             // After waiting for the lock, behind other worlds' layouts: a closed world's lays nothing out.
             if (closed) throw new java.util.concurrent.CancellationException("cubic world closed");
-            return structure.generate(registries, frame, frame.getBiomeSource(), randomState, level == null ? null : level.getStructureManager(),
+            return structure.generate(registries, frame, frame.getBiomeSource(), randomState, level == null ? testTemplates : level.getStructureManager(),
                     seed, chunk, 0, frame.heights, biomes);
         }
     }

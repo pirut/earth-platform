@@ -12,7 +12,7 @@ New city saves pin `earth.cityStyle=horizon-v3`; older city saves retain their e
 
 ### Experimental: streets-v4
 
-`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default. Near by, from outside, it looks the same as `horizon-v3`, except that the front door of a home faces the street, and that its windows start over a sill. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
+`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default. Near by, from outside, it differs from `horizon-v3` in its [roofs](#roofs), its [fronts](#fronts) and the colours of its towers, and in its homes: the front door faces the street. Its streets are new. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
 
 Homes have rooms: a front door on the street, a hall, kitchen, living room, bedrooms and bathrooms, with doors, stairs, lights and furniture. On a slope the door gets up to four stone steps, or a small cut into the hillside. If no wall can have a way in, the home gets no door. Everything is made of ordinary blocks, and nothing holds loot. A building is a home if the map says so or says nothing, it covers 30 to 240 square metres (up to 420 if it is low), and it has at most six storeys. From three storeys up, a shop or office on the map counts as a tenant downstairs. Homes that are too narrow for stairs and rooms, often old terraces that stand at an angle to the block grid, keep their open floors and get a door and lights. The space under a pitched roof is filled in, so nothing can spawn there. A home with open water running through it stays empty, and so does one with a raised road running through it. Nothing is furnished where another part of the building starts within its walls. The wall between two homes has the finish of the rooms; an outer wall is one block thick, so inside it looks as it does from the street. All other buildings are empty as before. A server keeps up to 64 MB of room plans and works out dropped ones again when needed, with the same result.
 
@@ -27,6 +27,92 @@ Its distant skyline (far levels 4–8 and quick previews) uses measured building
 ![New York from the harbour, drawn offline: the old skyline, the new one and the mapped buildings](images/skyline-new-york-harbour.png)
 
 `CitySkylineBench` in the tests draws these pictures and compares the skyline with the mapped buildings of eleven cities.
+
+Its streets are level across, climb in half blocks and are as wide as their class and the houses beside them allow. Paving meets the doorsteps and the ends of bridges, which are those of `horizon-v3`. Town centres are paved from front to front: dark setts with lighter pavements in the old towns of continental Europe, brick carriageways in the Netherlands, Belgium and northern Germany, asphalt with pavements elsewhere. Mapped parks and lawns stay green, and so do the gardens of suburbs. [The rules](ROAD-DESIGN.md#streets-v4) are in the road design notes. In these drawings, cut off a storey above the street, `horizon-v3` is on the left and `streets-v4` on the right.
+
+![The centre of Sydney with the old and the new streets](images/streets-sydney.jpg)
+
+![Rothenburg's old town with the old and the new streets](images/streets-rothenburg.jpg)
+
+![Edam with the old and the new streets](images/streets-edam.jpg)
+
+`CityStreetsBench` in the tests draws these and measures the streets.
+
+### Roofs
+
+In `streets-v4` a town has the roofs of its part of the world. The city tiles carry only the height, base, colour and use of a building, and nothing of OpenStreetMap's `roof:shape`, `roof:material` or `roof:colour`. So the shape and covering of a roof are always a rule, never the map's own, and a single well-known roof can be wrong. The rules go by country, by latitude and region where there is none, and by the use, size and height of the building:
+
+| Where | Pitched | Covered with |
+| --- | --- | --- |
+| The Netherlands to Romania, Denmark, Sweden | nearly all houses and most larger buildings, steep | orange-red and brown-red tile, some slate |
+| Britain, Ireland, northern France | the same | dark slate, some brown |
+| The Mediterranean, southern France | nearly all houses, low | round clay tile |
+| United States, Canada | low houses only; rows and blocks are flat | dark shingle; flat ones are tarred |
+| Japan, China, Korea | low houses | dark tile; flat ones are pale concrete |
+| Towns of the Andes | most | clay tile |
+| The desert from Morocco to Afghanistan | hardly any | sand and clay |
+
+`CityRoofKit` has the whole list. On a pitched roof one straight ridge runs along the long side, whatever nooks the walls have, a building with wings gets one for each, and the slopes are stairs or slabs. Its height is part of the height on the map; only a chimney stands one block over it. Outlines not made of rectangles, such as round or triangular ones, slope up from the nearest wall. A flat roof has a rim, and the larger ones a few units of plant. No roof is green, and none has glass in it.
+
+Most towers are pale gray, beige, white or glass, and about one in twelve is dark. A slim old tower in a town of pitched roofs, and a church up to 60 m high, are of stone under a pointed roof and not office towers. If the map names a wall colour, the closest block is used.
+
+Far away the roofs keep the colour they have close up. Levels 1–3 draw the same buildings; from level 4 on, the raised ground of a town takes the usual roofs of its country.
+
+Left before and right after, close up and at far level 4: Edam, Rothenburg, Park Slope in New York, and Tokyo. [More places](images/roofs).
+
+![Edam](images/roofs/edam.png)
+
+![Rothenburg ob der Tauber](images/roofs/rothenburg.png)
+
+![Park Slope, New York](images/roofs/park-slope.png)
+
+![Tokyo](images/roofs/tokyo.png)
+
+`RoofBench` in the tests draws these from the real map tiles and counts ridges, bumps, colours and blank walls.
+
+### Fronts
+
+In `streets-v4` the walls and windows of a town go by its part of the world too. The city tiles have a wall colour for a few buildings and a use for some, and nothing of windows, doors, material or style. So this comes from the map:
+
+- the colour of a wall, where the map has one: the closest block is used, under every rule below
+- the use, where the map has one, and the outline and height
+
+All else is a rule:
+
+| Where | Usual walls | One in ten |
+| --- | --- | --- |
+| The Netherlands, Belgium, Britain, Ireland | brick, red to brown | white or cream paint, gray stone |
+| Germany and most of central Europe | cream, white and gray plaster, some with dark timber under a steep roof | ocher, pink, brick |
+| Russia, Kazakhstan, Mongolia and others with northern roofs | the same plaster without timber | ocher, pink, brick |
+| Denmark | homes: ocher and red plaster, brick, cream; larger buildings: brick, cream | white, orange, gray; ocher on larger buildings |
+| Sweden, Norway, Finland | red and white boards, cream, ocher | brown boards, gray |
+| Northern France | limestone and white plaster | timber, brick |
+| The Mediterranean | cream, peach, limestone | ocher, orange, pink |
+| United States, Canada | town houses in rows: brownstone and red brick; other houses white, cream, gray, brick | limestone, pale gray; blue, ocher |
+| Japan | white, cream and pale gray render, pale tiles on larger buildings | brown boards, gray |
+| Australia | red brick, sandstone, cream | white, dark brick, gray |
+| Morocco | red earth | cream, white |
+
+`CityFront` has the whole list. Half of the buildings of a district share its usual look, four in ten have another usual one and one in ten a rare one, so neighbours differ but a street stays calm.
+
+- **Windows** stand in a grid laid out from the middle of each wall, the same from both ends, with a lintel over each. The corner blocks stay wall, and a height that is left over under the roof has no windows. A round building has its grid right round it. Larger buildings and town houses have a sill of nearly the wall's own colour. Homes have one or two panes to a window, offices more glass, and industrial halls a few wide windows above head height.
+- **Shops** have large panes at street level under a band. A building counts as one if the map says so, and so do two in five of the larger buildings without a use on the map.
+- **Town houses** are narrow homes under flat roofs in the United States and Canada. They have a cornice along the street, and plain walls without windows where the next house stands, also where they rise above it. The ground floor lies two blocks up, with steps to the front door, if they fit before the whole front: a street is within 22 m and in sight, the ground is nearly level and dry, no neighbour, road or sidewalk is in the way, and nothing hangs low over them. Otherwise the door is level.
+- **Rooms** are planned after the front, so none is cut and each front door can be reached from the street.
+
+Towers, churches, old towers and villas on warm coasts keep the walls they had. Far levels 1–3 draw walls of the same block as close up. At level 1 blocks of flats and offices have the windows of the same grid, in a solid gray block; smaller buildings and levels 2 and 3 have none. From level 4 on, the raised ground of a town takes the usual walls of its country.
+
+Worlds already made with the experimental `streets-v4` get these fronts in new chunks. Chunks that are saved stay as they are, so there can be an edge between the two.
+
+Left before and right after, close up, in the street and at far levels 1 and 2: Park Slope, Copenhagen, Rothenburg and Tokyo. [More places](images/fronts).
+
+![Park Slope, New York](images/fronts/park-slope.png)
+
+![Copenhagen](images/fronts/copenhagen.png)
+
+![Rothenburg ob der Tauber](images/fronts/rothenburg.png)
+
+![Tokyo](images/fronts/tokyo.png)
 
 ## Landmarks
 
@@ -129,6 +215,28 @@ These drawings are of `streets-v4`:
 ![The Bayon at Angkor](images/landmarks/bayon-near.png)
 
 ![Walls on the slope of Delphi](images/landmarks/delphi-near.png)
+
+## Villages and temples among real places
+
+Minecraft still builds its own villages, outposts and temples, as survival players need them. In a new world with Cities & Roads on they keep clear of the real ones. Nothing of one, with the ground it levels round it, may be
+
+- within 500 m of what a [landmark](#landmarks) covers,
+- within 50 m of any mapped building, or within 150 m of five of them,
+- on a mapped street, track or footpath, or on its verge.
+
+Five buildings are a hamlet, and fewer are most often one farm. One that a map tile cuts in two counts once. North and south of where the map ends (85°) nothing is mapped, so nothing is in the way. Distances are in metres, so they are the same at every world scale. A landmark that a coarse world leaves out keeps nothing away.
+
+The rule asks what a structure is, not its name: anything whose pieces show on the ground follows it, from other mods too. That is villages, pillager outposts, desert pyramids, jungle temples, igloos, swamp huts, woodland mansions, trail ruins with a top over the ground, shipwrecks on a beach, and ruined portals that are not buried. Mineshafts, strongholds, ancient cities, trial chambers, buried treasure, sunken wrecks and everything else in the sea, the Nether and the End stay as they were. So does what another mod makes in an underground step, wherever its top is.
+
+A place that is refused has nothing at all: no levelled ground, no cleared trees, no mobs, and `/locate` goes on to the next one.
+
+`/locate structure`, typed by a player or at a dedicated server's console, works beside the game there and answers in the chat, as it may have to fetch the map on the way. It has three answers: where the nearest one is (and whether a nearer one could not be checked), that there is none, or that it could not look everywhere because map data is missing. Each player has one search at a time. Whoever dies, leaves or goes to another dimension meanwhile is told nothing.
+
+Whatever needs its answer at once is told only what is already known, so the game never waits for the map: `/execute ... run locate`, functions, command blocks and cartographers. What is not known yet is worked out aside for the next time. Structures that the rule does not ask about, such as strongholds and ocean monuments, are found as before.
+
+A cartographer picks the trades of a level once and keeps them. If it is not known yet where the nearest woodland mansion is, the place in the list stays open, and the map is there a few seconds later, or whenever the map data comes. If there truly is none, another trade takes the place, as in vanilla. The search starts when somebody first trades with that cartographer.
+
+The choice is saved as `earth.structures=clear-v1`. Worlds made before it keep every structure where it was, and `-Dearthplatform.earth.structures=false` makes a new one without. `StructureSitesBench` in the tests counts them for any place.
 
 ## Camera stops
 
