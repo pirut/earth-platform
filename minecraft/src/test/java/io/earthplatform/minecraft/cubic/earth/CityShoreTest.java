@@ -29,8 +29,9 @@ class CityShoreTest {
     private static class Terrain implements CityPlan.Terrain, CityShore.Urban {
         int heights, waters, climates, contexts;
         final java.util.Set<Long> climateGroups=new java.util.HashSet<>();
-        boolean detailed = true, warm, harbours;
+        boolean detailed = true, warm, harbours, walled;
         @Override public boolean harbours() { return harbours; }
+        @Override public boolean walled(int x,int z) { return walled; }
         IntBinaryOperator joined = (x,z) -> 1, bare = (x,z) -> 0;
         @Override public boolean harbour(int x,int z) { return harbours && joined.applyAsInt(x,z) != 0; }
         @Override public boolean bare(int x,int z) { return bare.applyAsInt(x,z) != 0; }
@@ -100,17 +101,18 @@ class CityShoreTest {
         assertEquals(0,terrain.climates);
     }
 
-    /** Yellow sandstone round every quay read as a strip of sand. */
+    /** Yellow sandstone round every quay read as a strip of sand. The grounds of a landmark have stone in every world. */
     @Test void quaysAreStoneInShoreV2AndSandstoneBefore() {
-        for (int step : new int[] {1, 2, 4}) for (boolean harbours : new boolean[] {false, true}) {
+        for (int step : new int[] {1, 2, 4}) for (boolean harbours : new boolean[] {false, true}) for (boolean walled : new boolean[] {false, true}) {
             var terrain = new Terrain();
             terrain.harbours = harbours;
+            terrain.walled = walled;
             var plan = CityShore.plan(0,0,step,terrain,features(map((x,z) -> x >= 8 ? OCEAN : 0),STREET));
             int i = 8/step-1+3*16;
             assertNotNull(plan[i],"no quay at step " + step);
             assertEquals(SEA+2,plan[i].top());
-            assertTrue(plan[i].state(SEA+2,step).is(harbours ? Blocks.POLISHED_ANDESITE : Blocks.SMOOTH_SANDSTONE));
-            for (int y=SEA; y<SEA+2; y++) assertTrue(plan[i].state(y,step).is(harbours ? Blocks.STONE_BRICKS : Blocks.SANDSTONE));
+            assertTrue(plan[i].state(SEA+2,step).is(harbours || walled ? Blocks.POLISHED_ANDESITE : Blocks.SMOOTH_SANDSTONE));
+            for (int y=SEA; y<SEA+2; y++) assertTrue(plan[i].state(y,step).is(harbours || walled ? Blocks.STONE_BRICKS : Blocks.SANDSTONE));
             assertTrue(plan[i].state(SEA-3,step).is(Blocks.STONE));
         }
     }

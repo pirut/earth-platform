@@ -34,7 +34,7 @@ final class Landmarks {
     /** Kept with a world. A change to what is drawn under it needs a new one. */
     static final String ID = "v1";
     /** Kept with saved far terrain. The number after it goes up with every change to their look until they are released, and that terrain is made again. */
-    static final String LOOK = ID + ".2";
+    static final String LOOK = ID + ".3";
 
     /** What a landmark needs from the world around it, at full precision, as long as it takes to load. */
     interface Ground {
@@ -55,7 +55,7 @@ final class Landmarks {
 
     private final List<Placed> placed = new ArrayList<>();
     /** Those of them that keep trees away, which some do further out than they reach. */
-    private final List<Placed> open;
+    private final List<Placed> open, parks;
     private final int sea;
     /** Only a test has another one. */
     LongSupplier clock = System::nanoTime;
@@ -84,6 +84,7 @@ final class Landmarks {
             for (int k = first; k <= last; k++) placed.add(new Placed(mark, at[0] + k*around, at[1], rx, rz, fx, fz));
         }
         open = placed.stream().filter(p -> p.mark.open() > 0).toList();
+        parks = placed.stream().filter(p -> p.mark.kept() > 0).toList();
     }
 
     private static double[] unit(double x, double z, double length) {
@@ -161,6 +162,12 @@ final class Landmarks {
             if (!p.fixed() && p.seat == null && ground.hurried()) ground.lacks(p.unseated());
             else if (p.open(p.fixed() ? null : p.settled(ground), x, z)) return true;
         }
+        return false;
+    }
+
+    /** Whether a place lies on the {@link Landmark#kept} grounds of a landmark. */
+    boolean grounds(int x, int z) {
+        for (Placed p : parks) if (p.kept(x, z)) return true;
         return false;
     }
 
@@ -473,6 +480,9 @@ final class Landmarks {
             double dx = bx+.5 - (fixed() ? x : seat.x), dz = bz+.5 - (fixed() ? z : seat.z), mx = dx*ix + dz*iz, mz = dx*jx + dz*jz, away = Math.hypot(mx, mz)/mark.open();
             return away < 1 || away < 1 + WANDER && away < 1 + WANDER*wander(mx*2/mark.open(), mz*2/mark.open());
         }
+
+        /** Round its coordinates, which for the ones that have grounds is where they stand. */
+        boolean kept(int bx, int bz) { return Math.hypot(bx+.5 - x, bz+.5 - z)*scale < mark.kept(); }
 
         Shape shape(Seat seat, int cellX, int cellZ, int step) { return layout(seat, step).at(Math.floorDiv(cellX, step), Math.floorDiv(cellZ, step)); }
 
