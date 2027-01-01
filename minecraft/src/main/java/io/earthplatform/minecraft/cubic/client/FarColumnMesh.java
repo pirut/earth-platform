@@ -166,7 +166,7 @@ final class FarColumnMesh {
         FarMesher.fillNormals(groundHeights.height(), groundHeights.known(), voxel, normals);
         this.cover = job.level() >= COVER_FROM
                 ? FarMesher.evenCoverFromGround(scratch.groundState, scratch.groundAboveFoliage, groundRows,
-                job.drops(), job.level(), FarMesher.naturalTable(),
+                job.drops(), groundHeights, job.level(), FarMesher.naturalTable(),
                 scratch.coverA, scratch.coverB, scratch.coverSeen, scratch.coverCounts)
                 : null;
         this.extendedTops = !smooth && hasDrawn ? computeExtendedTops() : null;

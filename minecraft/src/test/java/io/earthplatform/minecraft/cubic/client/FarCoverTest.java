@@ -286,6 +286,116 @@ class FarCoverTest {
         }
     }
 
+    /** What a yard shows after the first pass does not make a roof of mud in it, which counts as natural ground, lie on natural ground. */
+    @Test void aRoofOverASmallYardOutlastsBothPasses() {
+        BlockState grass = Blocks.GRASS_BLOCK.defaultBlockState(), paving = Blocks.SMOOTH_STONE.defaultBlockState(), mud = Blocks.PACKED_MUD.defaultBlockState();
+        for (int level : new int[] {3, 4}) for (int roof : new int[] {7 * 16 + 7, 1 * 16 + 1, 14 * 16 + 14}) {
+            BlockState[] ground = new BlockState[256];
+            int[] height = new int[256];
+            java.util.Arrays.fill(ground, grass);
+            for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) ground[roof + dz * 16 + dx] = paving;
+            ground[roof] = mud;
+            height[roof] = 4;
+            for (BlockState[] cover : at(level, ground, height)) assertEquals(mud, cover[roof], "level " + level + ", cell " + roof);
+        }
+    }
+
+    /** With two blocks nothing is ever a draw, so a town turned round has to come out as the same town turned round. */
+    @Test void aTownComesOutTheSameWhicheverWayItIsTurned() {
+        java.util.Random random = new java.util.Random(7);
+        BlockState[][] pairs = {{Blocks.PACKED_MUD.defaultBlockState(), Blocks.SMOOTH_STONE.defaultBlockState()}, {Blocks.BRICKS.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState()},
+                {Blocks.BRICKS.defaultBlockState(), Blocks.SMOOTH_STONE.defaultBlockState()}};
+        for (int town = 0; town < 60; town++) for (BlockState[] pair : pairs) {
+            BlockState[] ground = new BlockState[256];
+            int[] height = new int[256];
+            for (int cell = 0; cell < 256; cell++) {
+                boolean house = random.nextInt(3) == 0;
+                ground[cell] = pair[house ? 0 : 1];
+                height[cell] = house ? random.nextInt(3) * 2 : 0;
+            }
+            for (int turn = 1; turn < 4; turn++) {
+                BlockState[] turned = new BlockState[256];
+                int[] high = new int[256];
+                for (int cell = 0; cell < 256; cell++) { turned[turn(cell, turn)] = ground[cell]; high[turn(cell, turn)] = height[cell]; }
+                var plain = at(3, ground, height);
+                var round = at(3, turned, high);
+                for (int i = 0; i < 2; i++) for (int cell = 0; cell < 256; cell++)
+                    assertEquals(plain.get(i)[cell], round.get(i)[turn(cell, turn)], "town " + town + " turned " + 90 * turn + " degrees, cell " + cell);
+            }
+        }
+    }
+
+    private static int turn(int cell, int quarters) {
+        for (int i = 0; i < quarters; i++) cell = (cell & 15) << 4 | 15 - (cell >> 4);
+        return cell;
+    }
+
+    /** Five of its neighbours are a terrace's height below, which alone keeps them out of the count; they are not taken off it a second time. */
+    @Test void aSpeckAtTheCornerOfATerraceGoes() {
+        BlockState paving = Blocks.SMOOTH_STONE.defaultBlockState(), brick = Blocks.BRICKS.defaultBlockState();
+        for (int level : new int[] {2, 3}) {
+            BlockState[] ground = new BlockState[256];
+            int[] height = new int[256];
+            java.util.Arrays.fill(ground, paving);
+            for (int z = 5; z < 11; z++) for (int x = 5; x < 11; x++) height[z * 16 + x] = 8;
+            int[] corners = {5 * 16 + 5, 5 * 16 + 10, 10 * 16 + 5, 10 * 16 + 10};
+            for (int corner : corners) ground[corner] = brick;
+            for (BlockState[] cover : at(level, ground, height)) for (int corner : corners) assertEquals(paving, cover[corner], "level " + level + ", cell " + corner);
+        }
+    }
+
+    /** Where a column ends its neighbours' ground says whether there is a slope, and nothing else. Without them it goes on as it came. */
+    @Test void aSlopeIsNoStoreyAtTheEdgeOfAColumnEither() {
+        BlockState grass = Blocks.GRASS_BLOCK.defaultBlockState(), cobble = Blocks.COBBLESTONE.defaultBlockState();
+        int[] edges = {0, 7, 15, 7 * 16, 7 * 16 + 15, 15 * 16, 15 * 16 + 7, 15 * 16 + 15};
+        // Some three in ten, and a storey from one voxel to the next.
+        for (int[] steep : new int[][] {{3, 3}, {4, 5}, {5, 10}}) for (int[] rise : new int[][] {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}}) for (int speck : edges) for (boolean known : new boolean[] {true, false})
+            for (BlockState[] cover : among(steep[0], (x, z) -> x == (speck & 15) && z == speck >> 4 ? cobble : grass, (x, z) -> steep[1] * (rise[0] * x + rise[1] * z), known))
+                assertEquals(grass, cover[speck], "level " + steep[0] + ", rising " + rise[0] + " " + rise[1] + ", cell " + speck + ", neighbours " + known);
+    }
+
+    /** On level streets a low roof keeps its colour at the edges and corners of a column too. */
+    @Test void aLowRoofKeepsItsColourAtTheEdgeOfAColumn() {
+        BlockState paving = Blocks.SMOOTH_STONE.defaultBlockState(), tiles = Blocks.BRICKS.defaultBlockState();
+        for (int level : new int[] {3, 4}) for (int roof : new int[] {0, 7, 15, 7 * 16, 7 * 16 + 15, 15 * 16, 15 * 16 + 7, 15 * 16 + 15}) {
+            for (BlockState[] cover : among(level, (x, z) -> x == (roof & 15) && z == roof >> 4 ? tiles : paving, (x, z) -> x == (roof & 15) && z == roof >> 4 ? 4 : 0, true))
+                assertEquals(tiles, cover[roof], "level " + level + ", cell " + roof);
+        }
+    }
+
+    private interface Blocks2D { BlockState at(int x, int z); }
+
+    /** One column of a wider ground, with its four neighbours or without. Heights are in blocks and may be below zero. */
+    private static List<BlockState[]> among(int level, Blocks2D ground, java.util.function.IntBinaryOperator height, boolean known) {
+        FarMesher.Side own = piece(level, ground, height, 0, 0);
+        FarMesher.Side[] sides = !known ? null : new FarMesher.Side[] {piece(level, ground, height, 0, -16), piece(level, ground, height, 0, 16), piece(level, ground, height, -16, 0), piece(level, ground, height, 16, 0)};
+        FarMesher.Job job = new FarMesher.Job(1, 1, level, 0, 0, 0, own.bottom(), own.sections(), own.drops(), sides, null,
+                null, false, new FarLooks(), new FarFaces(), null, new float[6], new float[4]);
+        int[] rows = new int[256];
+        for (int cell = 0; cell < 256; cell++) rows[cell] = FarMesher.groundRow(job, cell & 15, cell >> 4);
+        return List.of(FarMesher.evenCover(job, rows), new FarColumnMesh(job).cover);
+    }
+
+    private static FarMesher.Side piece(int level, Blocks2D ground, java.util.function.IntBinaryOperator height, int x0, int z0) {
+        int low = Integer.MAX_VALUE, high = Integer.MIN_VALUE;
+        for (int cell = 0; cell < 256; cell++) {
+            int h = height.applyAsInt(x0 + (cell & 15), z0 + (cell >> 4));
+            low = Math.min(low, h);
+            high = Math.max(high, h);
+        }
+        int bottom = low >> level + 4;
+        LevelChunkSection[] sections = new LevelChunkSection[(high >> level + 4) - bottom + 1];
+        for (int i = 0; i < sections.length; i++) sections[i] = new LevelChunkSection(SurfacePacketFixtures.biomes());
+        char[] drops = new char[256];
+        for (int cell = 0; cell < 256; cell++) {
+            int x = x0 + (cell & 15), z = z0 + (cell >> 4), h = height.applyAsInt(x, z), row = (h >> level) - bottom * 16;
+            for (int y = 0; y <= row; y++) sections[y >> 4].setBlockState(cell & 15, y & 15, cell >> 4, ground.at(x, z), false);
+            drops[cell] = (char) ((((h >> level) + 1 << level) - 1 - h) * Far.DROP_UNIT);
+        }
+        for (LevelChunkSection section : sections) section.recalcBlockCounts();
+        return new FarMesher.Side(sections, bottom, drops);
+    }
+
     /** A column whose ground ends this many blocks over its foot, through the helper and the mesh. */
     private static List<BlockState[]> at(int level, BlockState[] ground, int[] height) {
         LevelChunkSection section = new LevelChunkSection(SurfacePacketFixtures.biomes());

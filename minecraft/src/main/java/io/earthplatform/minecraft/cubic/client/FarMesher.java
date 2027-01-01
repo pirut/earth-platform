@@ -476,6 +476,7 @@ final class FarMesher {
 
     private static final class CoverScratch {
         final BlockState[] temp = new BlockState[256];
+        final BlockState[] made = new BlockState[256];
         final BlockState[] seen = new BlockState[8];
         final int[] counts = new int[8];
     }
@@ -519,15 +520,18 @@ final class FarMesher {
         }
         if (first == null) return null;
         if (!mixed) return cover;
-        BlockState[] next = scratch.temp;
-        if (!evenCoverPass(cover, cover, next, groundRows, job.drops(), job.level(), naturalTable(), scratch.seen, scratch.counts)) return cover;
-        evenCoverPass(cover, next, cover, groundRows, job.drops(), job.level(), naturalTable(), scratch.seen, scratch.counts);
+        // The second pass writes over the cover, and what the ground was made of has to outlast it.
+        BlockState[] next = scratch.temp, made = scratch.made;
+        System.arraycopy(cover, 0, made, 0, 256);
+        GroundHeights heights = groundHeights(job, Far.DROP_UNIT << job.level(), groundRows);
+        if (!evenCoverPass(made, cover, next, groundRows, job.drops(), heights, job.level(), naturalTable(), scratch.seen, scratch.counts)) return cover;
+        evenCoverPass(made, next, cover, groundRows, job.drops(), heights, job.level(), naturalTable(), scratch.seen, scratch.counts);
         return cover;
     }
 
-    /** Zero-allocation ping-pong {@link #evenCover} from pre-scanned ground states and foliage flags. */
+    /** Zero-allocation ping-pong {@link #evenCover} from pre-scanned ground states, foliage flags and heights, which reach a cell past the edges. */
     @Nullable static BlockState[] evenCoverFromGround(BlockState[] groundStates, boolean[] groundAboveFoliage,
-                                                      int[] groundRows, char[] drops, int level, byte[] naturalTbl,
+                                                      int[] groundRows, char[] drops, GroundHeights heights, int level, byte[] naturalTbl,
                                                       BlockState[] coverA, BlockState[] coverB,
                                                       BlockState[] seen, int[] counts) {
         BlockState first = null;
@@ -549,16 +553,16 @@ final class FarMesher {
         }
         if (first == null) return null;
         if (!mixed) return coverA;
-        if (!evenCoverPass(coverA, coverA, coverB, groundRows, drops, level, naturalTbl, seen, counts)) return coverA;
-        evenCoverPass(coverA, coverB, coverA, groundRows, drops, level, naturalTbl, seen, counts);
+        if (!evenCoverPass(groundStates, coverA, coverB, groundRows, drops, heights, level, naturalTbl, seen, counts)) return coverA;
+        evenCoverPass(groundStates, coverB, coverA, groundRows, drops, heights, level, naturalTbl, seen, counts);
         return coverA;
     }
 
     /**
-     * One pass from {@code src} to {@code dst}. {@code made} is the ground before any pass, which says what is built. It may be
-     * {@code dst} itself, as each cell of it is read before it is written.
+     * One pass from {@code src} to {@code dst}. {@code made} is the ground before any pass, which says what is built, for a cell
+     * and for those round it. So it can be neither of the two.
      */
-    private static boolean evenCoverPass(BlockState[] made, BlockState[] src, BlockState[] dst, int[] groundRows, char[] drops, int level, byte[] naturalTbl,
+    private static boolean evenCoverPass(BlockState[] made, BlockState[] src, BlockState[] dst, int[] groundRows, char[] drops, GroundHeights heights, int level, byte[] naturalTbl,
                                          BlockState[] seen, int[] counts) {
         boolean changed = false;
         // Three quarters of a voxel: more than a road climbs from one to the next, less than anything that stands out.
@@ -599,7 +603,7 @@ final class FarMesher {
                     if (c > bestCount) { bestCount = c; best = other; }
                 }
             }
-            if (best != null && bestCount >= same + 2 && bestCount - offLevel(made, src, groundRows, drops, level, naturalTbl, cell, best) >= same + 2) {
+            if (best != null && bestCount >= same + 2 && bestCount - offLevel(made, src, groundRows, drops, heights, level, naturalTbl, cell, best) >= same + 2) {
                 dst[cell] = best;
                 changed = true;
             } else {
@@ -613,21 +617,42 @@ final class FarMesher {
      * How many of the neighbours that show {@code best} a cell should not heed, as it stands over them like the roof of a low
      * house over a street, or lies under them like a yard between houses. That takes a storey, and a built block on one of the
      * two sides: natural ground is as steep as it likes. Nor does it count where the ground goes on up or down on the cell's
-     * other side, as along a road on a slope.
+     * other side, as along a road on a slope. Ground past the column's edge shows nothing here, but it says whether there is a
+     * slope. Where that is not known, past a corner or a side that has not come, it goes on as it does on the other side.
      */
-    private static int offLevel(BlockState[] made, BlockState[] src, int[] groundRows, char[] drops, int level, byte[] naturalTbl, int cell, BlockState best) {
-        // Two and a half blocks are the least a house has up to its eaves. Over the coarsest voxels ground varies by more.
-        int voxel = Far.DROP_UNIT << level, storey = Math.max(Far.DROP_UNIT * 5 / 2, voxel / 4);
-        int height = groundRows[cell] * voxel - drops[cell], x = cell & 15, z = cell >> 4;
+    private static int offLevel(BlockState[] made, BlockState[] src, int[] groundRows, char[] drops, GroundHeights heights, int level, byte[] naturalTbl, int cell, BlockState best) {
+        int apart = (Far.DROP_UNIT << level) * 3 / 4, under = 0, over = 0, bestUnder = 0, bestOver = 0;
         boolean built = !natural(naturalTbl, made[cell]);
-        int under = 0, over = 0, bestUnder = 0, bestOver = 0;
-        for (int nz = Math.max(0, z - 1); nz <= Math.min(15, z + 1); nz++) for (int nx = Math.max(0, x - 1); nx <= Math.min(15, x + 1); nx++) {
-            int at = nz << 4 | nx, rise = groundRows[at] * voxel - drops[at] - height;
-            if (src[at] == null || Math.abs(rise) < storey || !built && natural(naturalTbl, made[at])) continue;
-            if (rise < 0) { under++; if (src[at] == best) bestUnder++; }
-            else { over++; if (src[at] == best) bestOver++; }
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+            if (dx == 0 && dz == 0) continue;
+            int rise = stepTo(made, src, groundRows, drops, heights, level, naturalTbl, cell, dx, dz);
+            if (rise == UNKNOWN) rise = -stepTo(made, src, groundRows, drops, heights, level, naturalTbl, cell, -dx, -dz);
+            if (rise == 0 || rise == -UNKNOWN) continue;
+            int x = (cell & 15) + dx, z = (cell >> 4) + dz;
+            // What a built cell is too far from to have heeded at all is not to be taken off a second time.
+            boolean counted = x >= 0 && z >= 0 && x < 16 && z < 16 && src[z << 4 | x] == best && (!built || Math.abs(rise) <= apart);
+            if (rise < 0) { under++; if (counted) bestUnder++; }
+            else { over++; if (counted) bestOver++; }
         }
         return under >= over + 2 ? bestUnder : over >= under + 2 ? bestOver : 0;
+    }
+
+    private static final int UNKNOWN = Integer.MAX_VALUE;
+
+    /** How far the ground beside a cell is above it, if by a storey or more and with something built on one side of the step; otherwise 0. */
+    private static int stepTo(BlockState[] made, BlockState[] src, int[] groundRows, char[] drops, GroundHeights heights, int level, byte[] naturalTbl, int cell, int dx, int dz) {
+        // Two and a half blocks are the least a house has up to its eaves. Over the coarsest voxels ground varies by more.
+        int voxel = Far.DROP_UNIT << level, storey = Math.max(Far.DROP_UNIT * 5 / 2, voxel / 4), x = (cell & 15) + dx, z = (cell >> 4) + dz, rise;
+        if (x >= 0 && z >= 0 && x < 16 && z < 16) {
+            int at = z << 4 | x;
+            if (src[at] == null || natural(naturalTbl, made[cell]) && natural(naturalTbl, made[at])) return 0;
+            rise = (groundRows[at] - groundRows[cell]) * voxel - drops[at] + drops[cell];
+        } else {
+            int at = (z + 1) * 18 + x + 1;
+            if (!heights.known[at]) return UNKNOWN;
+            rise = heights.height[at] - heights.height[at - 18 * dz - dx];
+        }
+        return Math.abs(rise) < storey ? 0 : rise;
     }
 
     /** Lock-free registry-id tag cache, invalidated automatically whenever tags are rebound. */
