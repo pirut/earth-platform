@@ -327,6 +327,19 @@ Licenses: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (HydroATLAS)
 
 **Attribution and license:** Volcanoes: [Wikidata](https://www.wikidata.org/), read on 2026-12-30. License: [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Changes: only the coordinates of some 3,800 volcanoes are kept, to three decimals of a degree; mud volcanoes, submarine ones, small vents and volcanoes dated only to before the Pliocene are left out, as is one hill that is no volcano, and one volcano is moved to its summit. `minecraft/scripts/Volcanoes.java` makes the list.
 
+## Dry country's rock: Geological Survey of Canada, USGS and Macrostrat (bundled)
+
+**What it gives Earth Platform:** What the hills of every desert are made of in new worlds: pale limestone on Socotra, dark volcanic rock at Hoover Dam, granite in Sinai, and red beds only where the rock is red.
+
+**Thank you** to the Geological Survey of Canada, the U.S. Geological Survey and its partners in the states, and the Macrostrat team.
+
+**Attribution and license:**
+
+World: Chorlton, L. B. (2007), Generalized geology of the world: bedrock domains and major faults in GIS format, Geological Survey of Canada, Open File 5529, doi:10.4095/223767. Contains information licensed under the Open Government Licence - Canada (https://open.canada.ca/en/open-government-licence-canada).
+North America: Garrity, C. P. and Soller, D. R. (2009), Database of the Geologic Map of North America, USGS Data Series 424 (public domain). United States: Horton, J. D., San Juan, C. A. and Stoeser, D. B. (2017), The State Geologic Map Compilation (SGMC) geodatabase of the conterminous United States, USGS Data Series 1052, doi:10.3133/ds1052 (public domain).
+The first two are read from [Macrostrat](https://macrostrat.org/)'s map tiles: Peters, S. E., Husson, J. M. and Czaplewski, J. (2018), Macrostrat: A Platform for Geological Data Integration and Deep-Time Earth Crust Research, Geochemistry, Geophysics, Geosystems 19, 1393-1409, doi:10.1029/2018GC007467 ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+Changes: the map units are sorted into seven kinds of rock on a 0.05 degree grid (`earthplatform/bedrock.png`), with the colour of sediments from NASA's Blue Marble and gaps from the rock map above. `minecraft/scripts/DryGroundMaps.java` makes it. No survey named here endorses Earth Platform.
+
 ## Red ground: NASA Blue Marble (bundled)
 
 **What it gives Earth Platform:** Where the bare ground is red, as in Australia's center, the Namib and Monument Valley.
@@ -336,7 +349,7 @@ Licenses: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (HydroATLAS)
 **Attribution and license:**
 
 Ground color: NASA Earth Observatory, Blue Marble: Next Generation, served by NASA GIBS (public domain).
-NASA imagery is not subject to copyright in the United States. Changes: the land's red-to-green ratio is averaged to a 0.1 degree grid in sixteen steps (`earthplatform/redground.png`). NASA does not endorse Earth Platform.
+NASA imagery is not subject to copyright in the United States. Changes: the land's red-to-green ratio is averaged to a 0.1 degree grid in sixteen steps (`earthplatform/redground.png`); for new worlds it is made again with water and its shores left out (`earthplatform/drytint.png`), beside how bright the land is (`earthplatform/drylight.png`). Water: MODIS Water Mask, served by NASA GIBS (public domain). NASA does not endorse Earth Platform.
 
 ## Soil: ISRIC SoilGrids (bundled)
 

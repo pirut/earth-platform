@@ -502,12 +502,97 @@ public class EarthGenerator extends SurfaceGenerator {
     @Nullable private Strata.Layers beds(int x, int z) {
         Strata.Layers layers = cachedStrata(x, z);
         if (layers == null || !reliefV3) return layers;
-        if (onLava(x, z)) return null;
+        int kind = bedrock(x, z);
+        if (kind == DryMaps.UNKNOWN ? onLava(x, z) : DryMaps.volcanic(kind)) return null;
         boolean sand = sandPlain(x, z);
         if (sand && hardlyRains(x, z)) return null;
         boolean lone = sand && redCountry(x, z);
         columnMemo.get().lone = lone;
-        return layers.with(lone ? canyonBeds.ribbed(x, z) : canyonBeds.at(layers.sequenceName(), x, z));
+        if (lone) return layers.with(canyonBeds.ribbed(x, z));
+        if (kind != DryMaps.UNKNOWN && !DryMaps.bedded(kind)) return null;
+        // Strata finds layered country by its shape, and gives all of it a canyon of the American Southwest.
+        return layers.with(canyonBeds.at(kind == DryMaps.PALE || kind == DryMaps.TAN ? beds(kind, x, z) : layers.sequenceName(), x, z));
+    }
+
+    /** The sequence of {@link CanyonBeds} that beds of a kind have where none is known by name. */
+    private String beds(int kind, int x, int z) {
+        return switch (kind) {
+            case DryMaps.PALE -> frayed(brightness(x, z) / 100, x, z, 0.5) < 0.95 ? CanyonBeds.GREY_LIMESTONE : CanyonBeds.PALE_LIMESTONE;
+            case DryMaps.TAN -> CanyonBeds.TAN_SANDSTONE;
+            default -> CanyonBeds.RED_BEDS;
+        };
+    }
+
+    /** Relief v3's finer maps of dry country, or null in older worlds. */
+    @Nullable private DryMaps dryMaps() { return reliefV3 && maps != null ? DryMaps.get() : null; }
+
+    /** What the hills of dry country are made of at a column, its borders wandering as {@link #rock}'s do, or {@link DryMaps#UNKNOWN}, always so in older worlds. */
+    private int bedrock(int x, int z) {
+        DryMaps dryMaps = dryMaps();
+        if (dryMaps == null) return DryMaps.UNKNOWN;
+        ColumnMemo memo = frayedMemo(x, z);
+        return memo.frayValid ? dryMaps.rock(memo.frayLat, memo.frayLon) : DryMaps.UNKNOWN;
+    }
+
+    /** How bright a column's ground is from orbit, see {@link DryMaps#light}. */
+    private double brightness(int x, int z) {
+        GeoPoint p = grid.tryGeographic(x + 0.5, z + 0.5);
+        return p == null ? 0 : dryMaps().light(p.latitude(), p.longitude());
+    }
+
+    /** Whether a climate is a desert's or a dry steppe's. */
+    private static boolean arid(ClimateZone zone) {
+        return zone == ClimateZone.HOT_DESERT || zone == ClimateZone.HOT_STEPPE || zone == ClimateZone.TROPICAL_DRY || zone == ClimateZone.COLD_DESERT || zone == ClimateZone.COLD_STEPPE;
+    }
+
+    /** Metres round a column its height is held against, to find the washes, valley floors and feet of slopes where sand gathers. */
+    private static final double HOLLOW_ROUND = 260;
+
+    /** Metres a column lies under the ground round it. */
+    private double hollow(int x, int z) {
+        GlobalElevation dem = plain[FAR_ZOOM];
+        double out = HOLLOW_ROUND / grid.groundMetresPerBlock(x, z), sum = 0;
+        for (int k = 0; k < 8; k++) sum += dem.metres(x + 0.5 + RING_X[k] * out, z + 0.5 + RING_Z[k] * out);
+        return sum / 8 - dem.metres(x + 0.5, z + 0.5);
+    }
+
+    /**
+     * Relief v3's bare ground in dry country where the rock is known: its own rock on the slopes, and on the flats gravel and grit, sand where
+     * the land is as bright as sand, and in layered country also in its hollows. The sand is as red as the land.
+     */
+    private Surface dryBare(int kind, int x, int z, int y, double steep, int voxel, ModdedBiomes modded) {
+        // A dune has no rock in it, however steep.
+        if (dunes(x, z)) return drySand(kind, x, z, voxel, modded);
+        Fall fall = dryFall(x, z, voxel);
+        // Close by a cliff can stand between two heights of the survey.
+        if (steep > 0.9 && voxel <= 2 && fall.slope() > DryGround.ROCKY || DryGround.rocky(patches::getValue, x, z, fall.slope(), voxel)) return dryRock(kind, x, z, y, fall, voxel);
+        double light = brightness(x, z), sandy = DryGround.sandy(kind == DryMaps.PALE && rock(x, z) != EarthMaps.SEDIMENT, light, redness(x, z));
+        if (DryMaps.bedded(kind) && fall.slope() < DryGround.ROCKY && !quick() && cachedStrata(x, z) != null) sandy = 1 - (1 - sandy) * (1 - DryGround.gathered(hollow(x, z), fall.slope()));
+        if (redCountry(x, z) || DryGround.sand(patches::getValue, x, z, sandy, voxel)) return drySand(kind, x, z, voxel, modded);
+        BlockState top = DryGround.stony(patches::getValue, kind, x, z, light, voxel);
+        return new Surface(desert, top, DryGround.side(top), 0, 0, 0, 0, 0, false);
+    }
+
+    /** Loose sand, as red as the land is from orbit. */
+    private Surface drySand(int kind, int x, int z, int voxel, ModdedBiomes modded) {
+        BlockState top = DryGround.sandOf(patches::getValue, kind == DryMaps.RED, x, z, redness(x, z), voxel);
+        if (top == SAND) return new Surface(desert, SAND, SANDSTONE, 0, 0, 0, 0, 0, false);
+        // Biomes O' Plenty's orange sand lies between the two.
+        if (top == RED_SAND && modded.hasOrangeSand() && (mix(x, 0x4F52414EL, z) & 1) == 0) return new Surface(desert, modded.orangeSand, modded.orangeSandstone, 0, 0, 0, 0, 0, false);
+        return new Surface(desert, top, top == RED_SAND ? RED_SANDSTONE : top, 0, 0, 0, 0, 0, false);
+    }
+
+    /** Dry ground with the dead bushes, and in the Americas the cacti, of desert scrub on it; they hold on its gentler slopes. */
+    private static Surface scrubbed(Surface s, int plants) { return new Surface(s.biome(), s.top(), s.under(), 0, 0, 0, 25, plants, false); }
+
+    /** Where the ground falls; a quick stand-in reads the tiles it has. */
+    private Fall dryFall(int x, int z, int voxel) { return quick() ? fall(plain[zoom(previewing.get()[0])], x, z, voxel) : fall(x, z, voxel); }
+
+    /** The rock of a dry hillside: level beds where it has any, by height above the sea, or one massive rock. */
+    private Surface dryRock(int kind, int x, int z, int y, Fall fall, int voxel) {
+        BlockState rock = DryMaps.bedded(kind) ? canyonBeds.hillside(beds(kind, x, z), x, z, y - SEA)
+                : DryGround.massive(patches::getValue, kind, x, z, fall.dx(), fall.dz(), brightness(x, z), redness(x, z), voxel);
+        return new Surface(kind == DryMaps.RED ? badlands : desert, rock, DryGround.side(rock), 0, 0, 0, 0, 0, false);
     }
 
     /**
@@ -1199,6 +1284,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 + (fields == null ? "" : ". " + FieldShapes.ATTRIBUTION + "; cut into blocks and given crops")
                 + (canopy == null ? "" : ". " + CanopySource.ATTRIBUTION)
                 + (maps == null ? "" : ". " + EarthMaps.ATTRIBUTION)
+                + (dryMaps() == null ? "" : ". " + DryMaps.ATTRIBUTION)
                 + (reliefV3 ? ". " + Volcanoes.ATTRIBUTION : "")
                 + (forestTypes == null ? "" : ". " + ForestTypes.ATTRIBUTION)
                 + (rivers == null ? "" : ". Rivers: " + io.earthplatform.geography.globe.SurfaceWaterSource.ATTRIBUTION)
@@ -7914,7 +8000,7 @@ public class EarthGenerator extends SurfaceGenerator {
             // Layered country already shows its own beds, so relief rock stays off it.
             Strata.Layers rock = quick() ? null : beds(x, z);
             boolean lone = rock != null && reliefV3 && columnMemo.get().lone;
-            if ((reliefV1 || reliefV2) && rock == null && !built) covered = relieved(covered, mapped, local, x, z, y, voxel);
+            if ((reliefV1 || reliefV2) && rock == null && !built && !dunes(x, z)) covered = relieved(covered, mapped, local, x, z, y, voxel);
             // Asked before the imagery, which turns dry-looking grass to soil but leaves the pines near by standing on it.
             boolean mat = forestV2 && covered != null && (voxel >= EarthRegionalWoods.FLAT_MATS || quick()) && matAt(covered, x, z);
             // Imagery has the last word on bare ground and how thick plants grow, except where towns and
@@ -7922,12 +8008,14 @@ public class EarthGenerator extends SurfaceGenerator {
             // A field's plants stand on grass: imagery that turned it to soil would take them off, as it cannot with farmland.
             Surface ground = imageryGround == null || built || farming != null && farming.standsOnGrass(x, z) ? covered
                     : imageryGround.apply(covered, code, x, z, local.zone(), steep, voxel, (mix(x, 0x494D47L, z) >>> 11) * 0x1.0p-53);
+            if (dryMaps() != null && rock == null && ground != null && !built) ground = dryFace(ground, local, x, z, y, voxel);
             if (reliefV3 && !(highland && code != WorldCoverSource.BARE) && rock == null && ground != null) ground = summerDrySoil(ground, code, local, x, z, voxel);
             if (reliefV3 && rock == null && ground != null && !built) {
                 ground = alpineTurf(ground, code, local, x, z, y, steep, roll, slope, voxel, modded);
                 ground = faces(ground, code, local, x, z, steps, voxel);
             }
             Surface dressed = lone && ground.under() != modded.driedSalt && standsOut(x, z, y) ? wall(ground, rock.at(y), badlands)
+                    : rock != null && bedrock(x, z) != DryMaps.UNKNOWN ? dressedOwn(rock, ground, modded.driedSalt, bedrock(x, z), x, z, y, steep, voxel)
                     : dressed(rock, ground, modded.driedSalt, y, rock != null && reliefV3 ? stepped(steep, voxel) : steep, voxel);
             // Laid last, on soil: where a face, the strata or the imagery show rock no pine stands near by either.
             return mat && RegionalTrees.matSoil(dressed.top()) ? flatMat(dressed) : dressed;
@@ -8552,7 +8640,9 @@ public class EarthGenerator extends SurfaceGenerator {
             BlockState cinder = !weathered(x, z, t) && roll < 50 ? BLACKSTONE : roll < 75 ? COARSE_DIRT : BASALT;
             return new Surface(modded.volcanicPlains, patch > 0 ? MOSS : patch < -0.4 ? TUFF : cinder, BASALT, 0, 0, 0, 0, 0, false);
         }
-        if (code == WorldCoverSource.BARE && bareLava(x, z)) {
+        // Relief v3 knows dry country's rock better: old volcanic hills are brown, and much that the coarse map calls lava is none.
+        int dryKind = code == WorldCoverSource.BARE && arid(zone) || code == WorldCoverSource.SHRUBLAND && zone == ClimateZone.HOT_DESERT ? bedrock(x, z) : DryMaps.UNKNOWN;
+        if (code == WorldCoverSource.BARE && (dryKind == DryMaps.UNKNOWN ? bareLava(x, z) : dryKind == DryMaps.LAVA || cone(x, z))) {
             // Fresh flows, as on Hawaii, are black; Iceland's older lava and ash deserts are grey and brown.
             // Cinders, ash and flows each lie in clumps and streaks, never diced block by block.
             boolean old = weathered(x, z, t);
@@ -8565,9 +8655,13 @@ public class EarthGenerator extends SurfaceGenerator {
         // Australia's red centre: red sand under the spinifex and saltbush, and red rock wherever it stands bare, as Uluru does.
         boolean outback = (zone == ClimateZone.HOT_DESERT || zone == ClimateZone.HOT_STEPPE) && outback(x, z);
         if (outback && code != WorldCoverSource.WATER && code != WorldCoverSource.WETLAND) {
-            if (steep > 0.9) return new Surface(badlands, roll < 65 ? ORANGE_TERRACOTTA : Math.floorMod(y, 7) < 2 ? RED_TERRACOTTA : RED_SANDSTONE,
+            if (steep > 0.9 && (dryKind == DryMaps.UNKNOWN || dryKind == DryMaps.RED) && !dunes(x, z)) return new Surface(badlands, roll < 65 ? ORANGE_TERRACOTTA : Math.floorMod(y, 7) < 2 ? RED_TERRACOTTA : RED_SANDSTONE,
                     RED_SANDSTONE, 0, 0, 0, 0, 0, false);
-            if (code == WorldCoverSource.SHRUBLAND || code == WorldCoverSource.BARE || code == WorldCoverSource.BUILT_UP)
+            if (dryMaps() != null && code == WorldCoverSource.SHRUBLAND) {
+                Surface sand = drySand(dryKind, x, z, voxel, modded);
+                return new Surface(modded.dryland != savanna ? modded.dryland : desert, sand.top(), sand.under(), 0, 0, 0, 40, 40, false);
+            }
+            if (code == WorldCoverSource.SHRUBLAND || code == WorldCoverSource.BARE && dryKind == DryMaps.UNKNOWN || code == WorldCoverSource.BUILT_UP)
                 return new Surface(code == WorldCoverSource.SHRUBLAND && modded.dryland != savanna ? modded.dryland : desert, RED_SAND, RED_SANDSTONE, 0, 0, 0, 40, 40, false);
             if (code == WorldCoverSource.GRASSLAND && (patch > 0.1 || roll < 40)) return new Surface(modded.dryland, RED_SAND, RED_SANDSTONE, 0, 0, 0, 60, 60, false);
         }
@@ -8683,7 +8777,7 @@ public class EarthGenerator extends SurfaceGenerator {
                         yield new Surface(patch > 0.5 ? windsweptSavanna : modded.dryland, top, DIRT, density * trees, 0, 0, 320, 330, false, Tree.ACACIA);
                     }
                     // Desert scrub: bare sand and gravel with dead bushes, and cacti where they grow wild, in the Americas.
-                    case HOT_DESERT -> new Surface(desert, rocky != null ? rocky : patch > 0.2 ? COARSE_DIRT : SAND, SANDSTONE, 0, 0, 0, 25, cacti(x, z) ? 31 : 25, false);
+                    case HOT_DESERT -> dryKind != DryMaps.UNKNOWN ? scrubbed(dryBare(dryKind, x, z, y, steep, voxel, modded), cacti(x, z) ? 31 : 25) : new Surface(desert, rocky != null ? rocky : patch > 0.2 ? COARSE_DIRT : SAND, SANDSTONE, 0, 0, 0, 25, cacti(x, z) ? 31 : 25, false);
                     // Sagebrush and saltbush: mostly bare tan ground with low grey shrubs, grass only in patches.
                     case COLD_DESERT, COLD_STEPPE -> coldSnowy(x, z, local) ? new Surface(snowyPlains, top, DIRT, 0, 0, 0, 200, 210, false)
                             : sagebrush(rocky != null ? rocky : patch > 0.3 || roll < 55 ? scrubGround(x, z) : GRASS, trees, modded);
@@ -8756,6 +8850,10 @@ public class EarthGenerator extends SurfaceGenerator {
                 // Bare ground in wet lowlands is cleared land (quarries, airfields, building sites): it goes back to grass.
                 if (!arid && !cliff && steep < 0.7 && local.rain() > 700 && y < SEA + 300 && t > 0)
                     return groundCovered(WorldCoverSource.GRASSLAND, x, z, y, local, steep, roll, slope, voxel, modded);
+                if (dryKind != DryMaps.UNKNOWN || arid && dunes(x, z)) {
+                    if (steep < 0.2 && saltPan(x, z)) return new Surface(desert, roll < 12 ? DIORITE : modded.driedSalt, modded.driedSalt, 0, 0, 0, 0, 0, false);
+                    return dryBare(dryKind, x, z, y, steep, voxel, modded);
+                }
                 if (arid && (cliff || steep > 0.9)) return new Surface(badlands, band(y), TERRACOTTA, 0, 0, 0, 0, 0, false);
                 // The Colorado Plateau's red rock: slickrock and red sand on the flats, as in Monument Valley.
                 if (arid && redRock(x, z)) {
@@ -9068,6 +9166,15 @@ public class EarthGenerator extends SurfaceGenerator {
     private boolean tropicalHighland(Local local, int x, int z) { return local.zone() == ClimateZone.MEDITERRANEAN && local.rain() >= GREEN_HIGHLAND
             && local.warmest() - local.temperature() < EVEN_YEAR && Math.abs(latitude(x, z)) < TROPIC; }
 
+    /** Grey rock that shows between the scrub and grass of dry hills, as the rock the hills are made of. */
+    private Surface dryFace(Surface s, Local local, int x, int z, int y, int voxel) {
+        if (s.under() != STONE || s.trees() > 0 || s.top() != STONE && s.top() != ANDESITE && s.top() != DIORITE && s.top() != TUFF && s.top() != GRAVEL || !arid(local.zone())) return s;
+        int kind = bedrock(x, z);
+        if (kind == DryMaps.UNKNOWN || kind == DryMaps.LAVA || cone(x, z)) return s;
+        Surface rock = dryRock(kind, x, z, y, dryFall(x, z, voxel), voxel);
+        return new Surface(s.biome(), rock.top(), rock.under(), 0, 0, 0, s.grass(), s.flowers(), s.ferns(), s.broadleaf(), false);
+    }
+
     /** The open slopes, clearings and fields of a green highland, without the bare earth of a dry summer. Bare ground, rock and the floor of woods stay. */
     private static Surface highlandTurf(Surface s, int code) {
         if (s.top() != COARSE_DIRT || code != WorldCoverSource.SHRUBLAND && code != WorldCoverSource.GRASSLAND && code != WorldCoverSource.CROPLAND
@@ -9248,7 +9355,10 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** The tiles relieved() reads, over a few tens of metres, so that no single step makes a slope. */
     private Fall fall(int x, int z, int voxel) {
-        GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM);
+        return fall(survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM), x, z, voxel);
+    }
+
+    private Fall fall(GlobalElevation dem, int x, int z, int voxel) {
         double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5), span = Math.max(mpb > 0 ? 24 / mpb : 24, voxel);
         double dx = dem.metres(x + 0.5 + span, z + 0.5) - dem.metres(x + 0.5 - span, z + 0.5), dz = dem.metres(x + 0.5, z + 0.5 + span) - dem.metres(x + 0.5, z + 0.5 - span);
         return new Fall(dx, dz, mpb > 0 ? Math.hypot(dx, dz) / (2 * span * mpb) : 0);
@@ -9317,11 +9427,12 @@ public class EarthGenerator extends SurfaceGenerator {
         int bare = bareRound(covers, x, z);
         if (bare == 2 || bare == 3) bare = bareRound(covers, broad(x), broad(z));
         // Lava comes before the climate, as in the ground itself: a dry volcano is no canyon.
-        boolean lava = beds == null && bare >= 3 && bareLava(x, z);
+        int dry = arid ? bedrock(x, z) : DryMaps.UNKNOWN;
+        boolean lava = beds == null && bare >= 3 && (dry == DryMaps.UNKNOWN ? bareLava(x, z) : dry == DryMaps.LAVA || cone(x, z));
         double limit;
         if (beds != null || lava) limit = MountainGround.LEDGE;
         // Dry country's slopes are sand and grit up to its cliffs.
-        else if (arid) limit = bare >= 3 && redRock(x, z) ? MountainGround.LEDGE : 0.95;
+        else if (arid) limit = bare >= 3 && (dry != DryMaps.UNKNOWN || redRock(x, z)) ? MountainGround.LEDGE : 0.95;
         else if (bare >= 3) limit = MountainGround.LEDGE;
         else if (code == WorldCoverSource.TREE_COVER) limit = 1.4;
         else limit = thinTurf(local, y) > 0.5 ? MountainGround.LEDGE : 1;
@@ -9331,6 +9442,12 @@ public class EarthGenerator extends SurfaceGenerator {
         // On black lava stone, for the grey streams in it are tuff.
         if (lava) return STONE;
         // Dry cliffs under scrub or grass are drawn as grey rock.
+        if (DryMaps.bedded(dry) && bare >= 3) {
+            String sequence = beds(dry, x, z);
+            return MountainGround.bedded(h -> canyonBeds.hillside(sequence, x, z, h - SEA), y);
+        }
+        // Across brown varnish a dusty tan, across granite grey.
+        if (dry != DryMaps.UNKNOWN && bare >= 3) return dry == DryMaps.VOLCANIC ? Blocks.DRIPSTONE_BLOCK.defaultBlockState() : TUFF;
         if (arid && bare >= 3) return MountainGround.bedded(this::band, y);
         if (bareLava(x, z)) return STONE;
         // Gentle limestone scree is mostly grey gravel and andesite; steeper it is pale diorite and calcite.
@@ -9773,7 +9890,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Bare ground between the shrubs of a dry plain: red sand on the Colorado Plateau, else tan and grey dirt. */
     private BlockState scrubGround(int x, int z) {
-        if (redRock(x, z)) return RED_SAND;
+        if (redRock(x, z)) return dryMaps() == null ? RED_SAND : DryGround.sandOf(patches::getValue, false, x, z, redness(x, z), 1);
         // Pale alkaline soil among the dirt, so from afar the ground reads the tan grey it is.
         return Math.floorMod(mix(x, 0x53414745L, z), 100) < 40 ? LIGHT_GRAY_TERRACOTTA : COARSE_DIRT;
     }
@@ -9785,6 +9902,22 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     static Surface dressed(@Nullable Strata.Layers rock, Surface ground, BlockState salt, int y, double steep, int voxel) {
         return rock == null || ground.under() == salt ? ground : rock.dress(ground, y, steep, voxel);
+    }
+
+    /**
+     * {@link #dressed} where the rock is known: the beds show on hillsides and cliffs, and gentler ground keeps its own sand, grit and plants, where the
+     * engine laid Monument Valley's red sand over every dry floor in the world. Grass gives way to grit there, as it does in the engine's canyons.
+     */
+    private Surface dressedOwn(Strata.Layers rock, Surface ground, BlockState salt, int kind, int x, int z, int y, double steep, int voxel) {
+        if (ground.under() == salt) return ground;
+        Surface bare = dressed(rock, ground, salt, y, Double.MAX_VALUE, voxel);
+        // The plateau tops, and woods anywhere on gentle ground.
+        if (bare == ground) return ground;
+        double slope = dryFall(x, z, voxel).slope();
+        if (steep > 0.9 && voxel <= 2 && slope > DryGround.ROCKY || DryGround.rocky(patches::getValue, x, z, slope, voxel)) return bare;
+        if (ground.trees() > 0 || ground.top() != GRASS || kind != DryMaps.RED) return ground;
+        BlockState top = DryGround.stony(patches::getValue, kind, x, z, brightness(x, z), voxel);
+        return new Surface(ground.biome(), top, DryGround.side(top), 0, 0, 0, 25, 25, false);
     }
 
     /**
@@ -10114,23 +10247,24 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** How red a column's bare ground is from orbit, 0 for pale sand and grey rock to 1 for the red of Australia's centre. */
     private double redness(int x, int z) {
+        DryMaps dryMaps = dryMaps();
         if (mercator != null) {
             double lat = mercator.latitude(z);
-            return Double.isNaN(lat) ? 0 : maps.red(lat, mercator.longitude(x));
+            return Double.isNaN(lat) ? 0 : dryMaps != null ? dryMaps.red(lat, mercator.longitude(x)) : maps.red(lat, mercator.longitude(x));
         }
         GeoPoint p = grid.tryGeographic(x, z);
-        return p == null ? 0 : maps.red(p.latitude(), p.longitude());
+        return p == null ? 0 : dryMaps != null ? dryMaps.red(p.latitude(), p.longitude()) : maps.red(p.latitude(), p.longitude());
     }
 
     /**
      * Whether a column lies in red country, where the land is red from orbit: Australia's centre and the Pilbara, the
      * Namib and the Kalahari's red sands, Monument Valley. The map's cells are 10 km across and blended, and the line
      * is drawn through noise a few hundred metres and a few dozen blocks across, so red country ends in tongues and
-     * patches, never along a cell's edge.
+     * patches, never along a cell's edge. Relief v3 leaves out the rusty soil of old lava, as on Guadalupe, which is no sand.
      */
     private boolean redCountry(int x, int z) {
         double red = redness(x, z);
-        return red >= 0.3 && frayed(red, x, z, 1) > 0.55;
+        return red >= 0.3 && frayed(red, x, z, 1) > 0.55 && !DryMaps.volcanic(bedrock(x, z));
     }
 
     /** Whether the land has a red cast from orbit, down to where tan ends; relief v3's soil leaves it alone. */

@@ -54,6 +54,7 @@ More: [Install guide](docs/INSTALL.md) (shaders, Macs, servers) · [Playing on t
 | [RESOLVE Ecoregions 2017](https://ecoregions.appspot.com/) | Each region's character, such as swamps and mangroves | RESOLVE, Dinerstein et al. | CC BY 4.0 |
 | [High Resolution Canopy Height Maps](https://registry.opendata.aws/dataforgood-fb-forests/) | How tall the trees stand, and where the giants grow | Meta and World Resources Institute | CC BY 4.0 |
 | [Global Lithological Map](https://doi.org/10.1029/2012GC004370) via [HydroATLAS](https://www.hydrosheds.org/hydroatlas) | The rock under each place: basalt, granite and the rest | Hartmann and Moosdorf; Linke et al. | CC BY 3.0 / CC BY 4.0 |
+| [Geological map of the world](https://doi.org/10.4095/223767) and [of North America](https://pubs.usgs.gov/ds/424/) via [Macrostrat](https://macrostrat.org/), [State Geologic Map Compilation](https://doi.org/10.3133/ds1052) | What a desert's hills are made of, and where they are red beds | Geological Survey of Canada; U.S. Geological Survey; Peters et al. | OGL - Canada / Public domain / CC BY 4.0 |
 | [Wikidata](https://www.wikidata.org/) | Which mountains are volcanoes | Wikidata contributors | CC0 1.0 |
 | [ISRIC SoilGrids 2.0](https://soilgrids.org/) | Peat and humus in northern forest soils | ISRIC - World Soil Information, Poggio et al. | CC BY 4.0 |
 | [NASA Blue Marble](https://visibleearth.nasa.gov/collection/1484/blue-marble) | The globe on the start and travel maps, and where bare ground is red | NASA Earth Observatory, Reto Stöckli | Public domain |

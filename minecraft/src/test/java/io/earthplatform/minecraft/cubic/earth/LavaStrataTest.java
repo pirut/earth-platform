@@ -60,6 +60,9 @@ class LavaStrataTest {
     /** A dry steppe, where layered country is looked for. */
     private static void steppe(double[] at, Use use) throws Exception { worlds(at, LavaStrataTest::valley, ClimateSource.BSH, 380, use); }
 
+    /** What slopes at the Grand Canyon are made of: a {@link #bed}, or the duller rock between the red ones. */
+    private static boolean canyon(BlockState s) { return bed(s) || s.is(Blocks.GRANITE) || s.is(Blocks.PACKED_MUD) || s.is(Blocks.DRIPSTONE_BLOCK); }
+
     /** A bed of the coloured sequences. Not counted are granite, veins of which lie in any stone, and light grey terracotta, the soil under cold steppe's sagebrush. */
     private static boolean bed(BlockState s) {
         return s.getBlock().getDescriptionId().endsWith("terracotta") && !s.is(Blocks.LIGHT_GRAY_TERRACOTTA) || s.is(Blocks.SANDSTONE) || s.is(Blocks.RED_SANDSTONE);
@@ -100,7 +103,7 @@ class LavaStrataTest {
     @Test void theSameValleyShowsItsBedsAtTheGrandCanyonAndNoneOnTenerife() throws Exception {
         steppe(CANYON, (v2, v3, x, z) -> {
             for (int level = 0; level <= 3; level++) {
-                double beds = share(v3, x, z, level, LavaStrataTest::bed);
+                double beds = share(v3, x, z, level, LavaStrataTest::canyon);
                 // The first far level keeps soil on the same slopes as the ground up close, whose blocks here are counted three deep.
                 assertTrue(beds > (level == 1 ? 0.35 : 0.6), "level " + level + " shows " + beds);
                 assertTrue(share(v2, x, z, level, LavaStrataTest::bed) > 0.6, "v2 level " + level);
@@ -210,11 +213,11 @@ class LavaStrataTest {
 
     /** Along the edge of the lava each column answers alike whichever is asked first, and by whichever thread. */
     @Test void everyOrderAndThreadAgree() throws Exception {
-        EarthMaps maps = EarthMaps.get();
+        DryMaps maps = DryMaps.get();
         // From one kind of rock to the other: the first such border south of the Grand Canyon.
         double[] edge = null;
         for (double lat = 35.975; edge == null && lat > 34; lat -= 0.05) for (double lon = -113.475; edge == null && lon < -111; lon += 0.05)
-            if (EarthMaps.volcanic(maps.rock(lat, lon)) && maps.rock(lat, lon + 0.05) == EarthMaps.SILICICLASTIC) edge = new double[] {lat, lon + 0.025};
+            if (DryMaps.volcanic(maps.rock(lat, lon)) && DryMaps.bedded(maps.rock(lat, lon + 0.05))) edge = new double[] {lat, lon + 0.025};
         assertNotNull(edge);
         double[] at = edge;
         steppe(at, (v2, v3, x, z) -> {

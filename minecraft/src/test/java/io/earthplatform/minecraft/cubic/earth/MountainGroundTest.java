@@ -721,7 +721,7 @@ class MountainGroundTest {
             case "dripstone_block" -> new int[] {134, 108, 93}; case "terracotta" -> new int[] {152, 94, 68}; case "light_gray_terracotta" -> new int[] {135, 107, 98};
             case "red_terracotta" -> new int[] {143, 61, 47}; case "orange_terracotta" -> new int[] {162, 84, 38}; case "brown_terracotta" -> new int[] {77, 51, 36}; case "white_terracotta" -> new int[] {210, 178, 161};
             case "yellow_terracotta" -> new int[] {186, 133, 35}; case "cyan_terracotta" -> new int[] {87, 91, 91}; case "sandstone" -> new int[] {224, 214, 170}; case "red_sandstone" -> new int[] {181, 98, 31}; case "granite" -> new int[] {149, 103, 86};
-            case "moss_block" -> new int[] {89, 110, 45}; case "sand" -> new int[] {219, 207, 163}; case "red_sand" -> new int[] {190, 103, 33}; case "dirt" -> new int[] {134, 96, 67};
+            case "moss_block" -> new int[] {89, 110, 45}; case "packed_mud" -> new int[] {142, 107, 80}; case "sand" -> new int[] {219, 207, 163}; case "red_sand" -> new int[] {190, 103, 33}; case "dirt" -> new int[] {134, 96, 67};
             case "smooth_basalt", "basalt" -> new int[] {73, 72, 78}; case "blackstone" -> new int[] {42, 36, 42};
             default -> throw new AssertionError("no colour for " + s);
         };
