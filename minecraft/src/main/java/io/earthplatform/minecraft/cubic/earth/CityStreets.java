@@ -1024,6 +1024,24 @@ final class CityStreets {
         }
     }
 
+    /** Blocks from the middle of a railway track to its edge, and the coarsest columns it shows in. */
+    static final double TRACK = 1.5;
+    static final int TRACKS = 2;
+
+    /** Blocks from a place to a straight piece of a track. */
+    static double away(double[] track, double x, double z) {
+        double dx = track[2] - track[0], dz = track[3] - track[1], square = dx * dx + dz * dz;
+        double t = square == 0 ? 0 : Math.clamp(((x - track[0]) * dx + (z - track[1]) * dz) / square, 0, 1);
+        return Math.hypot(x - track[0] - t * dx, z - track[1] - t * dz);
+    }
+
+    /** The two rails of a track, or the sleepers between them, or null beside it. */
+    @Nullable private static BlockState track(List<double[]> tracks, int x, int z, int step) {
+        double least = TRACK;
+        for (double[] track : tracks) least = Math.min(least, away(track, x + .5, z + .5));
+        return least >= TRACK ? null : (least < .5 && step == 1 ? SPRUCE_PLANKS : POLISHED_DEEPSLATE).defaultBlockState();
+    }
+
     private static final BlockState[] LAWN = {GRASS_BLOCK.defaultBlockState(), DIRT.defaultBlockState()};
     private static final BlockState[] GRAVELLED = {GRAVEL.defaultBlockState(), DIRT.defaultBlockState()};
 
@@ -1085,7 +1103,8 @@ final class CityStreets {
         Cover share = new Cover(x0, z0, 16 * step);
         boolean centre = share.most >= CENTRE;
         boolean plotted = plots.any(x0, z0, 16 * step);
-        if (least == null && !centre && entrances == null && !plotted) return null;
+        List<double[]> tracks = step > TRACKS ? List.of() : terrain.tracks(x0, z0, 16 * step);
+        if (least == null && !centre && entrances == null && !plotted && tracks.isEmpty()) return null;
         // What paving replaces in a far column is the ground of its own level.
         CityPlan.Terrain natural = terrain instanceof CityEarthGenerator city ? city.shoreTerrain(step) : terrain;
         for (int i = from; i < to; i++) {
@@ -1101,14 +1120,16 @@ final class CityStreets {
             // What the land cover map takes for a town is paved, but not round the houses of a village.
             if (!paved && open && ground == CityPlots.Ground.WILD && plotted && plots.village(x, z) && terrain.townPaved(x, z, step))
                 ground = terrain.dry(x, z) ? CityPlots.Ground.DESERT : CityPlots.Ground.LAWN;
-            if (!bank && !paved && door == null && ground == CityPlots.Ground.WILD) continue;
+            BlockState track = tracks.isEmpty() || !open ? null : track(tracks, x, z, step);
+            if (track != null && ground == CityPlots.Ground.WILD && !terrain.inBuiltUp(x, z, step)) track = null;
+            if (!bank && !paved && door == null && track == null && ground == CityPlots.Ground.WILD) continue;
             int land = natural.land(x, z);
             if (natural.water(x, z) > land) continue;
             Pad pad = null;
             if (paved) {
                 int halves = (int) Math.round(2 * field.at(x + .5, z + .5));
                 if (door != null) halves = Math.clamp(halves, 2 * door[0] - 1 - door[1], 2 * door[0] + door[1]);
-                pad = new Pad(land, halves, court(x, z).defaultBlockState(), STONE.defaultBlockState());
+                pad = new Pad(land, halves, track != null ? track : court(x, z).defaultBlockState(), STONE.defaultBlockState());
             } else {
                 int height = land;
                 if (bank) {
@@ -1118,8 +1139,8 @@ final class CityStreets {
                 }
                 if (door != null) height = Math.clamp(height, door[0] - (door[1] + 1 >> 1), door[0] + (door[1] >> 1));
                 if (height < land) height = Math.min(land, Math.max(height, held(x, z)));
-                CityPlots.Shrub shrub = ground == CityPlots.Ground.DESERT && step == 1 && height == land ? plots.shrub(x, z, land) : null;
-                BlockState[] cover = switch (ground) {
+                CityPlots.Shrub shrub = ground == CityPlots.Ground.DESERT && step == 1 && height == land && track == null ? plots.shrub(x, z, land) : null;
+                BlockState[] cover = track != null ? new BlockState[] {track, STONE.defaultBlockState()} : switch (ground) {
                     case LAWN -> LAWN;
                     case DESERT -> shrub != null && shrub.on() != null ? shrub.on() : plots.desert(x, z);
                     case GRAVEL -> GRAVELLED;

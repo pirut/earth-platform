@@ -254,8 +254,22 @@ final class CityPlots {
         if (square == EMPTY) return Ground.WILD;
         int i = index(x, z);
         Ground ground = at(square, i, x, z, step);
-        return (ground == Ground.LAWN || ground == Ground.DESERT) && scrap(square, i, x, z) ? Ground.STRIP : ground;
+        if (!garden(ground)) return ground;
+        if (step == 1 && (square.flags[i] & STREET) == 0) return scrap(square, i, x, z) ? Ground.STRIP : ground;
+        // A distant column can show a garden where there is a strip, a drive or a path close by. It is as large as the one beside it.
+        if (seed(square, i, x, z)) return scrap(square, i, x, z) ? Ground.STRIP : ground;
+        for (int d = 1; d <= 2; d++) for (int k = 0; k < 4; k++) {
+            int px = x + (k == 0 ? d : k == 1 ? -d : 0), pz = z + (k == 2 ? d : k == 3 ? -d : 0), j = index(px, pz);
+            Square there = square(px, pz);
+            if (there != EMPTY && seed(there, j, px, pz) && !scrap(there, j, px, pz)) return ground;
+        }
+        return Ground.STRIP;
     }
+
+    private static boolean garden(Ground ground) { return ground == Ground.LAWN || ground == Ground.DESERT; }
+
+    /** Whether a column is garden at full size. Only from one of those is a piece measured, or who asks first would change it. */
+    private boolean seed(Square square, int i, int x, int z) { return (square.flags[i] & STREET) == 0 && garden(at(square, i, x, z, 1)); }
 
     /** The same before small pieces of garden are paved. */
     private Ground at(Square square, int i, int x, int z, int step) {
@@ -286,9 +300,7 @@ final class CityPlots {
                 Square there = square(px, pz);
                 if (there == EMPTY) continue;
                 int j = index(px, pz);
-                if ((there.flags[j] & STREET) != 0) continue;
-                Ground ground = at(there, j, px, pz, 1);
-                if (ground != Ground.LAWN && ground != Ground.DESERT) continue;
+                if (!seed(there, j, px, pz)) continue;
                 piece.add(pack(px, pz));
                 edge.add(new int[] {px, pz});
                 room = there.gardens[j] == ROOM || piece.size() >= SCRAP;
@@ -321,10 +333,20 @@ final class CityPlots {
     private static final BlockState[][] CRUSHED = {{WHITE_TERRACOTTA.defaultBlockState(), SANDSTONE.defaultBlockState()}, {WHITE_TERRACOTTA.defaultBlockState(), SANDSTONE.defaultBlockState()},
             {PACKED_MUD.defaultBlockState(), SANDSTONE.defaultBlockState()}, {SMOOTH_SANDSTONE.defaultBlockState(), SANDSTONE.defaultBlockState()}};
 
-    /** What a yard in dry country is covered with: one thing for each house. */
+    /** Blocks across a neighbourhood whose dry yards look alike, and of a hundred houses in it those that differ. */
+    private static final int ALIKE = 192, ODD = 15;
+
+    /** What a yard in dry country is covered with: one thing for each house, and mostly what the houses round it have. */
     BlockState[] desert(int x, int z) {
         CitySource.Building house = owner(x, z);
-        return CRUSHED[house == null ? 0 : Math.floorMod(CityBuilding.mix(house.id() ^ 0x447279L), CRUSHED.length)];
+        if (house == null) return CRUSHED[0];
+        long roll = CityBuilding.mix(house.id() ^ 0x447279L);
+        if (Math.floorMod(roll >>> 8, 100) >= ODD) {
+            Yard yard = yard(house);
+            double out = yard.front - yard.back / 2;
+            roll = CityBuilding.mix(pack((int) Math.floor((out * yard.nx - yard.middle * yard.nz) / ALIKE), (int) Math.floor((out * yard.nz + yard.middle * yard.nx) / ALIKE)) ^ 0x546f6e65L);
+        }
+        return CRUSHED[Math.floorMod(roll, CRUSHED.length)];
     }
 
     /** What grows in a dry yard at a column: a plant, how tall, and what it needs under it. */
@@ -614,6 +636,9 @@ final class CityPlots {
         final List<Road> roads;
         final List<CitySource.Building> buildings;
         final CityWaterfront map;
+        final List<double[]> tracks;
+        /** The homes a path to whose door can come near a garden tree. Their houses can be far away. */
+        @Nullable List<CitySource.Building> approached;
         final CityStreets.Built built = streets.new Built();
         final List<Spot> spots = new ArrayList<>();
         final java.util.Map<Long, Country> countries = new java.util.HashMap<>();
@@ -634,6 +659,7 @@ final class CityPlots {
             buildings = features.buildings();
             int side = wide + 2 * CROWN;
             map = terrain.mapped(west - CROWN, north - CROWN, side);
+            tracks = terrain.tracks(west - CROWN, north - CROWN, side);
             over = new boolean[side * side];
             for (var building : buildings) if (building.base() > 0 && building.use() != CityUse.RUINS)
                 CityStreets.spans(building.rings(), west - CROWN, north - CROWN, side, (row, from, to) -> Arrays.fill(over, row * side + from, row * side + to, true));
@@ -668,7 +694,9 @@ final class CityPlots {
                 if (!room || out.stream().anyMatch(t -> t.x == x && t.z == z)) continue;
                 Landmarks.Stamp marks = terrain.landmarks(x & ~15, z & ~15, 1);
                 int[] ground = terrain.groundAndWater(x, z);
-                if (marks != null && marks.cells[(z & 15) * 16 + (x & 15)] != null || ground[1] > ground[0]) continue;
+                Landmarks.Column mark = marks == null ? null : marks.cells[(z & 15) * 16 + (x & 15)];
+                // The blade of a turbine is far over it.
+                if (mark != null && !mark.airy || ground[1] > ground[0]) continue;
                 Wood wood = country(x, z).wood;
                 out.add(new Tree(x, z, spot.street ? spot.ground : ground[0], 6 + (int) (rank >>> 8 & 1), wood.log.defaultBlockState(),
                         wood.leaves.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true)));
@@ -678,7 +706,7 @@ final class CityPlots {
         }
 
         /** Whether a tree can stand at a place at all: nothing over it, no lamp beside it, no way to a door, and nothing the map wants there. */
-        private boolean free(int x, int z, boolean street) {
+        private boolean free(int x, int z, int ground, boolean street) {
             if (country(x, z).wood == Wood.NONE || !clear(built, x, z)) return false;
             int side = wide + 2 * CROWN;
             for (int dz = -CROWN; dz <= CROWN; dz++) for (int dx = -CROWN; dx <= CROWN; dx++) {
@@ -687,6 +715,7 @@ final class CityPlots {
                 if (!CityStreets.open(map, x + dx, z + dz) && (!street || dx == 0 && dz == 0 || map.has(x + dx, z + dz, ~CityWaterfront.GRASS & CityStreets.GREEN))) return false;
                 for (var span : spans) if (span.sample(x + dx, z + dz, 1) != null) return false;
             }
+            for (double[] track : tracks) if (CityStreets.away(track, x + .5, z + .5) < CityStreets.TRACK + CROWN) return false;
             double scale = Double.NaN;
             for (Road road : roads) {
                 int rank = CityPlan.rank(road.kind());
@@ -711,30 +740,49 @@ final class CityPlots {
             }
             // Stoops and the steps before a door, and the way from there to the street.
             for (var house : buildings) {
-                if (house.base() != 0 || house.use() == CityUse.RUINS || house.height() >= CityMassing.MIN_HEIGHT) continue;
-                boolean near = near(house, x, z), crossed = !street && approached(house, x - 1, z - 1, 3);
-                if (!near && !crossed) continue;
+                if (!homely(house)) continue;
+                double away = away(house, x, z);
+                if (away > CityHome.REACH + 2) continue;
                 CityBuilding home = streets.building(house);
-                if (!home.home) continue;
+                // Working out where the steps are takes long, and a door has no more of them than it is high over the ground.
+                if (!home.home || away > 3 + Math.abs(home.bottom() - ground)) continue;
                 CityHome.Porch porch = home.porch();
                 for (int k = 0; k < porch.length(); k++) if (Math.abs(porch.x(k) - x) <= 1 && Math.abs(porch.z(k) - z) <= 1) return false;
-                if (!crossed) continue;
+            }
+            if (street) return true;
+            if (approached == null) {
+                int reach = MOST + 1;
+                approached = query.at(west - reach, north - reach, wide + 2 * reach).buildings().stream()
+                        .filter(house -> homely(house) && approached(house, west - 1, north - 1, wide + 2)).toList();
+            }
+            for (var house : approached) {
+                if (!approached(house, x - 1, z - 1, 3)) continue;
+                CityBuilding home = streets.building(house);
+                if (!home.home) continue;
                 int[] path = path(house, home);
                 for (int k = 0; k < path.length; k += 2) if (Math.abs(path[k] - x) <= 1 && Math.abs(path[k + 1] - z) <= 1) return false;
             }
             return true;
         }
 
-        /** Whether the steps of a house can come within a block of a place. Working out where they are takes long. */
-        private static boolean near(CitySource.Building house, int x, int z) {
+        /** Whether a building can be a home with a front door, as far as that is known before it is made. */
+        private boolean homely(CitySource.Building house) {
+            if (house.base() != 0 || house.use() == CityUse.RUINS || house.height() >= CityMassing.MIN_HEIGHT) return false;
             double[] ring = house.rings().getFirst();
-            double most = CityHome.REACH + 2, px = x + .5, pz = z + .5;
+            double scale = terrain.scale((int) Math.floor(ring[0]), (int) Math.floor(ring[1])), area = CityHome.area(ring) * scale * scale;
+            return area > SHED * .95 && area < HOUSE * 1.05;
+        }
+
+        /** Blocks from the middle of a column to the walls of a house. */
+        private static double away(CitySource.Building house, int x, int z) {
+            double[] ring = house.rings().getFirst();
+            double least = Double.MAX_VALUE, px = x + .5, pz = z + .5;
             for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
                 double dx = ring[i] - ring[j], dz = ring[i + 1] - ring[j + 1], square = dx * dx + dz * dz;
                 double t = square == 0 ? 0 : Math.clamp(((px - ring[j]) * dx + (pz - ring[j + 1]) * dz) / square, 0, 1);
-                if (Math.hypot(px - ring[j] - t * dx, pz - ring[j + 1] - t * dz) <= most) return true;
+                least = Math.min(least, Math.hypot(px - ring[j] - t * dx, pz - ring[j + 1] - t * dz));
             }
-            return false;
+            return least;
         }
 
         /** Places for trees along a street: halfway between two lamps, beside the kerb, where the pavement has room and no other street is near. */
@@ -760,9 +808,9 @@ final class CityPlots {
                     if (x < west || z < north || x >= west + wide || z >= north + wide) continue;
                     if ((CityBuilding.mix(((long) x << 32) ^ z & 0xffffffffL ^ 0x54726565L) >>> 40) / (double) (1 << 24) >= Math.min(.85, (country(x, z).dry ? .05 : .3) + 1.2 * country(x, z).leafy)) continue;
                     double from = Math.abs((x + .5 - road.x()) * dz - (z + .5 - road.z()) * dx);
-                    if (from > design.radius + design.verge || !apart(road, roads, x + .5, z + .5) || streets.doorway(x + .5, z + .5, 4) || !free(x, z, true)) continue;
+                    if (from > design.radius + design.verge || !apart(road, roads, x + .5, z + .5) || streets.doorway(x + .5, z + .5, 4)) continue;
                     int ground = streets.paving(x, z);
-                    if (ground != CityPlan.NO_FOOTING) spots.add(new Spot(x, z, true, ground));
+                    if (ground != CityPlan.NO_FOOTING && free(x, z, ground, true)) spots.add(new Spot(x, z, true, ground));
                 }
             }
         }
@@ -787,9 +835,9 @@ final class CityPlots {
                 boolean free = true;
                 for (int j = -1; j <= 1 && free; j++) for (int i = -1; i <= 1 && free; i++) {
                     Ground ground = street(x + i, z + j) ? Ground.PAVED : at(x + i, z + j, 1);
-                    free = ground == Ground.LAWN || ground == Ground.DESERT;
+                    free = CityPlots.garden(ground);
                 }
-                if (free && free(x, z, false)) spots.add(new Spot(x, z, false, 0));
+                if (free && free(x, z, terrain.land(x, z), false)) spots.add(new Spot(x, z, false, 0));
             }
         }
     }

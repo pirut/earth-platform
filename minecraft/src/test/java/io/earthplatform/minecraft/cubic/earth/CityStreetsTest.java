@@ -59,6 +59,10 @@ class CityStreetsTest {
         java.util.function.IntPredicate arid;
         CityPlots.Wood wood;
         boolean paved;
+        /** Railway tracks, on developed ground everywhere. */
+        List<double[]> tracks = List.of();
+        /** What stands over the town, on ground as high as here. */
+        Landmarks marks;
         int ice = Integer.MAX_VALUE;
         CityStreets.Query map;
 
@@ -84,6 +88,9 @@ class CityStreetsTest {
         @Override public boolean streetCities() { return homes; }
         @Override public CityWaterfront mapped(int x0, int z0, int width) { return features.waterfront(); }
         @Override public boolean townPaved(int x, int z, int step) { return paved; }
+        @Override public List<double[]> tracks(int x0, int z0, int width) { return tracks; }
+        @Override public boolean inBuiltUp(int x, int z, int step) { return true; }
+        @Override public Landmarks.Stamp landmarks(int x0, int z0, int step) { return marks == null ? null : marks.stamp(x0, z0, step, (x, z) -> land(x, z)); }
         @Override public boolean detailedCities() { return shore; }
         @Override public boolean pathless(int x, int z, int step) { return x >= ice; }
 

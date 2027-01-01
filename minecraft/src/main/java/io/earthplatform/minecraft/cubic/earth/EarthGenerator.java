@@ -4404,6 +4404,9 @@ public class EarthGenerator extends SurfaceGenerator {
         return (code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE && inTown(x, z, voxel)) && townDense(x, z, voxel);
     }
 
+    /** Whether a place is in a wide or solid piece of developed ground in streets-v4, also where it is not developed itself. */
+    boolean townGround(int x, int z, int voxel) { return cover != null && plainTowns() && townDense(x, z, voxel); }
+
     /**
      * Whether developed ground lies in a wide or solid piece of it, as a port, a rail yard, a car park or a town does, and not in
      * the patches of a village. By the land cover alone, for the map of buildings is not at hand everywhere the ground is.

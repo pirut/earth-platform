@@ -361,6 +361,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         return biome == Ecoregions.DESERT || biome == Ecoregions.FLOODED_GRASSLAND;
     }
 
+    @Override public List<double[]> tracks(int x0, int z0, int width) { return source.tracks(x0, z0, width); }
+    @Override public boolean inBuiltUp(int x, int z, int step) { return townGround(x, z, step); }
     @Override public io.earthplatform.geography.globe.CityWaterfront mapped(int x0, int z0, int width) { return source.query(x0, z0, width, true).waterfront(); }
 
     /** By the climate zone at the height of the ground, so the high cities of the tropics have no jungle and the far north no oaks. */
@@ -514,6 +516,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         @Override public boolean bare(int x,int z) { return CityEarthGenerator.this.bare(x,z); }
         @Override public boolean mayHaveBare(int x0,int z0,int width) { return CityEarthGenerator.this.mayHaveBare(x0,z0,width); }
         @Override public boolean townPaved(int x,int z,int step) { return CityEarthGenerator.this.townPaved(x,z,step); }
+        @Override public List<double[]> tracks(int x0,int z0,int width) { return CityEarthGenerator.this.tracks(x0,z0,width); }
+        @Override public boolean inBuiltUp(int x,int z,int step) { return CityEarthGenerator.this.inBuiltUp(x,z,step); }
         @Override public boolean dry(int x,int z) { return CityEarthGenerator.this.dry(x,z); }
         @Override public CityShore.Town town(int x,int z,CitySource.Features central) {
             return CityEarthGenerator.this.town(x,z,central);

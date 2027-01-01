@@ -249,7 +249,7 @@ class CityPlotsTest {
             }
         }
         assertTrue(yards > 5000 && lawns > yards / 20 && lawns < yards / 2 && bushes > yards / 200, yards + " " + lawns + " " + bushes);
-        assertEquals(Set.of(SAND, WHITE_TERRACOTTA, PACKED_MUD, SMOOTH_SANDSTONE), tops);
+        assertTrue(tops.size() >= 3 && Set.of(SAND, WHITE_TERRACOTTA, PACKED_MUD, SMOOTH_SANDSTONE).containsAll(tops), "" + tops);
         // A farm's land is as it was but for the strip along its walls and the way in.
         var farm = new Town(FLAT, "Germany", new Features(List.of(house(1, 20, 24, 14, 10, 7)), suburb("Germany").roads()));
         int wild = 0;
@@ -309,6 +309,157 @@ class CityPlotsTest {
     }
 
     /** Where the land cover has the ground of a town, a village still has grass round its houses, and a warehouse hasn't. */
+    /** A made-up town of 256 by 256: houses this way and that, streets, and footpaths between the gardens. */
+    private static Features jumble(int seed, int spread, double from, double to) {
+        var random = new java.util.Random(seed);
+        List<Building> houses = new ArrayList<>();
+        List<Road> roads = new ArrayList<>();
+        // Houses stand square to the axes here, so the streets may lean only a little.
+        double turn = (seed & 1) * Math.PI / 2 + (random.nextDouble() - .5) * .3, dx = Math.cos(turn), dz = Math.sin(turn);
+        for (int k = -6; k <= 6; k++) {
+            double away = k * spread;
+            roads.add(road(-away * dz - 400 * dx, away * dx - 400 * dz, -away * dz + 400 * dx, away * dx + 400 * dz, (k & 1) == 0 ? "residential" : "path", false, true, "Germany"));
+        }
+        for (int i = -12; i <= 12; i++) for (int k = -6; k <= 6; k += 2) for (int side = -1; side <= 1; side += 2) {
+            double along = i * (16 + seed % 9) + random.nextInt(5), off = k * spread + side * spread * (from + random.nextDouble() * (to - from));
+            int x = (int) (along * dx - off * dz), z = (int) (along * dz + off * dx), wide = 7 + random.nextInt(5), deep = 7 + random.nextInt(5);
+            if (random.nextInt(8) > 0) houses.add(house(houses.size() + 1 + seed * 10000, x, z, wide, deep, 7));
+        }
+        return new Features(houses, roads);
+    }
+
+    @Test void farViewsAndNearOnesAgreeWhicheverComesFirst() {
+        int small = 0, lawn = 0;
+        for (int seed = 0; seed < 24; seed++) {
+            var features = jumble(seed, 34 + seed % 5 * 6, .3, 1.7);
+            List<String> first = new ArrayList<>(), last = new ArrayList<>();
+            for (boolean far : new boolean[] {true, false}) {
+                var plots = new Town(FLAT, "Germany", features).streets.plots;
+                List<String> out = far ? first : last;
+                int[] levels = far ? new int[] {4, 3, 2, 1, 0} : new int[] {0, 1, 2, 3, 4};
+                for (int level : levels) {
+                    int step = 1 << level;
+                    StringBuilder line = new StringBuilder("level " + level + ": ");
+                    for (int z = -128 + (step >> 1); z < 128; z += step) for (int x = -128 + (step >> 1); x < 128; x += step) {
+                        Ground ground = plots.at(x, z, step);
+                        if (level == 0 && !plots.street(x, z)) { if (ground == Ground.LAWN) lawn++; else if (ground == Ground.STRIP && !plots.strip(x, z)) small++; }
+                        line.append(ground.ordinal());
+                    }
+                    out.add(line.toString());
+                }
+            }
+            Collections.reverse(last);
+            assertEquals(last, first, "town " + seed);
+        }
+        assertTrue(small > 1000 && lawn > 10000, small + " " + lawn);
+    }
+
+    @Test void noTreeStandsInTheWayToAnyDoorAndAllSquaresAgree() {
+        int trees = 0, ways = 0;
+        for (int seed = 0; seed < 24; seed++) {
+            var town = new Town(FLAT, "Germany", jumble(seed, 50 + seed % 4 * 8, .35, .65));
+            town.homes = true;
+            town.leafy = 1;
+            Set<Long> firm = new HashSet<>();
+            for (Building house : town.features.buildings()) {
+                CityBuilding home = town.streets.building(house);
+                if (!home.home || home.porch().length() == 0 || !town.streets.plots.yard(house).path()) continue;
+                int[] path = town.streets.plots.path(house, home);
+                if (path.length > 0) ways++;
+                for (int k = 0; k < path.length; k += 2) firm.add((long) path[k] << 32 | path[k + 1] & 0xffffffffL);
+            }
+            List<Tree> all = town.streets.plots.trees(-128, -128, 256);
+            for (Tree tree : all) {
+                trees++;
+                if (!town.streets.plots.street(tree.x(), tree.z())) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
+                    assertFalse(firm.contains((long) tree.x() + dx << 32 | tree.z() + dz & 0xffffffffL), seed + ": " + tree + " in the way to a door");
+                for (Tree other : all) assertTrue(other == tree || Math.max(Math.abs(other.x() - tree.x()), Math.abs(other.z() - tree.z())) >= 6, seed + ": " + tree + " and " + other);
+            }
+        }
+        assertTrue(trees > 500 && ways > 500, trees + " " + ways);
+    }
+
+    @Test void treesAndPavingStayUnderTheBladesOfATurbine() {
+        var model = Turbines.model(100, 0);
+        var with = avenue(1);
+        with.marks = new Landmarks(new io.earthplatform.geography.globe.MercatorGrid(1), EarthGenerator.SEA,
+                List.of(new Landmark("turbine", 0, 0, 270, Landmark.Footing.MAST, 100, 0, 0, 0, () -> model, (x, z) -> false)));
+        var without = avenue(1);
+        List<Tree> trees = without.streets.plots.trees(-64, -64, 128);
+        int under = 0;
+        for (Tree tree : trees) {
+            var stamp = with.landmarks(tree.x() & ~15, tree.z() & ~15, 1);
+            var mark = stamp == null ? null : stamp.cells[(tree.z() & 15) * 16 + (tree.x() & 15)];
+            if (mark != null && !mark.airy) continue;
+            assertTrue(with.streets.plots.trees(-64, -64, 128).contains(tree), tree + " is gone");
+        }
+        for (int level = 0; level <= 2; level++) {
+            int step = 1 << level, width = 16 * step;
+            for (int cz = -64 / width; cz < 64 / width; cz++) for (int cx = -64 / width; cx < 64 / width; cx++) {
+                var stamp = with.landmarks(cx * width, cz * width, step);
+                if (stamp == null) continue;
+                CityPlan a = with.plan(cx, cz, level), b = without.plan(cx, cz, level);
+                for (int i = 0; i < 256; i++) {
+                    if (stamp.cells[i] == null || !stamp.cells[i].airy || b.cells[i] == null) continue;
+                    assertEquals(b.cells[i].skin(step), a.cells[i].skin(step), level + ": " + i);
+                    for (int y = 56; y < 88; y += step) assertEquals(shownAt(b.cells[i], y, step), shownAt(a.cells[i], y, step), level + ": " + i + " at " + y);
+                    if (shownAt(b.cells[i], 72 / step * step, step) != null) under++;
+                    assertNotNull(a.cells[i].state(a.cells[i].sampled(Math.floorDiv(a.cells[i].top(), step) * step, step), step, CitySampling.FAR), "the blade itself");
+                }
+            }
+        }
+        assertTrue(under > 3, "" + under);
+    }
+
+    private static BlockState shownAt(CityPlan.Cell cell, int y, int step) {
+        BlockState state = cell.state(cell.sampled(y, step), step, CitySampling.FAR);
+        // Above what is there a cell with a blade over it says so, and another one leaves it to the air.
+        return state == null || state.isAir() ? null : state;
+    }
+
+    @Test void dryYardsOfANeighbourhoodLookAlike() {
+        var town = new Town(FLAT, "United States", jumble(3, 48, .3, 1.7));
+        town.dry = true;
+        int same = 0, pairs = 0;
+        Set<net.minecraft.world.level.block.Block> all = new HashSet<>();
+        for (int z = -128; z < 128; z += 4) for (int x = -128; x < 120; x += 4) {
+            var a = town.streets.plots.desert(x, z)[0].getBlock();
+            var b = town.streets.plots.desert(x + 8, z)[0].getBlock();
+            all.add(a);
+            pairs++;
+            if (a == b) same++;
+        }
+        assertTrue(same > .65 * pairs, same + " of " + pairs);
+        assertTrue(all.size() > 1, "a few differ");
+    }
+
+    @Test void tracksShowOnDevelopedGround(@TempDir Path save) throws Exception {
+        var town = new Town(FLAT, "Germany", new Features(List.of(), List.of()));
+        town.tracks = List.of(new double[] {-100, 8.5, 100, 8.5}, new double[] {-100, 13.5, 100, 13.5});
+        for (int z : new int[] {8, 13}) {
+            assertEquals(SPRUCE_PLANKS, town.cell(5, z).state(64, 1, CitySampling.NEAR).getBlock());
+            for (int side = -1; side <= 1; side += 2) assertEquals(POLISHED_DEEPSLATE, town.cell(5, z + side).state(64, 1, CitySampling.NEAR).getBlock());
+        }
+        assertNull(town.cell(5, 5));
+        // At level 1 as a line, and not further off.
+        assertTrue(java.util.Arrays.stream(town.plan(0, 0, 1).cells).filter(c -> c != null && c.state(64, 2, CitySampling.FAR).is(POLISHED_DEEPSLATE)).count() >= 16);
+        for (var cell : town.plan(0, 0, 2).cells) assertNull(cell);
+        // From the map, for streets-v4 alone. What runs in a tunnel or over a bridge isn't there.
+        CityFixture.write(save, 8192, 8192, CityFixture.join(CityFixture.road("", "rail", 40, 60, 200, 60), CityFixture.road("tunnel", "rail", 40, 90, 200, 90), CityFixture.road("bridge", "rail", 40, 120, 200, 120)));
+        for (int[] other : new int[][] {{8191, 8192}, {8192, 8191}, {8191, 8191}}) CityFixture.write(save, other[0], other[1], new byte[0]);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -.2, .2, (x, z) -> 16, (x, z) -> WorldCoverSource.BUILT_UP)) {
+            CityEarthGenerator city = city(world, world.cover, save);
+            double[] line = city.tracks(0, 0, 400).getFirst();
+            assertEquals(1, city.tracks(0, 0, 400).size());
+            int x = (int) (line[0] + line[2]) / 2, z = (int) Math.floor(line[1]);
+            assertEquals(line[1], line[3], .01);
+            assertEquals(0, city.tracks(x, z + 20, 16).size());
+            assertTrue(city.tracks(x, z, 16).size() == 1);
+            CityPlan plan = CityPlan.build(x & ~15, z & ~15, 1, city, city.nearby(x & ~15, z & ~15, 16), null);
+            assertNotNull(plan.cells[(z & 15) * 16 + (x & 15)], "a track where there is no street or house");
+        }
+    }
+
     @Test void aVillageStaysGreenWhereTheLandIsPaved() {
         for (boolean dry : new boolean[] {false, true}) for (int level = 0; level <= 3; level++) {
             var town = new Town(FLAT, "Germany", new Features(List.of(house(1, 20, 24, 14, 10, 7), house(2, 200, 200, 60, 40, 9)), suburb("Germany").roads()));

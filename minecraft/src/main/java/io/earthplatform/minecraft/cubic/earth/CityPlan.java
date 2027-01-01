@@ -95,6 +95,10 @@ final class CityPlan {
         default CityPlots.Wood wood(int x, int z) { return dry(x, z) ? CityPlots.Wood.ACACIA : CityPlots.Wood.OAK; }
         /** Parks, beaches, pools and the like of an area. Only asked for by {@link #streets()}. */
         default CityWaterfront mapped(int x0, int z0, int width) { return CityWaterfront.EMPTY; }
+        /** The railway tracks the map has on the ground near an area: the two ends of each straight piece, x and z in turn. */
+        default List<double[]> tracks(int x0, int z0, int width) { return List.of(); }
+        /** Whether a place is in a wide piece of developed ground, where tracks show. */
+        default boolean inBuiltUp(int x, int z, int step) { return false; }
         /** Whether the land itself is drawn as the paved ground of a town at a column, or far voxel. Only asked for by {@link #streets()}. */
         default boolean townPaved(int x, int z, int step) { return false; }
         /** Whether a footpath or track leaves no mark on the ground drawn at a column, or far voxel, as on a glacier. */
@@ -352,7 +356,7 @@ final class CityPlan {
         java.util.function.IntFunction<CityStreets.Pad[]> paving = null;
         // An empty square can still be paved, as a court.
         if (streets != null && !(features.buildings().isEmpty() && features.roads().isEmpty() && spans.isEmpty() && shore == null
-                && !streets.centre(x0, z0, step*16) && !streets.plots.any(x0, z0, step*16))) {
+                && !streets.centre(x0, z0, step*16) && !streets.plots.any(x0, z0, step*16) && (step > CityStreets.TRACKS || terrain.tracks(x0, z0, step*16).isEmpty()))) {
             for (int i = 0; i < profiles.length; i++) if (profiles[i] != null && !roads.get(i).bridge()) bend(plan, field, roads.get(i), profiles[i], x0, z0, step, minX, maxX, minZ, maxZ);
             int[][] entrances = step == 1 ? streets.entrances(x0, z0, target) : null;
             List<Road> sorted = roads;
@@ -767,25 +771,27 @@ final class CityPlan {
             low = Math.min(bare ? mark.low : low, mark.grounded ? Math.min(mark.low, drawn) : mark.low);
         }
         int top() { return tree == null ? stands() : Math.max(stands(), tree.crown(x, z)); }
-        /** The top without a tree over it. */
+        /** The top without a tree over it, but with the blade of a turbine. */
         private int stands() { return landmark == null ? top : bare ? landmark.top : Math.max(top, landmark.top); }
         /** Whether a landmark takes anything away here. */
         private boolean marked() { return landmark != null && !landmark.airy; }
+        /** What lies on the ground here, or MIN_VALUE if that is up to the terrain. Neither a tree nor a blade far over it counts. */
+        private int lies() { return landmark == null || !landmark.airy ? stands() : bare ? Integer.MIN_VALUE : top; }
+        /** The same with a tree, whose leaves are the top of a distant cell. */
+        private int grows() { return tree == null || lies() == Integer.MIN_VALUE ? lies() : Math.max(lies(), tree.crown(x, z)); }
         /**
-         * The height a far voxel shows, {@code y} being its lowest block: the top of what stands here if that is in it, under a
-         * tree or the blade of a turbine too, or else the top of those, or its middle.
+         * The height a far voxel shows, {@code y} being its lowest block: the top of a blade, of what lies here or of a tree if one
+         * of them is in it, in this order, or else its middle.
          */
         int sampled(int y, int step) {
-            int stands = stands(), top = top();
-            if (stands >= y && stands < y + step) return stands;
-            if (landmark != null && landmark.airy && !bare && this.top >= y && this.top < y + step) return this.top;
-            return top >= y && top < y + step ? top : y + (step >> 1);
+            int lies = lies(), grows = grows();
+            if (landmark != null && landmark.airy && landmark.top >= y && landmark.top < y + step) return landmark.top;
+            return lies >= y && lies < y + step ? lies : grows >= y && grows < y + step ? grows : y + (step >> 1);
         }
         /** The top a far cell is lowered to, or MIN_VALUE where that is up to the terrain. */
         int skin(int step) {
-            if (landmark != null && landmark.airy) return bare ? Integer.MIN_VALUE : top;
-            int stands = stands(), top = top();
-            return Math.floorDiv(stands, step) == Math.floorDiv(top, step) ? stands : top;
+            int lies = lies(), grows = grows();
+            return Math.floorDiv(lies, step) == Math.floorDiv(grows, step) ? lies : grows;
         }
         private boolean bare() { return porch == null && road == null && parts == null && bridge == null && suspension == null; }
         /** The highest block that keeps out the sky: the top, or the half block on it that distant columns leave out. */
