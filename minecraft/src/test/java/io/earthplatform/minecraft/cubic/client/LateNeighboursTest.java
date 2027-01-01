@@ -172,11 +172,9 @@ class LateNeighboursTest {
         return flight;
     }
 
-    @Test void flyingCostsNoMoreMeshesAndLeavesNoneWithoutItsNeighbors() {
+    @Test void flyingCostsFewMoreMeshesAndLeavesNoneWithoutItsNeighbors() {
         for (int perTick : new int[] {4, 10, 40}) for (double speed : new double[] {0.1, 0.5}) {
             Flight before = fly(false, perTick, speed), now = fly(true, perTick, speed);
-            System.out.printf("WATER %d cubes a tick, %.1f cubes flown a tick: %d cubes, %.2f meshes each before and %.2f now; stale at the end %d before, %d now%n",
-                    perTick, speed, now.cubes.size(), before.meshes / (double) now.cubes.size(), now.meshes / (double) now.cubes.size(), before.stale(), now.stale());
             assertEquals(before.cubes, now.cubes);
             assertEquals(0, now.stale());
             assertTrue(now.meshes <= before.meshes * 1.1, perTick + " cubes a tick: " + now.meshes + " meshes, before " + before.meshes);
