@@ -93,7 +93,8 @@ final class Landmarks {
 
     /**
      * What of them the far view draws finer than the ground round them. For one whose summit nobody has looked for yet that is
-     * all the ground its summit may be on: a client is told once, and must not miss it.
+     * all the ground its summit may be on. A client is told once, when its far terrain starts, and must not miss it: it keeps
+     * that wider circle, also after the summit is found, until the player joins again or changes dimension.
      */
     List<Far.Sight> sights() {
         List<Far.Sight> out = new ArrayList<>();
