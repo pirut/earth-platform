@@ -52,8 +52,8 @@ class FarServerCacheTest {
     private static FarServer.Entry entry(long key, int seed) {
         FarColumn column = COLUMNS.get(Math.floorMod(seed, COLUMNS.size()));
         return column.packet != null
-                ? FarServer.Entry.ofPacket(key, column.bottom, column.drops, column.packet, false)
-                : FarServer.Entry.ofSections(key, column.bottom, column.drops, column.sections.stream().map(FarServerCacheTest::own).toArray(LevelChunkSection[]::new), false);
+                ? FarServer.Entry.ofPacket(key, column.bottom, column.drops, column.depths, column.packet, false)
+                : FarServer.Entry.ofSections(key, column.bottom, column.drops, column.depths, column.sections.stream().map(FarServerCacheTest::own).toArray(LevelChunkSection[]::new), false);
     }
 
     /** A section belongs to one column: two of them must not be encoded at once. */
@@ -308,7 +308,7 @@ class FarServerCacheTest {
     @Test void aColumnOfRunsCountsItsLongsAndOffsets() {
         FarColumn column = COLUMNS.get(0);
         FarServer.Entry entry = entry(Far.key(3, 0, 0), 0);
-        int arrays = column.packet.rawRuns().length * 8 + 257 * 4 + 2 * 256 * 2;
+        int arrays = column.packet.rawRuns().length * 8 + 257 * 4 + 2 * 256 * 2 + (column.depths == null ? 0 : 256);
         assertTrue(entry.size() >= arrays && entry.size() <= arrays + 512, entry.size() + " for " + arrays + " bytes of arrays");
     }
 }
