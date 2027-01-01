@@ -12,7 +12,7 @@ New city saves pin `earth.cityStyle=horizon-v3`; older city saves retain their e
 
 ### Experimental: streets-v4
 
-`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default. Its buildings look the same from outside as those of `horizon-v3`, except that the front door of a home faces the street, and that its windows start over a sill. Its streets are new. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
+`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default. Near by, from outside, it differs from `horizon-v3` in its roofs and the colours of its towers ([below](#roofs)), and in its homes: the front door faces the street and windows start over a sill. Its streets are new. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
 
 Homes have rooms: a front door on the street, a hall, kitchen, living room, bedrooms and bathrooms, with doors, stairs, lights and furniture. On a slope the door gets up to four stone steps, or a small cut into the hillside. If no wall can have a way in, the home gets no door. Everything is made of ordinary blocks, and nothing holds loot. A building is a home if the map says so or says nothing, it covers 30 to 240 square metres (up to 420 if it is low), and it has at most six storeys. From three storeys up, a shop or office on the map counts as a tenant downstairs. Homes that are too narrow for stairs and rooms, often old terraces that stand at an angle to the block grid, keep their open floors and get a door and lights. The space under a pitched roof is filled in, so nothing can spawn there. A home with open water running through it stays empty, and so does one with a raised road running through it. Nothing is furnished where another part of the building starts within its walls. The wall between two homes has the finish of the rooms; an outer wall is one block thick, so inside it looks as it does from the street. All other buildings are empty as before. A server keeps up to 64 MB of room plans and works out dropped ones again when needed, with the same result.
 
@@ -35,6 +35,38 @@ Its streets are level across, climb in half blocks and are as wide as their clas
 ![Edam with the old and the new streets](images/streets-edam.jpg)
 
 `CityStreetsBench` in the tests draws these and measures the streets.
+
+### Roofs
+
+In `streets-v4` a town has the roofs of its part of the world. The city tiles carry only the height, base, colour and use of a building, and nothing of OpenStreetMap's `roof:shape`, `roof:material` or `roof:colour`. So the shape and covering of a roof are always a rule, never the map's own, and a single well-known roof can be wrong. The rules go by country, by latitude and region where there is none, and by the use, size and height of the building:
+
+| Where | Pitched | Covered with |
+| --- | --- | --- |
+| The Netherlands to Romania, Denmark, Sweden | nearly all houses and most larger buildings, steep | orange-red and brown-red tile, some slate |
+| Britain, Ireland, northern France | the same | dark slate, some brown |
+| The Mediterranean, southern France | nearly all houses, low | round clay tile |
+| United States, Canada | low houses only; rows and blocks are flat | dark shingle; flat ones are tarred |
+| Japan, China, Korea | low houses | dark tile; flat ones are pale concrete |
+| Towns of the Andes | most | clay tile |
+| The desert from Morocco to Afghanistan | hardly any | sand and clay |
+
+`CityRoofKit` has the whole list. On a pitched roof one straight ridge runs along the long side, whatever nooks the walls have, a building with wings gets one for each, and the slopes are stairs or slabs. Its height is part of the height on the map; only a chimney stands one block over it. Outlines not made of rectangles, such as round or triangular ones, slope up from the nearest wall. A flat roof has a rim, and the larger ones a few units of plant. No roof is green, and none has glass in it.
+
+Most towers are pale gray, beige, white or glass, and about one in twelve is dark. A slim old tower in a town of pitched roofs, and a church up to 60 m high, are of stone under a pointed roof and not office towers. If the map names a wall colour, the closest block is used.
+
+Far away the roofs keep the colour they have close up. Levels 1–3 draw the same buildings; from level 4 on, the raised ground of a town takes the usual roofs of its country.
+
+Left before and right after, close up and at far level 4: Edam, Rothenburg, Park Slope in New York, and Tokyo. [More places](images/roofs).
+
+![Edam](images/roofs/edam.png)
+
+![Rothenburg ob der Tauber](images/roofs/rothenburg.png)
+
+![Park Slope, New York](images/roofs/park-slope.png)
+
+![Tokyo](images/roofs/tokyo.png)
+
+`RoofBench` in the tests draws these from the real map tiles and counts ridges, bumps, colours and blank walls.
 
 ## Landmarks
 

@@ -36,6 +36,8 @@ final class CityPlan {
         double latitude(int x, int z);
         default int realm(int x, int z) { return Ecoregions.NO_REALM; }
         default int typicalHeight(int x, int z) { return 0; }
+        /** What roofs are like at a place, or null for those of the styles before streets-v4. */
+        @Nullable default CityRoofKit roofs(int x, int z) { return null; }
         double scale(int x, int z);
         default CityBridges bridges() { return null; }
         /** Landmarks in one column of cells, or null if none is near it, or this world has none. */
@@ -115,7 +117,7 @@ final class CityPlan {
         MissingTerrainException missing = null;
         for (Cell cell : cells) if (cell != null && cell.parts != null) for (CityBuilding.Slice part : cell.parts) {
             CityBuilding building = part.building();
-            if (building.bottom > y1 || building.top < y0 || !asked.add(building)) continue;
+            if (building.bottom > y1 || part.roof() < y0 || !asked.add(building)) continue;
             try { held.add(building.takeRooms()); }
             catch (MissingTerrainException pending) { missing = pending; }
         }

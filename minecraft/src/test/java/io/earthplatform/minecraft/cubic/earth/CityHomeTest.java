@@ -387,6 +387,7 @@ class CityHomeTest {
             CityEarthGenerator before = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.HORIZON_V3);
             // The style's streets change the ground, seen from afar too. Here only the homes count.
             CityEarthGenerator after = CityStyleFixtureTest.withoutStreets(CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4));
+            after.regionalRoofs = false;
             Map<BlockPos, BlockState> changed = new HashMap<>();
             for (var c : villageCubes()) after.generateZoom(c.get(0), c.get(1), c.get(2));
             List<CityBuilding> homes = CityStyleFixtureTest.buildings(after).stream().filter(b -> b.home).toList();
