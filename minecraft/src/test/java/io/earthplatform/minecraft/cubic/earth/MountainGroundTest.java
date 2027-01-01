@@ -482,12 +482,12 @@ class MountainGroundTest {
                 double near = 0;
                 StringBuilder seen = new StringBuilder("rise " + rise);
                 for (int level = 0; level <= 5; level++) {
-                    // Every voxel size over the same 1024 blocks, in chunks spread evenly, for the rock differs from stream to stream.
+                    // Every voxel size over the same 1024 blocks down the slope and 8192 along it, in chunks spread evenly, for the rock differs from flow to flow.
                     int chunks = Math.min(8, 64 >> level), apart = (64 >> level) / chunks, side = 16 * chunks, dark = 0, turns = 0;
-                    boolean[] wall = new boolean[side * side];
-                    for (int k = 0; k < (side / 16) * (side / 16); k++) {
+                    boolean[] wall = new boolean[side * side * 8];
+                    for (int k = 0; k < chunks * chunks * 8; k++) {
                         FarColumn column = new FarColumn();
-                        int cx = k % (side / 16), cz = k / (side / 16);
+                        int cx = k % chunks, cz = k / chunks;
                         earth.farColumnCompact(level, (world.homeX >> 4 + level) + cx * apart, (world.homeZ >> 4 + level) + cz * apart, column);
                         for (int cell = 0; cell < 256; cell++)
                             wall[(cz * 16 + (cell >> 4)) * side + cx * 16 + (cell & 15)] = column.packet.block(cell & 15, column.packet.top(cell, s -> !s.isAir()), cell >> 4).is(Blocks.SMOOTH_BASALT);

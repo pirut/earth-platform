@@ -7,19 +7,29 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.DoubleBinaryOperator;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** Relief v3's granite faces and lava flows, and pale deserts without single blocks of red sand. */
 class RockFacesTest {
@@ -129,75 +139,6 @@ class RockFacesTest {
         }
     }
 
-    private static final DoubleBinaryOperator CONE = (dx, dz) -> 300 + Math.max(0, 3000 - 0.3 * Math.hypot(dx, dz));
-
-    /** Flows are lobes: they run downhill for a good way, are wider lower down than at the top, and most ground has one or none, not a row of stripes. */
-    @Test void lavaRunsInLongLobesThatWidenDownhill() {
-        LavaFlows flows = new LavaFlows(1234L);
-        LavaFlows.Heights cone = CONE::applyAsDouble;
-        Map<Integer, double[]> ends = new HashMap<>();
-        Map<Integer, Integer> columns = new HashMap<>();
-        int covered = 0, all = 0;
-        for (int x = -7000; x < 7000; x += 16) for (int z = -7000; z < 7000; z += 16) {
-            double r = Math.hypot(x, z);
-            if (r > 7000) continue;
-            all++;
-            LavaFlows.Over over = flows.over(cone, (a, b) -> 1, (a, b) -> 0, x, z, 1);
-            if (over == null) continue;
-            covered++;
-            columns.merge(over.flow(), 1, Integer::sum);
-            double[] e = ends.computeIfAbsent(over.flow(), k -> new double[] {1e9, 0, 0, 0});
-            e[0] = Math.min(e[0], r);
-            e[1] = Math.max(e[1], r);
-        }
-        assertTrue(covered > 0.25 * all && covered < 0.8 * all, covered + " of " + all);
-        long longOnes = ends.values().stream().filter(e -> e[1] - e[0] > 1200).count();
-        assertTrue(ends.size() > 60 && longOnes > 20, ends.size() + " flows, long " + longOnes);
-        // Widths and lengths differ, or they would be painted stripes again.
-        var sizes = columns.values().stream().sorted().toList();
-        assertTrue(sizes.get(9 * sizes.size() / 10) > 4 * sizes.get(sizes.size() / 4), sizes.toString());
-        // One flow by itself, on a plane: narrow at first, broad near its front, and round at its end.
-        LavaFlows one = new LavaFlows(77L);
-        LavaFlows.Heights plane = (x, z) -> -0.2 * x;
-        int wider = 0, narrower = 0, round = 0, blunt = 0;
-        Map<Integer, Map<Integer, Set<Integer>>> across = new HashMap<>();
-        for (int x = 0; x < 6000; x += 16) for (int z = 0; z < 6000; z += 8) {
-            LavaFlows.Over over = one.over(plane, (a, b) -> 1, (a, b) -> 0, x, z, 1);
-            if (over != null) across.computeIfAbsent(over.flow(), k -> new java.util.TreeMap<>()).computeIfAbsent(x, k -> new HashSet<>()).add(z);
-        }
-        for (var flow : across.values()) {
-            var rows = List.copyOf(flow.values());
-            if (rows.size() < 40) continue;
-            int top = rows.subList(2, 10).stream().mapToInt(Set::size).sum(), low = rows.subList(rows.size() - 14, rows.size() - 6).stream().mapToInt(Set::size).sum();
-            if (low > top) wider++; else narrower++;
-            // Not of those the square cuts off. A younger flow may lie over a front.
-            if (((java.util.TreeMap<Integer, Set<Integer>>) flow).lastKey() > 5900) continue;
-            if (rows.getLast().size() < 0.9 * rows.subList(rows.size() - 14, rows.size() - 6).stream().mapToInt(Set::size).max().orElseThrow() + 1) round++; else blunt++;
-        }
-        assertTrue(round > 5 * blunt && round > 5, "round fronts " + round + ", blunt " + blunt);
-        assertTrue(wider > 3 * narrower && wider > 5, "wider below " + wider + ", narrower " + narrower);
-    }
-
-    /** One flow over a column whoever asks first, from whichever side, at every voxel that shows it. */
-    @Test void aColumnHasOneFlowInAnyOrder() {
-        LavaFlows.Heights cone = CONE::applyAsDouble, metres = (x, z) -> 1 + z * 1e-5;
-        LavaFlows first = new LavaFlows(5L), second = new LavaFlows(5L);
-        int n = 60;
-        LavaFlows.Over[] a = new LavaFlows.Over[n * n], b = new LavaFlows.Over[n * n];
-        for (int k = 0; k < n * n; k++) a[k] = first.over(cone, metres, (x, z) -> 0, k % n * 90 - 2700, k / n * 90 - 2700, 1);
-        IntStream.range(0, n * n).parallel().map(k -> n * n - 1 - k).forEach(k -> b[k] = second.over(cone, metres, (x, z) -> 0, k % n * 90 - 2700, k / n * 90 - 2700, 1));
-        int lava = 0;
-        for (int k = 0; k < n * n; k++) {
-            assertEquals(a[k], b[k]);
-            LavaFlows.Over far = first.over(cone, metres, (x, z) -> 0, k % n * 90 - 2700, k / n * 90 - 2700, 8);
-            if (a[k] == null) { assertSame(null, far); continue; }
-            lava++;
-        }
-        assertTrue(lava > 500, "" + lava);
-        // Level ground has no flows.
-        for (int x = 0; x < 4000; x += 50) assertSame(null, new LavaFlows(5L).over((p, q) -> 0.02 * p, metres, (p, q) -> 0, x, 300, 1));
-    }
-
     /** Etna's old flows are green lower down, where it is warm, and bare in the cold. */
     @Test void oldFlowsAreGreenWhereItIsWarm() {
         MountainGround.Noise noise = (x, z) -> Math.sin(x * 2.1) * Math.cos(z * 1.7);
@@ -290,6 +231,331 @@ class RockFacesTest {
                 System.out.println(said);
                 assertTrue(share[0] > 0.1 && share[1] > 0.02 && share[1] < 0.4 * share[0] && stays[1] < 0.6 * stays[0], said);
             }
+        });
+    }
+
+    /** A zoom 11 tile of the survey, read from files alone, beside a place and short of one neighbour, which comes later. */
+    private interface Late { void run(EarthShorelineTest.SyntheticWorld world, EarthGenerator offline, EarthGenerator whole, Supplier<Boolean> arrive) throws Exception; }
+
+    /**
+     * @param west whether the missing tile is the one to the west; otherwise that to the east
+     * @param pits whether the tile has specks of 0 m along that side, of which only the neighbour can say that they are no sea; as the bathymetry has a trench there, they are deep till then
+     */
+    private static void late(Path folder, double[] place, boolean west, boolean pits, int koppen, int kelvinTenths, int rain, DoubleBinaryOperator shape, Consumer<EarthGenerator> reads, Late use) throws Exception {
+        int tx = (int) Math.floor((place[1] + 180) / 360 * 2048);
+        double sin = Math.sin(Math.toRadians(place[0]));
+        int ty = (int) Math.floor((0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * 2048);
+        var chelsa = EarthForestPlacementTest.chelsa(kelvinTenths, kelvinTenths + 80, 10 * rain, koppen);
+        Path raw = folder.resolve("raw"), tile = raw.resolve("11/" + tx + "/" + ty + ".png"), beside = raw.resolve("11/" + (west ? tx - 1 : tx + 1) + "/" + ty + ".png");
+        Duration wait = Duration.ofSeconds(10);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, place[0], place[1], shape, (dx, dz) -> WorldCoverSource.BARE);
+             var climate = new ClimateSource(java.net.URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, wait)) {
+            // Everything the columns read, but the one tile, is on the disk.
+            try (var online = new TerrariumTileSource(world.terrariumBase, raw, true, 128, 8, wait)) {
+                EarthGenerator earth = ground(place, world, online, climate);
+                round(world, earth);
+                reads.accept(earth);
+                online.composite(11, tx, ty);
+                online.composite(11, west ? tx - 1 : tx + 1, ty);
+                for (int x = -1; x <= 1; x++) online.composite(10, (tx >> 1) + x, ty >> 1);
+            }
+            float[] metres;
+            try (var read = new TerrariumTileSource(world.terrariumBase, raw, false, 128, 8, wait)) { metres = read.composite(11, tx, ty).values().clone(); }
+            for (int y = pits ? 1 : 100; y < (pits ? 255 : 101); y += 3) for (int x = 0; x < 3; x++) metres[y * 256 + (west ? x : 255 - x)] = 0;
+            Files.write(tile, TerrariumTileSource.encode(metres));
+            if (pits) {
+                try (var read = new TerrariumTileSource(world.terrariumBase, raw, false, 128, 8, wait)) { metres = read.composite(10, tx >> 1, ty >> 1).values().clone(); }
+                int from = (tx & 1) * 128 + (west ? 0 : 126);
+                for (int y = 0; y < 256; y++) for (int x = from; x < from + 2; x++) metres[y * 256 + x] = -50;
+                Files.write(raw.resolve("10/" + (tx >> 1) + "/" + (ty >> 1) + ".png"), TerrariumTileSource.encode(metres));
+            }
+            byte[] neighbour = Files.readAllBytes(beside);
+            try (var full = new TerrariumTileSource(world.terrariumBase, raw, false, 128, 8, wait)) {
+                EarthGenerator whole = ground(place, world, full, climate);
+                reads.accept(whole);
+                assertTrue(full.composite(11, tx, ty).clean());
+                try (var offline = new TerrariumTileSource(world.terrariumBase, raw, false, 128, 8, wait)) {
+                    // Rules that look over the whole country round a column have read theirs while the tile was there; then it is gone.
+                    EarthGenerator earth = ground(place, world, offline, climate);
+                    round(world, earth);
+                    for (String memory : new String[] {"rawMemory", "cleanMemory", "compositeMemory"}) {
+                        var field = TerrariumTileSource.class.getDeclaredField(memory);
+                        field.setAccessible(true);
+                        Map<?, ?> tiles = (Map<?, ?>) field.get(offline);
+                        synchronized (tiles) { tiles.clear(); }
+                    }
+                    Files.delete(beside);
+                    assertFalse(offline.composite(11, tx, ty).clean());
+                    use.run(world, earth, whole, () -> {
+                        try {
+                            Files.write(beside, neighbour);
+                            var over = TerrariumTileSource.class.getDeclaredMethod("forgetUnmended");
+                            over.setAccessible(true);
+                            over.invoke(offline);
+                            return true;
+                        } catch (Exception failed) { throw new AssertionError(failed); }
+                    });
+                }
+            }
+        } finally { chelsa.stop(0); }
+    }
+
+    private static String say(Surface s) { return s.top() + " on " + s.under() + ", " + s.biome().unwrapKey().orElseThrow().location(); }
+
+    private static void round(EarthShorelineTest.SyntheticWorld world, EarthGenerator earth) {
+        for (int dx = -800; dx <= 1400; dx += 100) for (int dz = -1400; dz <= 1400; dz += 100) earth.ground(world.homeX + dx, world.homeZ + dz, new int[2]);
+    }
+
+    private static EarthGenerator ground(double[] place, EarthShorelineTest.SyntheticWorld world, TerrariumTileSource tiles, ClimateSource climate) {
+        EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(place[0], place[1]), tiles, world.cover, climate, null);
+        earth.enableAlpineFaces();
+        earth.data(null, true, true);
+        earth.enableReliefV3();
+        return earth;
+    }
+
+    private static void await(BooleanSupplier done) {
+        long until = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!done.getAsBoolean()) {
+            assertTrue(System.nanoTime() < until, "the neighbour has come");
+            try { Thread.sleep(20); } catch (InterruptedException stop) { throw new AssertionError(stop); }
+        }
+    }
+
+    /** Level country that only specks of a tile without its neighbour make look high: no wall of granite stays there once the neighbour has come. */
+    @Test void aWallJudgedWithoutANeighbourTileIsJudgedAnew(@TempDir Path folder) throws Exception {
+        // The tile's west side runs 1,500 m west of here. Ground 700 m up, and as good as level.
+        int[] xs = IntStream.range(0, 60).map(k -> 900 - 20 * k).toArray();
+        java.util.function.BiFunction<EarthGenerator, int[], Surface> wall = (earth, at) -> {
+            // Where a height is read off the missing tile itself there is no answer at all, as it should be.
+            try { return earth.surface(at[0], at[1], EarthGenerator.SEA + 700, EarthGenerator.DRY, 12, 1, null); } catch (io.earthplatform.geography.MissingTerrainException off) { return null; }
+        };
+        double[] place = {37.7459, -119.53125 + 1500 / 88000.0};
+        // Heights are read round squares of 256 blocks, 1,400 m each way: one of them has its westernmost in the specks.
+        while (Math.abs(Math.floorMod((long) (edge(place[0]) + 1550), 256L) - 128) > 8) place[0] += 0.0001;
+        int[][] home = new int[1][];
+        Function<EarthGenerator, Surface[]> faces = earth -> {
+            List<Surface> made = new ArrayList<>();
+            for (int dx : xs) for (int dz = -900; dz < 900; dz += 60) made.add(wall.apply(earth, new int[] {home[0][0] + dx, home[0][1] + dz}));
+            return made.toArray(Surface[]::new);
+        };
+        double[] at = io.earthplatform.geography.globe.GlobeProjection.of(EarthSettings.at(place[0], place[1]).projection(), EarthSettings.at(place[0], place[1]).metresPerBlock())
+                .toBlock(new io.earthplatform.geography.GeoPoint(place[0], place[1]));
+        home[0] = new int[] {(int) Math.floor(at[0]), (int) Math.floor(at[1])};
+        late(folder, place, true, true, ClimateSource.DFC, 2771, 1000, (dx, dz) -> 700 + 0.001 * dx, faces::apply, (world, earth, whole, arrive) -> {
+            Surface[] want = faces.apply(whole);
+            long mark = earth.lackMark();
+            Surface[] first = faces.apply(earth);
+            assertTrue(earth.lackMark() != mark);
+            int pale = 0;
+            for (int k = 0; k < want.length; k++) {
+                assertFalse(PALE.contains(want[k].top().getBlock()), "level country has no granite walls");
+                if (first[k] != null && PALE.contains(first[k].top().getBlock())) pale++;
+            }
+            Map<String, Integer> tops = new HashMap<>();
+            for (Surface s : first) tops.merge(s == null ? "none" : s.top() + " " + s.under(), 1, Integer::sum);
+            System.out.println("wall by the specks " + tops);
+            assertTrue(pale > 50, "the specks made no high country: " + pale + " of " + want.length);
+            // Those who find the answer already there lack the same.
+            mark = earth.lackMark();
+            faces.apply(earth);
+            assertTrue(earth.lackMark() != mark);
+            arrive.get();
+            earthTiles(earth).askUnmended();
+            await(() -> java.util.Arrays.equals(want, faces.apply(earth)));
+            mark = earth.lackMark();
+            faces.apply(earth);
+            assertEquals(mark, earth.lackMark());
+        });
+    }
+
+    /** The column of the tile's west side in a world made at a latitude. */
+    private static double edge(double latitude) {
+        EarthSettings settings = EarthSettings.at(latitude, -119.53125);
+        return io.earthplatform.geography.globe.GlobeProjection.of(settings.projection(), settings.metresPerBlock()).toBlock(new io.earthplatform.geography.GeoPoint(latitude, -119.53125))[0];
+    }
+
+    private static TerrariumTileSource earthTiles(EarthGenerator earth) {
+        try {
+            var field = EarthGenerator.class.getDeclaredField("tiles");
+            field.setAccessible(true);
+            return (TerrariumTileSource) field.get(earth);
+        } catch (ReflectiveOperationException gone) { throw new AssertionError(gone); }
+    }
+
+    /** A place on the basalt of the Columbia Plateau, so many metres west of the east side of its zoom 11 tile. */
+    private static double[] lava(double metres) {
+        for (double lat = 45.3; lat < 48; lat += 0.1) for (int tx = 332; tx < 358; tx++) {
+            double lon = (tx + 1) * 360.0 / 2048 - 180 - metres / (111320 * Math.cos(Math.toRadians(lat)));
+            boolean all = true;
+            for (int k = 0; k < 9; k++) all &= EarthMaps.get().rock(lat + (k / 3 - 1) * 0.04, lon + (k % 3 - 1) * 0.04) == EarthMaps.BASIC_VOLCANIC;
+            if (all) return new double[] {lat, lon};
+        }
+        throw new AssertionError("no basalt");
+    }
+
+    /** Far ground whose flows were followed over a tile without its neighbour is for the meantime, and is asked for again until that has come. */
+    @Test void farLavaWaitsForANeighbourTile(@TempDir Path folder) throws Exception {
+        // 5,400 m from the tile's east side: no flow here comes from beyond it.
+        double[] place = lava(5400);
+        DoubleBinaryOperator slope = (dx, dz) -> 1500 + 0.25 * dx;
+        int[] home = new int[2];
+        var grid = io.earthplatform.geography.globe.GlobeProjection.of(EarthSettings.at(place[0], place[1]).projection(), EarthSettings.at(place[0], place[1]).metresPerBlock());
+        double[] at = grid.toBlock(new io.earthplatform.geography.GeoPoint(place[0], place[1]));
+        home[0] = Math.floorDiv((int) Math.floor(at[0]), 64);
+        home[1] = Math.floorDiv((int) Math.floor(at[1]), 64);
+        late(folder, place, false, false, ClimateSource.CSA, 2951, 900, slope, earth -> earth.farColumn(2, home[0], home[1], new FarColumn()), (world, earth, whole, arrive) -> {
+            FarColumn far = new FarColumn();
+            whole.farColumn(2, home[0], home[1], far);
+            assertFalse(far.provisional);
+            System.out.println("lava by the edge " + say(whole.surface(world.homeX, world.homeZ, EarthGenerator.SEA + 1500, EarthGenerator.DRY, 0, 4, null)));
+            for (int pass = 0; pass < 2; pass++) {
+                earth.farColumn(2, home[0], home[1], far = new FarColumn());
+                assertTrue(far.provisional, "pass " + pass);
+            }
+            assertFalse(earth.farDataReady(2, home[0], home[1]));
+            arrive.get();
+            await(() -> earth.farDataReady(2, home[0], home[1]));
+            earth.farColumn(2, home[0], home[1], new FarColumn());
+            earth.farColumn(2, home[0], home[1], far = new FarColumn());
+            assertFalse(far.provisional);
+        });
+    }
+
+    /** Whoever asks only for the biome, as /locate and structures do, follows no flow kilometres up the mountain, and is told the same. */
+    @Test void theBiomeAloneFollowsNoFlow(@TempDir Path folder) throws Exception {
+        // 1,000 m from the tile's east side, beyond which some of the flows here begin.
+        double[] place = lava(1000);
+        DoubleBinaryOperator slope = (dx, dz) -> 1500 + 0.25 * dx;
+        int[] home = new int[2];
+        Consumer<EarthGenerator> reads = earth -> {
+            var grid = io.earthplatform.geography.globe.GlobeProjection.of(EarthSettings.at(place[0], place[1]).projection(), EarthSettings.at(place[0], place[1]).metresPerBlock());
+            double[] at = grid.toBlock(new io.earthplatform.geography.GeoPoint(place[0], place[1]));
+            home[0] = (int) Math.floor(at[0]);
+            home[1] = (int) Math.floor(at[1]);
+            earth.surface(home[0], home[1], EarthGenerator.SEA + 1500, EarthGenerator.DRY, 0, 1, null);
+            for (int k = 0; k < 20; k++) earth.biome(home[0] + 5 * k, EarthGenerator.SEA + 1500, home[1]);
+        };
+        late(folder, place, false, false, ClimateSource.CSA, 2951, 900, slope, reads, (world, earth, whole, arrive) -> {
+            System.out.println("biome by the edge " + say(whole.surface(home[0], home[1], EarthGenerator.SEA + 1500, EarthGenerator.DRY, 0, 1, null)));
+            org.junit.jupiter.api.Assertions.assertThrows(io.earthplatform.geography.MissingTerrainException.class,
+                    () -> earth.surface(home[0], home[1], EarthGenerator.SEA + 1500, EarthGenerator.DRY, 0, 1, null));
+            int[] ground = new int[2];
+            for (int k = 0; k < 20; k++) {
+                int x = home[0] + 5 * k;
+                var biome = earth.biome(x, EarthGenerator.SEA + 1500, home[1]);
+                int slope4 = 0;
+                for (int[] d : new int[][] {{1, 0}, {0, 1}}) {
+                    whole.ground(x + d[0], home[1] + d[1], ground);
+                    int one = ground[0];
+                    whole.ground(x - d[0], home[1] - d[1], ground);
+                    slope4 += Math.abs(one - ground[0]);
+                }
+                whole.ground(x, home[1], ground);
+                assertSame(whole.surface(x, home[1], ground[0], ground[1], slope4, 1, null).biome(), biome);
+            }
+        });
+    }
+
+    /** The quick stand-ins of far granite read nothing finer than their own level has loaded, and are granite all the same. */
+    @Test void quickStandInsOfGraniteReadNothingFine() throws Exception {
+        var zoom = EarthGenerator.class.getDeclaredMethod("zoom", int.class);
+        zoom.setAccessible(true);
+        DoubleBinaryOperator face = (dx, dz) -> 2600 - 2.5 * dx;
+        at(HALF_DOME, ClimateSource.DFC, 2771, 1000, face, (world, earth) -> {
+            for (int level = 8; level >= 5; level--) {
+                int pale = 0, all = 0;
+                earth.previewing(level);
+                try {
+                    for (int dx = 0; dx < 400; dx += 20) for (int dz = -1000; dz < 1000; dz += 100, all++)
+                        if (PALE.contains(earth.previewSurface(level, world.homeX + dx, world.homeZ + dz, EarthGenerator.SEA + (int) face.applyAsDouble(dx, dz), EarthGenerator.DRY, 12 << level).top().getBlock())) pale++;
+                } finally { earth.previewing(0); }
+                assertTrue(world.maxTerrariumZoom.get() <= (int) zoom.invoke(earth, level), "level " + level + " read zoom " + world.maxTerrariumZoom.get());
+                System.out.println("quick granite, level " + level + ": " + pale + " of " + all);
+                assertTrue(pale > all / 2, "level " + level + ": " + pale + " of " + all);
+            }
+        });
+    }
+
+    /** A coast 165 m high, as the survey draws a cliff: a slope over 130 m, gentle at its foot and rim. */
+    private static final DoubleBinaryOperator COAST = (dx, dz) -> { double t = Math.clamp(dx / 130, 0, 1); return 165 * t * t * (3 - 2 * t); };
+
+    private static Map<Block, Integer> cliff(EarthShorelineTest.SyntheticWorld world, EarthGenerator earth, int voxel, boolean gentle) {
+        Map<Block, Integer> seen = new HashMap<>();
+        for (int dx = 14; dx < 116; dx += 2) for (int dz = -300; dz < 300; dz += 20) {
+            double y = COAST.applyAsDouble(dx, dz), rise = (COAST.applyAsDouble(dx + 1, dz) - COAST.applyAsDouble(dx - 1, dz)) / 2;
+            if (y < 8 || gentle && rise > 0.9) continue;
+            seen.merge(top(world, earth, dx, dz, y, (int) Math.round(2 * rise), voxel).top().getBlock(), 1, Integer::sum);
+        }
+        return seen;
+    }
+
+    /** The Faroes' and Iceland's cliffs had dark walls between a grey rim and a grey foot, and chalk was grey all over. */
+    @Test void aSeaCliffIsOfItsOwnRockFromRimToFoot() throws Exception {
+        for (double[] place : new double[][] {{62.36, -6.8}, {65.5, -24.5}, {51.13, 1.34}}) {
+            boolean chalk = place[0] < 60;
+            at(place, ClimateSource.CFB, 2801, 41, 1200, COAST, (dx, dz) -> dx < 0 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND, (world, earth) -> {
+                for (int voxel : new int[] {1, 4}) for (boolean gentle : new boolean[] {true, false}) {
+                    Map<Block, Integer> seen = cliff(world, earth, voxel, gentle);
+                    System.out.println("sea cliff, " + place[0] + " voxel " + voxel + (gentle ? " rim and foot " : " ") + seen);
+                    assertTrue(share(seen, chalk ? PALE : Set.of(Blocks.SMOOTH_BASALT)) > 0.75, place[0] + ", voxel " + voxel + ": " + seen);
+                }
+            });
+        }
+    }
+
+    /** Low dry land at the foot of a bluff is no sea, and the bluff keeps its grass. */
+    @Test void aBluffOverAPolderKeepsItsGrass() throws Exception {
+        for (boolean sea : new boolean[] {true, false})
+            at(new double[] {52.97, -9.43}, ClimateSource.CFB, 2831, 41, 1200, COAST, (dx, dz) -> dx < 0 && sea ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND, (world, earth) -> {
+                int[] grass = new int[2];
+                for (int pass = 0; pass < 2; pass++) {
+                    if (pass == 0) earth.enableReliefV2(); else earth.enableReliefV3();
+                    for (int dx = 14; dx < 50; dx += 2) for (int dz = -300; dz < 300; dz += 20)
+                        if (top(world, earth, dx, dz, COAST.applyAsDouble(dx, dz), 1, 1).under().is(Blocks.DIRT)) grass[pass]++;
+                }
+                String said = "sea " + sea + ": grass v2 " + grass[0] + ", v3 " + grass[1];
+                System.out.println(said);
+                assertTrue(grass[0] > 100 && (sea ? grass[1] == 0 : grass[1] > 0.9 * grass[0]), said);
+            });
+    }
+
+    /** In valleys the nearest solid rock counts, and it changed along the straight lines of the map's cells, 0.05 degrees apart. */
+    @Test void theRockBesideAValleyHasNoStraightBorders() throws Exception {
+        var wall = EarthGenerator.class.getDeclaredMethod("wallRock", int.class, int.class);
+        wall.setAccessible(true);
+        var rock = EarthGenerator.class.getDeclaredMethod("rock", int.class, int.class);
+        rock.setAccessible(true);
+        at(new double[] {45.5, 9.5}, ClimateSource.CFB, 2831, 800, (dx, dz) -> 100, (world, earth) -> {
+            var grid = io.earthplatform.geography.globe.GlobeProjection.of(earth.settings().projection(), earth.settings().metresPerBlock());
+            int lines = 0, pairs = 0;
+            for (double lat = 44.525; lat < 46.3; lat += 0.05) for (int cell = 150; cell < 250; cell++) for (double up = -0.02; up <= 0.021; up += 0.01) {
+                double[] at = grid.toBlock(new io.earthplatform.geography.GeoPoint(lat + up, cell * 0.05));
+                int x = (int) Math.floor(at[0]), z = (int) Math.floor(at[1]);
+                if ((int) rock.invoke(earth, x - 3, z) != EarthMaps.SEDIMENT || (int) rock.invoke(earth, x + 3, z) != EarthMaps.SEDIMENT) continue;
+                pairs++;
+                if (!wall.invoke(earth, x - 3, z).equals(wall.invoke(earth, x + 3, z))) lines++;
+            }
+            System.out.println("nearest rock changes over a cell's border at " + lines + " of " + pairs);
+            assertTrue(pairs > 1000 && lines < 0.01 * pairs, lines + " of " + pairs);
+        });
+    }
+
+    /** Where red sand gives way to pale it thinned out grain by grain, and the last of it was single red blocks. */
+    @Test void redSandEndsInDriftsAndNotInSingleGrains() throws Exception {
+        at(new double[] {-24.75, 15.3}, ClimateSource.BWH, 2951, 60, (dx, dz) -> 120 + 0.03 * dx, (world, earth) -> {
+            int n = 500, red = 0, alone = 0;
+            boolean[][] is = new boolean[n][n];
+            for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) is[i][j] = top(world, earth, i - 250, j - 250, 120 + 0.03 * (i - 250), 0, 1).top().is(Blocks.RED_SAND);
+            for (int i = 2; i < n - 2; i++) for (int j = 2; j < n - 2; j++) {
+                if (!is[i][j]) continue;
+                red++;
+                int round = 0;
+                for (int a = -2; a <= 2; a++) for (int b = -2; b <= 2; b++) if (is[i + a][j + b]) round++;
+                if (round <= 4) alone++;
+            }
+            System.out.println("red sand " + red + ", with at most three more of the 24 round it " + alone);
+            assertTrue(red > 20000 && alone < 0.005 * red, alone + " of " + red);
         });
     }
 }

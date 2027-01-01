@@ -2,6 +2,12 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+import io.earthplatform.geography.globe.RotatingCache;
+import io.earthplatform.minecraft.cubic.earth.EarthGenerator.Shared;
+import it.unimi.dsi.fastutil.HashCommon;
 import javax.annotation.Nullable;
 import net.minecraft.util.Mth;
 
@@ -15,38 +21,66 @@ final class LavaFlows {
     @FunctionalInterface interface Heights { double at(double x, double z); }
 
     /** One straight piece of a flow, from its narrower end to the wider: half widths {@code r0} and {@code r1} in blocks. */
-    record Piece(double x0, double z0, double x1, double z1, double r0, double r1, double age, int flow) {}
+    record Piece(double x0, double z0, double x1, double z1, double r0, double r1, double age, long flow) {}
 
     /** The flow over a column: its age, 0 for the youngest to 1, and how far inside its side the column lies, in blocks. */
-    record Over(double age, double inside, int flow) {}
+    record Over(double age, double inside, long flow) {}
+
+    /**
+     * What a flow is before the ground has its say: its source, the length it may run, trunk and arm together, half its width, its age, and the
+     * numbers by which it winds and forks. Each is drawn by itself, and none says anything of another.
+     */
+    record Source(double x, double z, double length, double wide, double age, double fork, boolean forks, double turn, double arm, double bend, double armBend, long flow) {}
+
+    /** Keeps what was worked out from heights, as {@link EarthGenerator#shared} does: what was made while a tile lacked its neighbour only until that comes. */
+    interface Keep { <V> V get(RotatingCache<Long, Shared<V>> kept, ConcurrentHashMap<Long, CompletableFuture<Shared<V>>> inFlight, long key, Supplier<V> make); }
 
     /** Blocks between sources, blocks a flow is followed at a time, the longest flow, and half the greatest width with its bulges. */
     static final int CELL = 350, STEP = 64, LONGEST = 3900, WIDEST = 190;
     /** Blocks across the squares whose flows are gathered once. */
     static final int TILE = 256;
+    /** Blocks across the voxels from which on no flow is drawn: all but the fronts of the widest would be narrower than one. */
+    static final int UNSEEN = 128;
     /** Rise per run under which a flow comes to rest, and the length under which it is none. */
     private static final double REST = 0.05, SHORTEST = 420;
     private static final Piece[] NONE = {};
 
     private final long seed;
-    private final EarthGenerator.HydroCache<Piece[]> flows = new EarthGenerator.HydroCache<>(1 << 13), tiles = new EarthGenerator.HydroCache<>(1 << 9);
+    private final Keep keep;
+    private final RotatingCache<Long, Shared<Piece[]>> flows = new RotatingCache<>(1 << 13), tiles = new RotatingCache<>(1 << 10);
+    private final ConcurrentHashMap<Long, CompletableFuture<Shared<Piece[]>>> flowsInFlight = new ConcurrentHashMap<>(), tilesInFlight = new ConcurrentHashMap<>();
 
-    LavaFlows(long seed) { this.seed = seed; }
+    LavaFlows(long seed, Keep keep) {
+        this.seed = seed;
+        this.keep = keep;
+    }
 
     void shed() {
         flows.shed();
         tiles.shed();
     }
 
-    private static double part(long hash, int k) { return (it.unimi.dsi.fastutil.HashCommon.mix(hash + k * 0x9E3779B97F4A7C15L) >>> 11) * 0x1.0p-53; }
+    /** A flow's {@code k}th number from 0 to 1. Fully mixed, for a hash of one multiplication leaves the numbers of one flow a fixed step apart. */
+    private static double part(long hash, int k) { return (HashCommon.murmurHash3(hash + k * 0x9E3779B97F4A7C15L) >>> 11) * 0x1.0p-53; }
+
+    /** The source of one cell of the lattice, and all that is drawn for its flow. No two cells have the same {@link Source#flow}. */
+    Source source(int i, int j) {
+        long hash = HashCommon.murmurHash3(HashCommon.murmurHash3((long) i << 32 | j & 0xFFFFFFFFL) ^ seed);
+        // Many are short and a few long, as the ground's own are.
+        return new Source((i + part(hash, 1)) * CELL, (j + part(hash, 2)) * CELL, 900 + (LONGEST - 900) * part(hash, 3) * part(hash, 4),
+                22 + 88 * part(hash, 5) * part(hash, 12), part(hash, 6), 0.15 + 0.4 * part(hash, 7), part(hash, 8) < 0.8,
+                (part(hash, 9) < 0.5 ? -1 : 1) * (0.7 + 0.5 * part(hash, 10)), 0.45 + 0.6 * part(hash, 11), 6.28 * part(hash, 13), 6.28 * part(hash, 14), hash);
+    }
 
     /**
      * The youngest flow over a column, or null between flows.
      *
      * @param metres metres to a block at a place, for slopes. A flow asks at its own source, so the first column to ask for it makes no difference
-     * @param voxel  a voxel flows narrower than two of are left out of, as marks on walls are, so that nothing speckles
+     * @param voxel  flows under two voxels wide grow thinner and under one are left out. Marks on walls go sooner, but flows run on for dozens of
+     *               voxels and do not speckle, and with them gone too soon the country would turn darker on the way out
      */
     @Nullable Over over(Heights heights, Heights metres, MountainGround.Noise noise, int x, int z, int voxel) {
+        if (voxel >= UNSEEN) return null;
         Piece[] near = tile(heights, metres, Math.floorDiv(x, TILE), Math.floorDiv(z, TILE));
         if (near.length == 0) return null;
         // Sides bulge and pinch over a few dozen blocks and are rough close by.
@@ -54,70 +88,66 @@ final class LavaFlows {
         Piece best = null;
         double inside = 0;
         for (Piece p : near) {
-            if (best != null && p.flow != best.flow && p.age >= best.age) continue;
+            // The pieces of one flow are of one age and lie together, so the first older or other one ends the search.
+            if (best != null && p.flow != best.flow) break;
             double dx = p.x1 - p.x0, dz = p.z1 - p.z0, px = x + 0.5 - p.x0, pz = z + 0.5 - p.z0;
             double t = Mth.clamp((px * dx + pz * dz) / (dx * dx + dz * dz), 0, 1), radius = p.r0 + t * (p.r1 - p.r0);
-            double shown = MountainGround.kept(2 * radius, voxel);
+            double shown = Math.min(1, 2 * radius / voxel - 1);
             if (shown <= 0) continue;
             double in = radius * bulge * Math.sqrt(shown) + rough - Math.hypot(px - t * dx, pz - t * dz);
             if (in <= 0) continue;
             // Of one flow's pieces the one the column lies deepest in says how far its side is.
-            if (best == null || p.flow != best.flow || in > inside) { inside = in; best = p; }
+            if (best == null || in > inside) { inside = in; best = p; }
         }
         return best == null ? null : new Over(best.age, inside, best.flow);
     }
 
     private Piece[] tile(Heights heights, Heights metres, int tx, int tz) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) tx << 32 | tz & 0xFFFFFFFFL);
-        Piece[] made = tiles.get(key);
-        if (made != null) return made;
+        return keep.get(tiles, tilesInFlight, (long) tx << 32 | tz & 0xFFFFFFFFL, () -> gather(heights, metres, tx, tz));
+    }
+
+    private Piece[] gather(Heights heights, Heights metres, int tx, int tz) {
         double west = (double) tx * TILE, north = (double) tz * TILE, reach = LONGEST + WIDEST;
         List<Piece> here = new ArrayList<>();
         for (int i = Mth.floor((west - reach) / CELL); i <= Mth.floor((west + TILE + reach) / CELL); i++)
-            for (int j = Mth.floor((north - reach) / CELL); j <= Mth.floor((north + TILE + reach) / CELL); j++)
-                for (Piece p : flow(heights, metres, i, j))
+            for (int j = Mth.floor((north - reach) / CELL); j <= Mth.floor((north + TILE + reach) / CELL); j++) {
+                Source from = source(i, j);
+                // Most sources are too far off for their own length: no height is read for those.
+                double east = Math.max(Math.max(west - from.x, from.x - west - TILE), 0), south = Math.max(Math.max(north - from.z, from.z - north - TILE), 0);
+                if (Math.hypot(east, south) > from.length + 1.5 * WIDEST) continue;
+                for (Piece p : keep.get(flows, flowsInFlight, (long) i << 32 | j & 0xFFFFFFFFL, () -> flow(heights, metres, from)))
                     if (Math.max(p.x0, p.x1) + WIDEST > west && Math.min(p.x0, p.x1) - WIDEST < west + TILE
                             && Math.max(p.z0, p.z1) + WIDEST > north && Math.min(p.z0, p.z1) - WIDEST < north + TILE) here.add(p);
-        // Youngest first, so most columns are done after a few. Two of one age keep the lattice's order.
-        here.sort(java.util.Comparator.comparingDouble(Piece::age));
-        made = here.toArray(NONE);
-        tiles.put(key, made);
-        return made;
+            }
+        // Youngest first, so most columns are done after a few.
+        here.sort(java.util.Comparator.comparingDouble(Piece::age).thenComparingLong(Piece::flow));
+        return here.toArray(NONE);
     }
 
-    /** The flow from one cell's source, with its fork, or nothing where the ground is too level. */
-    private Piece[] flow(Heights heights, Heights metres, int i, int j) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) i << 32 | j & 0xFFFFFFFFL);
-        Piece[] made = flows.get(key);
-        if (made != null) return made;
-        long hash = key ^ seed;
-        double x = (i + part(hash, 1)) * CELL, z = (j + part(hash, 2)) * CELL;
-        double scale = metres.at(x, z);
-        if (!(scale > 0)) { flows.put(key, NONE); return NONE; }
-        // Many are short and a few long, as the ground's own are.
-        double length = 900 + (LONGEST - 900) * part(hash, 3) * part(hash, 4), wide = 22 + 88 * part(hash, 5) * part(hash, 12), age = part(hash, 6);
-        List<double[]> path = run(heights, scale, x, z, 0, 0, length, 6.28 * part(hash, 13));
+    /** The flow from a source, with its fork, or nothing where the ground is too level. */
+    private static Piece[] flow(Heights heights, Heights metres, Source from) {
+        double scale = metres.at(from.x, from.z);
+        if (!(scale > 0)) return NONE;
+        List<double[]> path = run(heights, scale, from.x, from.z, 0, 0, from.length, from.bend);
+        int points = path.size();
+        if ((points - 1) * STEP < SHORTEST) return NONE;
         List<Piece> pieces = new ArrayList<>();
-        if ((path.size() - 1) * STEP >= SHORTEST) {
-            int id = (int) hash;
-            lay(pieces, path, 0.3 * wide, wide, age, id);
-            // Most of the longer ones part around a rise: an arm leaves to one side and finds its own way down.
-            int points = path.size(), fork = 3 + (int) ((points - 4) * (0.15 + 0.4 * part(hash, 7)));
-            if (points > 14 && part(hash, 8) < 0.8) {
-                double[] from = path.get(fork), before = path.get(fork - 1);
-                double turn = (part(hash, 9) < 0.5 ? -1 : 1) * (0.7 + 0.5 * part(hash, 10)), ax = (from[0] - before[0]) / STEP, az = (from[1] - before[1]) / STEP;
-                List<double[]> arm = run(heights, scale, from[0], from[1], ax * Math.cos(turn) - az * Math.sin(turn), ax * Math.sin(turn) + az * Math.cos(turn),
-                        (points - fork) * STEP * (0.45 + 0.6 * part(hash, 11)), 6.28 * part(hash, 14));
-                if (arm.size() > 4) lay(pieces, arm, 0.45 * wide, 0.8 * wide, age, id);
-            }
+        lay(pieces, path, 0.3 * from.wide, from.wide, from.age, from.flow);
+        // Most of the longer ones part around a rise: an arm leaves to one side and finds its own way down.
+        if (points > 14 && from.forks) {
+            int fork = 3 + (int) ((points - 4) * from.fork);
+            double[] at = path.get(fork), before = path.get(fork - 1);
+            double ax = (at[0] - before[0]) / STEP, az = (at[1] - before[1]) / STEP, cos = Math.cos(from.turn), sin = Math.sin(from.turn);
+            // Trunk and arm together are no longer than the flow may be, or the squares farther off would not know of it and cut it.
+            double length = Math.min((points - fork) * STEP * from.arm, from.length - fork * STEP);
+            List<double[]> arm = run(heights, scale, at[0], at[1], ax * cos - az * sin, ax * sin + az * cos, length, from.armBend);
+            if (arm.size() > 4) lay(pieces, arm, 0.45 * from.wide, 0.8 * from.wide, from.age, from.flow);
         }
-        made = pieces.toArray(NONE);
-        flows.put(key, made);
-        return made;
+        return pieces.toArray(NONE);
     }
 
     /** Lays pieces along a path: a narrow channel at first, then ever wider, and broadest just before the front. */
-    private static void lay(List<Piece> pieces, List<double[]> path, double from, double to, double age, int id) {
+    private static void lay(List<Piece> pieces, List<double[]> path, double from, double to, double age, long id) {
         int last = path.size() - 1;
         for (int k = 0; k < last; k++) {
             double[] a = path.get(k), b = path.get(k + 1);
