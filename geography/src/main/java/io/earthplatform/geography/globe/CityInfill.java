@@ -82,7 +82,7 @@ public final class CityInfill {
     /** Metres from a wall within which ground counts as that building's. */
     private static final int BESIDE = 8;
     /** How long the height map is waited for before a tile is settled without it, for good. */
-    private static final long PATIENCE = 20_000_000_000L;
+    long patience = 20_000_000_000L;
 
     private final Path save;
     private final Town town;
@@ -243,7 +243,7 @@ public final class CityInfill {
         return read;
     }
 
-    private boolean patient(int tx, int ty) { return System.nanoTime() - asked.computeIfAbsent(((long) tx << 32) | ty, k -> System.nanoTime()) < PATIENCE; }
+    private boolean patient(int tx, int ty) { return System.nanoTime() - asked.computeIfAbsent(((long) tx << 32) | ty, k -> System.nanoTime()) < patience; }
 
     private static Survey load(Path file) {
         if (!Files.exists(file)) return null;
@@ -255,7 +255,7 @@ public final class CityInfill {
         } catch (IOException damaged) { return null; }
     }
 
-    private static void keep(Path file, Survey survey) {
+    private void keep(Path file, Survey survey) {
         try {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (var out = new DataOutputStream(new GZIPOutputStream(bytes))) {
@@ -264,6 +264,9 @@ public final class CityInfill {
                 if (survey.tall != null) for (short height : survey.tall) out.writeShort(height);
             }
             Files.createDirectories(file.getParent());
+            // The terms of both maps go with what is kept of them.
+            Path notice = save.resolve("NOTICE.txt");
+            if (!Files.exists(notice)) Files.writeString(notice, "Where the ground is built up, and how high, for houses that are not mapped. Made from:\n" + WorldCoverSource.ATTRIBUTION + "\n" + BuildingHeightSource.ATTRIBUTION + "\n");
             Path temp = Files.createTempFile(file.getParent(), "infill-", ".part");
             try {
                 Files.write(temp, bytes.toByteArray());
@@ -332,7 +335,8 @@ public final class CityInfill {
             for (var b : tile.buildings) fill(walls, List.of(b.rings().getFirst()), true);
             for (var r : tile.roads) line(streets, r.line(), front(r));
             if (!judge(walls, streets)) return;
-            taken.or(walls);
+            // A cell more, as a plot may touch what is taken by a part of one, and a mapped wall is not to be touched.
+            taken.or(round(walls, 1));
             taken.or(streets);
             if (tile.closed != null) {
                 for (var area : tile.closed.areas) fill(taken, area, true);
@@ -343,13 +347,15 @@ public final class CityInfill {
             for (var road : order) for (int side = -1; side <= 1; side += 2) along(road, side, 0);
             // Deep blocks have houses in their middle too, on alleys that are not mapped either.
             if (fabric != Fabric.GARDENS) for (int row = 1; row <= 2; row++) for (var road : order) for (int side = -1; side <= 1; side += 2) along(road, side, row);
+            // Corners and ends of streets are too short for a house of the usual size, and where houses stand wall to wall not left open.
+            if (fabric == Fabric.ROWS) for (var road : order) for (int side = -1; side <= 1; side += 2) along(road, side, SMALL);
         }
 
         // Ground is free where it is built up as in a town, and the map lacks most of the buildings round it. False if none is.
         private boolean judge(BitSet walls, BitSet streets) {
             int n = COVER + 1;
             int[] built = new int[n * n], yards = new int[n * n], mapped = new int[n * n];
-            BitSet beside = beside(walls);
+            BitSet beside = round(walls, (int) Math.round(BESIDE / metre / STEP));
             for (int j = 0; j < COVER; j++) for (int i = 0; i < COVER; i++) {
                 int at = (j + 1) * n + i + 1, here = cell((i + .5) * UNITS, (j + .5) * UNITS);
                 boolean up = survey.built.get(j * COVER + i), yard = up && !streets.get(here);
@@ -375,9 +381,8 @@ public final class CityInfill {
             return (Math.min(COVER, i + reach + 1) - Math.max(0, i - reach)) * (Math.min(COVER, j + reach + 1) - Math.max(0, j - reach));
         }
 
-        /** The ground within {@link #BESIDE} metres of a wall, as a square rather than a circle. */
-        private BitSet beside(BitSet walls) {
-            int reach = (int) Math.round(BESIDE / metre / STEP);
+        /** The cells within some cells of a wall, as a square rather than a circle. */
+        private static BitSet round(BitSet walls, int reach) {
             BitSet rows = new BitSet(WIDE * WIDE), out = new BitSet(WIDE * WIDE);
             for (int z = 0; z < WIDE; z++) for (int x = walls.nextSetBit(z * WIDE); x >= 0 && x < (z + 1) * WIDE; ) {
                 int end = Math.min(walls.nextClearBit(x), (z + 1) * WIDE);
@@ -449,7 +454,9 @@ public final class CityInfill {
             return weight > .2 ? sum / weight : Double.NaN;
         }
 
-        /** Walks a street and sets a house wherever one fits. {@code row} 0 is on the street, the others behind that. */
+        private static final int SMALL = -1;
+
+        /** Walks a street and sets a house wherever one fits. {@code row} 0 is on the street, {@link #SMALL} too, the others behind that. */
         private void along(CityTile.Road road, int side, int row) {
             int[] line = road.line();
             double[] far = new double[line.length / 2];
@@ -466,7 +473,8 @@ public final class CityInfill {
                 double tall = survey.tall == null ? usual : metres(a[0], a[1]);
                 if (Double.isNaN(tall)) tall = usual;
                 Lot lot = lot(tall, roll, rank(road));
-                double out = (front(road) + lot.back + row * (lot.deep + (close ? 2.5 : 4))) / metre;
+                if (row == SMALL) lot = new Lot(5.5 + 3 * part(roll, 2), 8 + 4 * part(roll, 3), 4.5, 0, 0, false, lot.tall);
+                double out = (front(road) + lot.back + Math.max(0, row) * (lot.deep + (close ? 2.5 : 4))) / metre;
                 double used = 0, least = Math.max(lot.least, .55 * lot.wide) / metre;
                 at(line, far, Math.min(length, s + least), b);
                 // Most places have no room for the smallest house, and then there is none for a larger one.
