@@ -5493,10 +5493,11 @@ public class EarthGenerator extends SurfaceGenerator {
     /** The same for an answer that takes the land cover alone, which every world that has it can wait for. */
     @Nullable final Boolean unlessCoverRefused(java.util.function.BooleanSupplier ask) {
         int asOf = cover.arrivalCounter().getAsInt();
-        return unlessRefused(ask, () -> lacksCover(asOf));
+        return unlessRefused(ask::getAsBoolean, () -> lacksCover(asOf));
     }
 
-    @Nullable private Boolean unlessRefused(java.util.function.BooleanSupplier ask, Runnable lacking) {
+    /** The shared part: what is lacking is noted, by the arrivals its caller read before it asked. */
+    @Nullable private <T> T unlessRefused(java.util.function.Supplier<T> ask, Runnable lacking) {
         try {
             return ask.get();
         } catch (LakeLevels.Interrupted interrupted) {
