@@ -130,6 +130,20 @@ public final class CityFixture {
     /** A tile saved from a given edition of the map. A world explored over months has several. */
     public static void write(Path world, int x, int y, byte[] bytes, String edition) throws IOException {
         write(world.resolve("cities"), x, y, edition, bytes);
+        // Ground that is not built up, so that only the buildings drawn stand there.
+        Path survey = world.resolve("cities").resolve("infill-" + CityInfill.ID).resolve(Integer.toString(x)).resolve(y + ".bin.gz");
+        Files.createDirectories(survey.getParent());
+        try (var out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(survey)))) {
+            out.write(new byte[CityInfill.COVER * CityInfill.COVER / 8]);
+            out.writeBoolean(false);
+        }
+    }
+
+    /** Lets {@link CityInfill} ask the world itself what is built up, and fill the streets that were drawn. */
+    public static void fillIn(Path world) throws IOException {
+        Path folder = world.resolve("cities").resolve("infill-" + CityInfill.ID);
+        if (!Files.exists(folder)) return;
+        try (var all = Files.walk(folder)) { for (Path file : all.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(file); }
     }
 
     /** A tile of {@link RoadMap}, at its zoom, for worlds that have their roads taken out of the ground. */

@@ -74,7 +74,7 @@ public final class CityInfill {
     /** Cells of the plan, two units of the tile a side, some 0.7 to 1.2 m. It has the tile's overlap all round. */
     private static final int STEP = 2, BORDER = 32, WIDE = EXTENT / STEP + 2 * BORDER;
     /** Cells of the survey: land cover along a side, and heights. */
-    private static final int COVER = 256, UNITS = EXTENT / COVER, HEIGHTS = 32;
+    static final int COVER = 256, UNITS = EXTENT / COVER, HEIGHTS = 32;
     /** Metres round a place in which it is judged whether the map has its buildings, and whether it is a town. */
     private static final double AROUND = 90, NEAR = 45;
     /** The most of the built-up ground there that may have a mapped building beside it, and the least that has to be built up. */

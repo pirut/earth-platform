@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.earth;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.globe.CityFixture;
 import io.earthplatform.geography.globe.CityInfill;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.WorldCoverSource;
@@ -37,6 +38,7 @@ class CityTownTest {
         try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, home.latitude(), home.longitude(), (dx, dz) -> 30, (dx, dz) -> WorldCoverSource.BUILT_UP)) {
             CityEarthGenerator now = city(world, home, CityEarthGenerator.Style.STREETS_V4), before = city(world, home, CityEarthGenerator.Style.HORIZON_V3);
             var drawn = streets(now, home).save(save);
+            CityFixture.fillIn(save);
             int x = (int) drawn.x, z = (int) drawn.z;
             assertEquals(List.of(), before.nearby(x - 128, z - 128, 256).buildings());
             assertFalse(Files.exists(save.resolve("cities").resolve("infill-" + CityInfill.ID)), "older styles leave nothing in the save either");
@@ -66,6 +68,7 @@ class CityTownTest {
         try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, home.latitude(), home.longitude(), (dx, dz) -> 30, (dx, dz) -> WorldCoverSource.BUILT_UP)) {
             CityEarthGenerator city = city(world, home, CityEarthGenerator.Style.STREETS_V4);
             var drawn = streets(city, home).save(save);
+            CityFixture.fillIn(save);
             Landmarks marks = new Landmarks(city.grid(), EarthGenerator.SEA, List.of(tower));
             List<CitySource.Building> houses = city.nearby((int) drawn.x - 250, (int) drawn.z - 250, 500).buildings();
             assertTrue(houses.size() > 60, houses.size() + "");

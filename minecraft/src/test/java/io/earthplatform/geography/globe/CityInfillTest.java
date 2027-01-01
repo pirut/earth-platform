@@ -226,6 +226,7 @@ class CityInfillTest {
     @Test void everyChunkGetsTheSameHouseAndOnlyASourceThatAsksForThem() throws Exception {
         CityFixture.write(save, TX, TY, CityFixture.join(streets(0, 4096).toArray(byte[][]::new)));
         for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) if (i != 0 || j != 0) CityFixture.write(save, TX + i, TY + j, CityFixture.road("", "minor", 0, 2000, 4096, 2000));
+        CityFixture.fillIn(save);
         MercatorGrid grid = new MercatorGrid(1);
         double units = grid.worldWidthBlocks() / CityTiles.SIDE, x = (TX + .5) * units - grid.worldWidthBlocks() / 2, z = (TY + .5) * units - grid.worldWidthBlocks() / 2;
         CitySource source = new CitySource(save, grid, false, (latitude, longitude) -> "Egypt", true, true, infill(new Place(), "Egypt"));
