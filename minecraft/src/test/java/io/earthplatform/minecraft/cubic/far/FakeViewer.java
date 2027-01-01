@@ -94,7 +94,8 @@ public final class FakeViewer extends ServerPlayer {
     /** The threads a far server makes columns and stand-ins on. */
     static List<ThreadPoolExecutor> pools(FarServer server) {
         return List.of((ThreadPoolExecutor) get(FarWorkers.class, "threads", get(FarServer.class, "workers", server)),
-                (ThreadPoolExecutor) get(FarServer.class, "previewWorkers", server));
+                (ThreadPoolExecutor) get(FarServer.class, "previewWorkers", server),
+                (ThreadPoolExecutor) get(FarServer.class, "edgeWorkers", server));
     }
 
     /** Waits until a far server has made all it was asked for. */
