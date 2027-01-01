@@ -16,8 +16,8 @@ final class MountRushmoreModel {
     private MountRushmoreModel() {}
 
     private static final double CHIN = -24, HEAD = 18;
-    /** Washington, Jefferson, Roosevelt and Lincoln: middle, how far out, the way they look from square, and how much lower. */
-    private static final double[][] HEADS = {{11, 28, 6, 0}, {-4, 23, 12, .5}, {-18, 19, 2, 1.5}, {-33, 22.5, -16, 1}};
+    /** Washington, Jefferson, Roosevelt and Lincoln: middle, how far out, the way they look from square, and how much lower, in whole blocks, so that a mouth is one row of them. */
+    private static final double[][] HEADS = {{11, 28, 6, 0}, {-4, 23, 5, 1}, {-18, 19, 2, 2}, {-33, 22.5, -16, 1}};
     private static final int WASHINGTON = 0, JEFFERSON = 1, ROOSEVELT = 2, LINCOLN = 3;
 
     static LandmarkModel whole() {
@@ -27,7 +27,7 @@ final class MountRushmoreModel {
         int crack = b.matter(Matter.of(Blocks.TUFF, Blocks.ANDESITE, 1)), stained = b.matter(Matter.of(Blocks.STONE, Blocks.ANDESITE, 1));
         int rubble = b.matter(Matter.of(Blocks.COBBLESTONE, Blocks.ANDESITE, 1));
         // Freshly cut granite is far paler than what has weathered.
-        int face = b.matter(Matter.of(Blocks.POLISHED_DIORITE, Blocks.POLISHED_DIORITE, 6)), soft = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.SMOOTH_STONE, 7)), shade = b.matter(Matter.of(Blocks.POLISHED_ANDESITE, Blocks.POLISHED_ANDESITE, 8));
+        int face = b.matter(Matter.of(Blocks.POLISHED_DIORITE, Blocks.POLISHED_DIORITE, 6)), soft = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.SMOOTH_STONE, 7)), shade = b.matter(Matter.of(Blocks.POLISHED_ANDESITE, Blocks.SMOOTH_STONE, 8));
         LandmarkModel.Paint weathered = (x, y, z) -> {
             if (cracked(x, y, z)) return crack;
             double streak = Math.sin(x*.9 + Math.sin(y*.21)*1.6) + .5*Math.sin(x*2.3 + 1), flake = flake(x, y);
@@ -47,17 +47,18 @@ final class MountRushmoreModel {
 
     /**
      * What tells four heads from one pale rock in voxels of 2 to 8 m, where a feature is hardly larger than a voxel and the paler matter
-     * would win: the dark between two heads, and in the finer ones the shadow under each brow. Neither changes where the stone is.
+     * would win: the rock between two heads, which is no darker than the cliff round them, and in voxels of 2 m the shadow under each brow. In
+     * larger ones that would be half a face. Neither changes where the stone is.
      */
     private static void afar(Builder b) {
-        int gap = b.matter(Matter.thin(Blocks.STONE, Blocks.TUFF, 1, 1)), eye = b.matter(Matter.thin(Blocks.POLISHED_ANDESITE, Blocks.DEEPSLATE, 1, 1));
+        int gap = b.matter(Matter.thin(Blocks.STONE, Blocks.STONE, 1, 1)), eye = b.matter(Matter.thin(Blocks.POLISHED_ANDESITE, Blocks.POLISHED_ANDESITE, 1, 1));
         for (int i = 1; i < HEADS.length; i++) {
             double x = (HEADS[i-1][0] + HEADS[i][0])/2, z = wall(x), front = Math.max(HEADS[i-1][1], HEADS[i][1]) + 4, low = CHIN - 1, high = CHIN + HEAD - 3.5;
             // As far out as the cheek of the one that stands further forward, or that would hide it.
             for (double out = z-3; out <= Math.max(z+4, front); out++) {
                 b.line(x, low, out, x, high, out, gap, 2, 8);
                 // Jefferson's cheek is turned over this one.
-                if (i == ROOSEVELT) b.line(x-1.2, low, out, x-1.2, high, out, gap, 4, 4).line(x+1.2, low, out, x+1.2, high, out, gap, 4, 4);
+                if (i == ROOSEVELT) b.line(x+1.2, low, out, x+1.2, high, out, gap, 4, 4);
             }
         }
         for (int i = 0; i < HEADS.length; i++) {
@@ -65,7 +66,7 @@ final class MountRushmoreModel {
             double turn = Math.toRadians(h[2]), sin = Math.sin(turn), cos = Math.cos(turn), y = CHIN - h[3] + 11;
             for (int s = -1; s <= 1; s += 2) {
                 double u = s*3.3, out = surface(i, u, 11) - .3, in = out - 3.5;
-                b.line(h[0] + u*cos + out*sin, y, h[1] - u*sin + out*cos, h[0] + u*cos + in*sin, y, h[1] - u*sin + in*cos, eye, 2, 4);
+                b.line(h[0] + u*cos + out*sin, y, h[1] - u*sin + out*cos, h[0] + u*cos + in*sin, y, h[1] - u*sin + in*cos, eye, 2, 2);
             }
         }
     }
@@ -158,13 +159,14 @@ final class MountRushmoreModel {
     /** What a place on a face is of: 0 is skin, 1 is hair or a soft shadow, 2 a deeper one. */
     private static int part(int who, double a, double v) {
         if (v < 0) return a < 3 ? 2 : 1;
-        // Under the brow it is darkest, and lighter on the ball of the eye below.
         if (who == ROOSEVELT) {
-            // His glasses: only the bridge and the rims were cut, and the eyes do the rest.
-            if (v >= 11 && v < 12.2 && a < 4.8) return 2;
-            if (v > 8.8 && v < 11 && a > 1.4 && a < 5 && (v < 9.8 || a > 4)) return 1;
-            if (v > 4.6 && v < 6.8 && a < 4.2 - Math.abs(v-5.2)*.5) return 2;
-        } else if (v > 10 && v < 12.2 && a > 1.6 && a < 4.8) return v > 11 ? 2 : a > 2.4 && a < 3.9 ? 0 : 1;
+            // Of his glasses only the lower rims and a piece at each temple were cut. The mustache hangs over his mouth, whose line shows under it.
+            if (v > 9 && v < 10 && a > 1.4 && a < 5 || v >= 10 && v < 12.2 && a >= 4.8 && a < 5.8) return 1;
+            if (mustache(a, v)) return 1;
+            if (v > 4 && v < 5 && a < 2.6) return 2;
+        }
+        // Under the brow it is darkest, and lighter on the ball of the eye below.
+        if (v > 10 && v < 12.2 && a > 1.6 && a < 4.8) return v > 11 ? 2 : a > 2.4 && a < 3.9 ? 0 : 1;
         if (who != ROOSEVELT && v > 4 && v < 5 && a < 2.8) return 2;
         if (who == LINCOLN && (v < 3.2 || a > 4.3 && v < 9.5 || a > 3.4 && v < 5)) return 2;
         // Beside the nose, and under it.
@@ -179,6 +181,8 @@ final class MountRushmoreModel {
         };
     }
 
+    private static boolean mustache(double a, double v) { return v > 5 && v < 7 && a < (v < 6 ? 4.4 : 3.2); }
+
     private static double hairline(int who, double a) {
         return switch (who) {
             case WASHINGTON -> 15.4 - a*.2;
@@ -190,7 +194,7 @@ final class MountRushmoreModel {
 
     /** How far the stone of a head comes out, across it and up from its chin. */
     private static double surface(int who, double u, double v) {
-        double a = Math.abs(u), wide = switch (who) { case WASHINGTON -> 6.9; case JEFFERSON -> 6.5; case ROOSEVELT -> 6.7; default -> 6.2; };
+        double a = Math.abs(u), wide = switch (who) { case WASHINGTON -> 6.9; case JEFFERSON -> 6.7; case ROOSEVELT -> 7; default -> 6.2; };
         // Narrower at the jaw, and round at the crown.
         double half = v < 0 ? 4.6 : v < 7 ? wide*(.7 + .3*Math.sin(Math.min(1, v/7)*Math.PI/2)) : v > 13 ? wide*Math.sqrt(Math.max(.02, 1 - sq((v-13)/5.6))) : wide;
         if (who == WASHINGTON && v > 2 && v < 12) half = 7.2;
@@ -202,7 +206,7 @@ final class MountRushmoreModel {
         if (who == JEFFERSON) out += (8-v)*.13;
         if (v >= 12 && v < 13.6 && a < 5) out += .9;
         if (v > 9.8 && v < 12 && a > 1.4 && a < 4.8) out -= who == LINCOLN ? 1.7 : 1.2;
-        if (who == ROOSEVELT && v > 8.8 && v < 12.2 && a > .9 && a < 5 && (v < 9.8 || a > 4)) out += v < 9.8 ? .7 : 1.9;
+        if (who == ROOSEVELT && v > 9 && v < 12.2 && a > 1.4 && a < 5.8 && (v < 10 || a > 4.8)) out += .7;
         if (v > 3 && v < 9 && a > 2.8) out -= who == LINCOLN ? 1.2 : who == ROOSEVELT ? 0 : .5;
         // The nose, from between the brows down to its tip.
         double tip = who == WASHINGTON ? 6 : 6.4;
@@ -211,7 +215,7 @@ final class MountRushmoreModel {
         if (v > 3 && v <= 4 && a < 2.4) out += .5;
         if (v >= 5 && v < 6.2 && a < 2.4) out += .4;
         if (v > .3 && v < 3 && a < 2.6) out += 1;
-        if (who == ROOSEVELT && v > 4.6 && v < 6.8 && a < 4.2 - Math.abs(v-5.2)*.5) out += 1.3;
+        if (who == ROOSEVELT && mustache(a, v)) out += 1.2;
         if (who == LINCOLN && (v < 3.2 || a > 4.3 && v < 9.5 || a > 3.4 && v < 5)) out += 1;
         return out;
     }

@@ -44,9 +44,10 @@ final class SydneyOperaHouseModel {
         Builder b = new Builder(-115, 71, 0, HEIGHT, -151, 79);
         int granite = b.matter(Matter.of(Blocks.WHITE_TERRACOTTA, Blocks.WHITE_TERRACOTTA, 2)), window = b.matter(Blocks.BROWN_TERRACOTTA);
         int tile = b.matter(Matter.of(Blocks.SMOOTH_QUARTZ, Blocks.SMOOTH_QUARTZ, 12)), rib = b.matter(Matter.of(Blocks.WHITE_CONCRETE, Blocks.SMOOTH_QUARTZ, 12));
-        // Bronze-coloured panes with the light of the hall behind them. From afar the two are one warm brown.
-        int glass = b.matter(Matter.of(Blocks.BROWN_STAINED_GLASS, Blocks.WAXED_EXPOSED_COPPER, 1)), hall = b.matter(Matter.of(Blocks.SMOOTH_SANDSTONE, Blocks.WAXED_EXPOSED_COPPER, 1));
-        int mullion = b.matter(Matter.of(Blocks.BROWN_TERRACOTTA, Blocks.WAXED_EXPOSED_COPPER, 1));
+        // Bronze-tinted panes that are dark by day, as there is less light behind them than before them. The bars between are
+        // hardly wider than the edge of a pane, which draws the upright ones. From afar all of it is the one
+        // dark bronze these two make together, of a block that the far view does not take for ground as it does terracotta.
+        int glass = b.matter(Matter.of(Blocks.BROWN_STAINED_GLASS, Blocks.SOUL_SOIL, 1)), hall = b.matter(Matter.of(Blocks.GRAY_TERRACOTTA, Blocks.SOUL_SOIL, 1));
         int paving = b.matter(Blocks.SMOOTH_STONE), wall = b.matter(Blocks.STONE_BRICKS);
         // A sea wall one block over the paving on every side but the land's.
         b.add(-115, 71, 0, PAVING+1, -151, 79, (x, y, z) -> LandmarkModel.within(QUAY, x, z)
@@ -62,8 +63,8 @@ final class SydneyOperaHouseModel {
         }, tile);
         for (double[] s : SHELLS) {
             double[] back = {s[0], s[1], s[2]}, tip = {s[3], s[4], s[5]};
-            half(b, back, tip, new double[] {s[6], s[7], s[8]}, tile, rib, glass, mullion, hall);
-            half(b, back, tip, new double[] {s[9], s[10], s[11]}, tile, rib, glass, mullion, hall);
+            half(b, back, tip, new double[] {s[6], s[7], s[8]}, tile, rib, glass, hall);
+            half(b, back, tip, new double[] {s[9], s[10], s[11]}, tile, rib, glass, hall);
         }
         // The very tips are thinner than a block of a small world. Far away the highest one is all that counts.
         for (double[] s : SHELLS) {
@@ -76,13 +77,11 @@ final class SydneyOperaHouseModel {
     }
 
     /** One side of a shell: a three-cornered piece of the sphere between foot, tip and the back of the ridge, and what is under it. */
-    private static void half(Builder b, double[] back, double[] tip, double[] foot, int tile, int rib, int glass, int mullion, int hall) {
+    private static void half(Builder b, double[] back, double[] tip, double[] foot, int tile, int rib, int glass, int hall) {
         double[] centre = centre(back, tip, foot);
         double[] mouth = plane(centre, foot, tip, back), rear = plane(centre, foot, back, tip);
         // The upright plane through the ridge, on the foot's side.
         double[] ridge = plane(back, tip, new double[] {back[0], back[1]-10, back[2]}, foot);
-        // Level along the glass.
-        double[] sill = unit(new double[] {-mouth[2], 0, mouth[0]});
         double[] a = unit(minus(tip, foot)), across = unit(minus(minus(back, foot), scale(a, dot(minus(back, foot), a))));
         double minX = Math.min(foot[0], Math.min(back[0], tip[0]))-6, maxX = Math.max(foot[0], Math.max(back[0], tip[0]))+6;
         double minZ = Math.min(foot[2], Math.min(back[2], tip[2]))-6, maxZ = Math.max(foot[2], Math.max(back[2], tip[2]))+6;
@@ -96,7 +95,7 @@ final class SydneyOperaHouseModel {
             double[] p = {x, y, z};
             double deep = SPHERE - length(minus(p, centre));
             // Glass in the mouth, and closed behind and below, where the roof comes down to the podium.
-            if (deep > 2) return over(mouth, p) < 3.6 ? Math.floorMod((int) Math.floor(dot(p, sill)), 4) == 0 || Math.floorMod((int) Math.floor(y - DECK), 8) == 7 ? mullion : glass : over(rear, p) < 3 ? tile : hall;
+            if (deep > 2) return over(mouth, p) < 3.6 ? glass : over(rear, p) < 3 ? tile : hall;
             double[] from = minus(p, foot);
             double angle = Math.toDegrees(Math.atan2(dot(from, across), dot(from, a)));
             return length(from) > 9 && Math.floorMod((int) Math.floor(angle/3.2), 3) == 0 ? rib : tile;

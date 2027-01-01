@@ -2,7 +2,13 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.minecraft.cubic.earth.LandmarkModel.Builder;
 import io.earthplatform.minecraft.cubic.earth.LandmarkModel.Matter;
+import javax.annotation.Nullable;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Half;
 
 /**
  * Christ the Redeemer, shaped here from published measures: a figure of 30 m on a pedestal of 8 m, 28 m from hand to hand, a
@@ -48,26 +54,66 @@ final class ChristTheRedeemerModel {
                 double high = p + 24.1 - (u-2)*.13, low = p + (u < 8 ? 15.5 + 5.2*Math.sqrt((u-2)/6) : 19.9), half = 2.1 - (u-2)*.09;
                 return y <= high && y >= low && Math.abs(z) <= half*(y < high-1 ? 1 : .75);
             }, stone);
-            b.box(s > 0 ? 10 : -12.6, s > 0 ? 12.6 : -10, p+21, p+23, -.7, .7, stone);
-            b.box(s > 0 ? 12 : -14, s > 0 ? 14 : -12, p+22, p+23, -.7, .7, stone);
+            // An open hand as high as the wrist, or from afar the arm would end in a point.
+            b.box(s > 0 ? 10 : -14, s > 0 ? 14 : -10, p+21, p+23, -.9, .9, stone);
             b.line(0, p+22.5, 0, s*13.9, p+22.5, 0, stone, 16);
         }
-        // The head, bowed a little on a slim neck, with hair down to it behind and a beard.
+        // The head, bowed a little on a slim neck, with hair down to it behind and a beard. In blocks of a metre it is a Head.
         b.box(-.6, .6, p+24.5, p+26.6, -.6, .9, stone);
         b.box(-1.5, 1.5, p+26, p+29, -1.5, 1.5, stone);
         b.box(-1.0, 1.0, p+29, p+30, -1.0, 1.2, stone);
         b.box(-1.5, 1.5, p+26, p+29, -1.6, -.5, hair);
         b.box(-.6, .6, p+25, p+26, -1.6, -.5, hair);
         b.box(-.6, .6, p+26, p+27, 1.4, 2.4, stone);
+        b.figure(0, 0, 2.5, NECK, 0, new Head());
         b.line(0, 0, 0, 0, p, 0, granite, 64);
         b.line(0, p, 0, 0, p+29.8, 0, stone, 64);
         return b.build();
     }
 
-    /** Two small terraces with railings on the rock, with stairs between them and down behind. */
+    /** Where the robe ends and his neck begins. */
+    private static final int NECK = PEDESTAL + 25;
+
+    /**
+     * His head in blocks of a metre: round, with long hair parted over a smooth forehead, a brow that shades the eyes, a beard that comes to a
+     * point, and all of it bowed, so that the crown lies over the brow and falls off behind.
+     */
+    private static final class Head implements LandmarkModel.Carving {
+        private static final Matter SKIN = whole(Blocks.SMOOTH_QUARTZ), HAIR = whole(Blocks.POLISHED_DIORITE);
+        /** Undercut in front, as a brow or a beard. */
+        private static final Matter BROW = stair(Blocks.SMOOTH_QUARTZ_STAIRS, Direction.NORTH, Half.TOP), BEARD = stair(Blocks.POLISHED_DIORITE_STAIRS, Direction.NORTH, Half.TOP);
+        /** Rounded off: the crown in front, behind and to its left and right, and the hair where it ends. */
+        private static final Matter FRONT = stair(Blocks.POLISHED_DIORITE_STAIRS, Direction.NORTH, Half.BOTTOM), BACK = stair(Blocks.POLISHED_DIORITE_STAIRS, Direction.SOUTH, Half.BOTTOM),
+                ENDS = stair(Blocks.POLISHED_DIORITE_STAIRS, Direction.SOUTH, Half.TOP);
+        private static final Matter[] SIDES = {stair(Blocks.POLISHED_DIORITE_STAIRS, Direction.WEST, Half.BOTTOM), stair(Blocks.POLISHED_DIORITE_STAIRS, Direction.EAST, Half.BOTTOM)};
+
+        private static Matter whole(Block block) { return Matter.carved(block.defaultBlockState(), Blocks.SMOOTH_QUARTZ); }
+        private static Matter stair(Block block, Direction high, Half half) {
+            BlockState state = block.defaultBlockState().setValue(StairBlock.FACING, high).setValue(StairBlock.HALF, half);
+            return Matter.carved(state, Blocks.SMOOTH_QUARTZ);
+        }
+
+        @Override public int reach() { return 2; }
+        @Override public int high() { return 5; }
+
+        @Override @Nullable public Matter at(int side, int up, int ahead) {
+            int across = Math.abs(side);
+            if (across > 1 || ahead > 1 || ahead < -2) return null;
+            return switch (up) {
+                // The neck, with the hair on it behind.
+                case 0 -> ahead == 1 || ahead == -2 ? null : ahead == -1 ? HAIR : across == 0 ? SKIN : null;
+                case 1 -> ahead == 1 ? BEARD : ahead == -2 ? across == 0 ? ENDS : null : ahead == 0 && across == 0 ? SKIN : HAIR;
+                case 2 -> ahead == 1 ? SKIN : ahead == -2 && across == 1 ? null : HAIR;
+                case 3 -> ahead == 1 ? across == 0 ? SKIN : BROW : ahead == -2 ? across == 0 ? BACK : null : HAIR;
+                default -> ahead == -2 ? null : across == 0 ? ahead == -1 ? BACK : ahead == 1 ? FRONT : HAIR : ahead == 1 ? null : SIDES[side > 0 ? 0 : 1];
+            };
+        }
+    }
+
+    /** Two small terraces with low walls on the rock, with stairs between them and down behind. */
     private static void summit(Builder b) {
         int rock = b.matter(Blocks.STONE), seam = b.matter(Matter.of(Blocks.ANDESITE, Blocks.STONE, 1));
-        int wall = b.matter(Blocks.STONE_BRICKS), paving = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.STONE_BRICKS, 1)), railing = b.matter(Matter.of(Blocks.STONE_BRICK_WALL, Blocks.STONE_BRICKS, 1));
+        int wall = b.matter(Blocks.ANDESITE), paving = b.matter(Matter.of(Blocks.POLISHED_ANDESITE, Blocks.ANDESITE, 1)), railing = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.ANDESITE, 1));
         // Rough, and wider the farther down, as the summit is.
         b.add(-16, 16, FLOOR, 0, -20, 22, (x, y, z) -> {
             double rough = Math.sin(x*.9 + z*.35)*.7 + Math.sin(z*.8 - x*.45 + 2)*.7 + Math.sin(y*.9 + x*.5)*.4;
