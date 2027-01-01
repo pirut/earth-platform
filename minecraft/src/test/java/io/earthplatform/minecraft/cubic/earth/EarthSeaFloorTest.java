@@ -873,6 +873,22 @@ class EarthSeaFloorTest {
         }
     }
 
+    /** A search for a wreck or a ruin has to know the floor there, so the server thread reads none of it. Without cities nothing else is searched for like that. */
+    @Test
+    void withoutCitiesWrecksAndRuinsAloneAreSearchedForAside() throws Exception {
+        try (var world = coast()) {
+            EarthGenerator pinned = generator(world, world.tiles, true), before = generator(world, world.tiles, false);
+            var settings = new net.minecraft.world.level.levelgen.structure.Structure.StructureSettings(net.minecraft.core.HolderSet.direct(EarthShorelineTest.biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.OCEAN)));
+            for (var lies : List.of(new net.minecraft.world.level.levelgen.structure.structures.ShipwreckStructure(settings, false),
+                    new net.minecraft.world.level.levelgen.structure.structures.OceanRuinStructure(settings, net.minecraft.world.level.levelgen.structure.structures.OceanRuinStructure.Type.COLD, 0.3F, 0.9F))) {
+                assertTrue(pinned.searchesAside(lies));
+                assertFalse(before.searchesAside(lies), "older worlds search as ever");
+            }
+            for (var other : List.of(new net.minecraft.world.level.levelgen.structure.structures.BuriedTreasureStructure(settings), new net.minecraft.world.level.levelgen.structure.structures.OceanMonumentStructure(settings)))
+                assertFalse(pinned.searchesAside(other));
+        }
+    }
+
     /** A lagoon that stands over the sea is no harbour, however shut in: sand and seagrass, as ever. */
     @Test
     void aLagoonOverTheSeaIsNoHarbour() throws Exception {
