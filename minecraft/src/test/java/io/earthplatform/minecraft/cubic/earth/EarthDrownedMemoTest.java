@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.globe.CityFixture;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
@@ -140,6 +142,12 @@ class EarthDrownedMemoTest {
                             world.generator.settings(), world.tiles, world.cover, null, null, null, null,
                             save.resolve(under + "-" + style.name()), false, style);
                 }
+                // From streets-v4 on, what is land follows the canals of the map too. Here the map has none.
+                GeoPoint home = world.generator.grid().tryBlockCentre(world.homeX, world.homeZ);
+                int tx = (int) ((home.longitude() + 180)*16384/360);
+                int ty = (int) ((.5 - Math.log(Math.tan(Math.PI/4 + Math.toRadians(home.latitude())/2))/(2*Math.PI))*16384);
+                for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++)
+                    CityFixture.write(save.resolve(under + "-" + CityEarthGenerator.Style.STREETS_V4.name()), tx+i, ty+j, new byte[0]);
                 // Stay inside one hydrology cell, away from the support-square boundaries.
                 int sx = Math.floorDiv(world.homeX, 1024) * 16 + 4;
                 int sz = Math.floorDiv(world.homeZ, 1024) * 16 + 4;
