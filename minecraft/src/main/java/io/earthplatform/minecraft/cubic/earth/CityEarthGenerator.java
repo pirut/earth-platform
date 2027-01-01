@@ -1038,7 +1038,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             }
             if (naturalGround != null) {
                 // Match SurfaceGenerator's deep-bed clipping before reconstructing natural slopes.
-                int floor = sample[1] == DRY ? Integer.MIN_VALUE : sample[1] - 16 * step;
+                int floor = sample[1] == DRY ? Integer.MIN_VALUE : sample[1] - Math.max(16 * step, FarColumn.DEEPEST);
                 naturalGround[groundCursor] = Math.max(sample[0], floor);
             }
             groundCursor++;
@@ -1182,5 +1182,9 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             }
         }
         for (int i = 0; i < changed.length; i++) if (changed[i]) out.sections.get(i).recalcBlockCounts();
+        CityFarOverlay.depths(level, layout, out, (cell, row) -> {
+            LevelChunkSection section = row >> 4 < out.sections.size() ? out.sections.get(row >> 4) : null;
+            return section != null && section.getBlockState(cell & 15, row & 15, cell >> 4).getBlock() == net.minecraft.world.level.block.Blocks.WATER;
+        });
     }
 }

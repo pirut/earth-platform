@@ -149,7 +149,39 @@ final class CityFarOverlay {
         out.bottom = bottom;
         System.arraycopy(drops, 0, out.drops, 0, 256);
         out.packet = result;
+        depths(level, layout, out, (cell, row) ->
+                row < result.height() && result.block(cell & 15, row, cell >> 4).getBlock() == Blocks.WATER);
         return true;
+    }
+
+    /** Whether a voxel, by its column and its row from the far column's bottom, is water. */
+    @FunctionalInterface interface Water { boolean at(int cell, int row); }
+
+    /**
+     * Sets how deep the water of a far column is (see {@link FarColumn#depths}) once a city stands on it. The city dredges its
+     * harbours and fills its banks, and the terrain's depths are not its own.
+     */
+    static void depths(int level, CityPlan layout, FarColumn out, Water wet) {
+        if (level == 0) return;
+        byte[] depths = out.depths == null ? new byte[256] : out.depths;
+        int step = 1 << level, base = out.bottom << (level + 4);
+        boolean any = false;
+        for (int cell = 0; cell < 256; cell++) {
+            CityPlan.Cell city = layout.cells[cell];
+            if (city != null && city.top() >= base) {
+                int water = city.mappedWater(), poured = 0;
+                if (water != Integer.MIN_VALUE) {
+                    // What pours in from beside stands over it, in whole voxels.
+                    int depth = water < base ? 0 : water - city.mappedBed();
+                    for (int row = ((water - base) >> level) + 1; depth > 0 && wet.at(cell, row); row++) poured += step;
+                    depths[cell] = (byte) Math.clamp(depth + poured, 0, 255);
+                } else if (!city.overWater()) depths[cell] = 0;
+                if (poured > 0 && out.poured == null) out.poured = new int[256];
+                if (out.poured != null && (depths[cell] == 0 || water != Integer.MIN_VALUE)) out.poured[cell] = poured;
+            }
+            any |= depths[cell] != 0;
+        }
+        out.depths = any ? depths : null;
     }
 
     /** Keep the pending span mutable; flat facades allocate one Run per span, not per voxel. */

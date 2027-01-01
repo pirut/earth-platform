@@ -589,6 +589,7 @@ final class CityShore {
         }
         boolean overWater() { return kind == Kind.WATER || kind == Kind.WET_BED || kind == Kind.PIER || kind == Kind.POOL; }
         int waterLevel() { return overWater() ? water : Integer.MIN_VALUE; }
+        int bed() { return bed; }
         boolean open() { return palm == null && !overWater() && kind != Kind.POOL_EDGE; }
         boolean quayEdge() { return kind == Kind.CAP; }
         boolean keepsVegetation() { return palm == null && (kind == Kind.LAWN || kind == Kind.PITCH); }

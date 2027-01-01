@@ -578,6 +578,8 @@ public final class FarRenderer {
         @Nullable final LevelChunkSection[] sections;
         @Nullable final FarSurfacePacket packet;
         final char[] drops;
+        /** How deep its water really is (see {@link io.earthplatform.minecraft.cubic.gen.FarColumn#depths}), or null where the server did not say. */
+        @Nullable final byte[] depths;
         AABB box;
         /** A quick stand-in, shown until the real column asked for in its place comes. */
         final boolean preview;
@@ -676,7 +678,7 @@ public final class FarRenderer {
         /** Where its square and top are in {@link FarRenderer#tops}, or -1 when it holds only air. */
         int topIndex = -1;
 
-        Column(long key, int bottom, @Nullable LevelChunkSection[] sections, char[] drops, @Nullable FarSurfacePacket packet, boolean preview) {
+        Column(long key, int bottom, @Nullable LevelChunkSection[] sections, char[] drops, @Nullable byte[] depths, @Nullable FarSurfacePacket packet, boolean preview) {
             this.key = key;
             this.preview = preview;
             this.level = Far.level(key);
@@ -684,6 +686,7 @@ public final class FarRenderer {
             this.sections = sections;
             this.packet = packet;
             this.drops = drops;
+            this.depths = depths;
             int width = Far.width(level);
             x0 = Far.x(key) * width; z0 = Far.z(key) * width;
             // Drops lower a column by up to a voxel.
@@ -692,8 +695,8 @@ public final class FarRenderer {
             int highest = -1;
             for (int cell = 0; cell < 256; cell++) highest = Math.max(highest, topRow(cell & 15, cell >> 4));
             top = highest < 0 ? Integer.MIN_VALUE : bottom * width + (highest + 1) * Far.voxel(level);
-            ownBytes = FarContent.bytes(sections, packet);
-            print = preview ? 0 : FarContent.print(bottom, sections, drops, packet);
+            ownBytes = FarContent.bytes(sections, packet) + (depths == null ? 0 : depths.length);
+            print = preview ? 0 : FarContent.print(bottom, sections, drops, depths, packet);
         }
 
         /** How many voxel rows it holds. */
@@ -711,7 +714,7 @@ public final class FarRenderer {
             return section == null ? net.minecraft.world.level.block.Blocks.AIR.defaultBlockState() : section.getBlockState(x, row & 15, z);
         }
 
-        FarMesher.Side side() { return new FarMesher.Side(sections, bottom, drops, packet, drawnCubes); }
+        FarMesher.Side side() { return new FarMesher.Side(sections, bottom, drops, packet, drawnCubes, depths); }
 
         int baseY() { return bottom * Far.width(level); }
 
@@ -1312,15 +1315,16 @@ public final class FarRenderer {
     @Nullable private static Column unpack(LocalPipe.FarColumn local) {
         FarSurfacePacket packet = local.packet();
         if (packet != null && packet.level() != Far.level(local.key())) return null;
-        return new Column(local.key(), packet != null ? packet.bottom() : local.bottom(), local.sections(), unsigned(local.drops()), packet, local.preview());
+        return new Column(local.key(), packet != null ? packet.bottom() : local.bottom(), local.sections(), unsigned(local.drops()), local.depths(), packet, local.preview());
     }
 
     @Nullable private Column unpack(CubePayloads.FarColumnData payload) {
         Column column = null;
+        byte[] depths = payload.deep() ? payload.depths() : null;
         if (payload.compact()) {
             try {
                 FarSurfacePacket packet = FarSurfacePacket.decode(payload.packet(), biomes.asHolderIdMap());
-                if (packet.level() == Far.level(payload.key())) column = new Column(payload.key(), packet.bottom(), null, unsigned(payload.drops()), packet, payload.preview());
+                if (packet.level() == Far.level(payload.key())) column = new Column(payload.key(), packet.bottom(), null, unsigned(payload.drops()), depths, packet, payload.preview());
             } catch (java.io.IOException unreadable) {
                 PerfFailures.record(PerfFailures.Stage.PACKET_DECODE, unreadable);
             }
@@ -1330,7 +1334,7 @@ public final class FarRenderer {
                 byte[] bytes = payload.sections().get(i);
                 if (bytes.length > 0) sections[i] = CubeCodec.readSection(bytes, biomes);
             }
-            column = new Column(payload.key(), payload.bottom(), sections, unsigned(payload.drops()), null, payload.preview());
+            column = new Column(payload.key(), payload.bottom(), sections, unsigned(payload.drops()), depths, null, payload.preview());
         }
         return column;
     }
@@ -2847,6 +2851,7 @@ public final class FarRenderer {
 
     /** Gives a column its new cubes, remeshing it as soon as it needs; {@code lost} when some it had are gone. */
     private void hand(Column column, @Nullable LongOpenHashSet set, boolean lost) {
+        boolean floorMoves = column.depths != null && column.packet != null && (column.drawnCubes == null) != (set == null);
         column.drawnCubes = set;
         if (set != null) masked.add(column);
         else masked.remove(column);
@@ -2856,6 +2861,13 @@ public final class FarRenderer {
         for (int i = 0; i < 4; i++) {
             Column side = beside(column, i);
             if (side != null && side.drawnCubes != null) scheduleMasked(side, lost);
+            // So do all where its water's floor moves between its true height and its voxels' (see FarMesher#floor).
+            else if (side != null && floorMoves) scheduleMasked(side, false);
+        }
+        // Smooth ground takes the height of its corners from the columns across them too.
+        if (floorMoves && column.level >= FarAtmosphere.smoothFrom(cruising)) for (int corner = 0; corner < 4; corner++) {
+            Column diagonal = held(column.diagonal(corner));
+            if (diagonal != null) scheduleMasked(diagonal, false);
         }
     }
 
@@ -3028,7 +3040,7 @@ public final class FarRenderer {
         for (Direction direction : Direction.values()) shade[direction.get3DDataValue()] = level.getShade(direction, true);
         FarMesher.Job job = new FarMesher.Job(column.key, column.version = nextVersion(), column.level, column.slot, column.x0, column.z0, column.bottom,
                 column.sections, column.drops, sides, diagonals, column.drawnCubes, textured(column.level), looks, faces,
-                ShaderBlocks.ids(), shade, white(), column.packet, FarAtmosphere.smoothFrom(cruising), EarthView.cutsWater(ShaderBlocks.packInUse()));
+                ShaderBlocks.ids(), shade, white(), column.packet, FarAtmosphere.smoothFrom(cruising), EarthView.cutsWater(ShaderBlocks.packInUse()), column.depths);
         meshing++;
         MESHER.execute(() -> {
             if (built.isClosed()) return;
@@ -4568,7 +4580,7 @@ public final class FarRenderer {
             // Not the places left a while ago: the replay would hold them for good, as they were then. They are asked for
             // again on going back, or the replay would never have them.
             if (column.kept && !wantedKeys.contains(column.key)) changedColumns.left(column.key, ticks);
-            else if (column.sent != null) out.accept(column.sent);
+            else if (column.sent != null) out.accept(column.sent.deep() ? new CubePayloads.FarDeepColumn(column.sent) : column.sent);
         }
     }
 
