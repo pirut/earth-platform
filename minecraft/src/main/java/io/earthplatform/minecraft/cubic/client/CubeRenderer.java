@@ -90,6 +90,7 @@ public final class CubeRenderer {
      * vertices turned into huge dark slabs across the view. They are thrown away and meshed again.
      */
     private final LongOpenHashSet staleBuilds = new LongOpenHashSet();
+    private final LateNeighbours late = new LateNeighbours();
     /** Cubes whose current contents have a mesh (or need none), so far terrain can leave them out. */
     private final LongOpenHashSet compiled = new LongOpenHashSet();
     private final OwnedResultQueue<CubeMesher.Built> built = new OwnedResultQueue<>(CubeMesher.Built::free);
@@ -265,7 +266,18 @@ public final class CubeRenderer {
     /** A cube came, in the place of {@code before} if there was one. */
     void cubeArrived(long key, @Nullable Cube before) {
         remesh(key);
+        if (before == null && !openSky(key)) late.came(key, ticks);
         if (world != null) GrassierGrassCompat.cubeArrived(world, key, before);
+    }
+
+    /** Whether a cube is air over all of its column's ground, as its neighbors took it to be if it was not there. */
+    private boolean openSky(long key) {
+        Cube cube = lookup.apply(key);
+        if (cube == null || !cube.isEmpty()) return false;
+        int[] tops = world.columnTops(cube.x, cube.z);
+        if (tops == null) return false;
+        for (int top : tops) if (top >= cube.y << 4) return false;
+        return true;
     }
 
     /** A mod rewrote a cube in place ({@link ClientCubeWorld#onRewritten}). */
@@ -285,6 +297,7 @@ public final class CubeRenderer {
         meshRetryAt.remove(key);
         snapshots.invalidate(key);
         staleDropped.remove(key);
+        late.forget(key);
         dirty.remove(key);
         dirtySince.remove(key);
         versions.remove(key);
@@ -350,19 +363,12 @@ public final class CubeRenderer {
         }
     }
 
-    /**
-     * A column's tops came for the first time. Cubes beside it meshed before then, as those with a neighbour slow to
-     * come are, took it for open sky at every height, and under water that lit the bed beside it in pale squares that
-     * stayed: they are meshed again. Only cubes meshed or meshing, in the band the player is sent.
-     */
+    /** A column's tops came for the first time: cubes beside it meshed before then guessed them. In the band the player is sent. */
     private void firstTops(int cubeX, int cubeZ) {
         var player = Minecraft.getInstance().player;
         if (player == null) return;
         int cy = player.getBlockY() >> 4, reach = Cubic.VERTICAL_RADIUS + 1;
-        for (int y = cy - reach; y <= cy + reach; y++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
-            long key = CubeKey.pack(cubeX + dx, y, cubeZ + dz);
-            if (light.containsKey(key) || building.contains(key)) markDirty(key);
-        }
+        late.topsCame(cubeX, cubeZ, cy - reach, cy + reach, ticks);
     }
 
     /** Light the last compile computed for this position, or -1 when its cube is not lit yet. Any thread. */
@@ -378,6 +384,7 @@ public final class CubeRenderer {
     public void tick() {
         if (world != null) world.drainLocalPipe();
         ticks++;
+        late.tick(ticks, this::markDirty);
         if (visibilityNarrowPending && ticks - lastNarrowFlushTick >= 4) {
             visibilityNarrowPending = false;
             lastNarrowFlushTick = ticks;
@@ -508,6 +515,7 @@ public final class CubeRenderer {
 
     private void compileEmpty(long key) {
         unretire(key);
+        late.forget(key);
         staleDropped.remove(key);
         setVisibility(key, CubeCaves.OPEN);
         Mesh mesh = meshes.remove(key);
@@ -545,6 +553,7 @@ public final class CubeRenderer {
         if (center.isEmpty()) { compileEmpty(key); return; }
         long start = System.nanoTime();
         CubeMesher.Snapshot snapshot = snapshot(center, camera);
+        late.meshing(key, snapshot.states(), snapshot.tops());
         building.add(key);
         Timings.CUBE_SNAPSHOT.since(start);
         POOL.execute(() -> {
@@ -1108,6 +1117,7 @@ public final class CubeRenderer {
         retireBy.clear();
         // Only as the level closes, when Flywheel's manager for it goes too (FlywheelCompat.levelClosed): nothing to relight.
         light.clear();
+        late.clear();
         visibility.clear();
         reached = null;
         caveSeen = null;
