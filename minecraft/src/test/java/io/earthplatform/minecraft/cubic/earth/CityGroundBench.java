@@ -29,6 +29,7 @@ class CityGroundBench {
     private static final int SIDE = CityStreetsBench.SIDE;
     static final List<Place> PLACES = List.of(new Place("Lower Manhattan", 40.7075, -74.0100), new Place("Park Slope", 40.6705, -73.9780),
             new Place("Sydney", -33.8690, 151.2060), new Place("Tokyo", 35.6717, 139.7650), new Place("Paris", 48.8700, 2.3480),
+            new Place("Barcelona", 41.3930, 2.1620),
             new Place("Rothenburg", 49.3775, 10.1790), new Place("Edam", 52.5125, 5.0490), new Place("Levittown", 40.7288, -73.5162),
             new Place("Phoenix", 33.4864, -112.1934), new Place("London", 51.4780, -0.2040), new Place("Concord", -33.8264, 151.0917));
 
@@ -45,7 +46,7 @@ class CityGroundBench {
         for (int z = 0; z < SIDE; z += 64) for (int x = 0; x < SIDE; x += 64) roads.addAll(city.nearby(town.x0 + x, town.z0 + z, 64).roads());
         double metres = 0;
         int trees = 0;
-        boolean[] near = new boolean[cells];
+        boolean[] near = new boolean[cells], kerb = new boolean[cells];
         for (Road r : roads) {
             int rank = CityPlan.rank(r.kind());
             if (r.bridge() || r.dirt() || rank < 2) continue;
@@ -61,6 +62,7 @@ class CityGroundBench {
                     if (distance <= design.radius) street[k] = true;
                     else if (design.sidewalk && distance <= design.radius + design.verge) walk[k] = true;
                     if (design.sidewalk && distance <= design.radius + 5) near[k] = true;
+                    if (rank >= 3 && distance <= design.radius + 12) kerb[k] = true;
                 }
         }
         int open = 0, green = 0, walks = 0, soft = 0, pits = 0, specks = 0, plants = 0, inStreet = 0, walls = 0, touching = 0, small = 0;
@@ -113,7 +115,27 @@ class CityGroundBench {
             }
             if (!cut && !(tree && size <= 4) && size * scale * scale < 30) small++;
         }
+        // What lies within twelve blocks of a kerb. A garden is made of clean squares of four by four, all else that is green is stray.
+        boolean[] whole = new boolean[cells];
+        for (int z = 0; z + 4 <= SIDE; z++) for (int x = 0; x + 4 <= SIDE; x++) {
+            Block first = town.on[z * SIDE + x].getBlock();
+            boolean clean = lawn[z * SIDE + x] || first == Blocks.GRAVEL && !street[z * SIDE + x];
+            for (int j = 0; j < 4 && clean; j++) for (int i = 0; i < 4 && clean; i++) {
+                int k = (z + j) * SIDE + x + i;
+                clean = !town.built[k] && (town.on[k].is(first) || pit[k]) && !walk[k];
+            }
+            if (clean) for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) whole[(z + j) * SIDE + x + i] = true;
+        }
+        int beside = 0, yard = 0, stray = 0;
+        for (int k = 0; k < cells; k++) {
+            if (!kerb[k] || street[k] || town.built[k] || !town.on[k].getFluidState().isEmpty()) continue;
+            beside++;
+            if (whole[k]) yard++;
+            else if (lawn[k] && !pit[k]) stray++;
+        }
         int[] yards = yards(town, street, walk);
+        System.out.printf(Locale.ROOT, "BESIDE %s %s | within 12 blocks of a kerb: paving %.0f%%, yards and parks %.0f%%, stray green %.1f%% of %d%n", name, CityStreetsBench.TAG,
+                100.0 * (beside - yard - stray) / Math.max(1, beside), 100.0 * yard / Math.max(1, beside), 100.0 * stray / Math.max(1, beside), beside);
         System.out.printf(Locale.ROOT, "GROUND %s %s | sidewalk not paving %.1f%%, other stone %.1f%%, plants %.1f%% of %d | grass in the carriageway %d | green of open ground %.0f%% | patches under 30 m2 per ha %.1f"
                         + " | street trees per 100 m %.1f | walls touching grass %.0f%% of %d | front yards of one surface %d of %d | paths from the door %d of %d%n",
                 name, CityStreetsBench.TAG, 100.0 * soft / Math.max(1, walks), 100.0 * specks / Math.max(1, walks), 100.0 * plants / Math.max(1, walks), walks, inStreet, 100.0 * green / Math.max(1, open),
