@@ -30,7 +30,7 @@ class CityGrainTest {
     private static final IntBinaryOperator TOWN = (x, z) -> WorldCoverSource.BUILT_UP;
     private static final Set<Block> ASPHALT = Set.of(Blocks.GRAY_CONCRETE, Blocks.DEEPSLATE_TILE_SLAB, Blocks.GRAY_WOOL, Blocks.DEEPSLATE_TILES, Blocks.POLISHED_DEEPSLATE_SLAB,
             Blocks.CRACKED_DEEPSLATE_TILES, Blocks.COBBLED_DEEPSLATE, Blocks.CHISELED_DEEPSLATE, Blocks.POLISHED_DEEPSLATE);
-    private static final Set<Block> GREEN = Set.of(Blocks.GRASS_BLOCK, Blocks.MOSS_BLOCK, Blocks.GREEN_TERRACOTTA);
+    private static final Set<Block> GREEN = Set.of(Blocks.GRASS_BLOCK, Blocks.MOSS_BLOCK, Blocks.GREEN_TERRACOTTA, Blocks.GREEN_WOOL, Blocks.LIME_TERRACOTTA, Blocks.GREEN_CONCRETE_POWDER, Blocks.GREEN_CONCRETE, Blocks.DRIED_KELP_BLOCK);
     private static final Set<Block> WHITE = Set.of(Blocks.CALCITE, Blocks.WHITE_CONCRETE, Blocks.WHITE_WOOL, Blocks.QUARTZ_BLOCK, Blocks.SMOOTH_QUARTZ, Blocks.SNOW_BLOCK);
 
     private record Place(CityRoofKit kit, String country, double north, boolean dry) implements CityPlan.Terrain {
@@ -159,6 +159,31 @@ class CityGrainTest {
                 assertTrue(flipped < town.size() * .15, place.country + " level " + level + ": " + flipped + " of " + town.size());
             }
         }
+    }
+
+    @Test void nineOfAKindAreNineDifferentBlocksAndNoneIsWoodWaterOrWhite() throws Exception {
+        int lists = 0;
+        Map<BlockState, Integer> places = new HashMap<>();
+        for (var field : CityGrain.class.getDeclaredFields()) {
+            if (!java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+            field.setAccessible(true);
+            BlockState[][] several = field.get(null) instanceof BlockState[] one ? new BlockState[][]{one} : field.get(null) instanceof BlockState[][] more ? more : new BlockState[0][];
+            for (BlockState[] nine : several) {
+                if (field.getName().equals("SHAFTS")) continue;
+                lists++;
+                assertEquals(9, nine.length, field.getName());
+                assertEquals(9, Set.of(nine).size(), field.getName());
+                for (int i = 0; i < 9; i++) {
+                    BlockState state = nine[i];
+                    assertEquals(i, places.computeIfAbsent(state, s -> java.util.List.of(nine).indexOf(s)), field.getName() + " has it in another place than the others: " + state);
+                    // The mesher takes logs and wood for trees as well.
+                    assertFalse(state.getBlock() instanceof net.minecraft.world.level.block.RotatedPillarBlock && state.getSoundType() == net.minecraft.world.level.block.SoundType.WOOD
+                            && !state.is(Blocks.MUSHROOM_STEM), field.getName() + ": " + state);
+                    assertTrue(state.getFluidState().isEmpty() && !WHITE.contains(state.getBlock()), field.getName() + ": " + state);
+                }
+            }
+        }
+        assertTrue(lists > 12, "lists " + lists);
     }
 
     @Test void wideStreetsLieWhereTheFinerLevelHasThem() throws Exception {

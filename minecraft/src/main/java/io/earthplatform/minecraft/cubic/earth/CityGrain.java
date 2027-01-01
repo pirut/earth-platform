@@ -43,35 +43,35 @@ final class CityGrain {
     private static final Piece PAVING = Piece.ground(SMOOTH_STONE), DUST = new Piece(WHITE_TERRACOTTA.defaultBlockState(), SANDSTONE.defaultBlockState(), false);
     private static final Piece STREET = Piece.ground(GRAY_CONCRETE), LANE = Piece.ground(LIGHT_GRAY_CONCRETE), BLEND = Piece.ground(TUFF),
             SETTS = Piece.ground(STONE_BRICKS), CLINKER = Piece.ground(BRICKS),
-            LAWN = new Piece(GRASS_BLOCK.defaultBlockState(), DIRT.defaultBlockState(), false), MOSS = new Piece(MOSS_BLOCK.defaultBlockState(), DIRT.defaultBlockState(), false),
-            SHADE = new Piece(GREEN_TERRACOTTA.defaultBlockState(), DIRT.defaultBlockState(), false);
+            LAWN = new Piece(GRASS_BLOCK.defaultBlockState(), DIRT.defaultBlockState(), false);
     /**
      * The far mesher gives a voxel the block that most of its neighbours show, so that what is strewn over much of a district grows
      * together and swallows the rest. So what there is much of comes in nine kinds that look alike or nearly so, one for each
-     * place of three by three voxels, and no voxel sees the same one twice. A full block and a double slab look the same.
+     * place of three by three voxels, and no voxel sees the same one twice. A block in several lists has the same place in each. A full block and a double slab look the same.
      */
     private static final BlockState[] PAVED = nine(SMOOTH_STONE, ANDESITE_SLAB, LIGHT_GRAY_CONCRETE_POWDER, LIGHT_GRAY_WOOL, SMOOTH_STONE_SLAB, LODESTONE, CLAY, ANDESITE, POLISHED_DIORITE);
     private static final BlockState[] GRAY = nine(LIGHT_GRAY_CONCRETE, ANDESITE_SLAB, POLISHED_ANDESITE, LIGHT_GRAY_WOOL, COBBLESTONE_SLAB, COBBLESTONE, POLISHED_ANDESITE_SLAB, ANDESITE, STONE);
     private static final BlockState[] BLENT = nine(STONE_BRICKS, CRACKED_STONE_BRICKS, STONE_BRICK_SLAB, TUFF, TUFF_SLAB, POLISHED_TUFF, POLISHED_TUFF_SLAB, TUFF_BRICKS, TUFF_BRICK_SLAB);
     private static final BlockState[] ASPHALT = nine(GRAY_CONCRETE, DEEPSLATE_TILE_SLAB, GRAY_WOOL, DEEPSLATE_TILES, POLISHED_DEEPSLATE_SLAB, CRACKED_DEEPSLATE_TILES, COBBLED_DEEPSLATE, CHISELED_DEEPSLATE, POLISHED_DEEPSLATE);
-    private static final BlockState[] LIGHT = nine(DIORITE, DIORITE_SLAB, POLISHED_DIORITE_SLAB, MUSHROOM_STEM, SMOOTH_STONE_SLAB, BONE_BLOCK, CLAY, WHITE_TERRACOTTA, POLISHED_DIORITE);
+    private static final BlockState[] LIGHT = nine(DIORITE, DIORITE_SLAB, MUSHROOM_STEM, POLISHED_DIORITE_SLAB, SMOOTH_STONE_SLAB, BONE_BLOCK, CLAY, BIRCH_SLAB, POLISHED_DIORITE);
     private static final BlockState[] SANDY = nine(SMOOTH_SANDSTONE, CUT_SANDSTONE, SANDSTONE_SLAB, CUT_SANDSTONE_SLAB, SANDSTONE, SMOOTH_SANDSTONE_SLAB, CHISELED_SANDSTONE, SAND, END_STONE);
-    private static final BlockState[] PALE = nine(WHITE_TERRACOTTA, BIRCH_PLANKS, MUSHROOM_STEM, CUT_SANDSTONE_SLAB, WHITE_TERRACOTTA, SMOOTH_SANDSTONE_SLAB, POLISHED_GRANITE_SLAB, BIRCH_SLAB, END_STONE);
+    private static final BlockState[] PALE = nine(WHITE_TERRACOTTA, BIRCH_PLANKS, MUSHROOM_STEM, CUT_SANDSTONE_SLAB, CHERRY_PLANKS, SMOOTH_SANDSTONE_SLAB, POLISHED_GRANITE_SLAB, BIRCH_SLAB, END_STONE);
     private static final BlockState[] EARTHY = nine(PACKED_MUD, MUD_BRICKS, ROOTED_DIRT, BROWN_MUSHROOM_BLOCK, MUD_BRICK_SLAB, GRANITE, DIRT, COARSE_DIRT, DRIPSTONE_BLOCK);
     private static final BlockState[] TILED = nine(BRICKS, GRANITE_SLAB, POLISHED_GRANITE, TERRACOTTA, BRICK_SLAB, GRANITE, POLISHED_GRANITE_SLAB, JUNGLE_PLANKS, JUNGLE_SLAB);
     private static final BlockState[] ORANGE = nine(WAXED_CUT_COPPER, WAXED_COPPER_BLOCK, ACACIA_PLANKS, WAXED_CUT_COPPER_SLAB, COPPER_BLOCK, WAXED_CHISELED_COPPER, ACACIA_SLAB, CUT_COPPER, CUT_COPPER_SLAB);
-    private static final BlockState[] RED = nine(MANGROVE_PLANKS, RED_TERRACOTTA, MANGROVE_SLAB, TERRACOTTA, BROWN_CONCRETE, RED_CONCRETE, BROWN_WOOL, CRIMSON_PLANKS, BRICKS);
+    private static final BlockState[] RED = nine(BRICKS, RED_TERRACOTTA, MANGROVE_SLAB, TERRACOTTA, BROWN_CONCRETE, RED_CONCRETE, BROWN_WOOL, CRIMSON_PLANKS, MANGROVE_PLANKS);
     private static final BlockState[] BROWN = nine(DARK_OAK_PLANKS, BROWN_TERRACOTTA, DARK_OAK_SLAB, SOUL_SOIL, BROWN_CONCRETE, SPRUCE_PLANKS, MUD, SOUL_SAND, SPRUCE_SLAB);
     private static final BlockState[] LAID = nine(STONE_BRICKS, CRACKED_STONE_BRICKS, STONE_BRICK_SLAB, CHISELED_STONE_BRICKS, COBBLESTONE_SLAB, COBBLESTONE, POLISHED_ANDESITE_SLAB, ANDESITE, STONE);
+    private static final BlockState[] LAWNS = nine(GRASS_BLOCK, MOSS_BLOCK, GREEN_TERRACOTTA, GREEN_WOOL, LIME_TERRACOTTA, GREEN_CONCRETE_POWDER, GREEN_CONCRETE, AZALEA_LEAVES, DRIED_KELP_BLOCK);
     /** Dry yards where most are pale, where most are sandy, and where most are brown. */
     private static final BlockState[][] YARDS = {
-            nine(WHITE_TERRACOTTA, CUT_SANDSTONE, MUSHROOM_STEM, CUT_SANDSTONE_SLAB, POLISHED_GRANITE, SMOOTH_SANDSTONE_SLAB, PACKED_MUD, BIRCH_SLAB, GRANITE),
-            nine(SMOOTH_SANDSTONE, CUT_SANDSTONE, SANDSTONE_SLAB, CUT_SANDSTONE_SLAB, WHITE_TERRACOTTA, SMOOTH_SANDSTONE_SLAB, PACKED_MUD, SAND, BIRCH_PLANKS),
-            nine(PACKED_MUD, MUD_BRICKS, ROOTED_DIRT, WHITE_TERRACOTTA, MUD_BRICK_SLAB, GRANITE, DIRT, SMOOTH_SANDSTONE, MUSHROOM_STEM)};
+            nine(WHITE_TERRACOTTA, CUT_SANDSTONE, MUSHROOM_STEM, CUT_SANDSTONE_SLAB, MUD_BRICK_SLAB, SMOOTH_SANDSTONE_SLAB, DIRT, BIRCH_SLAB, DRIPSTONE_BLOCK),
+            nine(SMOOTH_SANDSTONE, CUT_SANDSTONE, SANDSTONE_SLAB, CUT_SANDSTONE_SLAB, CHERRY_PLANKS, SMOOTH_SANDSTONE_SLAB, DIRT, SAND, END_STONE),
+            nine(PACKED_MUD, MUD_BRICKS, ROOTED_DIRT, CUT_SANDSTONE_SLAB, MUD_BRICK_SLAB, GRANITE, DIRT, BIRCH_SLAB, END_STONE)};
     private static final Map<Block, BlockState[]> ALIKE = Map.ofEntries(Map.entry(SMOOTH_STONE, PAVED), Map.entry(LIGHT_GRAY_CONCRETE, GRAY), Map.entry(ANDESITE, GRAY), Map.entry(POLISHED_ANDESITE, GRAY),
             Map.entry(GRAY_CONCRETE, ASPHALT), Map.entry(DEEPSLATE_TILES, ASPHALT), Map.entry(DEEPSLATE_BRICKS, ASPHALT), Map.entry(DIORITE, LIGHT), Map.entry(POLISHED_DIORITE, LIGHT),
             Map.entry(SMOOTH_SANDSTONE, SANDY), Map.entry(SANDSTONE, SANDY), Map.entry(WHITE_TERRACOTTA, PALE), Map.entry(PACKED_MUD, EARTHY), Map.entry(MUD_BRICKS, EARTHY),
-            Map.entry(BRICKS, TILED), Map.entry(GRANITE, TILED), Map.entry(WAXED_CUT_COPPER, ORANGE), Map.entry(MANGROVE_PLANKS, RED), Map.entry(DARK_OAK_PLANKS, BROWN), Map.entry(STONE_BRICKS, LAID), Map.entry(TUFF, BLENT));
+            Map.entry(BRICKS, TILED), Map.entry(GRANITE, TILED), Map.entry(WAXED_CUT_COPPER, ORANGE), Map.entry(MANGROVE_PLANKS, RED), Map.entry(DARK_OAK_PLANKS, BROWN), Map.entry(STONE_BRICKS, LAID), Map.entry(TUFF, BLENT), Map.entry(GRASS_BLOCK, LAWNS));
     /** The walls of towers. */
     private static final BlockState[] SHAFTS = {CLAY.defaultBlockState(), WHITE_CONCRETE.defaultBlockState(), LIGHT_GRAY_CONCRETE.defaultBlockState(), POLISHED_ANDESITE.defaultBlockState()};
 
@@ -148,7 +148,6 @@ final class CityGrain {
         }
         int nine = ((Math.floorMod(vx, 3) + 3 * Math.floorMod(vz, 3)) * times + plus) % 9;
         Block top = piece.top.getBlock();
-        if (piece == LAWN) return nine < 4 ? LAWN : nine < 7 ? MOSS : SHADE;
         if (piece == DUST) {
             // One thing for a neighbourhood, and another for some.
             long tone = mix(Math.floorDiv(x, CityPlots.ALIKE), Math.floorDiv(z, CityPlots.ALIKE), SALT_TONE);
