@@ -631,7 +631,8 @@ class FieldRulesTest {
     }
 
     @Test void aSavedStepShowsItsFieldsBlockFromFarOff() {
-        for (FieldRules.Crop crop : new FieldRules.Crop[] {FieldRules.Crop.RIPE, FieldRules.Crop.BEET, FieldRules.Crop.STUBBLE}) {
+        for (FieldRules.Crop crop : new FieldRules.Crop[] {FieldRules.Crop.RIPE, FieldRules.Crop.BEET, FieldRules.Crop.STUBBLE,
+                FieldRules.Crop.MAIZE, FieldRules.Crop.RAPESEED, FieldRules.Crop.FLAX}) {
             FieldRules rules = checkered(id(crop));
             int at = 200;
             while (stepped(rules, 100, at, false).plot().soil() == null || top(rules, 100, at, false, 1).top().is(Blocks.STRIPPED_OAK_WOOD)) at += 2;
@@ -639,33 +640,13 @@ class FieldRulesTest {
             LevelChunkSection cube = section();
             cube.setBlockState(3, 4, 3, plot.soil().defaultBlockState(), false);
             if (plot.plant() != null) cube.setBlockState(3, 5, 3, plot.plant(), false);
+            if (plot.above() != null) cube.setBlockState(3, 6, 3, plot.above(), false);
             assertTrue(FieldRules.mayShow(cube, 3 * 16 + 3), crop + " " + plot);
             assertTrue(FieldRules.saved(cube, 3 * 16 + 3, 4, () -> plot, () -> { throw new AssertionError("had its plot"); }), crop + " " + plot);
             assertEquals(plot.farTop(), cube.getBlockState(3, 4, 3), crop.name());
             assertTrue(cube.getBlockState(3, 5, 3).isAir(), crop.name());
+            assertTrue(cube.getBlockState(3, 6, 3).isAir(), crop.name());
         }
-    }
-
-    /** A square whose fields are read but not the shape of one that a tile cut. */
-    @Test void aShapeThatCannotBeHadIsTreatedAsTheSquareIs() {
-        var whole = new java.util.concurrent.atomic.AtomicBoolean();
-        FieldRules.Areas areas = (south, west, north, east) -> new FieldRules.Lookup() {
-            @Override public FieldShapes.Hit at(double latitude, double longitude) {
-                return new FieldShapes.Hit(id(FieldRules.Crop.RIPE), NORMANDY, 40, false);
-            }
-            @Override public void settle() {
-                if (!whole.get()) throw new MissingTerrainException("the next tile is not to be had");
-            }
-        };
-        // Offline nothing will come: the square's fields are drawn with the fixed answer.
-        assertEquals(Blocks.FARMLAND, plot(new FieldRules(areas, false, GRID), 1).top().getBlock());
-        FieldRules online = new FieldRules(areas, true, GRID);
-        long[] now = {1_000_000};
-        online.clock = () -> now[0];
-        assertThrows(FieldRules.Missing.class, () -> plot(online, 1));
-        whole.set(true);
-        now[0] += FieldRules.LONGEST_PAUSE;
-        assertEquals(Blocks.FARMLAND, plot(online, 1).top().getBlock());
     }
 
     @Test void aStepKeepsItsGroundWhereATallCropStandsBelow() {

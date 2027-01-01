@@ -270,9 +270,6 @@ final class FieldRules {
 
         /** The same, looking for the field's edge no further than this. */
         default FieldShapes.Hit at(double latitude, double longitude, double reachMetres) { return at(latitude, longitude); }
-
-        /** As {@link FieldShapes.Area#settle}: run by the square's load, never by whoever asks about a column. */
-        default void settle() {}
     }
 
     private static final Lookup NOTHING = (latitude, longitude) -> FieldShapes.Hit.NONE;
@@ -383,8 +380,6 @@ final class FieldRules {
     private final boolean online;
     private final GlobeProjection grid;
     private final RotatingCache<Long, Lookup> cells = new RotatingCache<>(MOST_CELLS);
-    /** Squares whose fields were read but not the shapes of all that tiles cut, for ground made without waiting. */
-    private final ConcurrentHashMap<Long, Lookup> partial = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Loading> loading = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Failure> failures = new ConcurrentHashMap<>();
     /** How often each square's file did not read. */
@@ -890,16 +885,16 @@ final class FieldRules {
             return tilled || crop;
         }
         // A step's own block, where the field put it: from far off the field's block, as on generated ground, and no tuft.
-        if (step && soil.is(decided.soil()) && decided.farTop() != null && !soil.is(decided.farTop().getBlock())) {
+        boolean dressed = step && soil.is(decided.soil()) && decided.farTop() != null && !soil.is(decided.farTop().getBlock());
+        if (dressed) {
             // A hedge's leaves still stand on it.
             cube.setBlockState(x, ground, z, decided.farTop().is(Blocks.OAK_LEAVES) ? grass() : decided.farTop(), false);
             if (foot <= 15 && decided.plant() != null && decided.plant().is(Blocks.SHORT_GRASS)
                     && cube.getBlockState(x, foot, z).is(Blocks.SHORT_GRASS)) {
                 cube.setBlockState(x, foot, z, Blocks.AIR.defaultBlockState(), false);
             }
-            return true;
         }
-        if (decided.plant() == null || !sown(decided.plant()) || soil != null && !tilled && !soil.is(decided.soil())) return false;
+        if (decided.plant() == null || !sown(decided.plant()) || soil != null && !tilled && !soil.is(decided.soil())) return dressed;
         boolean stood = false;
         // On the field's farmland, here or in the cube below, any crop goes, whatever was planted there since.
         if (stem && (tilled || soil == null && decided.soil() == Blocks.FARMLAND) && cube.getBlockState(x, foot, z).getBlock() instanceof CropBlock) {
@@ -919,9 +914,9 @@ final class FieldRules {
             stood = true;
         }
         // Harvested farmland keeps its field's colour; bare grass is left, unless its plant would be in the next cube.
-        boolean recolour = soil != null && (tilled || stood || unseen);
+        boolean recolour = !dressed && soil != null && (tilled || stood || unseen);
         if (recolour) cube.setBlockState(x, ground, z, decided.farTop(), false);
-        return stood || recolour;
+        return dressed || stood || recolour;
     }
 
     private static boolean sown(BlockState state) { return state.getBlock() instanceof CropBlock || fieldPlant(state); }
@@ -1009,28 +1004,23 @@ final class FieldRules {
         long key = key(row, column);
         Recent last = recent.get();
         Lookup lookup;
-        boolean passing = false;
         try {
             lookup = last != null && last.key == key ? last.lookup : cell(key, row, column, true);
         } catch (MissingTerrainException missing) {
             // Near ground waits and tries again, unless the host is away. What a far column makes for near ground is not
             // to be kept without fields: it goes on without them itself.
             if (now.column || !without(key)) throw new Missing(missing);
-            // For now no field, or one with a fixed long side, and nothing kept, so that the answer comes when the square does.
+            // No field for now, and nothing kept, so that the answer comes when the square does.
             now.missed = true;
             noted.lacks(unheard());
-            lookup = partial.get(key);
-            if (lookup == null) return FieldShapes.Hit.NONE;
-            passing = true;
+            return FieldShapes.Hit.NONE;
         }
-        if (!passing && (last == null || last.lookup != lookup)) recent.set(new Recent(key, lookup));
+        if (last == null || last.lookup != lookup) recent.set(new Recent(key, lookup));
         double reach = edged ? Math.min(FieldShapes.REACH, EDGE_BLOCKS * grid.groundMetresPerBlock(x + 0.5, z + 0.5)) : 0;
         FieldShapes.Hit hit = lookup.at(latitude, longitude, reach);
-        if (!passing) {
-            now.columns[slot] = packed;
-            now.hits[slot] = hit;
-            now.edged[slot] = edged;
-        }
+        now.columns[slot] = packed;
+        now.hits[slot] = hit;
+        now.edged[slot] = edged;
         return hit;
     }
 
@@ -1140,21 +1130,17 @@ final class FieldRules {
         // A hair wide, so that rounding never leaves one of the square's own points outside it.
         double hair = 1e-9;
         long began = clock.getAsLong(), replies = areas.replies();
-        // The square once read. Where only the shapes of cut fields fail, their fixed answers serve when nothing better will.
-        Lookup made = null;
         try {
-            made = areas.area(Math.max(-90, row * CELL - hair), column * CELL - hair,
+            Lookup made = areas.area(Math.max(-90, row * CELL - hair), column * CELL - hair,
                     Math.min(90, (row + 1) * CELL + hair), (column + 1) * CELL + hair);
-            made.settle();
             // Only what came over the network says the host is there: a square from the disk cache says nothing of it.
             if (replies < 0 || areas.replies() != replies) answered(true);
             failures.remove(key);
             unreadable.remove(key);
-            partial.remove(key);
             return made;
         } catch (MissingTerrainException missing) {
             // Offline nothing will ever come, so the ground stays as it was.
-            if (!online) return made == null ? NOTHING : made;
+            if (!online) return NOTHING;
             // A reply may have come before the failure.
             boolean heard = replies >= 0 && areas.replies() != replies;
             if (missing instanceof FieldShapes.Unreadable) {
@@ -1162,15 +1148,10 @@ final class FieldRules {
                 // Still broken after its tries: no fields here, and that is kept.
                 if (unreadable.merge(key, 1, Integer::sum) >= UNREADABLE_TRIES) {
                     failures.remove(key);
-                    partial.remove(key);
-                    return made == null ? NOTHING : made;
+                    return NOTHING;
                 }
             } else if (heard) answered(false);
             else silent(began);
-            if (made != null) {
-                if (partial.size() >= MOST_CELLS) partial.clear();
-                partial.put(key, made);
-            }
             failed(key, began, missing);
             throw missing;
         }

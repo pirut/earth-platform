@@ -7453,7 +7453,6 @@ public class EarthGenerator extends SurfaceGenerator {
                 return new FieldRules.Lookup() {
                     @Override public FieldShapes.Hit at(double latitude, double longitude) { return area.at(latitude, longitude); }
                     @Override public FieldShapes.Hit at(double latitude, double longitude, double reach) { return area.at(latitude, longitude, reach); }
-                    @Override public void settle() { area.settle(); }
                 };
             }
 
