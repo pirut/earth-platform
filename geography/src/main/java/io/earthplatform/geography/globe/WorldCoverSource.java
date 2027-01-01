@@ -331,13 +331,17 @@ public final class WorldCoverSource implements AutoCloseable {
         }
         byte[] held = blocks.held(key);
         byte[] decoded = held != null ? held : files.singleFlight(inFlight, key, () -> {
-            try { return readBlock(square, overview, index, header, level, patient); }
+            try {
+                byte[] read = readBlock(square, overview, index, header, level, patient);
+                // Before anyone can read it: whoever asks once the count has moved waits for this.
+                refusals.answered(square, key);
+                return read;
+            }
             catch (MissingTerrainException missing) { throw refusals.failed(square, key, missing); }
         }, "land cover block");
         synchronized (memory) {
             memory.putAndTrim(key, decoded, maxBlocksInMemory);
         }
-        refusals.answered(square, key);
         return decoded;
     }
 
@@ -358,8 +362,8 @@ public final class WorldCoverSource implements AutoCloseable {
         if (shared == null) {
             try {
                 Header read = readHeader(square);
-                mine.complete(read);
                 if (read != Header.REFUSED) refusals.answered(square, Refusals.HEAD);
+                mine.complete(read);
             }
             catch (Throwable thrown) {
                 Throwable failure = thrown instanceof MissingTerrainException missing ? refusals.failed(square, Refusals.HEAD, missing) : thrown;

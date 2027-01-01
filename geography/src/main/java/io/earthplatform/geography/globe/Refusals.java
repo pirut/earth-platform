@@ -60,7 +60,7 @@ final class Refusals {
         return refusal != null && now() - refusal.until < 0;
     }
 
-    /** Told once a piece's answer can be read by all; that the file is absent is an answer too. */
+    /** Told as a piece's answer comes, while whoever asks for it waits for it: once the count has moved, nobody is told of the refusal. That the file is absent is an answer too. */
     void answered(int file, long piece) {
         Refusal refusal = refused.get(file);
         if (refusal != null && (refusal.piece == piece ? refused.remove(file, refusal) : refusal.others.remove(piece))) arrivals.incrementAndGet();

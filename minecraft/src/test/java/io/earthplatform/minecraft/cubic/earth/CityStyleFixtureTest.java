@@ -194,7 +194,7 @@ class CityStyleFixtureTest {
         return out;
     }
 
-    private static List<int[]> cubes() {
+    static List<int[]> cubes() {
         List<int[]> out = new ArrayList<>();
         for (int cx = -5; cx <= 6; cx++) for (int cz = -1; cz <= 6; cz++) for (int cy = 3; cy <= 11; cy++)
             if ((cx + cz & 1) == 0) out.add(new int[]{cx, cy, cz});
@@ -286,8 +286,16 @@ class CityStyleFixtureTest {
 
     /** The views that show front doors, see CityHomeTest for what may differ in them. */
     private static final List<String> WITH_DOORS = List.of("near", "zoom", "far0", "compact0");
+    /** The views that show streets. Previews and the levels beyond are made without them. */
+    private static final List<String> WITH_STREETS = List.of("near", "zoom", "far0", "far1", "far2", "far3", "compact0", "compact1", "compact2", "compact3");
 
-    @Test void streetsV4IsHorizonV3ButForItsHomes() throws Exception {
+    /** A streets-v4 city with the streets of horizon-v3. */
+    static CityEarthGenerator withoutStreets(CityEarthGenerator city) throws Exception {
+        field(CityEarthGenerator.class, "streets").set(city, null);
+        return city;
+    }
+
+    @Test void streetsV4IsHorizonV3ButForItsHomesAndStreets() throws Exception {
         try (var map = land()) {
             for (boolean furnished : new boolean[]{false, true}) {
                 Path town = save.resolve("town-" + furnished);
@@ -295,13 +303,21 @@ class CityStyleFixtureTest {
                 else writeTown(town);
                 var v3 = digests(city(map, town, CityEarthGenerator.Style.HORIZON_V3));
                 CityEarthGenerator streets = city(map, town, CityEarthGenerator.Style.STREETS_V4);
+                // CityRoofTest has those.
+                streets.regionalRoofs = false;
                 var v4 = digests(streets);
-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,skyline="), v4.remove("stamp"));
+                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,roofs=v1,skyline=") + ",streets=v1", v4.remove("stamp"));
                 assertEquals(2 + 3 * 9, v3.size());
-                assertEquals(1, buildings(streets).stream().filter(b -> b.home).count(), "the low lot");
-                for (String part : WITH_DOORS) assertNotEquals(v3.get(part), v4.get(part), part);
+                // Homes change the views that show their doors, with the old streets.
+                CityEarthGenerator homes = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));
+                homes.regionalRoofs = false;
+                var doors = digests(homes);
+                doors.remove("stamp");
+                assertEquals(1, buildings(homes).stream().filter(b -> b.home).count(), "the low lot");
+                for (String part : WITH_DOORS) assertNotEquals(v3.get(part), doors.get(part), part);
                 // With its home made an ordinary building nothing at all is different.
-                CityEarthGenerator plain = city(map, town, CityEarthGenerator.Style.STREETS_V4);
+                CityEarthGenerator plain = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));
+                plain.regionalRoofs = false;
                 digests(plain);
                 for (CityBuilding b : buildings(plain)) HOME.set(b, false);
                 for (CityBuilding b : buildings(plain)) for (Field rooms : List.of(ROOMS, OWN)) rooms.set(b, null);
@@ -309,12 +325,46 @@ class CityStyleFixtureTest {
                 var without = digests(plain);
                 without.remove("stamp");
                 assertEquals(v3, without, "furnished " + furnished);
-                v3.keySet().removeAll(WITH_DOORS);
-                v4.keySet().removeAll(WITH_DOORS);
+                var rest = new java.util.TreeMap<>(v3);
+                rest.keySet().removeAll(WITH_DOORS);
+                doors.keySet().removeAll(WITH_DOORS);
+                assertEquals(rest, new java.util.TreeMap<>(doors), "homes, furnished " + furnished);
+                // The streets change every mapped level, and nothing else.
+                for (String part : WITH_STREETS) assertNotEquals(v3.remove(part), v4.remove(part), part);
+                assertEquals(9 + 2 * 5, v3.size());
                 assertEquals(v3, v4, "furnished " + furnished);
                 Set<CityUse> uses = new TreeSet<>();
                 for (CityBuilding b : buildings(streets)) uses.add(b.use);
                 assertEquals(furnished ? Set.of(CityUse.EDUCATION, CityUse.LODGING, CityUse.HOME) : Set.of(CityUse.HOME, CityUse.UNKNOWN), uses);
+            }
+        }
+    }
+
+    /** Near and far, a bridge of streets-v4 is block for block the bridge of horizon-v3, also over uneven ground. */
+    @Test void bridgesDoNotKnowAboutStreets() throws Exception {
+        writeTown(save);
+        CityFixture.write(save, 8192, 8192, CityFixture.join(CityFixture.road("", "primary", 0, 120, 260, 120),
+                CityFixture.road("bridge", "primary", 60, 10, 60, 260)));
+        var make = CityEarthGenerator.class.getDeclaredMethod("make", int.class, int.class, int.class);
+        make.setAccessible(true);
+        Field cells = field(CityPlan.class, "cells"), bridge = field(CityPlan.Cell.class, "bridge"), deck = field(CityPlan.Cell.class, "deck");
+        try (var map = new EarthShorelineTest.SyntheticWorld(biomes, -.2, .2,
+                (x, z) -> 40 + 14 * Math.sin((x + 22264) / 7.0) + 14 * Math.sin((z + 22264) / 9.0), (x, z) -> WorldCoverSource.BUILT_UP)) {
+            CityEarthGenerator streets = city(map, save, CityEarthGenerator.Style.STREETS_V4), old = withoutStreets(city(map, save, CityEarthGenerator.Style.STREETS_V4));
+            for (int level = 0; level <= 3; level++) {
+                int seen = 0;
+                for (int cx = 0; cx <= 4 >> level; cx++) for (int cz = -1; cz <= 10 >> level; cz++) {
+                    CityPlan now = (CityPlan) make.invoke(streets, cx, cz, level), then = (CityPlan) make.invoke(old, cx, cz, level);
+                    for (int i = 0; i < 256; i++) {
+                        Object a = now == null ? null : ((Object[]) cells.get(now))[i], b = then == null ? null : ((Object[]) cells.get(then))[i];
+                        boolean bridged = b != null && bridge.get(b) != null;
+                        assertEquals(bridged, a != null && bridge.get(a) != null, level + ": " + cx + " " + cz + " " + i);
+                        if (!bridged) continue;
+                        seen++;
+                        assertEquals(deck.getInt(b), deck.getInt(a), level + ": " + cx + " " + cz + " " + i);
+                    }
+                }
+                assertTrue(seen > 15, "level " + level + ": " + seen);
             }
         }
     }
@@ -328,7 +378,7 @@ class CityStyleFixtureTest {
                 String v1 = city.farFingerprint();
                 city.enableShoreV2();
                 assertTrue(v1.contains("shore=v1"), v1);
-                assertEquals(v1.replace("shore=v1", "shore=v2.4"), city.farFingerprint());
+                assertEquals(v1.replace("shore=v1", "shore=v2.5"), city.farFingerprint());
             }
         }
     }
