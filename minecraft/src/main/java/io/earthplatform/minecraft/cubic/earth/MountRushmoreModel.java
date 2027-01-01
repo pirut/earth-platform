@@ -22,21 +22,73 @@ final class MountRushmoreModel {
 
     static LandmarkModel whole() {
         Builder b = new Builder(-58, 36, -62, 8, -14, 62);
-        int rock = b.matter(Blocks.STONE), rough = b.matter(Matter.of(Blocks.ANDESITE, Blocks.STONE, 1)), stained = b.matter(Matter.of(Blocks.TUFF, Blocks.STONE, 1));
+        // Weathered granite is a light gray, paler where flakes have come off it, and dark only in its cracks and where water runs down.
+        int rock = b.matter(Matter.of(Blocks.ANDESITE, Blocks.ANDESITE, 2)), pale = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.ANDESITE, 2)), fresh = b.matter(Matter.of(Blocks.DIORITE, Blocks.SMOOTH_STONE, 1));
+        int crack = b.matter(Matter.of(Blocks.TUFF, Blocks.ANDESITE, 1)), stained = b.matter(Matter.of(Blocks.STONE, Blocks.ANDESITE, 1));
         int rubble = b.matter(Matter.of(Blocks.COBBLESTONE, Blocks.ANDESITE, 1));
         // Freshly cut granite is far paler than what has weathered.
         int face = b.matter(Matter.of(Blocks.POLISHED_DIORITE, Blocks.POLISHED_DIORITE, 6)), soft = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.SMOOTH_STONE, 7)), shade = b.matter(Matter.of(Blocks.POLISHED_ANDESITE, Blocks.POLISHED_ANDESITE, 8));
         LandmarkModel.Paint weathered = (x, y, z) -> {
-            // Dark water stains run down it.
-            double streak = Math.sin(x*.9 + Math.sin(y*.21)*1.6) + .5*Math.sin(x*2.3 + 1);
-            return streak > .95 ? stained : streak < -.5 ? rough : rock;
+            if (cracked(x, y, z)) return crack;
+            double streak = Math.sin(x*.9 + Math.sin(y*.21)*1.6) + .5*Math.sin(x*2.3 + 1), flake = flake(x, y);
+            return streak > 1.25 ? stained : flake > .75 ? fresh : flake > -.15 ? pale : rock;
         };
-        // The rubble, at the slope that blasted rock comes to rest at.
-        b.add(-58, 36, -62, -16, 8, 62, (x, y, z) -> y < rubble(x, z), (x, y, z) -> Math.sin(x*1.7 + z*.6)*Math.sin(z*1.3 - x*.4) > .25 ? rough : Math.sin(x*.8 - z*1.9) > .7 ? rock : rubble);
-        b.add(-58, 36, -48, 8, -14, 40, (x, y, z) -> y < top(x, z) && z < wall(x) + Math.max(0, CHIN-y)*.2 + Math.sin(x*.55 + y*.3)*.7, weathered);
+        // The rubble, at the slope that blasted rock comes to rest at: blocks of the same granite, some of them as large as a hut.
+        b.add(-58, 36, -62, -13, 8, 62, (x, y, z) -> y < rubble(x, z) + boulder(x, z), (x, y, z) -> {
+            if (y > rubble(x, z) - .5 && boulder(x, z) > 0) return flake(x*3, z*3) > 0 ? fresh : pale;
+            return Math.sin(x*1.7 + z*.6)*Math.sin(z*1.3 - x*.4) > .25 ? rock : Math.sin(x*.8 - z*1.9) > .55 ? pale : Math.sin(x*1.1 + z*2.3) > .8 ? stained : rubble;
+        });
+        b.add(-58, 36, -48, 8, -14, 40, (x, y, z) -> y < top(x, z) && z < wall(x) + Math.max(0, CHIN-y)*.2 + Math.sin(x*.55 + y*.3)*.7 - (cracked(x, y, z) ? 1 : 0), weathered);
         chest(b, face, soft, shade);
         for (int i = 0; i < HEADS.length; i++) head(b, i, face, soft, shade);
+        afar(b);
         return b.yard(MountRushmoreModel::yard).build();
+    }
+
+    /**
+     * What tells four heads from one pale rock in voxels of 2 to 8 m, where a feature is hardly larger than a voxel and the paler matter
+     * would win: the dark between two heads, and in the finer ones the shadow under each brow. Neither changes where the stone is.
+     */
+    private static void afar(Builder b) {
+        int gap = b.matter(Matter.thin(Blocks.STONE, Blocks.TUFF, 1, 1)), eye = b.matter(Matter.thin(Blocks.POLISHED_ANDESITE, Blocks.DEEPSLATE, 1, 1));
+        for (int i = 1; i < HEADS.length; i++) {
+            double x = (HEADS[i-1][0] + HEADS[i][0])/2, z = wall(x), front = Math.max(HEADS[i-1][1], HEADS[i][1]) + 4, low = CHIN - 1, high = CHIN + HEAD - 3.5;
+            // As far out as the cheek of the one that stands further forward, or that would hide it.
+            for (double out = z-3; out <= Math.max(z+4, front); out++) {
+                b.line(x, low, out, x, high, out, gap, 2, 8);
+                // Jefferson's cheek is turned over this one.
+                if (i == ROOSEVELT) b.line(x-1.2, low, out, x-1.2, high, out, gap, 4, 4).line(x+1.2, low, out, x+1.2, high, out, gap, 4, 4);
+            }
+        }
+        for (int i = 0; i < HEADS.length; i++) {
+            double[] h = HEADS[i];
+            double turn = Math.toRadians(h[2]), sin = Math.sin(turn), cos = Math.cos(turn), y = CHIN - h[3] + 11;
+            for (int s = -1; s <= 1; s += 2) {
+                double u = s*3.3, out = surface(i, u, 11) - .3, in = out - 3.5;
+                b.line(h[0] + u*cos + out*sin, y, h[1] - u*sin + out*cos, h[0] + u*cos + in*sin, y, h[1] - u*sin + in*cos, eye, 2, 4);
+            }
+        }
+    }
+
+    /** Granite splits along steep joints a few metres apart and along fewer level ones, none of them quite straight. */
+    private static boolean cracked(double x, double y, double z) {
+        double steep = x + Math.sin(y*.23 + x*.1)*1.4 + Math.sin(y*.07)*2 + (z-20)*.15, level = y + Math.sin(x*.19)*1.8 + Math.sin(x*.47 + 2)*.8;
+        int plate = (int) Math.floor(steep/5.5), storey = (int) Math.floor(level/7.5 + (plate*7 % 5)*.21);
+        boolean upright = steep - plate*5.5 < 1.15 && Math.sin(plate*2.7 + y*.16) > -.55;
+        return upright || level/7.5 + (plate*7 % 5)*.21 - storey < .14 && Math.sin(plate*1.9 + storey*2.3) > -.2;
+    }
+    /** How freshly a place on the cliff has flaked, from about -1.5 to 1.5. */
+    private static double flake(double x, double y) { return Math.sin(x*.42 + Math.sin(y*.33)*1.3) * Math.cos(y*.37 + x*.13) + .5*Math.sin(x*1.3 + y*.9); }
+    /** How high a single block lies over the rest of the rubble, or nothing. */
+    private static double boulder(double x, double z) {
+        double best = 0;
+        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+            int cx = (int) Math.floor(x/7) + i, cz = (int) Math.floor(z/7) + j, pick = Math.floorMod(cx*73 + cz*151 + cx*cz*31, 11);
+            if (pick > 4) continue;
+            double mx = (cx + .3 + pick*.1)*7, mz = (cz + .7 - pick*.09)*7, size = 1.1 + pick*.38;
+            if (Math.max(Math.abs(x-mx + (z-mz)*.35), Math.abs(z-mz - (x-mx)*.35)) < size*.75) best = Math.max(best, size*.95);
+        }
+        return z > wall(x) + 4 ? best : 0;
     }
 
     /** How far out the wall between and behind the heads is. To both sides it goes back into the mountain. */

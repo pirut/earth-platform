@@ -588,6 +588,7 @@ final class FarTrip implements AutoCloseable {
                 case "asked" -> new Long2IntOpenHashMap();
                 case "tick" -> ticks;
                 case "out" -> new FarRenderer.PlanResult();
+                case "sights" -> java.util.List.of();
                 case "held" -> get("plannerHeld");
                 case "asks" -> !CubicClient.inReplay();
                 default -> types[i] == int.class ? (Object) 0 : types[i] == double.class ? (Object) 0.0 : types[i] == float.class ? (Object) 0F

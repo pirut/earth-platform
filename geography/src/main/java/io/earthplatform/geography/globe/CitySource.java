@@ -31,6 +31,7 @@ public final class CitySource {
     private final RegionLookup regions;
     private final RotatingCache<Long, Index> indices = new RotatingCache<>(24);
     private final ConcurrentHashMap<Long, CompletableFuture<Index>> inflight = new ConcurrentHashMap<>();
+    private final RotatingCache<Long, List<CityTurbines.Pole>> poles = new RotatingCache<>(256);
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(indices::shed);
 
     /**
@@ -336,6 +337,46 @@ public final class CitySource {
         Map<Long, Building> buildings = new LinkedHashMap<>();
         read(x, z, width, buildings, null, null);
         return List.copyOf(buildings.values());
+    }
+
+    /** A wind turbine of the map: the middle of its foot, and the height the map gives it. */
+    public record Turbine(long id, double latitude, double longitude, int height) {}
+
+    /** The wind turbines whose foot is within so many blocks of a square, in one order. */
+    public List<Turbine> turbines(int x, int z, int width, int reach) {
+        List<Turbine> found = new ArrayList<>(0);
+        Set<Long> seen = new HashSet<>();
+        int span = width + 2 * reach;
+        for (int j = 0; j < span + 64; j += 64) for (int i = 0; i < span + 64; i += 64) {
+            GeoPoint p = projection.tryGeographic(x - reach + Math.min(i, span - 1) + .5, z - reach + Math.min(j, span - 1) + .5);
+            if (p == null || Math.abs(p.latitude()) > MercatorGrid.MAX_LATITUDE) continue;
+            int tx = (int) Math.floor((p.longitude() + 180) * SIDE / 360);
+            int ty = (int) Math.floor((.5 - Math.log(Math.tan(Math.PI / 4 + Math.toRadians(p.latitude()) / 2)) / (2 * Math.PI)) * SIDE);
+            if (ty < 0 || ty >= SIDE || !seen.add(CityTurbines.key(tx, ty))) continue;
+            for (CityTurbines.Pole pole : poles(CityTurbines.key(tx, ty))) {
+                double u = (pole.tx * (double) EXTENT + pole.x) / WORLD - .5, v = (pole.ty * (double) EXTENT + pole.y) / WORLD - .5;
+                double latitude = Math.toDegrees(Math.atan(Math.sinh(-2 * Math.PI * v))), longitude = GeoPoint.wrapLongitude(u * 360);
+                double[] at = projection.toBlock(latitude, longitude);
+                // The world goes on past the 180th meridian. This is the copy by the square.
+                if (at != null && projection.wrapsEastWest()) {
+                    double around = projection.worldWidthBlocks();
+                    at[0] += around*Math.rint((x + width/2.0 - at[0])/around);
+                }
+                if (at == null || at[0] < x - reach || at[1] < z - reach || at[0] >= x + width + reach || at[1] >= z + width + reach) continue;
+                if (CityTurbines.turbine(pole, key -> tiles.at((int) (key >> 32), (int) key).tile(), this::poles))
+                    found.add(new Turbine(pole.id(), latitude, longitude, pole.height));
+            }
+        }
+        found.sort(Comparator.comparingLong(Turbine::id));
+        return found;
+    }
+
+    private List<CityTurbines.Pole> poles(long key) {
+        List<CityTurbines.Pole> known = poles.get(key);
+        if (known != null) return known;
+        int tx = (int) (key >> 32), ty = (int) key;
+        List<CityTurbines.Pole> made = CityTurbines.poles(tx, ty, tiles.at(tx, ty).tile()), raced = poles.putIfAbsent(key, made);
+        return raced == null ? made : raced;
     }
 
     private static long key(int x, int z) { return ((long) x << 32) ^ (z & 0xffffffffL); }

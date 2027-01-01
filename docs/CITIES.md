@@ -20,6 +20,8 @@ Homes have rooms: a front door on the street, a hall, kitchen, living room, bedr
 
 These are drawings made from the generated blocks, not game screenshots.
 
+Wind farms have turbines: a slim white tower that tapers, a nacelle and three still blades, all of plain concrete, with every one facing west. They are drawn from the same model near by and at far levels 1–3, where single buildings are drawn. The map tiles do not say what is a turbine. Some mappers drew the foot of each one as a building with a height, which used to give a bare pole. Such a pole becomes a turbine only if it is round, 45 to 260 m high, 2 to 10 m wide and 12 to 55 times as high as it is wide, has no colour of its own but white, has at most four buildings within 150 m, and stands 150 to 1,500 m from another one like it of the same height, give or take 3 %. That leaves chimneys, masts and lighthouses alone, and also a turbine that stands by itself. The blade tips reach the height on the map. Most wind farms, such as those in Flevoland, at Tehachapi and at Altamont, are not in the tiles as buildings at all, so nothing stands there.
+
 Its distant skyline (far levels 4–8 and quick previews) uses measured building heights from DLR's [WSF 3D](https://download.geoservice.dlr.de/WSF3D/files/global/) map, one value for each cell of about 90 m, so Midtown has towers and Edam does not. The map is from about 2012, it doesn't say which building in a cell is the tall one, and the lots drawn in a cell are made up around its value. Built-up land the map doesn't have is drawn as a small town, 4 to 7 blocks tall. Until the heights of a place have arrived, its far terrain shows the `horizon-v3` skyline, and is made again when they have. DLR's server can be slow. With it out of reach, or offline without a cache, distant cities keep that older skyline; everything else is as usual. A world with more than about 19 projected metres to a block keeps it at the farthest levels for good, as the map is too fine to read there; on the Dymaxion projection that starts at about 3.6 metres to a block. Between 81° north and 81° south each far level then has measured heights in every place or in none; nearer the poles a few places can keep the older skyline.
 
 ![New York from the harbour, drawn offline: the old skyline, the new one and the mapped buildings](images/skyline-new-york-harbour.png)
@@ -125,7 +127,7 @@ The map has no shape for some famous things. In a new world with Cities & Roads 
 | Sydney Opera House | `/earth goto -33.8590 151.2140` | Sea level, on a podium of its own with the paved broadwalk and forecourt of Bennelong Point round it, in place of the flat block the map gives. |
 | Stonehenge | `/earth goto 51.1785 -1.8270` | The ground at its middle, each stone where OpenStreetMap's outlines have it: the ring with six of its lintels, three whole trilithons, the fallen stones, and the Heel Stone 77 m out. The city tiles have no shape there. |
 | Ahu Tongariki, Easter Island | `/earth goto -27.1257 -109.2776` | Fifteen moai of 5.6 to 8.7 m on their platform, one with a red topknot, looking inland with their backs to the sea, on open grass for 400 m round. |
-| Mount Rushmore | `/earth goto 43.8778 -103.4565` | The slope of the elevation data, held at the ridge behind the heads. The model brings the wall that slope lacks: four heads 18 m high in pale fresh-cut granite come out of it, Washington with his lapels, Jefferson, Roosevelt with mustache and glasses and Lincoln with his beard, with the blasted rubble below, which runs out into the slope. They look southeast; rock that is higher stays. |
+| Mount Rushmore | `/earth goto 43.8778 -103.4565` | The slope of the elevation data, held at the ridge behind the heads. The model brings the wall that slope lacks: four heads 18 m high in pale fresh-cut granite come out of light gray, cracked granite, Washington with his lapels, Jefferson, Roosevelt with mustache and glasses and Lincoln with his beard, with the blasted rubble below, which runs out into the slope. They look southeast; rock that is higher stays. |
 | Hollywood Sign | `/earth goto 34.1320 -118.3214` | Nine white letters 13.7 m high, each on posts on its own piece of the slope. |
 | Tokyo Tower | `/earth goto 35.6575 139.7470` | The ground at its middle: 333 m of orange and white lattice with both decks and the building at its foot, in place of the map's 130 m. |
 | Pyramids of Khufu, Khafre and Menkaure, Giza | `/earth goto 29.9750 31.1345` | Stepped pyramids with the sides and heights they have today, 138.5, 136.4 and 61 m, in place of the map's boxes. Khafre's keeps its smooth casing at the tip. The old way into Khufu's is a niche 17 m up and 7.3 m east of the middle of its north side, under two pairs of great leaning blocks, and the one visitors use is an opening lower down in the middle. |
@@ -151,13 +153,26 @@ Far terrain is drawn in voxels of 2, 4, 8 m and more. A voxel used to be filled 
 - **Bands of paint take turns.** Where a voxel is about as high as one of Tokyo Tower's bands, its rows are orange and white in turn, not whichever has a little more.
 - **Notches fill.** Small cuts, as those under a moai's chin, are only there in blocks of a metre. Coarser voxels would show them as gaps.
 
-Each model says at which size its strokes end: 8 m voxels for the stones and the moai, 16 m for the letters, 64 m for the tower. All of it is worked out for a whole landmark at once from its place alone, so it does not matter which part is asked for first. Up to about a kilometre the sign can be read. At 8 m a whole letter is one or two voxels wide, so from 2 km it is a broken row of white slabs, and at 32 m, from 6 km, the sign, Stonehenge and the moai are gone.
+Each model says at which size its strokes end: 8 m voxels for the stones and the moai, 16 m for the letters, 64 m for the tower. All of it is worked out for a whole landmark at once from its place alone, so it does not matter which part is asked for first. At 8 m a whole letter is one or two voxels wide and the sign is a broken row of white slabs, and at 32 m the sign, Stonehenge and the moai are gone.
+
+**Landmarks are drawn finer than the ground round them.** The far view picks the size of its voxels by distance alone: 8 m from 1.4 km on, 32 m from 5.6 km on. People look at the Hollywood Sign from Griffith Observatory, 2.6 km away, where that made four white lumps of it. So the server tells each player where the landmarks are, and the far view draws the few columns they stand in as if they were nearer: four times as near for the sign, twice for all others. The pyramids are large and plain and need none of it. `finer` and `seen` in a landmark's line in `Landmark.ALL` say how much and how far from its middle. It costs a landmark in sight 4 to 60 columns more, and the Opera House up to 100 from a kilometre away, where the far view holds 17,000. Where there is no landmark it costs nothing.
+
+The sign is now drawn in voxels of 2 m from the observatory, and from 6 km it is a dashed white line of the right length. On a screen 1080 pixels high it is only about four pixels high from the observatory, so some strokes still fall between pixels there. Through a spyglass or on a 4K screen the word is plain.
+
+![The Hollywood Sign from Griffith Observatory and from 6.3 km, before and now](images/landmarks/hollywood-sign-sight.png)
+
+Mount Rushmore's heads lie side by side in the same pale rock, and the paler matter won every voxel. Two kinds of strokes now keep them apart: the dark between two heads, in voxels up to 8 m, and the shadow under each brow, up to 4 m.
+
+![Mount Rushmore from 1 to 4.5 km, before and now](images/landmarks/mount-rushmore-sight.png)
 
 Blocks can be larger than a metre too. In a world whose home is far from the equator, places nearer to it are drawn at more metres a block, 1.33 at the sign for a home at 51.5° N. Letters and stones thinner than such a block are drawn by their strokes from just over a metre a block on, so none of them is lost near by.
 
 ![The Hollywood Sign at 1.33 m a block, as blocks and in the finest voxels](images/landmarks/hollywood-sign-coarse.png)
 
-Small statues have a rule of their own near by: a moai is three blocks wide, and at the 34 degrees its platform lies at to the blocks its face would come out broken. So each stands on the middle of a block and looks the nearest of eight ways, 11 degrees off the real one. Where two would then share a side, one moves over by a block.
+Statues have a rule of their own near by, where a block is between 0.75 and 1.34 m: a model can give them block by block, with stairs, slabs and walls for what is smaller than a block. That is how each moai has a brow over deep eyes, a nose, lips, a chin that stands out over the chest, ears, and arms at the sides of a body wider than its head, and how the Sphinx has narrow eyes and a striped headcloth that slopes out to its shoulders. Stairs know only four ways, so the moai look due west, 34 degrees off the real 304. Their platform keeps its real direction. Each stands on the middle of a block, and where two would share a side, one moves over by a block. In worlds of another scale they are sampled as everything else is.
+
+![Moai from the land and face on](images/landmarks/ahu-tongariki-faces.png)
+![The Sphinx's head](images/landmarks/great-sphinx-face.png)
 
 ![The Hollywood Sign as blocks and from 500 m, 1, 2 and 6 km, before and now](images/landmarks/hollywood-sign-views.png)
 ![Stonehenge, before and now](images/landmarks/stonehenge-views.png)
@@ -173,7 +188,7 @@ These are drawings too, all at one size, so what is far away is enlarged as by a
 
 A landmark is left out where the world's ground is coarser than 2.5 m a block at its place, as heights stay real and it would be a pole there. The choice is saved as `earth.landmarks=v1`; worlds made before it have none, and `-Dearthplatform.earth.landmarks=false` makes a new one without. To add a landmark, write its model and give it a line in `Landmark.ALL`. `LandmarkBench` in the tests draws them.
 
-These drawings are made offline from the generated blocks and far voxels on the real ground. They are not screenshots:
+These drawings are made offline from the generated blocks and far voxels on the real ground. They are not screenshots. Those of Ahu Tongariki, Mount Rushmore and the Great Sphinx are older than the faces and the rock shown above:
 
 ![The Statue of Liberty from its front, its right, above and at an angle](images/landmarks/statue-of-liberty-near.png)
 ![Christ the Redeemer from his front, his right, above and at an angle](images/landmarks/christ-the-redeemer-near.png)
