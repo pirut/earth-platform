@@ -218,7 +218,7 @@ final class EarthShoreV2 {
     /** Metres from the water within which bare ground is beach. */
     static final double WIDEST = 250;
     /** Metres from the water within which bare ground among buildings is beach. */
-    private static final double TOWN_BEACH = 60;
+    private static final double TOWN_BEACH = 130;
     private static final short[] NO_SHORE = new short[0];
 
     private record Tile(int x, int z, int voxel, int asOf) {}
@@ -416,7 +416,7 @@ final class EarthShoreV2 {
         double[] f = last.get().planes;
         double steep = slope / 2.4;
         Kind kind = at(x, z, voxel, f) ? kind(x, z, y, voxel, steep, f) : wide(x, z, y, voxel, steep) ? Kind.DUNE : Kind.NONE;
-        return kind == Kind.NONE || kind != Kind.STONE && earth.sandless(x, z) ? null : earth.shoreSurface(x, z, y, steep, kind == Kind.STONE, kind == Kind.DUNE);
+        return kind == Kind.NONE || kind == Kind.DUNE && earth.sandless(x, z) || kind == Kind.BEACH && earth.blackShore(x, z, y) ? null : earth.shoreSurface(x, z, y, steep, kind == Kind.STONE, kind == Kind.DUNE);
     }
 
     private double wander(int x, int z) { return earth.shoreNoise(x / 97.0 + 7.7, z / 97.0 - 41.3); }
@@ -435,8 +435,10 @@ final class EarthShoreV2 {
         if (d + 25 * wander + 8 * fine + 6 * grain > widest(metres) - 37) return wide(x, z, y, voxel, steep) ? Kind.DUNE : Kind.NONE;
         boolean mapped = f[BARE] + 0.08 * wander + 0.06 * fine + 0.14 * grain > 0.5;
         if (!mapped && d > 14) return Kind.NONE;
-        // The first dunes are mapped as sand too. The beach ends at their foot, and grass takes over up their face.
-        if (d > 50 && Mth.clamp((f[RISE] - 4.4) / 1.6, 0, 1) * Mth.clamp((d - 50) / 30, 0, 1) > Mth.clamp(0.5 + 0.3 * wander + 0.25 * fine + 0.5 * grain, 0.1, 0.9)) return Kind.NONE;
+        // The first dunes are mapped as sand too. The beach ends at their foot, and grass takes over up their face,
+        // but a town's beach runs on to the promenade, as at Copacabana.
+        if (d > 50 && Mth.clamp((f[RISE] - 4.4) / 1.6, 0, 1) * Mth.clamp((d - 50) / 30, 0, 1) > Mth.clamp(0.5 + 0.3 * wander + 0.25 * fine + 0.5 * grain, 0.1, 0.9)
+                && !(seaward(x, z) >= 3 && promenade(x, z, voxel, metres))) return Kind.NONE;
         int code = earth.cover(x, z, voxel);
         double broad = voxel < 12 ? earth.broadSteep(x, z) : steep;
         boolean edge = y <= EarthGenerator.SEA + 2 && f[D] < 4;
@@ -458,12 +460,24 @@ final class EarthShoreV2 {
     }
 
     /**
-     * Whether bare ground away from the sea lies by water as open as the sea is: within about 90 blocks of a lake that runs on
-     * for {@value #SEAWARD}. A pond's, a pit's or a river's bare banks are none.
+     * Whether bare ground away from the sea lies by water as open as the sea is: within about 160 blocks of a lake that runs on
+     * for {@value #SEAWARD}. A pond's, a pit's or a river's bare banks are none,
+     * and neither is a lot in a town.
      */
-    boolean lakeBeach(int x, int z) {
+    boolean lakeBeach(int x, int z, int voxel) {
+        if (earth.cover(x, z, voxel) != WorldCoverSource.BARE || earth.inTown(x, z, voxel) || at(x, z, voxel, last.get().planes)) return false;
         double off = 14 * fine(x, z) + 8 * (earth.shoreGrain(x, z) - 0.5);
         return seaward(Mth.floor(x + off), Mth.floor(z - off)) >= 3;
+    }
+
+    /** Whether a town stands close behind a beach, where dunes would be. */
+    private boolean promenade(int x, int z, int voxel, double metres) {
+        int built = 0;
+        for (int k = 0; k < 16; k++) {
+            double angle = Math.PI * k / 8, reach = ((k & 1) == 0 ? 60 : 110) / metres;
+            if (earth.cover(Mth.floor(x + Math.cos(angle) * reach), Mth.floor(z + Math.sin(angle) * reach), voxel) == WorldCoverSource.BUILT_UP && ++built == 4) return true;
+        }
+        return false;
     }
 
     /** Whether built-up ground at the water's edge is the narrow end of a town's beach: bare ground close by, and the open sea before it. */

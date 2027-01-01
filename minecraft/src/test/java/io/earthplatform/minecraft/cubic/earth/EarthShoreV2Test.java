@@ -462,10 +462,11 @@ class EarthShoreV2Test {
             IntBinaryOperator town = (x, z) -> {
                 double in = (z - x) * Math.sqrt(0.5), along = (z + x) * Math.sqrt(0.5);
                 if (x > 1500) return WorldCoverSource.NO_DATA;
-                if (in < 0) return !harbour || in < -900 || Math.abs(along) < (in > -300 ? 300 : 40) ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP;
+                if (in < 0) return !harbour || in < -900 || Math.abs(along) < (in > -300 ? 300 : 110) ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP;
                 return in < 24 && Math.abs(along - 60) > 14 ? WorldCoverSource.BARE : WorldCoverSource.BUILT_UP;
             };
-            try (SyntheticWorld world = world((x, z) -> town.applyAsInt((int) x, (int) z) == WorldCoverSource.WATER || x > 1500 ? -3 : 1.5, town, true)) {
+            try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, 43.69, 7.26, (x, z) -> town.applyAsInt((int) x, (int) z) == WorldCoverSource.WATER || x > 1500 ? -3 : 1.5, town)) {
+                pin(world.generator, true);
                 Square s = square(world, -256, -128, 512, level);
                 int sand = 0, all = 0, houses = 0, edge = 0, edges = 0;
                 for (int k = 0; k < s.n * s.n; k++) {
@@ -474,14 +475,34 @@ class EarthShoreV2Test {
                     if (s.wet(k) || in < 0 || in > 120 || Math.abs(along) > 120) continue;
                     boolean gap = Math.abs(along - 60) < 8;
                     if (gap && in < 5) { edges++; if (s.sand(k)) edge++; }
-                    if (Math.abs(along - 60) > 24 && in > 6 && in < 16) { all++; if (s.sand(k)) sand++; }
+                    if (Math.abs(along - 60) > 24 && in > 10 && in < 18) { all++; if (s.sand(k)) sand++; }
                     if (in > 50) { houses++; assertTrue(!s.sand(k), "sand among houses " + in + " blocks in, level " + level); }
                 }
                 String at = "level " + level + ": " + sand + " of " + all + ", where the town comes to the water " + edge + " of " + edges;
                 assertTrue(all > 1000 >> 2 * level && houses > all && edges > 2, at);
-                // The land cover's edge wanders, so a few columns are not among buildings at all.
-                if (harbour) assertTrue(sand < 0.05 * all && edge < 0.1 * edges, "sand on a quay, " + at);
+                // Ground among buildings takes what grows wild near by, here sand in patches.
+                if (harbour) assertTrue(sand < 0.5 * all && edge < 0.1 * edges, "sand on a quay, " + at);
                 else assertTrue(sand > 0.9 * all && (level > 0 || edge > 0.5 * edges), at);
+            }
+        }
+    }
+
+    /** Lake Michigan's beaches went back to grass, as cleared land does. A pond's bare bank still does. */
+    @Test
+    void wideLakeHasABeachAndAPondHasNone() throws Exception {
+        for (int wide : new int[] {6000, 400}) for (int level : new int[] {0, 2}) {
+            IntBinaryOperator lake = (x, z) -> x > 0 && x < wide && Math.abs(z) < wide / 2 ? WorldCoverSource.WATER : x > -50 && x <= 0 ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND;
+            try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, 43.05, -86.25, (x, z) -> x > 0 && x < wide && Math.abs(z) < wide / 2 ? 176 : 178, lake)) {
+                pin(world.generator, true);
+                Square s = square(world, -128, -64, 256, level);
+                int all = 0, sand = 0;
+                for (int k = 0; k < s.n * s.n; k++) {
+                    int dx = s.x(k) - world.homeX;
+                    if (s.wet(k) || dx > -14 || Math.abs(s.z(k) - world.homeZ) > 128) continue;
+                    if (dx > -36) { all++; if (s.sand(k)) sand++; }
+                    else if (dx < -64) assertTrue(!s.sand(k), "sand on grass at " + dx);
+                }
+                assertTrue(all > 1000 >> 2 * level && (wide > 1000 ? sand > 0.9 * all : sand == 0), "lake of " + wide + ", level " + level + ": " + sand + " of " + all);
             }
         }
     }

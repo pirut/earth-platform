@@ -212,7 +212,7 @@ public class EarthGenerator extends SurfaceGenerator {
     /** V2's rules and {@link MountainGround}: quiet glaciers, and no orange sheets of soil in summer-dry country. */
     public static final String RELIEF_V3 = "v3";
     public static final String SHORE_V1 = "v1";
-    /** Experimental: v1's rules and {@link EarthShoreV2}. Never a default, and may change until its first public release. */
+    /** V1's rules and {@link EarthShoreV2}, and what new worlds get. Its look may change until its first public release, and never after. */
     public static final String SHORE_V2 = "v2";
     /** The floor of the sea and of wide lakes: one for every level and without the data's own edges ({@link SeaFloor}). */
     public static final String SEA_FLOOR_V1 = "v1";
@@ -7988,6 +7988,11 @@ public class EarthGenerator extends SurfaceGenerator {
     GlobalElevation shoreElevation(int voxel) { return elevation(zoom(Math.max(1, Integer.numberOfTrailingZeros(voxel))), voxel); }
     /** Whether sand does not belong on a column: on young volcanoes, where no mod brings black sand. */
     boolean sandless(int x, int z) { return volcanic(x, z) && !modded.hasBlackSand(); }
+    /**
+     * Whether a beach is black down to the water, as Iceland's are. The rock map shows lava of any age, and the pale sand of warm
+     * volcanic coasts, as Hong Kong's or Hawaii's, is none of its own: there the edge stays sand.
+     */
+    boolean blackShore(int x, int z, int y) { return local(x, z, y).temperature() < 8 && sandless(x, z); }
     double metresPerBlock(double x, double z) { return grid.groundMetresPerBlock(x, z); }
     double shoreNoise(double x, double z) { return patches.getValue(x, z); }
     /** A column's own number from 0 to 1. */
@@ -8038,7 +8043,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * How many of sixteen lines from a place by the shore come to water within 96 blocks and then run over water alone as far
+     * How many of sixteen lines from a place by the shore come to water within 160 blocks and then run over water alone as far
      * as {@code reach} blocks: none to two in a harbour, half or so on a beach.
      */
     int seaward(double x, double z, int reach) {
@@ -8052,7 +8057,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 long[] mask = coverWater(Math.floorDiv(sx, WATER_SAMPLES), Math.floorDiv(sz, WATER_SAMPLES));
                 int bit = Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES), word = bit >> 6;
                 if (((mask[NO_SEA.length + word] | mask[word]) >>> (bit & 63) & 1) != 0) afloat = true;
-                else land = afloat || r >= 96;
+                else land = afloat || r >= 160;
             }
             if (!land) clear++;
         }
@@ -9166,7 +9171,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 // A wide lake has beaches as the sea has, as Lake Michigan: bare ground there is no cleared land.
                 if (!arid && !cliff && steep < 0.7 && t > 0 && y > SEA && y < SEA + 300 && local.rain() > 700) {
                     EarthShoreV2 shore = shoreV2(voxel);
-                    if (shore != null && shore.lakeBeach(x, z) && !sandless(x, z)) return beachSurface(x, z, t, steep, true, 0, modded);
+                    if (shore != null && shore.lakeBeach(x, z, voxel) && !sandless(x, z)) return beachSurface(x, z, t, steep, true, 0, modded);
                 }
                 // Bare ground in wet lowlands is cleared land (quarries, airfields, building sites): it goes back to grass.
                 if (!arid && !cliff && steep < 0.7 && local.rain() > 700 && y < SEA + 300 && t > 0)

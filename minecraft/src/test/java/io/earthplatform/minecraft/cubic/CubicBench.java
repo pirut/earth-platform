@@ -471,6 +471,7 @@ class CubicBench {
         else if (EarthGenerator.RELIEF_V2.equals(relief)) gen.enableReliefV2();
         else if (EarthGenerator.RELIEF_V3.equals(relief)) gen.enableReliefV3();
         if (EarthGenerator.SHORE_V1.equals(shore)) gen.enableShoreV1();
+        else if (EarthGenerator.SHORE_V2.equals(shore)) gen.enableShoreV2();
         if (EarthGenerator.FOREST_V1.equals(forest)) gen.enableForestV1();
         else if (EarthGenerator.FOREST_V2.equals(forest)) gen.enableForestV2();
         else if (!forest.isEmpty()) throw new IllegalArgumentException("Unknown forest version '" + forest + "'");
