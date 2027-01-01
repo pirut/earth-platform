@@ -502,6 +502,8 @@ class EarthForestV2Test {
                 (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
             for (int version = 0; version <= 2; version++) for (boolean pinned : new boolean[] {false, true}) {
                 EarthGenerator earth = at.generator(version, (cx, cz) -> 0);
+                // Older farmland is half stubble, where no pumpkin grows.
+                earth.enableGreenFarmland();
                 if (pinned) earth.enableFieldPumpkins();
                 int field = 0, grass = 0;
                 for (int cz = (at.z >> 4) - 20; cz < (at.z >> 4) + 20; cz++) for (int cx = (at.x >> 4) - 20; cx < (at.x >> 4) + 20; cx++) {

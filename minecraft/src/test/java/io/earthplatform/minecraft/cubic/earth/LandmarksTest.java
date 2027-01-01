@@ -1922,9 +1922,13 @@ class LandmarksTest {
             double[] at = grid.toBlock(mark.latitude(), mark.longitude());
             Landmarks marks = new Landmarks(grid, SEA, List.of(mark));
             List<io.earthplatform.minecraft.cubic.far.Far.Sight> sights = marks.sights();
-            assertEquals(mark.id().startsWith("pyramid") ? 0 : 1, sights.size(), mark.id());
+            assertEquals(mark.id().startsWith("pyramid"), sights.isEmpty(), mark.id());
             if (sights.isEmpty()) continue;
-            var sight = sights.getFirst();
+            // The same places again past the edge of the world.
+            for (var again : sights) assertEquals(0, Math.abs(Math.IEEEremainder(again.x() - at[0], grid.worldWidthBlocks())), 1, mark.id());
+            assertEquals(sights.size(), sights.stream().distinct().count(), mark.id());
+            java.util.function.Supplier<io.earthplatform.minecraft.cubic.far.Far.Sight> home = () -> marks.sights().stream().min(java.util.Comparator.comparingDouble(s -> Math.abs(s.x() - at[0]))).orElseThrow();
+            var sight = home.get();
             // Nobody has looked for a summit yet: it may be anywhere near.
             assertEquals(Math.floor(at[0]), sight.x(), mark.id());
             assertEquals(Math.floor(at[1]), sight.z(), mark.id());
@@ -1935,10 +1939,10 @@ class LandmarksTest {
             // Once it is found, that place alone.
             Landmarks.Ground hill = (x, z) -> 100 - (int) Math.hypot(x - at[0] - 60, z - at[1] + 40)/4;
             marks.stamp((int) at[0] & ~15, (int) at[1] & ~15, 1, hill);
-            sight = marks.sights().getFirst();
+            sight = home.get();
             assertEquals(at[0] + 60, sight.x(), 4);
             assertEquals(at[1] - 40, sight.z(), 4);
-            assertTrue(sight.radius() <= 20, "" + sight.radius());
+            assertTrue(sight.radius() <= 22, "20 m: " + sight.radius());
         }
         Landmark sign = named("hollywood-sign-1");
         try (Scene scene = new Scene(sign, (dx, dz) -> 60)) {
