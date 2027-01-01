@@ -8308,7 +8308,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (reliefV3 && !(highland && code != WorldCoverSource.BARE) && rock == null && ground != null) ground = summerDrySoil(ground, code, local, x, z, voxel);
             if (reliefV3 && rock == null && ground != null && !built) {
                 ground = alpineTurf(ground, code, local, x, z, y, steep, roll, slope, voxel, modded);
-                if (dryKind == DryMaps.UNKNOWN || ground.under() == PACKED_ICE) ground = faces(ground, code, local, x, z, steps, voxel);
+                ground = faces(ground, code, local, x, z, steps, voxel);
             }
             Surface dressed = lone && ground.under() != modded.driedSalt && standsOut(x, z, y) ? wall(ground, rock.at(y), badlands)
                     : rock != null && bedrock(x, z) != DryMaps.UNKNOWN ? dressedOwn(rock, ground, modded.driedSalt, bedrock(x, z), x, z, y, steep, voxel)
@@ -9516,6 +9516,8 @@ public class EarthGenerator extends SurfaceGenerator {
         // Snow and pale ice lie on packed ice, which would show bright blue down the side of every step.
         if (s.under() == PACKED_ICE && top != BLUE_ICE && steps >= 1)
             return new Surface(s.biome(), top, top == GRAVEL ? STONE : top, 0, 0, 0, 0, 0, false);
+        // Dry country's walls are of the rock the finer map knows, whatever the rules below make of the coarse one.
+        if (dryRockKind(local, x, z) != DryMaps.UNKNOWN) return s;
         boolean lava = s.under() == BASALT, sheer = steps >= MountainGround.SHEER;
         if (s.under() != STONE && !lava || s.trees() > 0) return s;
         boolean rock = top == STONE || top == ANDESITE || top == DIORITE || top == TUFF || top == CALCITE || top == BASALT;
