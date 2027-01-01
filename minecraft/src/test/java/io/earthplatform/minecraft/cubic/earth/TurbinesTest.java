@@ -120,9 +120,12 @@ class TurbinesTest {
         assertEquals(0, new Town().round(600, 600, 136, 11.6, 8).round(773, 352, 136, 11.6, 8).round(473, 328, 136, 11.6, 8).house(640, 640).turbines(save));
         // Magnitogorsk: three chimneys of its power station, and a row of thin ones with four to nine buildings about each.
         assertEquals(0, new Town().round(600, 600, 150, 12.6, 16).round(428, 588, 150, 12.8, 13).round(526, 560, 150, 12.8, 16).turbines(save));
-        assertEquals(0, new Town().round(600, 600, 50, 3.9, 8).round(514, 578, 50, 3.9, 8).round(497, 485, 50, 4, 8).round(515, 418, 50, 4, 8).round(577, 339, 50, 3.9, 8)
-                .house(700, 640).house(690, 660).house(450, 600).house(450, 500).house(440, 490).house(430, 470).village(515, 418, 9).village(577, 339, 7).turbines(save));
-        // Five buildings are one too many for a farm.
+        // The thin ones have five, four, six, eight and five about them. If five were let through, three of them would be turbines.
+        Town row = new Town().round(600, 600, 50, 3.9, 8).round(513, 578, 50, 3.9, 8).round(497, 484, 50, 4, 8).round(514, 417, 50, 4, 8).round(576, 338, 50, 3.9, 8);
+        for (int[] at : new int[][] {{367, 422}, {394, 359}, {398, 435}, {427, 396}, {450, 328}, {454, 253}, {523, 666}, {567, 738}, {573, 224}, {580, 660}, {587, 428}, {659, 616}})
+            row.house(at[0]-5, at[1]-4);
+        assertEquals(0, row.turbines(save));
+        // So one at Delfzijl, with five small buildings in its yard, stays a pole.
         assertEquals(0, new Town().round(600, 600, 100, 5, 8).round(1100, 600, 100, 5, 8).village(600, 600, 5).turbines(save));
     }
 
@@ -230,15 +233,46 @@ class TurbinesTest {
         assertEquals(0, at(source, MIDDLE, MIDDLE, 300, 2000));
     }
 
+    @Test void aMissingTileJustOutOfReachHoldsNothingUp() throws Exception {
+        // By 65 degrees north one metre is more units at the top of a tile than at its bottom, where this one stands.
+        int y = 3900, tx = 9000, found = 0;
+        for (int ty = row(65); ty < row(65)+400 && found < 3; ty++) {
+            double metre = 40075017/Math.cosh(Math.PI*(1 - 2*(ty + y/4096.0)/16384))/16384/4096, above = 40075017/Math.cosh(Math.PI*(1 - 2*(ty + y/8192.0)/16384))/16384/4096;
+            int x = (int) Math.ceil(150.002/metre);
+            if (x*metre > 150.03 || x*above > 150) continue;
+            found++;
+            Path root = Files.createTempDirectory(save, "edge");
+            var source = source(root, tx, ty, Map.of(List.of(0, 0), CityFixture.join(pole(x, y, metre), pole(x + 400/metre, y, metre))));
+            assertEquals(1, at(source, tx, ty, x, y));
+            try (var files = Files.walk(root)) {
+                int row = ty;
+                for (Path f : files.filter(Files::isRegularFile).filter(f -> f.toString().contains((tx-1) + "") && f.getFileName().toString().startsWith(row + ".")).toList()) Files.delete(f);
+            }
+            assertEquals(1, at(new CitySource(root, new MercatorGrid(1), false), tx, ty, x, y), "at " + x*metre + " m");
+        }
+        assertEquals(3, found);
+    }
+
     @Test void nobodyStandsInATowerAndAnybodyUnderTheBlades() throws Exception {
+        nobodyStandsInATower(CityStyleFixtureTest.land());
+    }
+
+    @Test void nobodyStandsInATowerOnASlope() throws Exception {
+        // Two blocks down and more from one side of the tower to the other.
+        nobodyStandsInATower(new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -.2, .2, (x, z) -> 300 + (x + 22264)*2,
+                (x, z) -> io.earthplatform.geography.globe.WorldCoverSource.BUILT_UP));
+    }
+
+    private void nobodyStandsInATower(EarthShorelineTest.SyntheticWorld on) throws Exception {
         farm();
-        try (var land = CityStyleFixtureTest.land()) {
+        try (var land = on) {
             CityEarthGenerator with = city(land, save, true), without = city(land, save, false);
             for (int[] foot : new int[][] {{3, 402}, {403, 402}, {403, 1}}) {
                 int inside = 0;
                 for (int z = foot[1]-45; z <= foot[1]+45; z++) for (int x = foot[0]-6; x <= foot[0]+6; x++) {
                     boolean tower = false;
-                    for (int y = with.surfaceY(x, z)+1, k = 0; k < 2; k++, y++) tower |= with.generate(x >> 4, y >> 4, z >> 4, new ArrayList<>(),
+                    // The house further off can have white walls too.
+                    for (int y = with.surfaceY(x, z)+1, k = 0; k < 2 && Math.abs(z-foot[1]) <= 6; k++, y++) tower |= with.generate(x >> 4, y >> 4, z >> 4, new ArrayList<>(),
                             new ArrayList<>(), new ArrayList<>(), new ArrayList<>()).getBlockState(x & 15, y & 15, z & 15).is(Blocks.WHITE_CONCRETE);
                     if (tower) inside++;
                     assertEquals(tower ? CityPlan.NO_FOOTING : without.footing(x, z), with.footing(x, z), (x-foot[0]) + " " + (z-foot[1]));
@@ -421,7 +455,7 @@ class TurbinesTest {
         for (int height = 45; height <= 260; height += 5) for (int pose = 0; pose < Turbines.POSES; pose++) for (int step = 1; step <= 8; step *= 2) {
             LandmarkModel model = Turbines.model(height, pose);
             Landmarks marks = new Landmarks(new MercatorGrid(1), EarthGenerator.SEA,
-                    List.of(new Landmark("turbine", 0, 0, 270, Landmark.Footing.MAST, 100, 0, () -> model, (x, z) -> false)));
+                    List.of(new Landmark("turbine", 0, 0, 270, Landmark.Footing.MAST, 100, 0, 0, 0, () -> model, (x, z) -> false)));
             int width = 16*step, ground = EarthGenerator.SEA;
             double blade = height/3.0, hub = height-blade;
             boolean[] tips = new boolean[3];

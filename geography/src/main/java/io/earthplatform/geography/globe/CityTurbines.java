@@ -21,7 +21,10 @@ final class CityTurbines {
      */
     private static final int LOWEST = 45, HIGHEST = 260;
     private static final double THINNEST = 2, THICKEST = 10, STOUTEST = 12, SLIMMEST = 55;
-    /** Open land: no more than this many other buildings within so many metres. A transformer or a barn can stand near. */
+    /**
+     * Open land: no more than this many other buildings within so many metres. A transformer or a barn can stand near. With five,
+     * three chimneys at Magnitogorsk, with four, five and five about them, would be a farm.
+     */
     private static final int COMPANY = 4, YARD = 150;
     /** How far off another of the farm may be, in metres, and by how much of its height it may differ. */
     private static final int FARM = 1500;
@@ -153,13 +156,23 @@ final class CityTurbines {
             double down = Math.max(0, Math.max(top-pole.y, pole.y-top-EXTENT));
             if (down*unit > reach) break;
             for (int turn = -1; turn <= 1; turn += 2) for (int i = turn < 0 ? 0 : 1; Math.abs(i) < SIDE/2; i += turn) {
-                double off = Math.hypot(Math.max(0, Math.max(i*EXTENT-pole.x, pole.x-(i+1)*EXTENT)), down)*unit;
+                double off = nearest(pole, Math.max(0, Math.max(i*EXTENT-pole.x, pole.x-(i+1)*EXTENT)), top);
                 if (off > reach) break;
                 found.add(new Near(i, j, off));
             }
         }
         found.sort(Comparator.comparingDouble(Near::off).thenComparingInt(n -> Math.abs(n.i) + Math.abs(n.j)).thenComparingInt(Near::j).thenComparingInt(Near::i));
         return found.stream().map(n -> new int[] {n.i, n.j}).toList();
+    }
+
+    /** How far a tile is that lies so many units to the side and begins at some row. Its nearest place is a little further from the equator than straight across. */
+    private static double nearest(Pole pole, double across, double top) {
+        double low = top, high = top+EXTENT;
+        for (int i = 0; i < 60; i++) {
+            double third = (high-low)/3;
+            if (away(pole, pole.x+across, low+third) <= away(pole, pole.x+across, high-third)) high -= third; else low += third;
+        }
+        return away(pole, pole.x+across, (low+high)/2) - 1e-6;
     }
 
     static long key(int tx, int ty) { return ((long) Math.floorMod(tx, SIDE) << 32) | ty; }

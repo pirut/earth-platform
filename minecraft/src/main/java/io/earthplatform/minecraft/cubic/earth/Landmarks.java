@@ -144,8 +144,10 @@ final class Landmarks {
             Seat seat = p.settled(ground);
             Shape shape = p.shape(seat, x, z, 1);
             if (shape == Shape.NONE) continue;
-            int over = seat.y - (int) p.mark.model().get().floor + shape.top - ground.land(x, z);
-            if (shape.has(over-1) || shape.has(over-2)) return true;
+            double floor = p.mark.model().get().floor;
+            int over = seat.y - (int) floor + shape.top - ground.land(x, z);
+            // Over lower ground its foot goes on down to it.
+            if (shape.has(over-1) || shape.has(over-2) || shape.bottom() <= floor && over > shape.rows.size()) return true;
         }
         return false;
     }
