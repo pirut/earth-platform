@@ -1,6 +1,7 @@
 package io.earthplatform.geography.globe;
 
 import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.MissingTerrainException;
 import java.awt.geom.Area;
 import java.awt.geom.Path2D;
 import java.awt.geom.PathIterator;
@@ -232,25 +233,102 @@ public final class CitySource {
         for (int j = 0; j < span + 64; j += 64) for (int i = 0; i < span + 64; i += 64) {
             double bx = x - margin + Math.min(i, span - 1) + .5;
             double bz = z - margin + Math.min(j, span - 1) + .5;
-            GeoPoint p = projection.tryGeographic(bx, bz);
-            if (p == null || Math.abs(p.latitude()) > MercatorGrid.MAX_LATITUDE) continue;
-            int tx = projection instanceof MercatorGrid m ? (int) Math.floor(m.pixelX(bx, 14) / 256)
-                    : (int) Math.floor((p.longitude() + 180) * SIDE / 360);
-            int ty = (int) Math.floor((.5 - Math.log(Math.tan(Math.PI / 4 + Math.toRadians(p.latitude()) / 2)) / (2 * Math.PI)) * SIDE);
-            if (ty < 0 || ty >= SIDE) continue;
-            long key = key(tx, ty);
-            if (!seen.add(key)) continue;
-            Index index = indices.get(key);
-            if (index == null) index = RotatingCache.singleFlight(inflight, key, () -> {
-                Index result = indices.get(key);
-                if (result == null) {
-                    result = new Index(tx, ty);
-                    indices.put(key, result);
-                }
-                return result;
-            });
-            to.accept(index);
+            long key = tileAt(bx, bz);
+            if (key != NOWHERE && seen.add(key)) to.accept(index(key));
         }
+    }
+
+    /** No tile's {@link #key}: a tile's row is never negative. */
+    private static final long NOWHERE = -1;
+
+    /** The key of the tile a block is in, or {@link #NOWHERE} where the map has none. */
+    private long tileAt(double bx, double bz) {
+        GeoPoint p = projection.tryGeographic(bx, bz);
+        if (p == null || Math.abs(p.latitude()) > MercatorGrid.MAX_LATITUDE) return NOWHERE;
+        int tx = projection instanceof MercatorGrid m ? (int) Math.floor(m.pixelX(bx, 14) / 256)
+                : (int) Math.floor((p.longitude() + 180) * SIDE / 360);
+        int ty = (int) Math.floor((.5 - Math.log(Math.tan(Math.PI / 4 + Math.toRadians(p.latitude()) / 2)) / (2 * Math.PI)) * SIDE);
+        return ty < 0 || ty >= SIDE ? NOWHERE : key(tx, ty);
+    }
+
+    private Index index(long key) {
+        Index index = indices.get(key);
+        return index != null ? index : RotatingCache.singleFlight(inflight, key, () -> {
+            Index result = indices.get(key);
+            if (result == null) {
+                result = new Index((int) (key >> 32), (int) key);
+                indices.put(key, result);
+            }
+            return result;
+        });
+    }
+
+    /**
+     * What the map has near some ground, for asking about it and not for drawing it. Only the tiles within {@code reach} of the
+     * ground are read. A building over their edges comes as each has it, so it can come twice, and one they all have whole
+     * comes once. Beyond where the map goes, to the north and south, there is nothing.
+     *
+     * @param ground in blocks
+     * @param reach how far from it buildings count, in blocks. Streets come from as far as one can be wide
+     * @param waits whether to wait for tiles to be read or fetched. If not, one that is not in memory is a
+     *              {@link MissingTerrainException} at once
+     */
+    public Features on(Rectangle2D ground, double reach, boolean waits) {
+        Map<Long, Building> buildings = new LinkedHashMap<>();
+        Map<Road, Road> roads = new LinkedHashMap<>();
+        Rectangle2D near = round(ground, reach), beside = round(ground, ROAD_MARGIN);
+        for (Index index : about(round(ground, Math.max(reach, ROAD_MARGIN)), waits)) {
+            index.lots(near, lot -> buildings.putIfAbsent(lot.building.id, lot.building));
+            index.roads(beside, roads);
+        }
+        return new Features(List.copyOf(buildings.values()), List.copyOf(roads.values()));
+    }
+
+    /**
+     * The buildings of {@link #on}, each once and whole, as {@link #query} has them. Reads the tiles next to one that is cut at
+     * its tile's edge too, so without {@code waits} it knows only those that were joined before.
+     */
+    public List<Building> wholeOn(Rectangle2D ground, double reach, boolean waits) {
+        Map<Long, Building> buildings = new LinkedHashMap<>();
+        Rectangle2D near = round(ground, reach);
+        for (Index index : about(near, waits)) index.lots(near, lot -> {
+            Building whole = lot.edges == 0 ? lot.building : index.whole(lot, waits);
+            buildings.putIfAbsent(whole.id, whole);
+        });
+        return List.copyOf(buildings.values());
+    }
+
+    private static Rectangle2D round(Rectangle2D box, double by) {
+        return new Rectangle2D.Double(box.getMinX() - by, box.getMinY() - by, box.getWidth() + 2 * by, box.getHeight() + 2 * by);
+    }
+
+    /** The tiles some ground lies in. */
+    private List<Index> about(Rectangle2D box, boolean waits) {
+        double minX = box.getMinX(), maxX = box.getMaxX(), minZ = box.getMinY(), maxZ = box.getMaxY(), step = 64;
+        if (projection.isWebMercator()) {
+            // Tiles end at the map's edge. Blocks go on, each worth less and less ground, so what is a few metres there is
+            // millions of them.
+            double edge = projection.worldWidthBlocks() / 2;
+            minZ = Math.max(minZ, -edge);
+            maxZ = Math.min(maxZ, edge);
+            step = Math.min(step, projection.worldWidthBlocks() / SIDE);
+        }
+        // Not a number, or nothing left.
+        if (!(minZ <= maxZ) || !(minX <= maxX) || !Double.isFinite(maxX - minX) || !Double.isFinite(maxZ - minZ)) return List.of();
+        if ((maxX - minX) / step * ((maxZ - minZ) / step) > 1 << 20) throw new IllegalArgumentException("City query size");
+        Set<Long> seen = new LinkedHashSet<>();
+        int across = (int) Math.ceil((maxX - minX) / step), down = (int) Math.ceil((maxZ - minZ) / step);
+        for (int j = 0; j <= down; j++) for (int i = 0; i <= across; i++) {
+            long key = tileAt(Math.min(minX + i * step, maxX), Math.min(minZ + j * step, maxZ));
+            if (key != NOWHERE) seen.add(key);
+        }
+        List<Index> found = new ArrayList<>(seen.size());
+        for (long key : seen) {
+            Index index = waits ? index(key) : indices.get(key);
+            if (index == null) throw new MissingTerrainException("City tile " + (key >> 32) + "/" + (int) key + " is not in memory");
+            found.add(index);
+        }
+        return found;
     }
 
     /** Only the buildings of {@link #query(int, int, int)}, for less work. */
@@ -491,13 +569,7 @@ public final class CitySource {
                 for (Lot lot : bin.lots) {
                     if (!lot.bounds.intersects(x-1, z-1, width+2, width+2)) continue;
                     Building b = lot.building;
-                    if (lot.edges != 0 || uses) {
-                        b = stitched.get(lot);
-                        if (b == null) {
-                            b = join(lot);
-                            stitched.putIfAbsent(lot, b);
-                        }
-                    }
+                    if (lot.edges != 0 || uses) b = whole(lot, true);
                     buildings.putIfAbsent(b.id, b);
                 }
                 if (roads != null) for (Road r : bin.roads) {
@@ -508,6 +580,36 @@ public final class CitySource {
                             Math.min(a.after, b.after)).withInfo(Road.richer(a.info, b.info)));
                 }
             }
+        }
+
+        /** Every footprint of this tile that reaches into a rectangle, some more than once. */
+        void lots(Rectangle2D box, java.util.function.Consumer<Lot> found) {
+            for (Bin bin : within(box)) for (Lot lot : bin.lots) if (lot.bounds.getMaxX() >= box.getMinX() && lot.bounds.getMinX() <= box.getMaxX()
+                    && lot.bounds.getMaxY() >= box.getMinY() && lot.bounds.getMinY() <= box.getMaxY()) found.accept(lot);
+        }
+
+        void roads(Rectangle2D box, Map<Road, Road> roads) {
+            for (Bin bin : within(box)) for (Road r : bin.roads)
+                roads.merge(r.key(), r, (a, b) -> a.info == b.info ? a : a.withInfo(Road.richer(a.info, b.info)));
+        }
+
+        private List<Bin> within(Rectangle2D box) {
+            List<Bin> found = new ArrayList<>();
+            for (int i = cell(box.getMinX()); i <= cell(box.getMaxX()); i++) for (int j = cell(box.getMinY()); j <= cell(box.getMaxY()); j++) {
+                Bin bin = bins.get(key(i, j));
+                if (bin != null) found.add(bin);
+            }
+            return found;
+        }
+
+        /** A footprint cut at this tile's edge with the rest of it from the tiles next door. */
+        Building whole(Lot lot, boolean waits) {
+            Building known = stitched.get(lot);
+            if (known != null) return known;
+            if (!waits) throw new MissingTerrainException("A building over the edge of city tile " + tx + "/" + ty + " is not joined yet");
+            Building made = join(lot);
+            Building other = stitched.putIfAbsent(lot, made);
+            return other == null ? made : other;
         }
 
         // Read a neighbour only for a footprint crossing a tile edge. MVT's overlap makes

@@ -140,6 +140,28 @@ These drawings are of `streets-v4`:
 
 ![Walls on the slope of Delphi](images/landmarks/delphi-near.png)
 
+## Villages and temples among real places
+
+Minecraft still builds its own villages, outposts and temples, as survival players need them. In a new world with Cities & Roads on they keep clear of the real ones. Nothing of one, with the ground it levels round it, may be
+
+- within 500 m of what a [landmark](#landmarks) covers,
+- within 50 m of any mapped building, or within 150 m of five of them,
+- on a mapped street, track or footpath, or on its verge.
+
+Five buildings are a hamlet, and fewer are most often one farm. One that a map tile cuts in two counts once. North and south of where the map ends (85°) nothing is mapped, so nothing is in the way. Distances are in metres, so they are the same at every world scale. A landmark that a coarse world leaves out keeps nothing away.
+
+The rule asks what a structure is, not its name: anything whose pieces show on the ground follows it, from other mods too. That is villages, pillager outposts, desert pyramids, jungle temples, igloos, swamp huts, woodland mansions, trail ruins with a top over the ground, shipwrecks on a beach, and ruined portals that are not buried. Mineshafts, strongholds, ancient cities, trial chambers, buried treasure, sunken wrecks and everything else in the sea, the Nether and the End stay as they were. So does what another mod makes in an underground step, wherever its top is.
+
+A place that is refused has nothing at all: no levelled ground, no cleared trees, no mobs, and `/locate` goes on to the next one.
+
+`/locate structure`, typed by a player or at a dedicated server's console, works beside the game there and answers in the chat, as it may have to fetch the map on the way. It has three answers: where the nearest one is (and whether a nearer one could not be checked), that there is none, or that it could not look everywhere because map data is missing. Each player has one search at a time. Whoever dies, leaves or goes to another dimension meanwhile is told nothing.
+
+Whatever needs its answer at once is told only what is already known, so the game never waits for the map: `/execute ... run locate`, functions, command blocks and cartographers. What is not known yet is worked out aside for the next time. Structures that the rule does not ask about, such as strongholds and ocean monuments, are found as before.
+
+A cartographer picks the trades of a level once and keeps them. If it is not known yet where the nearest woodland mansion is, the place in the list stays open, and the map is there a few seconds later, or whenever the map data comes. If there truly is none, another trade takes the place, as in vanilla. The search starts when somebody first trades with that cartographer.
+
+The choice is saved as `earth.structures=clear-v1`. Worlds made before it keep every structure where it was, and `-Dearthplatform.earth.structures=false` makes a new one without. `StructureSitesBench` in the tests counts them for any place.
+
 ## Camera stops
 
 | Area | Travel command | Shot |

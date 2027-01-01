@@ -266,6 +266,19 @@ class CityStreetsTest {
         assertNotEquals(GRAY_CONCRETE, base(paving(tight.cell(5, 26))));
     }
 
+    @Test void minecraftsBuildingsKeepClearOfStreetsAsWideAsTheyAre() {
+        for (String kind : new String[] {"motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service", "track", "path"})
+            for (boolean urban : new boolean[] {false, true}) for (boolean oneWay : new boolean[] {false, true}) for (boolean bridge : new boolean[] {false, true}) {
+                Road road = new Road(0, 0, 90, 0, kind, kind.equals("track"), bridge, oneWay, bridge ? 1 : 0, 0, 0, info("Germany", urban));
+                var town = new Town(FLAT, "Germany", new Features(List.of(), List.of(road)));
+                double drawn = (bridge ? CityRoads.design(road, CityPlan.rank(kind), 1) : town.streets.design(road, CityPlan.rank(kind))).extent;
+                double kept = StructureSites.halfWidth(road, 1, true);
+                assertEquals(drawn, kept, kind + ", " + urban + ", " + oneWay + ", " + bridge);
+            }
+        Road main = road(0, 0, 90, 0, "primary", false, true, "Germany");
+        assertTrue(StructureSites.halfWidth(main, 1, true) > StructureSites.halfWidth(main, 1) + 1);
+    }
+
     private static long carriageway(Town town) {
         return IntStream.range(-16, 16).mapToObj(x -> town.cell(x, 26)).filter(c -> carriage(c)).count();
     }
@@ -398,18 +411,11 @@ class CityStreetsTest {
         }
     }
 
-    /** Blocks of air between a street and a deck over it, or 99 where nothing is above. */
+    /** Blocks of air between the surface of a street and the bed of a deck over it, which can be none, or 99 without both. */
     static int air(CityPlan.Cell cell) {
-        if (cell == null) return 99;
-        int walk = -1, air = 0;
-        for (int y = 40; y < 120; y++) {
-            BlockState state = cell.state(y, 1, CitySampling.NEAR);
-            boolean solid = state != null && !state.isAir();
-            if (solid && walk < 0) walk = y;
-            else if (solid && air > 0) return air;
-            else if (walk >= 0 && !solid) air++;
-        }
-        return 99;
+        try {
+            return cell == null || BRIDGE.get(cell) == null || ROAD.get(cell) == null ? 99 : (int) DECK.get(cell) - 2 - (int) SURFACE.get(cell);
+        } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
     }
 
     private static final java.lang.reflect.Field DECK = part("deck"), BRIDGE = part("bridge"), ROAD = part("road"), SURFACE = part("roadY");
@@ -603,9 +609,8 @@ class CityStreetsTest {
             // Away from the bridge the street lies where it would without one, and so do one along the bridge and one beside this.
             assertTrue(halves(cells[0][8]) > 132, "" + halves(cells[0][8]));
             var field = town.streets.field(0, 0, 64);
-            assertEquals(64, field.at(24.5, 8.5, 1, 0), 1e-9);
-            assertEquals(field.at(24.5, 8.5), field.at(24.5, 8.5, 0, 1));
-            assertEquals(field.at(24.5, 28.5), field.at(24.5, 28.5, 1, 0));
+            assertEquals(64, field.at(24.5, 8.5) + field.dip(town.features.roads().getFirst(), 24.5, 8.5), .5);
+            assertTrue(Double.isNaN(field.dip(town.features.roads().getLast(), 24.5, 8.5)));
             for (int level = 1; level < 3; level++) for (int cx = -(48 >> 4 + level); cx < 96 >> 4 + level; cx++) {
                 int step = 1 << level;
                 var far = town.plan(cx, 0, level);
@@ -627,26 +632,122 @@ class CityStreetsTest {
         assertEquals(65, (int) DECK.get(town.cell(24, 8)));
         assertNull(ROAD.get(town.cell(24, 8)));
         assertNotNull(ROAD.get(town.cell(18, 8)));
+        // Nor is one brought down that crosses right beside the end.
+        Road past = road(-120, 8.5, 160, 8.5, "minor", false, true, "Italy");
+        town = new Town(land, "Italy", new Features(List.of(), List.of(past, road(24.5, 6.5, 24.5, 77, "minor", true, true, "Italy"))));
+        assertTrue(Double.isNaN(town.streets.field(0, 0, 64).dip(past, 24.5, 8.5)));
     }
 
-    @Test void streetInADeepCuttingStaysUnderTheDeck() throws Exception {
-        // Too deep for the street to be brought down in full, but not to be there.
-        IntBinaryOperator land = (x, z) -> Math.min(84, 60 + 4 * Math.max(0, Math.abs(z - 8) - 3));
-        var town = new Town(land, "Italy", new Features(List.of(), List.of(road(-120, 8.5, 160, 8.5, "minor", false, true, "Italy"),
-                road(24.5, -60, 24.5, 77, "minor", true, true, "Italy"))));
-        for (int level = 0; level < 2; level++) {
-            var plan = town.plan(1 >> level, 0, level);
-            int step = 1 << level, under = 0;
-            for (int i = 0; i < 256; i++) {
-                int z = (i >> 4) * step + step / 2;
-                if (z < 7 || z > 10 || plan.cells[i] == null || BRIDGE.get(plan.cells[i]) == null) continue;
-                under++;
-                assertNotNull(ROAD.get(plan.cells[i]), level + ": " + i);
-                assertEquals(60, (int) SURFACE.get(plan.cells[i]), level + ": " + i);
-                assertEquals(65, (int) DECK.get(plan.cells[i]), level + ": " + i);
+    /**
+     * Streets with a bridge over them at x = 24.5 against the same without it: no step of more than a block that isn't there
+     * without, and the same far away. Gives the least air under the deck, or 99 if the streets end at it.
+     */
+    private static int underpass(String name, IntBinaryOperator land, Road bridge, Road... streets) throws Exception {
+        List<Road> roads = new ArrayList<>(List.of(streets));
+        var without = new Town(land, "Italy", new Features(List.of(), List.copyOf(roads))).area(-112, 0, 272, 32);
+        roads.add(bridge);
+        var town = new Town(land, "Italy", new Features(List.of(), List.copyOf(roads)));
+        var with = town.area(-112, 0, 272, 32);
+        int least = 99, under = 0, gone = 0;
+        for (int x = 0; x < 272; x++) for (int z = 0; z < 32; z++) {
+            String where = name + ": " + (x - 112) + ", " + z;
+            var cell = with[x][z];
+            if (cell == null || without[x][z] == null || ROAD.get(without[x][z]) == null) continue;
+            if (ROAD.get(cell) == null) {
+                assertNotNull(BRIDGE.get(cell), where);
+                gone++;
+                continue;
             }
-            assertTrue(under > 4, "" + under);
+            if (BRIDGE.get(cell) != null) {
+                under++;
+                least = Math.min(least, air(cell));
+            }
+            for (int side = 0; side < 2; side++) {
+                int nx = x + 1 - side, nz = z + side;
+                if (nx == 272 || nz == 32 || with[nx][nz] == null || without[nx][nz] == null || ROAD.get(with[nx][nz]) == null || ROAD.get(without[nx][nz]) == null) continue;
+                int step = Math.abs((int) SURFACE.get(with[nx][nz]) - (int) SURFACE.get(cell)), before = Math.abs((int) SURFACE.get(without[nx][nz]) - (int) SURFACE.get(without[x][z]));
+                assertTrue(step <= Math.max(1, before), where + ": a step of " + step + ", not " + before);
+            }
         }
+        assertTrue(under == 0 || gone == 0, name + ": " + under + " columns under the deck and " + gone + " gone");
+        for (int cx = -3; cx < 5; cx++) {
+            var far = town.plan(cx, 0, 1);
+            for (int i = 0; i < 256; i++) {
+                int x = (cx * 16 + (i & 15)) * 2 + 1 + 112, z = (i >> 4) * 2 + 1;
+                if (x < 0 || x >= 272 || far.cells[i] == null || with[x][z] == null || ROAD.get(far.cells[i]) == null || ROAD.get(with[x][z]) == null) continue;
+                assertEquals(SURFACE.get(with[x][z]), SURFACE.get(far.cells[i]), name + " far: " + (x - 112) + ", " + z);
+            }
+        }
+        return under == 0 ? 99 : least;
+    }
+
+    @Test void streetInACuttingOfAnyDepthPassesUnderTheDeckOrEndsAtIt() throws Exception {
+        for (int depth : new int[] {4, 8, 12, 20}) for (int steep : new int[] {1, 2, 4}) for (double slant : new double[] {0, 20}) for (int rise : new int[] {0, 24}) {
+            String name = depth + " deep, " + steep + " steep, " + slant + ", " + rise;
+            // With a slope along the street one edge of the deck has less room than the other.
+            IntBinaryOperator land = (x, z) -> (rise == 0 ? 0 : Math.floorDiv(x, rise)) + Math.min(60 + depth, 60 + steep * Math.max(0, Math.abs(z - 8) - 3));
+            int air = underpass(name, land, road(24.5 - slant, -60, 24.5 + slant, 77, "minor", true, true, "Italy"), road(-160, 8.5, 190, 8.5, "minor", false, true, "Italy"));
+            if (depth < 20) assertTrue(air >= 3 && air < 99, name + ": " + air);
+            else if (steep == 4) assertEquals(99, air, name);
+        }
+    }
+
+    @Test void streetUnderABridgeHasItsThreeBlocksWhereTheGroundHasThem() throws Exception {
+        IntBinaryOperator land = (x, z) -> Math.min(71, 60 + 4 * Math.max(0, Math.abs(z - 8) - 3));
+        assertEquals(3, underpass("71", land, road(24.5, -60, 24.5, 77, "minor", true, true, "Italy"), road(-160, 8.5, 190, 8.5, "minor", false, true, "Italy")));
+    }
+
+    @Test void onlyTheStreetUnderABridgeAndWhatItLeadsToGoDown() throws Exception {
+        IntBinaryOperator land = (x, z) -> Math.min(68, 60 + 2 * Math.max(0, Math.abs(z - 8) - 3));
+        Road bridge = road(24.5, -60, 24.5, 77, "minor", true, true, "Italy"), lower = road(-160, 8.5, 190, 8.5, "minor", false, true, "Italy");
+        Road upper = road(-160, 20.5, 190, 20.5, "minor", false, true, "Italy");
+        assertTrue(underpass("beside", land, bridge, lower, upper) >= 3);
+        var town = new Town(land, "Italy", new Features(List.of(), List.of(lower, upper, bridge)));
+        var alone = new Town(land, "Italy", new Features(List.of(), List.of(lower, upper)));
+        var with = town.area(-112, 16, 272, 16);
+        var without = alone.area(-112, 16, 272, 16);
+        for (int x = 0; x < 272; x++) for (int z = 2; z < 7; z++) if (BRIDGE.get(with[x][z]) == null)
+            assertEquals(halves(without[x][z]), halves(with[x][z]), (x - 112) + ", " + (z + 16));
+        // In pieces, with a bend, and one that turns off into it: each goes down as far as it is from the bridge over the streets.
+        Road[] pieces = {road(-160, 8.5, 10, 8.5, "minor", false, true, "Italy"), road(10, 8.5, 34, 8.5, "minor", false, true, "Italy"),
+                road(34, 8.5, 44, 10.5, "minor", false, true, "Italy"), road(44, 10.5, 190, 10.5, "minor", false, true, "Italy"), road(40, 9.7, 40, 90, "minor", false, true, "Italy")};
+        assertTrue(underpass("pieces", land, bridge, pieces) >= 3);
+        var joined = new Town(land, "Italy", new Features(List.of(), List.of(pieces[0], pieces[1], pieces[2], pieces[3], pieces[4], upper, bridge)));
+        var field = joined.streets.field(0, 0, 64);
+        assertTrue(Double.isNaN(field.dip(upper, 24.5, 20.5)) || field.dip(upper, 24.5, 20.5) > field.dip(pieces[1], 24.5, 8.5) + 2);
+        assertEquals(field.dip(pieces[1], 34, 8.5), field.dip(pieces[2], 34, 8.5), 1e-9);
+        assertEquals(field.dip(pieces[2], 44, 10.5), field.dip(pieces[3], 44, 10.5), 1e-9);
+        assertEquals(field.dip(pieces[2], 40, 9.7), field.dip(pieces[4], 40, 9.7), .05);
+        assertTrue(field.dip(pieces[4], 40, 9.7) < -1);
+        // One that the map ends at the edge of its paving goes down too. One beside it doesn't, even if it ends right there.
+        Road side = road(36, 13, 36, 90, "minor", false, true, "Italy"), along = road(30, 16.5, 190, 16.5, "minor", false, true, "Italy");
+        field = new Town(land, "Italy", new Features(List.of(), List.of(lower, along, bridge))).streets.field(0, 0, 64);
+        assertTrue(Double.isNaN(field.dip(along, 30, 16.5)));
+        field = new Town(land, "Italy", new Features(List.of(), List.of(lower, side, bridge))).streets.field(0, 0, 64);
+        assertEquals(field.dip(lower, 36, 8.5), field.dip(side, 36, 13), 1e-9);
+        assertTrue(field.dip(side, 36, 13) < -1);
+    }
+
+    @Test void streetThatLeadsToTheNextBridgeIsUpAgainBeforeIt() throws Exception {
+        IntBinaryOperator land = (x, z) -> Math.min(68, 60 + 2 * Math.max(0, Math.abs(z - 8) - 3));
+        Road bridge = road(24.5, -60, 24.5, 77, "minor", true, true, "Italy");
+        int down = 0, stay = 0, close = 0;
+        for (int end = 34; end < 76; end++) {
+            Road lower = road(-160, 8.5, end, 8.5, "minor", false, true, "Italy"), next = road(end, 8.5, end + 90, 8.5, "minor", true, true, "Italy");
+            var town = new Town(land, "Italy", new Features(List.of(), List.of(lower, next, bridge)));
+            var field = town.streets.field(0, 0, 96);
+            double under = field.dip(lower, 24.5, 8.5);
+            if (under < 0) down++;
+            else stay++;
+            for (double x = end - town.streets.design(lower, 3).extent; x <= end; x += .5) assertFalse(field.dip(lower, x, 8.5) < -1e-9, end + ": " + x);
+            for (int x = 20; x < end; x++) assertTrue(Math.abs(field.dip(lower, x + 1, 8.5) - field.dip(lower, x, 8.5)) <= .2501 || Double.isNaN(under), end + ": " + x);
+            if (under < 0 && field.dip(lower, end - 6, 8.5) < 0) close++;
+            // Where there is no way down it isn't taken through the deck either.
+            var cell = town.cell(24, 8);
+            assertTrue(ROAD.get(cell) == null || air(cell) >= 0, end + ": " + air(cell));
+            if (under < 0) assertTrue(air(cell) >= 3, end + ": " + air(cell));
+        }
+        assertTrue(down > 9 && stay > 9 && close > 0, down + ", " + stay + ", " + close);
     }
 
     @Test void streetPastTheEndOfABridgeIsNotLiftedWithTheOneThatLeadsToIt() {
