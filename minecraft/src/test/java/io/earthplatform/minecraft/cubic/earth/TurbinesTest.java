@@ -194,9 +194,15 @@ class TurbinesTest {
         assertEquals(2, source.turbines((int) (world/2) - 200, (int) (600*metre) - 100, 600, 0).size());
     }
 
-    private static void loseTheWestern(Path save) throws Exception {
+    private static void loseTheWestern(Path save) throws Exception { lose(save, MIDDLE-1, MIDDLE); }
+
+    /** Deletes the file of one tile. Its column is the name of its folder: the path to the world has digits too, and any. */
+    private static void lose(Path save, int tx, int ty) throws Exception {
         try (var files = Files.walk(save)) {
-            List<Path> lost = files.filter(Files::isRegularFile).filter(f -> f.toString().contains((MIDDLE-1) + "") && f.getFileName().toString().startsWith(MIDDLE + ".")).toList();
+            List<Path> lost = files.filter(Files::isRegularFile).filter(f -> {
+                Path file = save.relativize(f);
+                return file.getNameCount() > 1 && file.getName(file.getNameCount()-2).toString().equals(tx + "") && file.getFileName().toString().startsWith(ty + ".");
+            }).toList();
             assertEquals(1, lost.size());
             Files.delete(lost.getFirst());
         }
@@ -244,10 +250,7 @@ class TurbinesTest {
             Path root = Files.createTempDirectory(save, "edge");
             var source = source(root, tx, ty, Map.of(List.of(0, 0), CityFixture.join(pole(x, y, metre), pole(x + 400/metre, y, metre))));
             assertEquals(1, at(source, tx, ty, x, y));
-            try (var files = Files.walk(root)) {
-                int row = ty;
-                for (Path f : files.filter(Files::isRegularFile).filter(f -> f.toString().contains((tx-1) + "") && f.getFileName().toString().startsWith(row + ".")).toList()) Files.delete(f);
-            }
+            lose(root, tx-1, ty);
             assertEquals(1, at(new CitySource(root, new MercatorGrid(1), false), tx, ty, x, y), "at " + x*metre + " m");
         }
         assertEquals(3, found);
