@@ -413,6 +413,11 @@ public final class FarServer {
      * eight far workers.
      */
     public static int previewWorkersFor(int cores, int workers) { return Math.max(workers, Math.min(cores - 2, 8)); }
+    /**
+     * Threads of their own for the stand-ins past the default distance's reach: thousands of them, each waiting on its
+     * own downloads, and on the same threads they held up what is near, for every player.
+     */
+    private static final int EDGE_WORKERS = Math.max(1, PREVIEW_WORKERS / 2);
     /** Whether the real columns leave processors to stand-ins being made; {@code -Dearthplatform.far.giveWay=false} for comparing. */
     private static final boolean GIVE_WAY = !"false".equals(System.getProperty("earthplatform.far.giveWay"));
     /** Stand-ins being made and not waiting on data: the processors the real columns leave them (see {@link FarWorkers#giveWay}). */
@@ -430,6 +435,9 @@ public final class FarServer {
      */
     private final java.util.concurrent.ThreadPoolExecutor previewWorkers = new java.util.concurrent.ThreadPoolExecutor(PREVIEW_WORKERS, PREVIEW_WORKERS, 30,
             java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.PriorityBlockingQueue<>(), NamedThreads.numbered("Earth far stand-ins", Thread.NORM_PRIORITY - 1));
+    /** The same for the stand-ins past the default distance (see {@link #EDGE_WORKERS}). */
+    private final java.util.concurrent.ThreadPoolExecutor edgeWorkers = new java.util.concurrent.ThreadPoolExecutor(EDGE_WORKERS, EDGE_WORKERS, 30,
+            java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.PriorityBlockingQueue<>(), NamedThreads.numbered("Earth far stand-ins, edge", Thread.MIN_PRIORITY));
     private final java.util.concurrent.atomic.AtomicLong previewOrder = new java.util.concurrent.atomic.AtomicLong();
     private final RotatingCache<Long, Entry> previewCache = new RotatingCache<>(PREVIEW_CACHE);
     /** Stand-ins waiting or being made. */
@@ -448,8 +456,9 @@ public final class FarServer {
 
     /** Takes the stand-in jobs nobody waits for out of the queue, and off the count of the player who started them. */
     private void discardUnwanted() {
-        if (previewsUnwanted.get() <= Math.max(UNWANTED_JOBS, previewWorkers.getQueue().size() / 4)) return;
+        if (previewsUnwanted.get() <= Math.max(UNWANTED_JOBS, (previewWorkers.getQueue().size() + edgeWorkers.getQueue().size()) / 4)) return;
         previewWorkers.getQueue().removeIf(job -> ((PreviewJob) job).discard());
+        edgeWorkers.getQueue().removeIf(job -> ((PreviewJob) job).discard());
     }
 
     /** A job that ended with its stand-in, or without one: it failed, or the real column was there first. */
@@ -464,6 +473,8 @@ public final class FarServer {
         /** The jobs its player has started and that have not run (see {@link Session#previewJobs}); null for one made ahead. */
         @Nullable private final AtomicInteger started;
         private boolean ahead, begun, over;
+        /** Whether it stands in the edge's queue. Set by the server's thread before the job is queued, read by the thread that runs it. */
+        private boolean edge;
         private int players;
 
         PreviewJob(long key, @Nullable AtomicInteger started) {
@@ -532,8 +543,12 @@ public final class FarServer {
             Entry before = previewCache.get(key);
             if (before != null) return before;
             // One waiting on data uses no processor: the real columns, which mostly wait on data over a new place, start meanwhile.
-            io.earthplatform.geography.globe.DataWaits.watch(waiting -> previewsAtWork.addAndGet(waiting ? -1 : 1));
-            previewsAtWork.incrementAndGet();
+            // The edge's take none from them: made while nothing else is, they would slow the real columns for the far edge alone.
+            boolean counted = !edge;
+            if (counted) {
+                io.earthplatform.geography.globe.DataWaits.watch(waiting -> previewsAtWork.addAndGet(waiting ? -1 : 1));
+                previewsAtWork.incrementAndGet();
+            }
             try {
                 FarColumn column = new FarColumn();
                 generator.farPreview(Far.level(key), Far.x(key), Far.z(key), column);
@@ -554,14 +569,33 @@ public final class FarServer {
                 }
                 return null;
             } finally {
-                previewsAtWork.decrementAndGet();
+                if (counted) previewsAtWork.decrementAndGet();
                 io.earthplatform.geography.globe.DataWaits.watch(null);
             }
         }
     }
 
+    /**
+     * Whether a column lies in an edge a farther distance added ({@link Far#added}, which the client orders by). By its
+     * coarsest ancestor: the default distance's square reaches {@link Far#DEFAULT_OUTER} coarsest columns, and gives the
+     * finer levels a middle one short of that, as the coarsest level keeps its outer ring.
+     */
+    static boolean pastDefaultReach(long key, int bx, int bz) {
+        int shift = Far.MAX_LEVEL - Far.level(key);
+        int away = Math.max(Math.abs((Far.x(key) >> shift) - Far.column(bx, Far.MAX_LEVEL)),
+                Math.abs((Far.z(key) >> shift) - Far.column(bz, Far.MAX_LEVEL)));
+        return away > (shift == 0 ? Far.DEFAULT_OUTER : Far.DEFAULT_OUTER - 1);
+    }
+
+    /** A stand-in still waiting in the edge's queue, for a column that is near a player by now, moves to the others. */
+    private void nearer(PreviewJob job) {
+        if (!job.edge || !edgeWorkers.getQueue().remove(job)) return;
+        job.edge = false;
+        previewWorkers.execute(job);
+    }
+
     /** Has a stand-in made for a player that does not wait for it yet; false if that player has too many under way. */
-    private boolean awaitStandIn(Session session, long key) {
+    private boolean awaitStandIn(Session session, long key, boolean edge) {
         PreviewJob job = previewMaking.get(key);
         if (job == null || !job.join()) {
             if (session.previewJobs.get() >= PREVIEW_QUEUE) return false;
@@ -569,7 +603,8 @@ public final class FarServer {
             // One made ahead that a player now asks for moves up the queue.
             PreviewJob before = previewMaking.put(key, job);
             if (before != null) before.giveWay();
-            previewWorkers.execute(job);
+            job.edge = edge;
+            (edge ? edgeWorkers : previewWorkers).execute(job);
         }
         session.standIn(key).job = job;
         return true;
@@ -582,11 +617,16 @@ public final class FarServer {
     public void warmPreviews(int bx, int bz) {
         if (closed || !previews) return;
         // The backdrop alone: the finer levels' stand-ins read far more, and fetched ahead they held up the landing itself.
-        Far.around(bx, bz, Math.max(Far.PREVIEW_LEVEL, Far.BACKDROP_LEVEL), key -> {
+        backdrop(bx, bz, key -> {
             if (cache.containsKey(key) || previewCache.containsKey(key)) return;
             PreviewJob job = new PreviewJob(key, null);
             if (previewMaking.putIfAbsent(key, job) == null) previewWorkers.execute(job);
         });
+    }
+
+    /** The backdrop's columns round a place, as far as the default distance: a farther one's edge is asked for in its turn. */
+    private static void backdrop(int bx, int bz, LongConsumer out) {
+        Far.around(bx, bz, Math.max(Far.PREVIEW_LEVEL, Far.BACKDROP_LEVEL), Far.hole(), Math.min(Far.outer(), Far.DEFAULT_OUTER), out);
     }
 
     /** Whether the first real columns round a landing are made during the wait for it; {@code -Dearthplatform.far.warmGround=false} for comparing. */
@@ -641,7 +681,7 @@ public final class FarServer {
         int[] counts = new int[2];
         // Before what is left of the place the player came from.
         session.outbox.again();
-        Far.around(bx, bz, Math.max(Far.PREVIEW_LEVEL, Far.BACKDROP_LEVEL), key -> {
+        backdrop(bx, bz, key -> {
             counts[1]++;
             if (session.sent.contains(key)) return;
             Entry real = cache.get(key);
@@ -713,7 +753,7 @@ public final class FarServer {
             StandIn waits = session.standIns.get(key);
             if (waits == null) {
                 Entry made = previewCache.get(key);
-                if (session.standIns.size() >= PREVIEW_QUEUE || made == null && !awaitStandIn(session, key)) {
+                if (session.standIns.size() >= PREVIEW_QUEUE || made == null && !awaitStandIn(session, key, pastDefaultReach(key, bx, bz))) {
                     session.refuseStandIn(key);
                     continue;
                 }
@@ -721,6 +761,7 @@ public final class FarServer {
                 waits = session.standIns.get(key);
             }
             waits.zoomed = zoomed;
+            if (waits.job != null && !pastDefaultReach(key, bx, bz)) nearer(waits.job);
         }
     }
 
@@ -887,13 +928,16 @@ public final class FarServer {
         }
         /** Where the player stood when its stand-ins were last gone over for those left behind. */
         int sweptX, sweptZ;
-        void sweepStandIns(int bx, int bz) {
+        void sweepStandIns(int bx, int bz, java.util.function.Consumer<PreviewJob> near) {
             sweptX = bx;
             sweptZ = bz;
             for (var it = standIns.long2ObjectEntrySet().fastIterator(); it.hasNext(); ) {
                 var entry = it.next();
                 StandIn standIn = entry.getValue();
-                if (standIn.wantedAt(entry.getLongKey(), bx, bz)) continue;
+                if (standIn.wantedAt(entry.getLongKey(), bx, bz)) {
+                    if (standIn.job != null && standIn.made == null && !pastDefaultReach(entry.getLongKey(), bx, bz)) near.accept(standIn.job);
+                    continue;
+                }
                 refuseStandIn(entry.getLongKey());
                 it.remove();
                 dropped(standIn);
@@ -1015,6 +1059,7 @@ public final class FarServer {
         this.previews = generator.farPreviews(Far.MAX_LEVEL);
         this.blocks = generator.farBlocks();
         previewWorkers.allowCoreThreadTimeOut(true);
+        edgeWorkers.allowCoreThreadTimeOut(true);
         this.builds = new FarBuilds(storage.directory().resolveSibling("builds"));
         this.store = openStore(storage.directory().resolveSibling("far"), generator, biomes);
         if (builds.scanned()) scan = null;
@@ -1991,7 +2036,7 @@ public final class FarServer {
                 n++;
             }
             if (ticks % 200 == 0 || Math.abs((long) session.bx - session.sweptX) >= Far.width(Far.MAX_LEVEL) || Math.abs((long) session.bz - session.sweptZ) >= Far.width(Far.MAX_LEVEL))
-                session.sweepStandIns(session.bx, session.bz);
+                session.sweepStandIns(session.bx, session.bz, this::nearer);
             // Stand-ins first: they are what fills the view at once. For a remote player that is those in view, then a share
             // of the tick for the rest, so the ground looked at does not wait behind stand-ins for what is behind the player.
             session.standInsLeft = previewLimit;
@@ -2314,6 +2359,7 @@ public final class FarServer {
         closed = true;
         workers.shutdownNow();
         previewWorkers.shutdownNow();
+        edgeWorkers.shutdownNow();
         // Summaries already asked for are written before the thread ends.
         summarizer.execute(builds::flush);
         summarizer.shutdown();
