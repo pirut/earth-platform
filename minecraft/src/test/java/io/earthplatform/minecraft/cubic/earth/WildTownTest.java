@@ -8,6 +8,7 @@ import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.RoadFixture;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
@@ -15,6 +16,15 @@ import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.DoubleBinaryOperator;
 import java.util.function.IntBinaryOperator;
 import net.minecraft.world.level.block.Block;
@@ -249,6 +259,236 @@ class WildTownTest {
             assertTrue(told[0] > 0, "told to ask again");
             assertTrue(green[0], "and answered as any other thread");
         });
+    }
+
+    /** Flat desert, a town all over it, and fields so far to one side that each cell of the town has one point on them. */
+    @Test void fieldsToOneSideDoNotMakeADesertTownAFarm() throws Exception {
+        worlds(RIYADH, ClimateSource.BWH, 26, 35, 90, (x, z) -> 600, (x, z) -> x > 7000 ? CROP : TOWN, (old, wild, v3, x, z) -> {
+            for (int level : new int[] {0, 3, 5}) assertTrue(share(wild, level, x, z, 500, Blocks.SAND, Blocks.RED_SAND) > 97, "sand at level " + level);
+        });
+    }
+
+    @Test void aTownALittleOverItsFieldsKeepsThem() throws Exception {
+        worlds(RIYADH, ClimateSource.BWH, 26, 35, 90, (x, z) -> x < -700 ? 600 : 615, (x, z) -> x < -700 ? CROP : TOWN,
+                (old, wild, v3, x, z) -> assertEquals(0, share(wild, 0, x, z, 300, Blocks.SAND, Blocks.RED_SAND)));
+    }
+
+    interface Late { void run(EarthGenerator fromTheStart, java.util.function.Supplier<EarthGenerator> late, Callable<Void> arrive, int x, int z) throws Exception; }
+
+    /**
+     * A flat desert town two kilometres west of where one land cover file ends and the next, all fields, begins. The server refuses
+     * that one until told to give it.
+     */
+    private void besideARefusedFile(boolean sea, Late use) throws Exception {
+        double lat = 24.68, lon = 47.98, next = 48.02;
+        DoubleBinaryOperator flat = (x, z) -> 600;
+        HttpServer chelsa = EarthForestPlacementTest.chelsa((int) Math.round((273.15 + 26) * 10), (int) Math.round((273.15 + 35) * 10), 900, ClimateSource.BWH);
+        var roads = RoadFixture.map(folder, new Object[] {"", "motorway", lat + 0.03, lon, lat + 0.03, lon + 0.001});
+        var refused = new AtomicBoolean(true);
+        var gate = LocalServers.create();
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, lat, lon, flat, (x, z) -> TOWN);
+             var fields = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, lat, next, flat, (x, z) -> CROP);
+             var client = java.net.http.HttpClient.newHttpClient();
+             var climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10))) {
+            gate.createContext("/", exchange -> {
+                try (exchange) {
+                    String path = exchange.getRequestURI().getPath();
+                    boolean open = path.startsWith("/open/"), beyond = path.contains("E048");
+                    if (beyond && !open && refused.get()) { exchange.sendResponseHeaders(403, -1); return; }
+                    var ask = java.net.http.HttpRequest.newBuilder((beyond ? fields : world).coverBase.resolve(path.substring(path.indexOf('/', 1) + 1)));
+                    String range = exchange.getRequestHeaders().getFirst("Range");
+                    if (range != null) ask.header("Range", range);
+                    var answer = client.send(ask.build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+                    answer.headers().firstValue("Content-Range").ifPresent(value -> exchange.getResponseHeaders().set("Content-Range", value));
+                    exchange.sendResponseHeaders(answer.statusCode(), answer.body().length == 0 ? -1 : answer.body().length);
+                    exchange.getResponseBody().write(answer.body());
+                } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+            });
+            gate.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
+            gate.start();
+            String base = "http://127.0.0.1:" + gate.getAddress().getPort();
+            try (var open = new WorldCoverSource(URI.create(base + "/open/"), null, true, 64, 8, Duration.ofSeconds(10));
+                 var shut = new WorldCoverSource(URI.create(base + "/shut/"), null, true, 64, 8, Duration.ofSeconds(10))) {
+                java.util.function.Function<WorldCoverSource, EarthGenerator> make = cover -> {
+                    var earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(lat, lon), world.tiles, cover, climate, null, null,
+                            new BareEarth(world.tiles, cover, null), roads);
+                    earth.enableForestV2();
+                    if (sea) earth.enableHydrologyV4();
+                    earth.enableReliefV3();
+                    if (sea) { earth.enableShoreV2(); earth.enableSeaFloor(); }
+                    return earth;
+                };
+                use.run(make.apply(open), () -> make.apply(shut), () -> {
+                    refused.set(false);
+                    var forget = WorldCoverSource.class.getDeclaredMethod("forgetRefusals");
+                    forget.setAccessible(true);
+                    forget.invoke(shut);
+                    int before = shut.arrivalCounter().getAsInt();
+                    for (int wait = 0; wait < 1000 && shut.arrivalCounter().getAsInt() == before; wait++) {
+                        shut.askRefused();
+                        Thread.sleep(10);
+                    }
+                    assertTrue(shut.arrivalCounter().getAsInt() != before, "the file came");
+                    return null;
+                }, world.homeX, world.homeZ);
+            }
+        } finally { gate.stop(0); chelsa.stop(0); }
+    }
+
+    /** The blocks of a chunk column from two cubes under its ground to one over it. */
+    private static List<BlockState> chunk(EarthGenerator earth, int cx, int cz) {
+        int ground = earth.surfaceY(cx << 4, cz << 4) >> 4;
+        List<BlockState> blocks = new ArrayList<>();
+        for (int cy = ground - 2; cy <= ground + 1; cy++) {
+            var cube = earth.generate(cx, cy, cz);
+            for (int k = 0; k < 4096; k++) blocks.add(cube.getBlockState(k & 15, k >> 8, k >> 4 & 15));
+        }
+        return blocks;
+    }
+
+    private static int count(List<BlockState> blocks, Block of) { return (int) blocks.stream().filter(is -> is.is(of)).count(); }
+
+    private static List<BlockState> tops(EarthGenerator earth, int x, int z) {
+        List<BlockState> tops = new ArrayList<>();
+        for (int level : new int[] {0, 3, 5}) for (int j = -500; j < 500; j += 64) for (int i = -500; i < 500; i += 64)
+            tops.add(top(earth, level, (x + i) >> level << level, (z + j) >> level << level));
+        return tops;
+    }
+
+    @Test void aTownsGroundIsMadeAnewWhenARefusedCoverFileComes() throws Exception {
+        for (boolean sea : new boolean[] {false, true}) besideARefusedFile(sea, (start, late, arrive, x, z) -> {
+            EarthGenerator earth = late.get();
+            var green = tops(start, x, z);
+            assertEquals(green.size(), count(green, Blocks.GRASS_BLOCK), "the fields beyond make it a flood plain");
+            var chunk = chunk(start, x >> 4, z >> 4);
+            assertEquals(0, count(tops(earth, x, z), Blocks.GRASS_BLOCK), "nothing tells of the fields yet");
+            assertEquals(0, count(chunk(earth, x >> 4, z >> 4), Blocks.GRASS_BLOCK));
+            arrive.call();
+            assertEquals(green, tops(earth, x, z), "as from the start");
+            assertEquals(chunk, chunk(earth, x >> 4, z >> 4), "as from the start");
+        });
+    }
+
+    /** What the server thread gets, asking again each time it is told to, as the game does. */
+    private static <T> T onServerThread(Callable<T> ask) throws Exception {
+        var answer = new FutureTask<T>(() -> {
+            for (int k = 0; ; k++) try { return ask.call(); } catch (MissingTerrainException later) {
+                if (k == 1500) throw later;
+                Thread.sleep(10);
+            }
+        });
+        Thread server = new Thread(answer, "Server thread");
+        server.setDaemon(true);
+        server.start();
+        return answer.get(60, TimeUnit.SECONDS);
+    }
+
+    @Test void theServerThreadMakesAWholeChunkWhileACoverFileIsRefusedAndAnewWhenItComes() throws Exception {
+        besideARefusedFile(true, (start, late, arrive, x, z) -> {
+            EarthGenerator server = late.get(), worker = late.get();
+            int cx = x >> 4, cz = z >> 4;
+            var without = onServerThread(() -> chunk(server, cx, cz));
+            assertEquals(chunk(worker, cx, cz), without, "as any other thread makes it");
+            assertEquals(0, count(without, Blocks.GRASS_BLOCK));
+            arrive.call();
+            assertEquals(chunk(start, cx, cz), onServerThread(() -> chunk(server, cx, cz)), "as from the start");
+        });
+    }
+
+    private static Object cell(EarthGenerator earth, long key, java.util.function.Supplier<Object> make) throws Exception {
+        var method = java.util.Arrays.stream(EarthGenerator.class.getDeclaredMethods()).filter(m -> m.getName().equals("townCell")).findFirst().orElseThrow();
+        method.setAccessible(true);
+        try { return method.invoke(earth, field(earth, "marshCells"), field(earth, "marshCellsInFlight"), key, make); }
+        catch (java.lang.reflect.InvocationTargetException failed) {
+            if (failed.getCause() instanceof RuntimeException cause) throw cause;
+            throw failed;
+        }
+    }
+
+    private static long lacked(EarthGenerator earth) throws Exception {
+        var method = EarthGenerator.class.getDeclaredMethod("lackMark");
+        method.setAccessible(true);
+        return (long) method.invoke(earth);
+    }
+
+    /** One thread makes a cell without a refused file, another waits for it: what either makes of it lacks the file. */
+    @Test void whoeverTakesACellLacksWhatItLacks() throws Exception {
+        cairo((old, wild, v3, x, z) -> {
+            var refused = new AtomicBoolean(true);
+            java.util.function.BooleanSupplier good = refused::get;
+            var made = new AtomicInteger();
+            CountDownLatch begun = new CountDownLatch(1), go = new CountDownLatch(1);
+            java.util.function.Supplier<Object> make = () -> {
+                made.incrementAndGet();
+                begun.countDown();
+                try { assertTrue(go.await(20, TimeUnit.SECONDS)); } catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
+                if (refused.get()) wild.lacks(good);
+                return refused.get() ? "without" : "with";
+            };
+            Callable<Object[]> ask = () -> {
+                long mark = lacked(wild);
+                Object cell = cell(wild, 77, make);
+                return new Object[] {cell, lacked(wild) != mark};
+            };
+            var first = new FutureTask<>(ask);
+            var second = new FutureTask<>(ask);
+            new Thread(first).start();
+            assertTrue(begun.await(20, TimeUnit.SECONDS));
+            Thread waiting = new Thread(second);
+            waiting.start();
+            for (int k = 0; k < 1000 && waiting.getState() != Thread.State.WAITING; k++) Thread.sleep(10);
+            assertEquals(Thread.State.WAITING, waiting.getState());
+            go.countDown();
+            for (var asked : List.of(first, second)) {
+                assertEquals("without", asked.get(20, TimeUnit.SECONDS)[0]);
+                assertEquals(true, asked.get()[1], "the lack is noted by " + (asked == first ? "the one that made it" : "the one that waited"));
+            }
+            assertEquals(true, ask.call()[1], "and by who finds it later");
+            assertEquals(1, made.get(), "made once while the file stays refused");
+            // The server thread needs many at once, and comes back to all of them each time it is told to ask again.
+            assertEquals(12, onServerThread(() -> {
+                int have = 0;
+                for (long key = 100; key < 112; key++) if ("without".equals(cell(wild, key, make))) have++;
+                return have;
+            }));
+            refused.set(false);
+            var after = ask.call();
+            assertEquals("with", after[0]);
+            assertEquals(false, after[1]);
+        });
+    }
+
+    /** A worker in the midst of a column waits for the heights kilometres off; the server thread, asking for the same column, does not. */
+    @Test void theServerThreadDoesNotWaitForAWorkersColumn() throws Exception {
+        HttpServer chelsa = EarthForestPlacementTest.chelsa((int) Math.round((273.15 + 26) * 10), (int) Math.round((273.15 + 35) * 10), 900, ClimateSource.BWH);
+        var roads = RoadFixture.map(folder, new Object[] {"", "motorway", RIYADH[0] + 0.03, RIYADH[1], RIYADH[0] + 0.03, RIYADH[1] + 0.001});
+        CountDownLatch far = new CountDownLatch(1), go = new CountDownLatch(1);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, RIYADH[0], RIYADH[1], (x, z) -> 600, (x, z) -> Math.hypot(x, z) < 1500 ? TOWN : CROP);
+             var climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10))) {
+            var earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(RIYADH[0], RIYADH[1]), world.tiles, world.cover, climate, null, null,
+                    new BareEarth(world.tiles, world.cover, null), roads);
+            earth.enableForestV2();
+            earth.enableReliefV3();
+            world.terrariumGate = tile -> {
+                if (!tile.startsWith("9/")) return true;
+                far.countDown();
+                try { return go.await(40, TimeUnit.SECONDS); } catch (InterruptedException stopped) { return false; }
+            };
+            int cx = world.homeX >> 4, cz = world.homeZ >> 4;
+            var worker = new FutureTask<>(() -> chunk(earth, cx, cz));
+            new Thread(worker).start();
+            try {
+                assertTrue(far.await(30, TimeUnit.SECONDS), "the worker reads the far heights");
+                var told = new FutureTask<>(() -> {
+                    try { chunk(earth, cx, cz); return false; } catch (MissingTerrainException later) { return true; }
+                });
+                Thread server = new Thread(told, "Server thread");
+                server.setDaemon(true);
+                server.start();
+                assertTrue(told.get(10, TimeUnit.SECONDS), "told to ask again");
+            } finally { go.countDown(); }
+            assertEquals(worker.get(60, TimeUnit.SECONDS), onServerThread(() -> chunk(earth, cx, cz)));
+        } finally { chelsa.stop(0); }
     }
 
     /** The filled-in classes meet along one line, and the plain is calm: no column stands alone among four others of another ground. */
