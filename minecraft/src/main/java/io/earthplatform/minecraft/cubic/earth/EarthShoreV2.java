@@ -20,7 +20,7 @@ import org.jetbrains.annotations.Nullable;
  * <li>mapped beach and marsh behind it are land and climb from the water by their distance to it
  *     ({@link #lift}),
  * <li>the beach is the mapped sand from the water to the foot of the dunes, or a strip a few metres wide where the map
- *     is too coarse for one ({@link #surface}).
+ *     is too coarse for one, but not along a town's quays ({@link #surface}).
  * </ul>
  * Each answer depends on the world position and the voxel's width alone, on any grid. Quick stand-ins, and voxels wider
  * than {@value #WIDEST_VOXEL} blocks, keep v1's rules.
@@ -31,29 +31,31 @@ final class EarthShoreV2 {
 
     private final EarthGenerator earth;
     /** Where the tide comes. Without land cover no column is beach or marsh, and none asks. */
-    final EarthTide tide;
+    private volatile Tide tide;
+    /** @param asOf {@link EarthGenerator#floorArrivals} when it was made */
+    private record Tide(int asOf, EarthTide sea) {}
 
     EarthShoreV2(EarthGenerator earth) {
         this.earth = earth;
-        tide = new EarthTide(earth, earth.landCover());
+        tide = new Tide(0, new EarthTide(earth, earth.landCover()));
     }
 
     void shed() {
         wetTiles.shed();
         tiles.shed();
         openWater.shed();
-        tide.shed();
+        tide.sea.shed();
     }
 
     /** What a thread read last, and the arrays it reads into: neighbouring columns mostly ask for the same tiles. */
     private static final class Last {
         long wetRow, wetColumn;
-        int wetOverview = -1;
+        int wetOverview = -1, wetAsOf;
         Wet wetTile;
         final double[] pixel = new double[2];
-        int tileX, tileZ, tileVoxel;
-        short[] tile;
-        int openX, openZ;
+        int tileX, tileZ, tileVoxel, tileAsOf;
+        EarthGenerator.Shared<short[]> tile;
+        int openX, openZ, openAsOf;
         double[] open;
         final double[] planes = new double[PLANES];
     }
@@ -80,7 +82,8 @@ final class EarthShoreV2 {
     /** Tiles all water and all land. */
     private static final Wet ALL_WET = new Wet(new float[0], -1), ALL_DRY = new Wet(new float[0], -1);
 
-    private record WetTile(long row, long column, int overview) {}
+    /** @param asOf {@link EarthGenerator#floorArrivals} when it was asked for, as in the other keys here: what a refused file left out is never found again once it has come */
+    private record WetTile(long row, long column, int overview, int asOf) {}
     private final RotatingCache<WetTile, Wet> wetTiles = new RotatingCache<>(1024);
     private final ConcurrentHashMap<WetTile, CompletableFuture<Wet>> wetInFlight = new ConcurrentHashMap<>();
 
@@ -138,9 +141,10 @@ final class EarthShoreV2 {
     private static boolean water(int code) { return code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA; }
 
     private Wet wetTile(Last last, WorldCoverSource cover, long row, long column, int overview) {
-        if (last.wetOverview == overview && last.wetRow == row && last.wetColumn == column) return last.wetTile;
-        Wet tile = wetTile(cover, new WetTile(row, column, overview));
-        last.wetRow = row; last.wetColumn = column; last.wetOverview = overview; last.wetTile = tile;
+        int asOf = earth.floorArrivals();
+        if (last.wetOverview == overview && last.wetRow == row && last.wetColumn == column && last.wetAsOf == asOf) return last.wetTile;
+        Wet tile = wetTile(cover, new WetTile(row, column, overview, asOf));
+        last.wetAsOf = asOf; last.wetRow = row; last.wetColumn = column; last.wetOverview = overview; last.wetTile = tile;
         return tile;
     }
 
@@ -214,10 +218,10 @@ final class EarthShoreV2 {
     static final double WIDEST = 250;
     private static final short[] NO_SHORE = new short[0];
 
-    private record Tile(int x, int z, int voxel) {}
+    private record Tile(int x, int z, int voxel, int asOf) {}
     /** At most 26 MB: 50 KB a tile by the sea, nothing elsewhere. */
-    private final RotatingCache<Tile, short[]> tiles = new RotatingCache<>(512);
-    private final ConcurrentHashMap<Tile, CompletableFuture<short[]>> tilesInFlight = new ConcurrentHashMap<>();
+    private final RotatingCache<Tile, EarthGenerator.Shared<short[]>> tiles = new RotatingCache<>(512);
+    private final ConcurrentHashMap<Tile, CompletableFuture<EarthGenerator.Shared<short[]>>> tilesInFlight = new ConcurrentHashMap<>();
 
     /** Blocks between a voxel's points: fine enough for a beach up close, and few enough to stay cheap far off. */
     private static int spacing(int voxel) { return voxel <= 2 ? 4 : voxel <= 8 ? 2 * voxel : voxel; }
@@ -230,11 +234,13 @@ final class EarthShoreV2 {
         int ix = Mth.floor(gx), iz = Mth.floor(gz), kx = Math.floorDiv(ix, TILE), kz = Math.floorDiv(iz, TILE);
         double tx = gx - ix, tz = gz - iz;
         Last last = this.last.get();
-        short[] tile = last.tile;
-        if (tile == null || last.tileX != kx || last.tileZ != kz || last.tileVoxel != v) {
-            tile = tile(new Tile(kx, kz, v));
-            last.tileX = kx; last.tileZ = kz; last.tileVoxel = v; last.tile = tile;
+        int asOf = earth.floorArrivals();
+        if (last.tileX != kx || last.tileZ != kz || last.tileVoxel != v || last.tileAsOf != asOf || !earth.usable(last.tile)) {
+            last.tile = earth.shared(tiles, tilesInFlight, new Tile(kx, kz, v, asOf), () -> compute(kx, kz, v));
+            last.tileAsOf = asOf;
+            last.tileX = kx; last.tileZ = kz; last.tileVoxel = v;
         }
+        short[] tile = last.tile.value();
         if (tile == NO_SHORE) return false;
         int w = TILE + 1, at = Math.floorMod(iz, TILE) * w + Math.floorMod(ix, TILE);
         for (int p = 0; p < PLANES; p++) {
@@ -242,16 +248,6 @@ final class EarthShoreV2 {
             out[p] = UNIT[p] * Mth.lerp(tz, Mth.lerp(tx, tile[k], tile[k + 1]), Mth.lerp(tx, tile[k + w], tile[k + w + 1]));
         }
         return true;
-    }
-
-    private short[] tile(Tile key) {
-        short[] known = tiles.get(key);
-        if (known != null) return known;
-        return RotatingCache.singleFlight(tilesInFlight, key, () -> {
-            short[] made = tiles.get(key);
-            if (made == null) tiles.putIfAbsent(key, made = compute(key.x, key.z, key.voxel));
-            return made;
-        });
     }
 
     /**
@@ -321,23 +317,32 @@ final class EarthShoreV2 {
         int ix = Mth.floor(gx), iz = Mth.floor(gz);
         Last last = this.last.get();
         double[] c = last.open;
-        if (c == null || last.openX != ix || last.openZ != iz) {
+        int asOf = earth.floorArrivals();
+        if (c == null || last.openX != ix || last.openZ != iz || last.openAsOf != asOf) {
             c = new double[] {openAt(ix, iz), openAt(ix + 1, iz), openAt(ix, iz + 1), openAt(ix + 1, iz + 1)};
-            last.openX = ix; last.openZ = iz; last.open = c;
+            last.openAsOf = asOf; last.openX = ix; last.openZ = iz; last.open = c;
         }
         return Mth.lerp2(gx - ix, gz - iz, c[0], c[1], c[2], c[3]);
     }
 
     private float openAt(int ix, int iz) {
-        Float known = openWater.get(cell(ix, iz));
-        if (known == null) openWater.putIfAbsent(cell(ix, iz), known = (float) earth.openWater((double) ix * OPEN_STEP, (double) iz * OPEN_STEP));
+        long key = cell(ix, iz) ^ earth.arrivalMark();
+        Float known = openWater.get(key);
+        if (known == null) openWater.putIfAbsent(key, known = (float) earth.openWater((double) ix * OPEN_STEP, (double) iz * OPEN_STEP));
         return known;
+    }
+
+    EarthTide tide() {
+        int asOf = earth.floorArrivals();
+        Tide now = tide;
+        if (now.asOf < asOf) tide = now = new Tide(asOf, new EarthTide(earth, earth.landCover()));
+        return now.sea;
     }
 
     /** Whether the tide comes to a column, over low sand, marsh and water alone, 0 to 1 ({@link EarthTide#at}). */
     private double tide(int x, int z) {
         GeoPoint point = earth.grid().tryGeographic(x + 0.5, z + 0.5);
-        return point == null ? 0 : tide.at(point.latitude(), point.longitude());
+        return point == null ? 0 : tide().at(point.latitude(), point.longitude());
     }
 
     // The ground ----------------------------------------------------------------------------------
@@ -430,7 +435,19 @@ final class EarthShoreV2 {
         double cliffs = Mth.clamp((f[TALL] - 12) / 10, 0, 1);
         if (cliffs > 0.5 && edge && width >= 1) return Kind.STONE;
         width *= 1 - cliffs;
-        return y <= EarthGenerator.SEA + 4 && width >= 1 && d < width * (1 + 0.35 * wander) + 1.2 * fine ? Kind.BEACH : Kind.NONE;
+        return y <= EarthGenerator.SEA + 4 && width >= 1 && d < width * (1 + 0.35 * wander) + 1.2 * fine && !quayside(x, z, voxel) ? Kind.BEACH : Kind.NONE;
+    }
+
+    /** Whether a town stands by a column, and no bare ground: its shore is a quay or an embankment rather than a beach's narrow end. */
+    private boolean quayside(int x, int z, int voxel) {
+        int built = 0;
+        for (int k = 0; k < 16; k++) {
+            double angle = Math.PI * k / 8, reach = (k & 1) == 0 ? 40 : 96;
+            int code = earth.cover(Mth.floor(x + Math.cos(angle) * reach), Mth.floor(z + Math.sin(angle) * reach), voxel);
+            if (code == WorldCoverSource.BARE) return false;
+            if (code == WorldCoverSource.BUILT_UP) built++;
+        }
+        return built >= 3;
     }
 
     /** The cover that stands in for a column's own: bare ground just behind the beach is the dunes' grass, not rock. */

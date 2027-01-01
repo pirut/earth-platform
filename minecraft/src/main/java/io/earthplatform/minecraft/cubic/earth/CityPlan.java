@@ -3,12 +3,16 @@ package io.earthplatform.minecraft.cubic.earth;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Road;
+import io.earthplatform.minecraft.cubic.earth.rooms.Element;
+import io.earthplatform.minecraft.cubic.earth.rooms.HomeCell;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Function;
@@ -63,12 +67,13 @@ final class CityPlan {
         /** Where room plans are kept within a limit; null to keep each as long as its building. */
         @Nullable default RoomPlans roomPlans() { return null; }
         /**
-         * The height of the block people stand on once roads and shore are laid, or {@link #NO_FOOTING} in water, under a bridge
-         * or at a lamp post. Buildings are left out. The same whichever cube asks. Only for streets-v4.
+         * Twice the height of the block people stand on once roads and shore are laid, and one more for a slab on it, or
+         * {@link #NO_FOOTING} in water, under a bridge or at a lamp post. Buildings are left out. The same whichever cube
+         * asks. Only for streets-v4.
          */
         default int footing(int x, int z) {
             int land = land(x, z);
-            return water(x, z) > land ? NO_FOOTING : land;
+            return water(x, z) > land ? NO_FOOTING : 2 * land;
         }
         /** Whether cars drive over a block. */
         default boolean carriageway(int x, int z) { return false; }
@@ -93,6 +98,14 @@ final class CityPlan {
         /** The ground as it is drawn in a cell, which in far levels is not quite {@link #land}. */
         default int drawnLand(int x, int z, int step) { return land(x, z); }
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
+        /** Heights, widths and paving of streets-v4; null in older styles. */
+        @Nullable default CityStreets streets() { return null; }
+        /** Ground and water of a column on its own, whose neighbours nobody will ask for. Only asked for by {@link #streets()}. */
+        default int[] groundAndWater(int x, int z) { return new int[] {land(x, z), water(x, z)}; }
+        /** The bundled English name of the country, empty where unknown. Only asked for by {@link #streets()}. */
+        default String country(int x, int z) { return ""; }
+        /** The top block of natural ground and what is under it. Only asked for by {@link #streets()}. */
+        default BlockState[] cover(int x, int z) { return new BlockState[] {GRASS_BLOCK.defaultBlockState(), DIRT.defaultBlockState()}; }
     }
 
     static final int NO_FOOTING = Integer.MIN_VALUE;
@@ -178,26 +191,46 @@ final class CityPlan {
         private final List<CityBridges.Span> spans;
         private final boolean shore;
         private final Cell[] cells;
+        /** Works out the banks and courts of one column, or of all if it is negative; null if there are none. */
+        @Nullable private final java.util.function.IntFunction<CityStreets.Pad[]> paving;
 
-        private Ground(int x0, int z0, int step, CitySource.Features features, List<CityBridges.Span> spans, boolean shore, Cell[] cells) {
+        private Ground(int x0, int z0, int step, CitySource.Features features, List<CityBridges.Span> spans, boolean shore, Cell[] cells,
+                       @Nullable java.util.function.IntFunction<CityStreets.Pad[]> paving) {
             this.x0 = x0; this.z0 = z0; this.step = step;
             this.features = features;
             this.spans = spans;
             this.shore = shore;
             this.cells = cells;
+            this.paving = paving;
+        }
+
+        /** The columns to build on, which are the caller's own. */
+        private Cell[] copy(int target) {
+            Cell[] out = new Cell[256];
+            CityStreets.Pad[] pads = paving == null ? null : paving.apply(target);
+            for (int i = 0; i < 256; i++) out[i] = copy(cells[i], pads == null ? null : pads[i]);
+            return out;
+        }
+        private static Cell copy(Cell laid, CityStreets.Pad pad) {
+            if (laid == null && pad == null) return null;
+            Cell cell = laid == null ? new Cell() : new Cell(laid);
+            cell.pad = pad;
+            return cell;
         }
 
         private Cell finished(Terrain terrain, int x, int z) {
-            Cell cell = cells[(z - z0)*16 + x - x0];
+            int i = (z - z0)*16 + x - x0;
+            // Homes ask for a few columns of a chunk, often one nobody will ever build.
+            CityStreets.Pad[] pads = paving == null ? null : paving.apply(i);
+            Cell cell = copy(cells[i], pads == null ? null : pads[i]);
             if (cell == null) return null;
-            cell = new Cell(cell);
             return cell.finish(terrain, x, z, 1) ? cell : null;
         }
         int footing(Terrain terrain, int x, int z) {
             Cell cell = finished(terrain, x, z);
             if (cell != null) return cell.footing();
             int land = terrain.land(x, z);
-            return terrain.water(x, z) > land ? NO_FOOTING : land;
+            return terrain.water(x, z) > land ? NO_FOOTING : 2 * land;
         }
         boolean carriageway(int x, int z) {
             Cell cell = cells[(z - z0)*16 + x - x0];
@@ -236,29 +269,38 @@ final class CityPlan {
         double measuredScale = terrain.scale(x0 + step*8, z0 + step*8);
         double scale = terrain.horizonCities() ? measuredScale : Math.clamp(measuredScale, .55, 2.5);
         List<Road> roads = features.roads();
-        Map<Road, CityRoads> profiles = null;
+        CityStreets streets = terrain.streets();
+        CityStreets.Field field = streets == null ? null : streets.field(x0, z0, step*16);
+        CityRoads[] profiles = null;
         Map<Node, Arms> nodes = null;
-        if (terrain.horizonCities() && step == 1) {
+        if (terrain.horizonCities() && (step == 1 || streets != null)) {
             // A stable fold also makes overlapping profiles independent of source feature order.
             roads = roads.stream().sorted(ROAD_ORDER).toList();
-            profiles = new HashMap<>();
+            profiles = new CityRoads[roads.size()];
             nodes = new HashMap<>();
-            for (Road r : roads) {
-                CityRoads profile = CityRoads.design(r, rank(r.kind()), scale);
-                profiles.put(r, profile);
-                if (!profile.crossings()) continue;
+            for (int i = 0; i < profiles.length; i++) {
+                Road r = roads.get(i);
+                if (streets != null && distant(rank(r.kind()), step) && !streets.pavable(r, rank(r.kind()))) continue;
+                CityRoads profile = streets == null || r.bridge() ? CityRoads.design(r, rank(r.kind()), scale) : streets.design(r, rank(r.kind()));
+                profiles[i] = profile;
+                if (step > 1 || !profile.crossings()) continue;
                 double dx = r.endX()-r.x(), dz = r.endZ()-r.z(), length = Math.hypot(dx,dz);
                 if (length < .01) continue;
                 nodes.computeIfAbsent(new Node(r.x(),r.z(),r.layer()), n -> new Arms()).add(dx/length,dz/length);
                 nodes.computeIfAbsent(new Node(r.endX(),r.endZ(),r.layer()), n -> new Arms()).add(-dx/length,-dz/length);
             }
         }
-        for (Road r : roads) {
+        for (int index = 0; index < roads.size(); index++) {
+            Road r = roads.get(index);
             int rank = rank(r.kind());
-            if (step >= 4 && rank < 3 || step >= 8 && rank < 5) continue;
-            boolean path = !r.bridge() && (rank == 1 || r.kind().equals("track"));
-            CityRoads design = profiles != null ? profiles.get(r)
-                    : terrain.horizonCities() ? CityRoads.design(r, rank, scale) : null;
+            CityRoads design = profiles != null ? profiles[index]
+                    : terrain.horizonCities() && !distant(rank, step) ? CityRoads.design(r, rank, scale) : null;
+            // A town paved from front to front keeps its small streets to the last mapped level.
+            if (distant(rank, step) && (design == null || design.section == null || !design.section.paved())) {
+                if (profiles != null) profiles[index] = null;
+                continue;
+            }
+            boolean path = path(r);
             double radius = design == null ? Math.clamp(radius(rank, r.oneWay()) / scale, 1, 13) : design.radius;
             double extent = design == null ? radius + (rank >= 3 && rank < 7 && !r.dirt() ? 2 : rank >= 7 || r.bridge() ? 1 : 0)
                     : design.extent;
@@ -276,23 +318,54 @@ final class CityPlan {
                 if (dist > extent) continue;
                 double signed = ((bx-r.x())*dz - (bz-r.z())*dx)/length;
                 if (design != null && !design.contains(dist, signed)) continue;
+                // A mapped lawn or water beyond the pavement ends the paving of a town centre.
+                if (streets != null && dist > radius+design.verge && !CityStreets.open(features.waterfront(), (int)Math.floor(bx), (int)Math.floor(bz))) continue;
                 if (path && terrain.pathless(x0 + x*step + (step>>1), z0 + z*step + (step>>1), step)) continue;
                 double along = Math.abs(dx) >= Math.abs(dz) ? bx : bz;
                 Street s = new Street(r, rank, dist, radius, signed, (int)Math.floor(along), dx/length, dz/length,
-                        (int)Math.floor(px), (int)Math.floor(pz), Math.min(r.before() + t*length, r.after() + (1-t)*length),
+                        px, pz, Math.min(r.before() + t*length, r.after() + (1-t)*length),
                         design, design == null ? along : CityRoads.phase(bx, bz, dx/length, dz/length), length);
                 Cell c = plan.cell(x,z);
                 if (r.bridge()) c.bridge = c.better(c.bridge, s, nodes);
-                else c.road = c.better(c.road, s, nodes);
+                else {
+                    c.road = c.better(c.road, s, nodes);
+                    if (streets != null) {
+                        if (c.grade == null) c.grade = new CityStreets.Grade();
+                        c.grade.add(field, design, r, rank, dist, signed, px, pz, dx/length, dz/length, true);
+                    }
+                }
             }
         }
         for (CityBridges.Span span : spans) for (int z=minZ; z<=maxZ; z++) for (int x=minX; x<=maxX; x++) {
             CityBridges.Slice sample = span.sample(x0+x*step, z0+z*step, step);
             if (sample != null) plan.cell(x,z).suspension = sample;
         }
+        java.util.function.IntFunction<CityStreets.Pad[]> paving = null;
+        // An empty square can still be paved, as a court.
+        if (streets != null && !(features.buildings().isEmpty() && features.roads().isEmpty() && spans.isEmpty() && shore == null
+                && !streets.centre(x0, z0, step*16))) {
+            for (int i = 0; i < profiles.length; i++) if (profiles[i] != null && !roads.get(i).bridge()) bend(plan, field, roads.get(i), profiles[i], x0, z0, step, minX, maxX, minZ, maxZ);
+            int[][] entrances = step == 1 ? streets.entrances(x0, z0, target) : null;
+            List<Road> sorted = roads;
+            CityRoads[] designs = profiles;
+            // A field is for one thread at a time.
+            paving = column -> streets.ground(x0, z0, step, sorted, designs, streets.field(x0, z0, step*16), features.waterfront(), i -> {
+                Cell c = plan.cells[i];
+                return c != null && !c.bare() || shore != null && shore[i] != null && !shore[i].keepsVegetation();
+            }, entrances, column);
+            for (int i = 0; i < 256; i++) {
+                Cell c = plan.cells[i];
+                if (c == null || c.grade == null) continue;
+                if (entrances != null && entrances[i] != null)
+                    c.grade.door(2*entrances[i][0] - 1 - entrances[i][1], 2*entrances[i][0] + entrances[i][1]);
+                c.halves = c.grade.halves(field, x0 + (i & 15)*step + half, z0 + (i >> 4)*step + half);
+                c.grade = null;
+                c.graded = true;
+            }
+        }
         if (shore != null) for (int cell = target < 0 ? 0 : target; cell < (target < 0 ? 256 : target+1); cell++)
             if (shore[cell] != null) plan.cell(cell & 15, cell >> 4).shore = shore[cell];
-        return new Ground(x0, z0, step, features, spans, shore != null, plan.cells);
+        return new Ground(x0, z0, step, features, spans, shore != null, plan.cells, paving);
     }
 
     private static CityPlan build(Ground ground, Terrain terrain, Function<CitySource.Building, CityBuilding> resolve, int target, PlacementInput input) {
@@ -312,9 +385,11 @@ final class CityPlan {
             }
         }
         Landmarks.Stamp marks = terrain.landmarks(x0, z0, step);
-        if (marks == null && buildings.isEmpty() && features.roads().isEmpty() && spans.isEmpty() && !ground.shore) return EMPTY;
+        Cell[] laid = ground.copy(target);
+        if (marks == null && buildings.isEmpty() && features.roads().isEmpty() && spans.isEmpty() && !ground.shore
+                && (terrain.streets() == null || Arrays.stream(laid).allMatch(Objects::isNull))) return EMPTY;
         CityPlan plan = new CityPlan();
-        for (int i = 0; i < 256; i++) if (ground.cells[i] != null) plan.cells[i] = new Cell(ground.cells[i]);
+        System.arraycopy(laid, 0, plan.cells, 0, 256);
         // A corrected water surface can sit six blocks below the old false shore.
         if (ground.shore) plan.clearance = 40;
         double half = (step >> 1) + .5;
@@ -356,25 +431,29 @@ final class CityPlan {
                 }
             }
         }
+        // A street's height doesn't come from its column, so a far one only needs the ground the column is drawn with.
+        Terrain natural = terrain.streets() != null && step > 1 && terrain instanceof CityEarthGenerator city ? city.shoreTerrain(step) : terrain;
         for (int cell = target < 0 ? 0 : target; cell < (target < 0 ? 256 : target+1); cell++) {
             Landmarks.Column mark = marks == null ? null : marks.cells[cell];
-            if (mark != null && mark.buried(terrain.drawnLand(x0 + (cell & 15)*step + (step>>1), z0 + (cell >> 4)*step + (step>>1), step))) mark = null;
+            if (mark != null) mark = mark.on(terrain.drawnLand(x0 + (cell & 15)*step + (step>>1), z0 + (cell >> 4)*step + (step>>1), step));
+            // The ways of the map go on over its open ground.
+            if (mark != null && mark.yard() && plan.cells[cell] != null && plan.cells[cell].road != null) mark = mark.paved(plan.cells[cell].road.paving(false, step).defaultBlockState());
             // Nothing else is left where a landmark stands on the ground. Over it, or on a roof, the rest stays.
             if (mark != null && (mark.grounded || plan.cells[cell] == null)) plan.cells[cell] = new Cell();
             Cell c = plan.cells[cell];
             if (c == null) continue;
             int x = x0 + (cell & 15)*step + (step>>1), z = z0 + (cell >> 4)*step + (step>>1);
-            if (!c.finish(terrain, x, z, step)) {
+            if (!c.finish(c.bridge == null && c.suspension == null ? natural : terrain, x, z, step)) {
                 if (mark == null) {
                     plan.cells[cell] = null;
                     continue;
                 }
                 c.landmark(mark, terrain.drawnLand(x, z, step), true);
-                plan.reach(c);
+                plan.reach(c, step);
                 continue;
             }
             // Only a plan that is drawn needs it: footings, landings and trees ask one cell at a time and see no blocks.
-            if (target < 0 && c.road != null && c.road.footpath() && !c.wet) c.ledge = terrain.ledge(c.road.centreX, c.road.centreZ, step);
+            if (target < 0 && c.road != null && c.road.footpath() && !c.wet) c.ledge = terrain.ledge(c.road.centreX(), c.road.centreZ(), step);
             c.structureLow = c.low;
             if (c.shore != null) {
                 c.low = Math.min(c.low, c.shore.low());
@@ -386,10 +465,29 @@ final class CityPlan {
             if (terrain.detailedCities() && !c.keepsVegetation() && !c.overWater())
                 c.parkEdge = CityShore.nearPark(features.waterfront(),x,z);
             if (mark != null) c.landmark(mark, terrain.drawnLand(x, z, step), false);
-            plan.reach(c);
+            plan.reach(c, step);
         }
         return plan.highest == Integer.MIN_VALUE ? EMPTY : plan;
     }
+
+    /** Lets a street bend the height of the ones it crosses, a little further than it is wide. */
+    private static void bend(CityPlan plan, CityStreets.Field field, Road r, CityRoads design, int x0, int z0, int step,
+                             int minX, int maxX, int minZ, int maxZ) {
+        int rank = rank(r.kind());
+        double length = Math.hypot(r.endX()-r.x(), r.endZ()-r.z()), wide = CityStreets.Grade.fade(design.radius), half = (step >> 1) + .5;
+        if (rank < 2 || length < .01) return;
+        int x1 = Math.max(minX, (int)Math.ceil((Math.min(r.x(),r.endX())-wide-x0-half)/step));
+        int x2 = Math.min(maxX, (int)Math.floor((Math.max(r.x(),r.endX())+wide-x0-half)/step));
+        int z1 = Math.max(minZ, (int)Math.ceil((Math.min(r.z(),r.endZ())-wide-z0-half)/step));
+        int z2 = Math.min(maxZ, (int)Math.floor((Math.max(r.z(),r.endZ())+wide-z0-half)/step));
+        for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
+            Cell c = plan.cells[z*16 + x];
+            if (c != null && c.grade != null) c.grade.near(field, design, r, rank, length, x0 + x*step + half, z0 + z*step + half);
+        }
+    }
+
+    /** Whether a road is too small for a distant level, unless a town is paved round it. */
+    private static boolean distant(int rank, int step) { return step >= 4 && rank < 3 || step >= 8 && rank < 5; }
 
     /** Only the landmarks of a coarse column, where nothing else of the map is drawn. */
     static CityPlan landmarks(Landmarks.Stamp marks, int x0, int z0, int step, IntBinaryOperator land) {
@@ -398,16 +496,17 @@ final class CityPlan {
         plan.clearance = Math.max(34, 2*step);
         for (int i = 0; i < 256; i++) if (marks.cells[i] != null) {
             int drawn = land.applyAsInt(x0 + (i & 15)*step + (step>>1), z0 + (i >> 4)*step + (step>>1));
-            if (marks.cells[i].buried(drawn)) continue;
+            Landmarks.Column mark = marks.cells[i].on(drawn);
+            if (mark == null) continue;
             Cell c = plan.cells[i] = new Cell();
-            c.landmark(marks.cells[i], drawn, true);
-            plan.reach(c);
+            c.landmark(mark, drawn, true);
+            plan.reach(c, step);
         }
         return plan.highest == Integer.MIN_VALUE ? EMPTY : plan;
     }
 
-    private void reach(Cell c) {
-        highest = Math.max(highest, c.top());
+    private void reach(Cell c, int step) {
+        highest = Math.max(highest, step == 1 ? c.sky() : c.top());
         lowest = Math.min(lowest, c.low);
     }
 
@@ -431,6 +530,9 @@ final class CityPlan {
         if (cells[i] == null) cells[i] = new Cell();
         return cells[i];
     }
+
+    /** A footpath or track, which some ground takes no mark of. */
+    static boolean path(Road r) { return !r.bridge() && (rank(r.kind()) == 1 || r.kind().equals("track")); }
 
     static int rank(String kind) {
         return switch (kind) {
@@ -474,7 +576,7 @@ final class CityPlan {
         return r.x() < r.endX() || r.x() == r.endX() && r.z() <= r.endZ();
     }
 
-    private static final Comparator<Road> ROAD_ORDER = Comparator
+    static final Comparator<Road> ROAD_ORDER = Comparator
             .comparingInt(Road::layer)
             .thenComparingDouble(r -> Math.min(r.x(),r.endX()))
             .thenComparingDouble(r -> forward(r) ? r.z() : r.endZ())
@@ -484,6 +586,16 @@ final class CityPlan {
             .thenComparing(Road::oneWay)
             .thenComparingDouble(Road::x).thenComparingDouble(Road::z)
             .thenComparingDouble(Road::before).thenComparingDouble(Road::after);
+
+    /** The ground at a centre line. A median along it removes isolated bumps without flattening a slope. */
+    static int grade(Terrain terrain, int x, int z, double dx, double dz) {
+        int ox = (int)Math.round(5*dx), oz = (int)Math.round(5*dz);
+        int a = terrain.land(x-ox, z-oz), b = terrain.land(x+ox, z+oz);
+        return Math.clamp(terrain.land(x, z), Math.min(a,b), Math.max(a,b));
+    }
+
+    /** How far a deck lies above the ground this far from the bridge's nearer end. */
+    static int rise(Road bridge, double run) { return Math.min(Math.max(1, bridge.layer()) * 5, 1 + (int)(run/3)); }
 
     private static Node sharedNode(Street a, Street b, double offset, double otherOffset) {
         boolean start = Math.abs(offset) <= NODE_EPSILON;
@@ -499,13 +611,10 @@ final class CityPlan {
     }
 
     private record Street(Road road, int rank, double distance, double radius, double side, int along,
-                          double dx, double dz, int centreX, int centreZ, double run, CityRoads design, double phase, double length) {
-        // Median along the centre line removes isolated bumps without flattening a slope.
-        int grade(Terrain terrain) {
-            int x = (int)Math.round(5*dx), z = (int)Math.round(5*dz);
-            int a = terrain.land(centreX-x, centreZ-z), b = terrain.land(centreX+x, centreZ+z);
-            return Math.clamp(terrain.land(centreX, centreZ), Math.min(a,b), Math.max(a,b));
-        }
+                          double dx, double dz, double px, double pz, double run, CityRoads design, double phase, double length) {
+        int centreX() { return (int)Math.floor(px); }
+        int centreZ() { return (int)Math.floor(pz); }
+        int grade(Terrain terrain) { return CityPlan.grade(terrain, centreX(), centreZ(), dx, dz); }
         /** An unpaved path for feet alone. Tracks and all that is paved keep their own surface on any ground. */
         boolean footpath() { return rank == 1 && road.dirt() && !road.bridge() && !road.kind().equals("pedestrian"); }
         boolean verge() { return distance > radius; }
@@ -555,6 +664,10 @@ final class CityPlan {
         private int landmarkGround;
         private boolean bare;
         private int nodeX, nodeZ;
+        private CityStreets.Grade grade;
+        private CityStreets.Pad pad;
+        private int halves;
+        private boolean roadSlab, graded;
         Cell() {}
         /** A cell with the same roads, bridges and shore, and nothing else yet. */
         private Cell(Cell laid) {
@@ -567,10 +680,16 @@ final class CityPlan {
             intersection = laid.intersection;
             nodeX = laid.nodeX;
             nodeZ = laid.nodeZ;
+            pad = laid.pad;
+            halves = laid.halves;
+            graded = laid.graded;
         }
         private int footing() {
             if (bridge != null || suspension != null || lamp) return NO_FOOTING;
-            return road != null ? roadY : shore != null ? shore.footing() : wet ? NO_FOOTING : ground;
+            if (road != null) return 2 * roadY + (roadSlab ? 1 : 0);
+            if (pad != null) return pad.halves();
+            int height = shore != null ? shore.footing() : wet ? NO_FOOTING : ground;
+            return height == NO_FOOTING ? height : 2 * height;
         }
         /** Sets a landmark on, or over, what is here. */
         private void landmark(Landmarks.Column mark, int drawn, boolean bare) {
@@ -580,13 +699,20 @@ final class CityPlan {
             low = Math.min(bare ? mark.low : low, mark.grounded ? Math.min(mark.low, drawn) : mark.low);
         }
         int top() { return landmark == null ? top : bare ? landmark.top : Math.max(top, landmark.top); }
+        private boolean bare() { return porch == null && road == null && parts == null && bridge == null && suspension == null; }
+        /** The highest block that keeps out the sky: the top, or the half block on it that distant columns leave out. */
+        int sky() {
+            if (landmark != null && (bare || landmark.top > top)) return top();
+            boolean slab = bare() ? pad != null && (pad.halves() & 1) != 0 : road != null && top == roadY && parts == null && suspension == null && roadSlab;
+            return slab ? top + 1 : top;
+        }
         boolean keepsVegetation() {
             return landmark == null && shore != null && shore.keepsVegetation() && road == null && bridge == null
                     && porch == null && parts == null && suspension == null;
         }
         int mappedWater() { return shore == null || landmark != null ? Integer.MIN_VALUE : shore.waterLevel(); }
         boolean overWater() { return landmark == null && (shore != null ? shore.overWater() : wet && (bridge != null || suspension != null)); }
-        boolean open() { return landmark == null && porch == null && (shore == null || road != null || parts != null || shore.open()) && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY); }
+        boolean open() { return landmark == null && porch == null && (shore == null || road != null || parts != null || shore.open()) && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY && !roadSlab) && (pad == null || !bare() || pad.level()); }
 
         private void add(CityBuilding.Slice slice) {
             if (parts == null) parts = new ArrayList<>(1);
@@ -610,7 +736,7 @@ final class CityPlan {
                 // Only absorb floating-point error, never a radius-sized extension past an end.
                 boolean onSegments = !modern || offset >= -NODE_EPSILON && offset <= a.length+NODE_EPSILON
                         && otherOffset >= -NODE_EPSILON && otherOffset <= b.length+NODE_EPSILON;
-                if (onSegments && Math.abs(ix-a.centreX) <= 16 && Math.abs(iz-a.centreZ) <= 16) {
+                if (onSegments && Math.abs(ix-a.centreX()) <= 16 && Math.abs(iz-a.centreZ()) <= 16) {
                     intersection = true;
                     nodeX = ix;
                     nodeZ = iz;
@@ -625,7 +751,11 @@ final class CityPlan {
                             : ((int)Math.floor(street.side) & 1) == 0;
                 }
             }
-            if (a.verge() != b.verge()) return a.verge() ? b : a;
+            if (a.verge() != b.verge()) {
+                Street off = a.verge() ? a : b, on = a.verge() ? b : a;
+                // In streets-v4 a path drawn along a pavement is that pavement.
+                return on.rank == 1 && off.rank > 2 && off.design != null && off.design.section != null && off.design.sidewalk ? off : on;
+            }
             if (a.rank != b.rank) return a.rank > b.rank ? a : b;
             return a.distance <= b.distance ? a : b;
         }
@@ -633,6 +763,15 @@ final class CityPlan {
         private boolean finish(Terrain t, int x, int z, int step) {
             // A footpath reaching the promenade must not punch through the face of the seawall.
             if (shore != null && shore.quayEdge() && road != null && (road.rank <= 2 || road.verge())) road = null;
+            // A lawn that was graded or paved is the street's, but a building takes both.
+            if (parts != null && porch == null) pad = null;
+            if (pad != null) shore = null;
+            if (pad != null && bare()) {
+                ground = pad.land();
+                low = pad.low();
+                top = pad.surface();
+                return true;
+            }
             if (shore != null && road == null && parts == null && bridge == null && suspension == null && porch == null) {
                 ground = top = shore.top();
                 low = shore.low();
@@ -649,7 +788,8 @@ final class CityPlan {
                 // are left to the foundation, as are steep-sided lots on sloping streets.
                 if (wet && water - ground > 2) parts = null;
                 else {
-                    parts.removeIf(p -> p.roof() <= ground - 1 ||
+                    // The passage outside a front door is lower than a wall, and has to be dug out of a slope.
+                    parts.removeIf(p -> p.roof() <= ground - 1 && !(p.closing() && HomeCell.element((short) p.door()) == Element.PASSAGE) ||
                             suspension != null && p.roof() >= suspension.deck - 2);
                     if (parts.isEmpty()) parts = null;
                 }
@@ -672,15 +812,21 @@ final class CityPlan {
                         .thenComparingLong(s -> s.building().id));
                 if (parts.getLast().grounded()) road = null;
             }
+            CityHome.Porch level = null;
             if (porch != null) {
                 if (bridge != null || suspension != null) porch = null;
                 // Steps take the place of the road. It keeps what stands over it clear by itself.
                 else if (porch.built()) road = null;
-                else if (road != null) porch = null;
+                else if (road != null) {
+                    // The paving outside a level door is no higher than its floor, or people could not get in under the lintel.
+                    level = porch;
+                    porch = null;
+                }
                 if (porch != null) {
                     top = porch.y(pace);
                     low = Math.min(top, ground);
                     if (shore != null) low = Math.min(low, shore.low());
+                    if (pad != null) low = Math.min(low, pad.low());
                     if (!porch.built() && shore != null) top = Math.max(top, shore.top());
                     // What hangs over it, high enough to walk under.
                     if (parts != null) for (var p : parts) top = Math.max(top, p.roof());
@@ -692,7 +838,7 @@ final class CityPlan {
                 // A short ditch under an otherwise continuous road can have a culvert.
                 // Never extend an untagged causeway across open water.
                 int dx = (int)Math.round(road.dx*4), dz = (int)Math.round(road.dz*4);
-                if (water-ground > 3 || t.land(x-dx,z-dz) < water || t.land(x+dx,z+dz) < water) road = null;
+                if (graded && road.verge() || water-ground > 3 || t.land(x-dx,z-dz) < water || t.land(x+dx,z+dz) < water) road = null;
             }
             if (road == null && parts == null && bridge == null && suspension == null) {
                 if (shore == null) return false;
@@ -702,19 +848,27 @@ final class CityPlan {
             }
             low = Integer.MAX_VALUE;
             top = ground;
+            if (bridge != null) {
+                int centre = Math.max(t.land(bridge.centreX(), bridge.centreZ()), t.water(bridge.centreX(), bridge.centreZ()));
+                deck = Math.max(Math.max(ground, water) + 1, centre + rise(bridge.road, bridge.run));
+                // The street a deck ends on goes under it, never through it.
+                if (graded && road != null && Math.max(halves + 1 >> 1, wet ? water + 1 : Integer.MIN_VALUE) >= deck) road = null;
+            }
             if (road != null) {
-                int centre = intersection ? t.land(nodeX, nodeZ) : road.grade(t);
+                int centre = graded ? 0 : intersection ? t.land(nodeX, nodeZ) : road.grade(t);
                 roadY = wet ? water + 1 : Math.clamp(centre, ground-2, ground+2);
+                if (graded) {
+                    if (wet) halves = Math.max(halves, 2*water + 2);
+                    roadY = halves >> 1;
+                    // Under a low deck the half block goes, for the head room.
+                    roadSlab = (halves & 1) != 0 && (bridge == null || deck - roadY > 5) && (level == null || roadY < level.home().bottom()) && CityStreets.slab(crossing && !junction ? WHITE_CONCRETE : road.paving(junction || wet, 1)) != null;
+                }
                 low = roadBed = wet ? roadY : Math.min(roadY - 1, ground);
                 lamp = step == 1 && road.light() && !junction && bridge == null && parts == null
                         && (suspension == null || suspension.low > roadY+5);
                 top = roadY + (lamp ? 5 : 0);
             }
             if (bridge != null) {
-                int centre = Math.max(t.land(bridge.centreX, bridge.centreZ), t.water(bridge.centreX, bridge.centreZ));
-                int lift = Math.max(1, bridge.road.layer()) * 5;
-                int ramp = Math.min(lift, 1 + (int)(bridge.run/3));
-                deck = Math.max(Math.max(ground, water) + 1, centre + ramp);
                 bed = bridge.pier() && road == null && deck-ground <= 48 ? ground : deck-1;
                 low = Math.min(low, bed);
                 top = Math.max(top, deck + (bridge.post() ? 1 : 0));
@@ -746,6 +900,7 @@ final class CityPlan {
                 if (!under && y > top) return AIR.defaultBlockState();
             }
             if (parkEdge && y > Math.max(top,ground)+4) return null;
+            if (pad != null && bare()) return pad.state(y, purpose);
             if (porch != null) return porchState(y, voxel, purpose);
             if (shore != null && road == null && parts == null && bridge == null && suspension == null)
                 return shore.state(y, voxel);
@@ -786,6 +941,10 @@ final class CityPlan {
                 if (ledge != null && y <= roadY && y >= (shore == null ? low : roadBed)) return y > Math.min(ground, roadY - 1) ? ledge : shoreState(y, voxel);
                 if (y == roadY) return crossing && !junction && voxel == 1 ? WHITE_CONCRETE.defaultBlockState()
                         : road.paving(junction || wet && road.design != null, voxel).defaultBlockState();
+                if (roadSlab && y == roadY+1 && purpose != CitySampling.FAR) {
+                    BlockState half = CityStreets.slab(crossing && !junction ? WHITE_CONCRETE : road.paving(junction || wet, voxel));
+                    if (half != null) return half;
+                }
                 if (y < roadY && y >= (shore == null ? low : roadBed)) return STONE.defaultBlockState();
             }
             if (road == null && ((bridge != null && y < deck) || (y <= ground && parts == null)))
@@ -805,7 +964,7 @@ final class CityPlan {
         private BlockState porchState(int y, int voxel, CitySampling purpose) {
             int step = porch.y(pace);
             if (parts != null) for (var p : parts) if (y >= p.bottom() && y <= p.roof()) return p.state(y, voxel, purpose);
-            if (!porch.built()) return y > step && y <= step + 3 ? AIR.defaultBlockState() : shoreState(y, voxel);
+            if (!porch.built()) return y > step && y <= step + 3 ? AIR.defaultBlockState() : pad != null ? pad.state(y, purpose) : shoreState(y, voxel);
             if (y == step) return porch.block(pace);
             if (y > step) return y <= Math.max(ground, step) + 32 ? AIR.defaultBlockState() : null;
             // The shore can have been dug away under the old ground, and steps don't float.

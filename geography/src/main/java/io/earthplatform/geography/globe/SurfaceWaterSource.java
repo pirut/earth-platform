@@ -11,6 +11,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.*;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -53,14 +55,8 @@ public final class SurfaceWaterSource implements AutoCloseable {
     private final Map<Integer, CompletableFuture<Index>> indexes = new ConcurrentHashMap<>();
     private final LruMap<Long, byte[]> memory = new LruMap<>(64);
     private final Map<Long, CompletableFuture<byte[]>> inFlight = new ConcurrentHashMap<>();
-    private final ThreadLocal<Last> recent = ThreadLocal.withInitial(Last::new);
-
-    private static final class Last {
-        private static final int SLOTS = 8;
-        final long[] keys = {-1L, -1L, -1L, -1L, -1L, -1L, -1L, -1L};
-        final byte[][] blocks = new byte[SLOTS][];
-        int cursor;
-    }
+    /** The blocks each thread read last, which skip the shared memory's lock. */
+    private final ThreadTiles<byte[]> recent = new ThreadTiles<>(8);
 
     /** Where one file's blocks are; no blocks for a square without a file. */
     private record Index(int width, int height, int compression, long[] offsets, long[] counts) {
@@ -106,6 +102,9 @@ public final class SurfaceWaterSource implements AutoCloseable {
      */
     public int occurrence(int column, int row) { return occurrence(column, row, false); }
 
+    /** As {@link #certainOccurrence(double, double)}, at a pixel. */
+    public int certainOccurrence(int column, int row) { return occurrence(column, row, true); }
+
     private int occurrence(int column, int row, boolean certain) {
         if (row < 0 || row >= DOWN) return 0;
         column = Math.floorMod(column, ACROSS);
@@ -114,30 +113,16 @@ public final class SurfaceWaterSource implements AutoCloseable {
         int square = squareRow * 64 + squareColumn;
         int across = Math.ceilDiv(SQUARE * PIXELS_PER_DEGREE, TILE), index = (py / TILE) * across + px / TILE;
         long key = (long) square << 32 | index;
-        Last cached = recent.get();
-        byte[] block = null;
-        int c = cached.cursor;
-        if (cached.keys[c] == key) block = cached.blocks[c];
-        else {
-            for (int i = 0; i < Last.SLOTS; i++) {
-                if (cached.keys[i] == key) {
-                    cached.cursor = i;
-                    block = cached.blocks[i];
-                    break;
-                }
+        ThreadTiles.Slots<byte[]> cached = recent.mine();
+        byte[] block = cached.get(key);
+        if (block == null) {
+            block = block(square, index, certain);
+            if (block == REFUSED_BLOCK) {
+                // Not remembered: the file may be there when the server is asked again.
+                if (certain) throw HostBackoff.refused(base.resolve(name(squareRow, squareColumn)), 0, 8, "Surface water");
+                return 0;
             }
-            if (block == null) {
-                block = block(square, index, certain);
-                if (block == REFUSED_BLOCK) {
-                    // Not remembered: the file may be there when the server is asked again.
-                    if (certain) throw HostBackoff.refused(base.resolve(name(squareRow, squareColumn)), 0, 8, "Surface water");
-                    return 0;
-                }
-                int next = (c + 1) & (Last.SLOTS - 1);
-                cached.keys[next] = key;
-                cached.blocks[next] = block;
-                cached.cursor = next;
-            }
+            cached.put(key, block);
         }
         if (block.length == 0) return 0;
         int value = block[(py % TILE) * TILE + px % TILE] & 0xFF;
@@ -194,6 +179,28 @@ public final class SurfaceWaterSource implements AutoCloseable {
      */
     public int certainOccurrence(double latitude, double longitude) {
         return occurrence((int) Math.floor((longitude + 180) * PIXELS_PER_DEGREE), (int) Math.floor((NORTH - latitude) * PIXELS_PER_DEGREE), true);
+    }
+
+    /** Whether it reads only what is on disk already. */
+    public boolean offline() { return !allowNetwork; }
+
+    /** Loads the blocks an area lies in, several at a time, so later reads never wait. */
+    public void prefetch(double south, double west, double north, double east) {
+        int side = SQUARE * PIXELS_PER_DEGREE, across = Math.ceilDiv(side, TILE);
+        int top = Math.max(0, (int) Math.floor((NORTH - north) * PIXELS_PER_DEGREE)), bottom = Math.min(DOWN - 1, (int) Math.floor((NORTH - south) * PIXELS_PER_DEGREE));
+        int left = (int) Math.floor((west + 180) * PIXELS_PER_DEGREE), right = (int) Math.floor((east + 180) * PIXELS_PER_DEGREE);
+        // Across the date line the east lies west of the west.
+        if (right < left) right += ACROSS;
+        List<Runnable> loads = new ArrayList<>();
+        // From one block's edge to the next: the blocks start anew with each square.
+        for (int row = top; row <= bottom; row += Math.min(TILE - row % side % TILE, side - row % side))
+            for (int column = left; column <= right; ) {
+                int px = Math.floorMod(column, ACROSS) % side, py = row % side;
+                int square = row / side * 64 + Math.floorMod(column, ACROSS) / side, index = py / TILE * across + px / TILE;
+                loads.add(() -> block(square, index, false));
+                column += Math.min(TILE - px % TILE, side - px);
+            }
+        RangeFiles.all(loads);
     }
 
     static String name(int squareRow, int squareColumn) {

@@ -12,7 +12,7 @@ New city saves pin `earth.cityStyle=horizon-v3`; older city saves retain their e
 
 ### Experimental: streets-v4
 
-`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default. Near by, from outside, it differs from `horizon-v3` in its [roofs](#roofs), its [fronts](#fronts) and the colours of its towers, and in its homes: the front door faces the street. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
+`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default. Near by, from outside, it differs from `horizon-v3` in its [roofs](#roofs), its [fronts](#fronts) and the colours of its towers, and in its homes: the front door faces the street. Its streets are new. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
 
 Homes have rooms: a front door on the street, a hall, kitchen, living room, bedrooms and bathrooms, with doors, stairs, lights and furniture. On a slope the door gets up to four stone steps, or a small cut into the hillside. If no wall can have a way in, the home gets no door. Everything is made of ordinary blocks, and nothing holds loot. A building is a home if the map says so or says nothing, it covers 30 to 240 square metres (up to 420 if it is low), and it has at most six storeys. From three storeys up, a shop or office on the map counts as a tenant downstairs. Homes that are too narrow for stairs and rooms, often old terraces that stand at an angle to the block grid, keep their open floors and get a door and lights. The space under a pitched roof is filled in, so nothing can spawn there. A home with open water running through it stays empty, and so does one with a raised road running through it. Nothing is furnished where another part of the building starts within its walls. The wall between two homes has the finish of the rooms; an outer wall is one block thick, so inside it looks as it does from the street. All other buildings are empty as before. A server keeps up to 64 MB of room plans and works out dropped ones again when needed, with the same result.
 
@@ -25,6 +25,16 @@ Its distant skyline (far levels 4–8 and quick previews) uses measured building
 ![New York from the harbour, drawn offline: the old skyline, the new one and the mapped buildings](images/skyline-new-york-harbour.png)
 
 `CitySkylineBench` in the tests draws these pictures and compares the skyline with the mapped buildings of eleven cities.
+
+Its streets are level across, climb in half blocks and are as wide as their class and the houses beside them allow. Paving meets the doorsteps and the ends of bridges, which are those of `horizon-v3`. Town centres are paved from front to front: dark setts with lighter pavements in the old towns of continental Europe, brick carriageways in the Netherlands, Belgium and northern Germany, asphalt with pavements elsewhere. Mapped parks and lawns stay green, and so do the gardens of suburbs. [The rules](ROAD-DESIGN.md#streets-v4) are in the road design notes. In these drawings, cut off a storey above the street, `horizon-v3` is on the left and `streets-v4` on the right.
+
+![The centre of Sydney with the old and the new streets](images/streets-sydney.jpg)
+
+![Rothenburg's old town with the old and the new streets](images/streets-rothenburg.jpg)
+
+![Edam with the old and the new streets](images/streets-edam.jpg)
+
+`CityStreetsBench` in the tests draws these and measures the streets.
 
 ### Roofs
 
@@ -112,20 +122,52 @@ The map has no shape for some famous things. In a new world with Cities & Roads 
 | Christ the Redeemer | `/earth goto -22.9510 -43.2090` | The highest ground within 160 m of his coordinates. In the elevation data Corcovado's top lies about 125 m west of the real one and is lower, so that is where he stands, on two small terraces with railings on the summit rock, with stairs between them and down behind. |
 | Sydney Opera House | `/earth goto -33.8590 151.2140` | Sea level, on a podium of its own with the paved broadwalk and forecourt of Bennelong Point round it, in place of the flat block the map gives. |
 | Stonehenge | `/earth goto 51.1785 -1.8270` | The ground at its middle, each stone where OpenStreetMap's outlines have it: the ring with six of its lintels, three whole trilithons, the fallen stones, and the Heel Stone 77 m out. The city tiles have no shape there. |
-| Ahu Tongariki, Easter Island | `/earth goto -27.1257 -109.2776` | Fifteen moai of 5.6 to 8.7 m on their platform, one with a red topknot, looking inland with their backs to the sea. |
-| Mount Rushmore | `/earth goto 43.8778 -103.4565` | The cliff of the elevation data, held at the ridge behind the heads. Four heads 18 m high look southeast; rock that is higher stays. |
+| Ahu Tongariki, Easter Island | `/earth goto -27.1257 -109.2776` | Fifteen moai of 5.6 to 8.7 m on their platform, one with a red topknot, looking inland with their backs to the sea, on open grass for 400 m round. |
+| Mount Rushmore | `/earth goto 43.8778 -103.4565` | The slope of the elevation data, held at the ridge behind the heads. The model brings the wall that slope lacks: four heads 18 m high in pale fresh-cut granite come out of it, Washington with his lapels, Jefferson, Roosevelt with mustache and glasses and Lincoln with his beard, with the blasted rubble below, which runs out into the slope. They look southeast; rock that is higher stays. |
 | Hollywood Sign | `/earth goto 34.1320 -118.3214` | Nine white letters 13.7 m high, each on posts on its own piece of the slope. |
 | Tokyo Tower | `/earth goto 35.6575 139.7470` | The ground at its middle: 333 m of orange and white lattice with both decks and the building at its foot, in place of the map's 130 m. |
-| Pyramids of Khufu, Khafre and Menkaure, Giza | `/earth goto 29.9750 31.1345` | Stepped pyramids with the sides and heights they have today, 138.5, 136.4 and 61 m, in place of the map's boxes. Khafre's keeps its smooth casing at the tip. The old way into Khufu's is 17 m up and 7.3 m east of the middle of its north side, and the one visitors use is lower down in the middle. |
+| Pyramids of Khufu, Khafre and Menkaure, Giza | `/earth goto 29.9750 31.1345` | Stepped pyramids with the sides and heights they have today, 138.5, 136.4 and 61 m, in place of the map's boxes. Khafre's keeps its smooth casing at the tip. The old way into Khufu's is a niche 17 m up and 7.3 m east of the middle of its north side, under two pairs of great leaning blocks, and the one visitors use is an opening lower down in the middle. |
+| Great Sphinx, Giza | `/earth goto 29.9750 31.1390` | The level floor of the hollow it was cut from, which is cut out of the plateau here too. 73 m long and 20 m high, it looks due east, with its headcloth, the worn layers of its body, its paws and the stele between them. The low walls of the Sphinx Temple and the valley temple are before it, and those of Amenhotep II's mud brick temple beside it. |
 | Six queens' pyramids, Giza | `/earth goto 29.9785 31.1365` | Three east of Khufu's and three south of Menkaure's, 30 to 46 m wide, with the tops they have lost cut off. |
 
-The models are original work, shaped from published measures. The heights of the Opera House's shells are estimates but for the highest, and so is the edge of its broadwalk. So are which moai has which height and the space between them, the heights of Stonehenge's smaller stones, and the shapes of the faces of Mount Rushmore. The gaps between Stonehenge's uprights are a little wider than the real ones, which would close up in blocks of a metre. Tokyo Tower's decks are about 120 and 223.55 m over its own ground, as [Japanese Wikipedia](https://ja.wikipedia.org/wiki/東京タワー) and the structural engineers' paper on its retrofit have them; the 150 and 250 m its operator gives count from sea level. It is orange up to the top of the main deck, with [seven equal bands](https://www.tokyotower.co.jp/plan/towerpedia/) of orange and white over that. Its feet are 88 m apart as published; the piers in OpenStreetMap are about 82.5 m apart.
+The models are original work, shaped from published measures. The heights of the Opera House's shells are estimates but for the highest, and so is the edge of its broadwalk. So are which moai has which height and the space between them, the shape of the Sphinx between its published length, width and height, the height of the walls of the temples round it, the heights of Stonehenge's smaller stones, and the shapes of the faces of Mount Rushmore. The gaps between Stonehenge's uprights are a little wider than the real ones, which would close up in blocks of a metre. Tokyo Tower's decks are about 120 and 223.55 m over its own ground, as [Japanese Wikipedia](https://ja.wikipedia.org/wiki/東京タワー) and the structural engineers' paper on its retrofit have them; the 150 and 250 m its operator gives count from sea level. It is orange up to the top of the main deck, with [seven equal bands](https://www.tokyotower.co.jp/plan/towerpedia/) of orange and white over that. Its feet are 88 m apart as published; the piers in OpenStreetMap are about 82.5 m apart.
 
 How much of the queens' pyramids still stands is an estimate too: sources give their first heights, 30 m for Khufu's queens, but only "about two thirds lost" for the northernmost, and nothing for the others that we found. Christ's terraces are an estimate made to fit a steep summit.
 
-No tree takes root close to a landmark, near by or in the far view: within 34 m of Christ the Redeemer, 56 m of the Statue of Liberty, 75 m of the middle of Stonehenge. Each landmark's line in `Landmark.ALL` has its own distance, and those in cities and deserts have none.
+No tree or bamboo takes root close to a landmark, near by or in the far view: within 34 m of Christ the Redeemer, 56 m of the Statue of Liberty, 64 m of Tokyo Tower, 75 m of the middle of Stonehenge and 400 m of the moai. From there on the edge wanders, up to 30 % further out and 15 % on average, so the forest does not end in a circle. It is the same edge in blocks and in voxels of every size. Each landmark's line in `Landmark.ALL` has its own distance, and those in deserts have none.
 
-Where the ground is higher than a landmark it stays and covers that part, but for the Opera House and Khafre's pyramid. The elevation data still has part of that pyramid, up to 19 m high along its south side, so it stands on the middle height of the ground round it, and what is left over there is cut away, with a slope up to the higher ground on the east side.
+Where the ground is higher than a landmark it stays and covers that part, but for the Opera House, the Sphinx and Khafre's pyramid. The elevation data still has part of that pyramid, up to 19 m high along its south side, so it stands on the middle height of the ground round it, and what is left over there is cut away. The temple of Amenhotep II beside the Sphinx lies outside the hollow: its walls go down to the ground where that falls away, and are covered where it is higher ([on three made-up slopes](images/landmarks/great-sphinx-slopes.png)). That cut fades into the plateau over 24 m along an uneven line, and the paths of the map go on across it.
+
+### Landmarks from afar
+
+Far terrain is drawn in voxels of 2, 4, 8 m and more. A voxel used to be filled where a landmark took up at least 40 % of it. That is right for a pyramid, but a letter of the Hollywood Sign is 1.5 m thick and a stone of Stonehenge 1.2 m, so whether they were seen at all was up to chance. One rule now holds for all landmarks:
+
+- **A model says which of its parts are thin, and how thin.** Voxels more than 1.25 times as large do not measure how much of such a part they hold. They draw its strokes, the middle lines of a leg, a letter or a stone, with a pen exactly one voxel wide. A stroke is never lost and never two voxels wide, so the legs of Tokyo Tower stay four legs with sky between them.
+- **What is written stays inside its own outline.** The strokes of a letter move in towards its middle by half a pen, and leave a voxel free to the next letter where there is room for one. The hole of a letter counts for more than that gap: where the hole would close, the letter is drawn three voxels wide with an open middle, and may touch the next one.
+- **What stands in a row stays apart.** If two stones of a ring, or two moai, would share a side, the later one in the model's order is left out. There are fewer of them from afar, but they do not close up into a wall.
+- **A thin part keeps its own color.** It is not mixed with what lies behind it. It is also of a block the far view does not take for ground, or the grass beside it would show on top. What stands on the ground is raised to at least three quarters of a voxel for the same reason, and left out if it is lower than half of one.
+- **Bands of paint take turns.** Where a voxel is about as high as one of Tokyo Tower's bands, its rows are orange and white in turn, not whichever has a little more.
+- **Notches fill.** Small cuts, as those under a moai's chin, are only there in blocks of a metre. Coarser voxels would show them as gaps.
+
+Each model says at which size its strokes end: 8 m voxels for the stones and the moai, 16 m for the letters, 64 m for the tower. All of it is worked out for a whole landmark at once from its place alone, so it does not matter which part is asked for first. Up to about a kilometre the sign can be read. At 8 m a whole letter is one or two voxels wide, so from 2 km it is a broken row of white slabs, and at 32 m, from 6 km, the sign, Stonehenge and the moai are gone.
+
+Blocks can be larger than a metre too. In a world whose home is far from the equator, places nearer to it are drawn at more metres a block, 1.33 at the sign for a home at 51.5° N. Letters and stones thinner than such a block are drawn by their strokes from just over a metre a block on, so none of them is lost near by.
+
+![The Hollywood Sign at 1.33 m a block, as blocks and in the finest voxels](images/landmarks/hollywood-sign-coarse.png)
+
+Small statues have a rule of their own near by: a moai is three blocks wide, and at the 34 degrees its platform lies at to the blocks its face would come out broken. So each stands on the middle of a block and looks the nearest of eight ways, 11 degrees off the real one. Where two would then share a side, one moves over by a block.
+
+![The Hollywood Sign as blocks and from 500 m, 1, 2 and 6 km, before and now](images/landmarks/hollywood-sign-views.png)
+![Stonehenge, before and now](images/landmarks/stonehenge-views.png)
+![Ahu Tongariki, before and now](images/landmarks/ahu-tongariki-views.png)
+![Mount Rushmore, before and now](images/landmarks/mount-rushmore-views.png)
+![Tokyo Tower, before and now](images/landmarks/tokyo-tower-views.png)
+![The pyramids of Giza, before and now](images/landmarks/pyramids-of-giza-views.png)
+![The Great Sphinx, which is new](images/landmarks/great-sphinx-views.png)
+
+These are drawings too, all at one size, so what is far away is enlarged as by a spyglass.
+
+### Where landmarks are left out, and more drawings
 
 A landmark is left out where the world's ground is coarser than 2.5 m a block at its place, as heights stay real and it would be a pole there. The choice is saved as `earth.landmarks=v1`; worlds made before it have none, and `-Dearthplatform.earth.landmarks=false` makes a new one without. To add a landmark, write its model and give it a line in `Landmark.ALL`. `LandmarkBench` in the tests draws them.
 
@@ -141,12 +183,14 @@ These drawings are made offline from the generated blocks and far voxels on the 
 ![The Hollywood Sign from the city, above, the southeast and the ridge behind](images/landmarks/hollywood-sign-near.png)
 ![Tokyo Tower from its front, over a corner, its legs and from above](images/landmarks/tokyo-tower-near.png)
 ![The pyramids of Giza](images/landmarks/pyramids-of-giza-near.png)
+![The Great Sphinx from the southeast, the east, the south and above](images/landmarks/great-sphinx-near.png)
+![The head of the Sphinx, its hollow and the valley temple](images/landmarks/great-sphinx-close.png)
 
 ![Fort Wood and the foot of the pedestal from close by](images/landmarks/statue-of-liberty-fort.png)
 
 The [same folder](images/landmarks) has them close up and at far levels 1 to 6.
 
-Measures: [English Heritage](https://www.english-heritage.org.uk/visit/places/stonehenge/) for Stonehenge, the [U.S. National Park Service](https://www.nps.gov/moru/learn/kidsyouth/how-big-are-the-heads.htm) for Mount Rushmore, Wikipedia for the pyramids, Ahu Tongariki, Tokyo Tower and the Hollywood Sign, [cromwell-intl.com](https://cromwell-intl.com/) for the moai's heights, and outlines © OpenStreetMap contributors.
+Measures: [English Heritage](https://www.english-heritage.org.uk/visit/places/stonehenge/) for Stonehenge, the [U.S. National Park Service](https://www.nps.gov/moru/learn/kidsyouth/how-big-are-the-heads.htm) for Mount Rushmore, Wikipedia for the pyramids, the [Great Sphinx](https://en.wikipedia.org/wiki/Great_Sphinx_of_Giza), Ahu Tongariki, Tokyo Tower and the Hollywood Sign, [cromwell-intl.com](https://cromwell-intl.com/) for the moai's heights, and outlines © OpenStreetMap contributors.
 
 ### Ruins
 
@@ -169,6 +213,28 @@ These drawings are of `streets-v4`:
 ![The Bayon at Angkor](images/landmarks/bayon-near.png)
 
 ![Walls on the slope of Delphi](images/landmarks/delphi-near.png)
+
+## Villages and temples among real places
+
+Minecraft still builds its own villages, outposts and temples, as survival players need them. In a new world with Cities & Roads on they keep clear of the real ones. Nothing of one, with the ground it levels round it, may be
+
+- within 500 m of what a [landmark](#landmarks) covers,
+- within 50 m of any mapped building, or within 150 m of five of them,
+- on a mapped street, track or footpath, or on its verge.
+
+Five buildings are a hamlet, and fewer are most often one farm. One that a map tile cuts in two counts once. North and south of where the map ends (85°) nothing is mapped, so nothing is in the way. Distances are in metres, so they are the same at every world scale. A landmark that a coarse world leaves out keeps nothing away.
+
+The rule asks what a structure is, not its name: anything whose pieces show on the ground follows it, from other mods too. That is villages, pillager outposts, desert pyramids, jungle temples, igloos, swamp huts, woodland mansions, trail ruins with a top over the ground, shipwrecks on a beach, and ruined portals that are not buried. Mineshafts, strongholds, ancient cities, trial chambers, buried treasure, sunken wrecks and everything else in the sea, the Nether and the End stay as they were. So does what another mod makes in an underground step, wherever its top is.
+
+A place that is refused has nothing at all: no levelled ground, no cleared trees, no mobs, and `/locate` goes on to the next one.
+
+`/locate structure`, typed by a player or at a dedicated server's console, works beside the game there and answers in the chat, as it may have to fetch the map on the way. It has three answers: where the nearest one is (and whether a nearer one could not be checked), that there is none, or that it could not look everywhere because map data is missing. Each player has one search at a time. Whoever dies, leaves or goes to another dimension meanwhile is told nothing.
+
+Whatever needs its answer at once is told only what is already known, so the game never waits for the map: `/execute ... run locate`, functions, command blocks and cartographers. What is not known yet is worked out aside for the next time. Structures that the rule does not ask about, such as strongholds and ocean monuments, are found as before.
+
+A cartographer picks the trades of a level once and keeps them. If it is not known yet where the nearest woodland mansion is, the place in the list stays open, and the map is there a few seconds later, or whenever the map data comes. If there truly is none, another trade takes the place, as in vanilla. The search starts when somebody first trades with that cartographer.
+
+The choice is saved as `earth.structures=clear-v1`. Worlds made before it keep every structure where it was, and `-Dearthplatform.earth.structures=false` makes a new one without. `StructureSitesBench` in the tests counts them for any place.
 
 ## Camera stops
 
