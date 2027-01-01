@@ -42,7 +42,7 @@ final class RoadLines {
     static final long SEA = -1;
 
     /** Kinds of land that say a strip is no mere fill: people live or work on it, it is a beach or a marsh, or it is a park or a reserve. */
-    static final byte SETTLED = 1, SHORE = 2, PARK = 3;
+    static final byte SETTLED = 1, SHORE = 2, PARK = 3, HOMES = 4;
 
     /** Land of one of those kinds. */
     record Area(List<int[]> rings, byte kind) {
@@ -211,7 +211,7 @@ final class RoadLines {
             if (keys.get(k).equals("class")) kind = values.get(v).toString();
         }
         byte what = switch (layer) {
-            case "landuse" -> settled(kind) ? SETTLED : 0;
+            case "landuse" -> kind.equals("residential") ? HOMES : settled(kind) ? SETTLED : 0;
             case "landcover" -> kind.equals("sand") || kind.equals("wetland") ? SHORE : 0;
             default -> PARK;
         };
@@ -224,7 +224,7 @@ final class RoadLines {
     /** Whether people live or work on land of a class. A suburb or a quarter is drawn over the water beside it too, and says nothing. */
     private static boolean settled(String kind) {
         return switch (kind) {
-            case "residential", "commercial", "retail", "industrial", "school", "university", "college", "kindergarten", "hospital", "cemetery",
+            case "commercial", "retail", "industrial", "school", "university", "college", "kindergarten", "hospital", "cemetery",
                     "playground", "stadium", "theme_park", "zoo", "library" -> true;
             default -> false;
         };

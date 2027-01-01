@@ -178,6 +178,14 @@ public final class RoadMap {
         return leaning.at(tx, ty).large((x - tx) * EXTENT, (y - ty) * EXTENT);
     }
 
+    /** Whether the map has homes at a place. */
+    boolean homes(double latitude, double longitude) {
+        double n = 1 << ZOOM, x = (longitude + 180) / 360 * n, y = row(latitude) * n;
+        int tx = (int) Math.floor(x), ty = (int) Math.floor(y);
+        for (RoadLines.Area area : at(tx, ty).areas) if (area.kind() == RoadLines.HOMES && area.has((x - tx) * EXTENT, (y - ty) * EXTENT)) return true;
+        return false;
+    }
+
     /** The map as it is read for one answer, noting whether a tile it hangs on is lacking. */
     final class Leaning {
         boolean lacks;

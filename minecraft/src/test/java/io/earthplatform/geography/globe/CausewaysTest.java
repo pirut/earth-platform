@@ -77,6 +77,14 @@ class CausewaysTest {
             assertEquals(opens, bridges.opens(lat(0), lon(x), overview), "at " + x + ", overview " + overview);
     }
 
+    /** For {@link HarborWalls}: works and ports stand on walls, homes do not. */
+    @Test void theMapTellsHomesFromWorks() throws IOException {
+        BridgeWater map = bridges(fill(60, GRASS), LOW, SEA, ROAD, area("landuse", "residential", -500, -40, 0, 40), area("landuse", "industrial", 0, -40, 500, 40));
+        assertTrue(map.homes(lat(0), lon(-250)));
+        assertFalse(map.homes(lat(0), lon(250)), "a port");
+        assertFalse(map.homes(lat(200), lon(-250)), "the water beside them");
+    }
+
     @Test void fillThroughTheSeaOrOneLakeGoes() throws IOException {
         goes(fill(60, GRASS), LOW, SEA, ROAD);
         goes(strip(60, BUILT), LOW, LAKE, bridged("rail"));

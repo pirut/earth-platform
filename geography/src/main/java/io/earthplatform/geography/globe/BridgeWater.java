@@ -146,6 +146,9 @@ public final class BridgeWater {
         return spans(tx, ty, overview).has(px, py);
     }
 
+    /** Whether the map has homes at a place. */
+    boolean homes(double latitude, double longitude) { return map.homes(latitude, longitude); }
+
     /** Whether {@link #opens} may say yes for a place some pixels from this one. Quick, and where it says no none does. */
     public boolean mayOpen(double latitude, double longitude, int overview) { return mayOpen(latitude, longitude, latitude, longitude, overview); }
 

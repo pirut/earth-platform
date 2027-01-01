@@ -75,7 +75,7 @@ class HarborWallsTest {
     }
 
     @Test void edgesMappedAsGrassOrTreesBelongToIt() {
-        HarborWalls walls = walls((x, z) -> z > 600 ? GRASS : Math.abs(x) < 40 && z > -600 ? Math.abs(x) > 25 ? z > 0 ? GRASS : TREES : BUILT : WATER, LOW);
+        HarborWalls walls = walls((x, z) -> z > 600 ? GRASS : Math.abs(x) < 40 && z > -600 ? Math.abs(x) > 25 ? z > -300 ? GRASS : TREES : BUILT : WATER, LOW);
         for (double z = -560; z < 480; z += 10) for (double x = -30; x <= 30; x += 10) assertTrue(walls.holds(lat(z), lon(x), 0), x + ", " + z);
     }
 
@@ -101,6 +101,23 @@ class HarborWallsTest {
         assertEquals(0, count(walls(wall(40, BUILT), LOW, over), 0));
         HarborWalls.Bridges across = (latitude, longitude, overview) -> Math.abs(metres(LAT - latitude)) < 30;
         assertTrue(walls(wall(75, BUILT), LOW, across).holds(lat(-300), lon(0), 0), "a bridge that only ends on a wall");
+    }
+
+    /** As the land dug out between the canals of Cape Coral and Saint Petersburg, built-up from side to side and as narrow as a mole. */
+    @Test void aStreetOfHomesBetweenCanalsIsNoWall() {
+        for (int overview = 0; overview <= HarborWalls.LAST_OVERVIEW; overview++) assertEquals(0, count(walls(wall(100, BUILT), LOW, homes(-600)), overview), "overview " + overview);
+        HarborWalls mole = walls(wall(100, BUILT), LOW, homes(400));
+        for (double z = -560; z < 480; z += 10) assertTrue(mole.holds(lat(z), lon(0), 0), "a mole that begins in a town");
+        // Where the map has none, the trees of their gardens tell.
+        assertEquals(0, count(walls((x, z) -> z <= 600 && z > -600 && x > 30 && x < 50 ? TREES : wall(100, BUILT).at(x, z), LOW), 0));
+    }
+
+    /** A map with homes to the south of a line. */
+    private static HarborWalls.Bridges homes(double from) {
+        return new HarborWalls.Bridges() {
+            @Override public boolean opens(double latitude, double longitude, int overview) { return false; }
+            @Override public boolean homes(double latitude, double longitude) { return metres(LAT - latitude) > from; }
+        };
     }
 
     @Test void aFortAloneInTheWaterStands() {

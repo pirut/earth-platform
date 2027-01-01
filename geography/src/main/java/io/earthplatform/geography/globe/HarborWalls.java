@@ -25,7 +25,7 @@ public final class HarborWalls {
     /** Coarsest overview with walls: the one that far terrain reads for the widest voxels shore v2 has. */
     public static final int LAST_OVERVIEW = 3;
 
-    private static final int WATER = WorldCoverSource.WATER, NO_DATA = WorldCoverSource.NO_DATA, BUILT_UP = WorldCoverSource.BUILT_UP;
+    private static final int WATER = WorldCoverSource.WATER, NO_DATA = WorldCoverSource.NO_DATA, BUILT_UP = WorldCoverSource.BUILT_UP, GRASS = WorldCoverSource.GRASSLAND, BARE = 60;
     /** Metres across from which land is no wall. */
     static final double WIDE = 120;
     /** Metres of the longest wall, along either axis. */
@@ -42,6 +42,12 @@ public final class HarborWalls {
     private static final double OPEN = 60;
     /** Share of a wall's pixels that are built-up, and of its sides that lie on open water, at least. */
     private static final double BUILT = 0.6, BARED = 0.5;
+    /**
+     * Share of its pixels that are trees, shrubs, fields or marsh, and that the road map has homes at, at most. Streets on land
+     * dug out between canals are as narrow and as built-up as a wall: in Florida the map has homes on 0.77 and more of them
+     * and 0.08 to 0.24 is green. The walls of five harbours have no homes, and 0.05 and less.
+     */
+    private static final double WILD = 0.15, HOMES = 0.3;
     /** Share of its pixels that the road map's bridges open, at most: a deck shown half is a bridge, but a bridge may end on a wall. */
     private static final double DECK = 0.2;
     /** Metres over the sea of a wall's ground at any place, of all of it in the mean, and of the lowest water beside it, at most: the surveys spread a wall's
@@ -57,8 +63,11 @@ public final class HarborWalls {
 
     /** What the land cover has at a place, at an overview. Throws where that cannot be had. */
     interface Cover { int code(double latitude, double longitude, int overview); }
-    /** Whether the road map's bridges have water at a place. */
-    interface Bridges { boolean opens(double latitude, double longitude, int overview); }
+    /** What the road map has: whether its bridges have water at a place, and whether it has homes there. */
+    interface Bridges {
+        boolean opens(double latitude, double longitude, int overview);
+        default boolean homes(double latitude, double longitude) { return false; }
+    }
 
     private final Cover cover;
     private final Bridges bridges;
@@ -86,14 +95,17 @@ public final class HarborWalls {
 
     /** One piece of narrow land, in metres. */
     record Piece(double latitude, double longitude, double length, double width, double built, double bared, int roots, boolean bridge, double ground, double highest,
-                 double water, boolean wall) {}
+                 double water, double wild, double homes, boolean wall) {}
 
     /**
      * @param lacks told each time the calling thread is given an answer made without land cover that a server refused, with the
      *              {@link WorldCoverSource#arrivalCounter} as of which it was made: once that moves on the answer is a new one
      */
     public HarborWalls(WorldCoverSource cover, BridgeWater bridges, GlobalElevation.Tiles tiles, IntConsumer lacks) {
-        this(cover::certainCode, bridges::opens, tiles, cover.arrivalCounter(), lacks);
+        this(cover::certainCode, new Bridges() {
+            @Override public boolean opens(double latitude, double longitude, int overview) { return bridges.opens(latitude, longitude, overview); }
+            @Override public boolean homes(double latitude, double longitude) { return bridges.homes(latitude, longitude); }
+        }, tiles, cover.arrivalCounter(), lacks);
     }
 
     HarborWalls(Cover cover, Bridges bridges, GlobalElevation.Tiles tiles, IntSupplier arrivals, IntConsumer lacks) {
@@ -327,7 +339,7 @@ public final class HarborWalls {
         private boolean wall(int[] piece, int count) {
             int first, built = 0, sides = 0, bared = 0, grounds = 0, roots = 0;
             double area = 0, ground = 0, highest = Double.NEGATIVE_INFINITY, water = Double.POSITIVE_INFINITY;
-            int decks = 0;
+            int decks = 0, wild = 0;
             int[] root = new int[count];
             // In one order whichever tile asks, so that no sum differs in its last digit.
             Arrays.sort(piece, 0, count);
@@ -336,6 +348,7 @@ public final class HarborWalls {
                 int at = piece[k], x = at % width, y = at / width;
                 area += east[y] * north;
                 if (codes[at] == BUILT_UP) built++;
+                else if (codes[at] != GRASS && codes[at] != BARE) wild++;
                 if (bridges.opens(latitude(top + y), longitude(left + x), Math.min(overview, BridgeWater.LAST_OVERVIEW))) decks++;
                 boolean meets = false;
                 for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) {
@@ -365,9 +378,12 @@ public final class HarborWalls {
             double length = roots == 0 ? lone(piece, count, first) : out(piece, count, root, roots), across = area / length;
             boolean lone = places == 0 && length >= LEAST && length < LONE && built >= LONE_BUILT * count;
             boolean wall = (lone || length >= SHORTEST && length >= SLENDER * across && built >= BUILT * count) && bared >= BARED * sides && places <= 1 && !bridge
-                    && highest <= HIGHEST && ground <= HIGH * grounds && water <= SEA;
+                    && highest <= HIGHEST && ground <= HIGH * grounds && water <= SEA && wild <= WILD * count;
+            double homes = 0;
+            if (wall) for (int k = 0; k < count; k++) if (bridges.homes(latitude(top + piece[k] / width), longitude(left + piece[k] % width))) homes++;
+            wall &= homes <= HOMES * count;
             judged.accept(new Piece(latitude(top + first / width), longitude(left + first % width), length, across, (double) built / count, (double) bared / Math.max(1, sides),
-                    places, bridge, ground / grounds, highest, water, wall));
+                    places, bridge, ground / grounds, highest, water, (double) wild / count, homes / count, wall));
             return wall;
         }
 
