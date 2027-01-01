@@ -3,6 +3,8 @@
 Before (integration at a341e7b2) and after, drawn from real map data by the generator itself (relief v3, no game started) with the blocks' real texture colours. Each place has a row before and a row after, seen from above: close by (192 m wide), the first far level (192 m), the third (1 km) and the fifth (4 km).
 
 - `from-the-side.png`: seven places as a player sees them, from blocks close by into the far levels: the Grand Canyon, Death Valley, Wadi Rum, the hills at Hoover Dam, Saguaro, Ormiston Gorge and the Brandberg. Three columns: before this PR, as the council last saw it (8ce70790), now.
+- `round-3-rock-hills.png`: after the third round, where the sand seas are a list of outlines. Fossil Rock, Jebel Buhais, Mides, Font's Point and the Theban Hills, as a player sees them and from above. Three columns: round 1 (c21ff38d), round 2 (87ea283e), now.
+- `round-3-dunes.png`: the same for Liwa, Erg Chebbi, the Rig-e Yalan in the Lut, Great Sand Dunes in Colorado and the Kelso Dunes.
 - `round-2-dunes.png`: after the council's second round. Erg Chebbi and Liwa as a player sees them and from above. Three columns: before this PR, as last reviewed (c21ff38d), now.
 - `round-2-rocks.png`: the same for Socotra beside the Haggier, Lanzarote's scrub, Wadi Rum and the Valley of Fire.
 - `round-2-limestone.png`: limestone plains at Riyadh and Palmyra, buff sandstone and sand where they were white terracotta.
