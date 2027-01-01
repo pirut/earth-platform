@@ -455,27 +455,33 @@ class EarthShoreV2Test {
     /** Waikiki's and Nice's beaches lie between the houses and the sea: no lot, though buildings stand round about. */
     @Test
     void townsOwnBeachIsSandAndItsQuaysAreNot() throws Exception {
-        // 24 blocks of bare ground by the sea with the town behind, on an open coast and in a basin 300 blocks across. The coast runs
-        // aslant, so houses stand 40 blocks off on two sides of the beach.
-        for (boolean basin : new boolean[] {false, true}) for (int level : new int[] {0, 2}) {
+        // 24 blocks of bare ground by the sea with the town behind, and a short gap in it where the town comes to the water. The coast
+        // runs aslant, so houses stand 40 blocks off on two sides of the beach. Once on the open sea, once in a harbour of 600 by 300
+        // blocks that a channel joins to it.
+        for (boolean harbour : new boolean[] {false, true}) for (int level : new int[] {0, 2}) {
             IntBinaryOperator town = (x, z) -> {
-                double in = (z - x) * Math.sqrt(0.5);
-                if (in < 0) return !basin ? x > 1500 ? WorldCoverSource.NO_DATA : WorldCoverSource.WATER : in > -300 && Math.abs(z) < 300 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP;
-                return in < 24 ? WorldCoverSource.BARE : WorldCoverSource.BUILT_UP;
+                double in = (z - x) * Math.sqrt(0.5), along = (z + x) * Math.sqrt(0.5);
+                if (x > 1500) return WorldCoverSource.NO_DATA;
+                if (in < 0) return !harbour || in < -900 || Math.abs(along) < (in > -300 ? 300 : 40) ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP;
+                return in < 24 && Math.abs(along - 60) > 14 ? WorldCoverSource.BARE : WorldCoverSource.BUILT_UP;
             };
-            try (SyntheticWorld world = world((x, z) -> z < x ? -3 : 1.5, town, true)) {
+            try (SyntheticWorld world = world((x, z) -> town.applyAsInt((int) x, (int) z) == WorldCoverSource.WATER || x > 1500 ? -3 : 1.5, town, true)) {
                 Square s = square(world, -256, -128, 512, level);
-                int sand = 0, all = 0, houses = 0;
+                int sand = 0, all = 0, houses = 0, edge = 0, edges = 0;
                 for (int k = 0; k < s.n * s.n; k++) {
-                    int dz = s.z(k) - world.homeZ;
-                    double in = (dz - (s.x(k) - world.homeX)) * Math.sqrt(0.5);
-                    if (s.wet(k) || in < 0 || in > 120 || Math.abs(dz) > 120) continue;
-                    if (in > 6 && in < 16) { all++; if (s.sand(k)) sand++; }
-                    if (in > 44) { houses++; assertTrue(!s.sand(k), "sand among houses " + in + " blocks in, level " + level); }
+                    int dx = s.x(k) - world.homeX, dz = s.z(k) - world.homeZ;
+                    double in = (dz - dx) * Math.sqrt(0.5), along = (dz + dx) * Math.sqrt(0.5);
+                    if (s.wet(k) || in < 0 || in > 120 || Math.abs(along) > 120) continue;
+                    boolean gap = Math.abs(along - 60) < 8;
+                    if (gap && in < 5) { edges++; if (s.sand(k)) edge++; }
+                    if (Math.abs(along - 60) > 24 && in > 6 && in < 16) { all++; if (s.sand(k)) sand++; }
+                    if (in > 50) { houses++; assertTrue(!s.sand(k), "sand among houses " + in + " blocks in, level " + level); }
                 }
-                assertTrue(all > 1000 >> 2 * level && houses > all, all + " " + houses);
-                if (basin) assertEquals(0, sand, "sand on a quay, level " + level);
-                else assertTrue(sand > 0.9 * all, "level " + level + ": " + sand + " of " + all);
+                String at = "level " + level + ": " + sand + " of " + all + ", where the town comes to the water " + edge + " of " + edges;
+                assertTrue(all > 1000 >> 2 * level && houses > all && edges > 2, at);
+                // The land cover's edge wanders, so a few columns are not among buildings at all.
+                if (harbour) assertTrue(sand < 0.05 * all && edge < 0.1 * edges, "sand on a quay, " + at);
+                else assertTrue(sand > 0.9 * all && (level > 0 || edge > 0.5 * edges), at);
             }
         }
     }

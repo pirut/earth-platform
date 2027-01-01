@@ -8037,6 +8037,28 @@ public class EarthGenerator extends SurfaceGenerator {
         return wet / 128.0;
     }
 
+    /**
+     * How many of sixteen lines from a place by the shore come to water within 96 blocks and then run over water alone as far
+     * as {@code reach} blocks: none to two in a harbour, half or so on a beach.
+     */
+    int seaward(double x, double z, int reach) {
+        double spacing = (double) WATER_CELL / WATER_SAMPLES;
+        int clear = 0;
+        for (int k = 0; k < 16; k++) {
+            double dx = Math.cos(k * Math.PI / 8), dz = Math.sin(k * Math.PI / 8);
+            boolean afloat = false, land = false;
+            for (int r = 0; r <= reach && !land; r += 32) {
+                int sx = Mth.floor((x + dx * r) / spacing), sz = Mth.floor((z + dz * r) / spacing);
+                long[] mask = coverWater(Math.floorDiv(sx, WATER_SAMPLES), Math.floorDiv(sz, WATER_SAMPLES));
+                int bit = Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES), word = bit >> 6;
+                if (((mask[NO_SEA.length + word] | mask[word]) >>> (bit & 63) & 1) != 0) afloat = true;
+                else land = afloat || r >= 96;
+            }
+            if (!land) clear++;
+        }
+        return clear;
+    }
+
     @Nullable WorldCoverSource landCover() { return cover; }
     /** The survey the tide is held out by: one zoom for every voxel, so all see the same ground. */
     double tideMetres(double latitude, double longitude) {
@@ -9141,6 +9163,11 @@ public class EarthGenerator extends SurfaceGenerator {
                 boolean hot = zone == ClimateZone.HOT_DESERT || zone == ClimateZone.HOT_STEPPE || zone == ClimateZone.TROPICAL_DRY;
                 // Dry lands' cliffs show their rock in coloured bands, as the Colorado Plateau's and the Sahara's do.
                 boolean arid = hot || dry;
+                // A wide lake has beaches as the sea has, as Lake Michigan: bare ground there is no cleared land.
+                if (!arid && !cliff && steep < 0.7 && t > 0 && y > SEA && y < SEA + 300 && local.rain() > 700) {
+                    EarthShoreV2 shore = shoreV2(voxel);
+                    if (shore != null && shore.lakeBeach(x, z) && !sandless(x, z)) return beachSurface(x, z, t, steep, true, 0, modded);
+                }
                 // Bare ground in wet lowlands is cleared land (quarries, airfields, building sites): it goes back to grass.
                 if (!arid && !cliff && steep < 0.7 && local.rain() > 700 && y < SEA + 300 && t > 0)
                     return groundCovered(WorldCoverSource.GRASSLAND, x, z, y, local, steep, roll, slope, voxel, modded);

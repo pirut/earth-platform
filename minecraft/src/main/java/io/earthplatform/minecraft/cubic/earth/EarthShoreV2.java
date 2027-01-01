@@ -44,6 +44,7 @@ final class EarthShoreV2 {
         wetTiles.shed();
         tiles.shed();
         openWater.shed();
+        seaward.shed();
         tide.sea.shed();
     }
 
@@ -216,8 +217,8 @@ final class EarthShoreV2 {
     private static final double[] UNIT = {1 / 64.0, 1 / 16384.0, 1 / 16384.0, 1 / 64.0, 1 / 64.0};
     /** Metres from the water within which bare ground is beach. */
     static final double WIDEST = 250;
-    /** Metres from the water within which bare ground among buildings is beach, and the share of water round it that takes. */
-    private static final double TOWN_BEACH = 60, TOWN_OPEN = 0.3;
+    /** Metres from the water within which bare ground among buildings is beach. */
+    private static final double TOWN_BEACH = 60;
     private static final short[] NO_SHORE = new short[0];
 
     private record Tile(int x, int z, int voxel, int asOf) {}
@@ -334,6 +335,19 @@ final class EarthShoreV2 {
         return known;
     }
 
+    /** Blocks across the cells the way out to sea is looked for from, and how far out it is followed. */
+    private static final int SEAWARD_CELL = 16, SEAWARD = 2048;
+    private final RotatingCache<Long, Integer> seaward = new RotatingCache<>(1 << 12);
+
+    /** How many of sixteen ways from about here lead over water alone far out to sea: what tells a beach from a quay. The same for every voxel. */
+    private int seaward(int x, int z) {
+        int ix = Math.floorDiv(x, SEAWARD_CELL), iz = Math.floorDiv(z, SEAWARD_CELL);
+        long key = cell(ix, iz) ^ earth.arrivalMark();
+        Integer known = seaward.get(key);
+        if (known == null) seaward.putIfAbsent(key, known = earth.seaward((ix + 0.5) * SEAWARD_CELL, (iz + 0.5) * SEAWARD_CELL, SEAWARD));
+        return known;
+    }
+
     EarthTide tide() {
         int asOf = earth.floorArrivals();
         Tide now = tide;
@@ -428,9 +442,10 @@ final class EarthShoreV2 {
         boolean edge = y <= EarthGenerator.SEA + 2 && f[D] < 4;
         if (edge && (steep > 1 || broad > 0.6) && !EarthGenerator.marshy(code)) return Kind.STONE;
         if (EarthGenerator.marshy(code)) return Kind.NONE;
-        // Quays, promenades and lots stay what they are, but for a town's own beach: bare ground by the open sea, as at Waikiki.
-        boolean built = code == WorldCoverSource.BUILT_UP, lot = code == WorldCoverSource.BARE && earth.inTown(x, z, voxel);
-        if ((built || lot) && (d > TOWN_BEACH + 8 * wander || open(x, z) < TOWN_OPEN || lot && d > 8 && !runsToTheWater(x, z, voxel, f[D]))) return Kind.NONE;
+        // Quays, promenades and lots stay what they are, but for a town's own beach, as at Waikiki: bare ground that runs down to the open sea.
+        boolean built = code == WorldCoverSource.BUILT_UP;
+        if (built ? d > 14 || !townBeach(x, z, voxel, metres) : code == WorldCoverSource.BARE && earth.inTown(x, z, voxel)
+                && !(mapped && d < TOWN_BEACH + 8 * wander && seaward(x, z) >= 3 && (d < 8 || runsToTheWater(x, z, voxel, f[D])))) return Kind.NONE;
         // The survey steps at the edge of its sea mask, where the lifted beach does not: either may be level.
         if (mapped && !built) return Math.min(broad, steep) < 0.6 ? d < 6 ? Kind.BEACH : Kind.DUNE : Kind.NONE;
         // A beach narrower than a land cover pixel: wider on open, gentle coasts, none in marsh or by sheltered water.
@@ -440,6 +455,25 @@ final class EarthShoreV2 {
         if (cliffs > 0.5 && edge && width >= 1) return Kind.STONE;
         width *= 1 - cliffs;
         return y <= EarthGenerator.SEA + 4 && width >= 1 && d < width * (1 + 0.35 * wander) + 1.2 * fine && !quayside(x, z, voxel) ? Kind.BEACH : Kind.NONE;
+    }
+
+    /**
+     * Whether bare ground away from the sea lies by water as open as the sea is: within about 90 blocks of a lake that runs on
+     * for {@value #SEAWARD}. A pond's, a pit's or a river's bare banks are none.
+     */
+    boolean lakeBeach(int x, int z) {
+        double off = 14 * fine(x, z) + 8 * (earth.shoreGrain(x, z) - 0.5);
+        return seaward(Mth.floor(x + off), Mth.floor(z - off)) >= 3;
+    }
+
+    /** Whether built-up ground at the water's edge is the narrow end of a town's beach: bare ground close by, and the open sea before it. */
+    private boolean townBeach(int x, int z, int voxel, double metres) {
+        int bare = 0;
+        for (int k = 0; k < 32 && bare < 2; k++) {
+            double angle = Math.PI * k / 8, reach = (k < 16 ? 32 : 64) / metres;
+            if (earth.cover(Mth.floor(x + Math.cos(angle) * reach), Mth.floor(z + Math.sin(angle) * reach), voxel) == WorldCoverSource.BARE) bare++;
+        }
+        return bare == 2 && seaward(x, z) >= 5;
     }
 
     /** Whether nothing but bare ground lies between a column and water about as near as the nearest: a beach, not a lot behind houses. */
