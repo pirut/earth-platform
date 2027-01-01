@@ -210,6 +210,7 @@ final class CityBuilding {
     private volatile WeakReference<CityHome.Columns> columns;
     // Shared, as few of the many buildings are being planned at any moment.
     private static final ConcurrentHashMap<CityBuilding, CompletableFuture<CityRooms>> PLANNING = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<CityBuilding, CompletableFuture<CityWorship>> JOINING = new ConcurrentHashMap<>();
     private static final Set<CityBuilding> REQUESTED = ConcurrentHashMap.newKeySet();
     static final int MAX_REQUESTED = 16;
     /** The first buildings the planner failed on. The same building can be made again after it leaves the cache. */
@@ -262,7 +263,12 @@ final class CityBuilding {
     /** The same with all planned that one cube reads, as only some of the storeys of a large building are at first. */
     @Nullable private CityRooms rooms(@Nullable Cube cube) {
         if (!streets) return null;
-        if (place != null && entered) return place.rooms(cube);
+        // A place of many parts is no building itself, but has the rooms of all of them.
+        if (place != null && entered) return place.rooms(cube, true);
+        return rooms(cube, home || entered);
+    }
+
+    @Nullable private CityRooms rooms(@Nullable Cube cube, boolean any) {
         CityRooms plan = own;
         if (plan == null) {
             WeakReference<CityRooms> kept = rooms;
@@ -270,7 +276,7 @@ final class CityBuilding {
         }
         if (plan != null && (cube == null || plan.ready(cube.x0, cube.z0, cube.y0, cube.y1))) return plan;
         // Nothing to plan, and nothing worth a worker.
-        if (!home && !entered) return own = new CityRooms(this, null);
+        if (!any) return own = new CityRooms(this, null);
         Executor workers = terrain.roomWorkers();
         if (workers == null) return prepared(planRooms(), cube);
         if (REQUESTED.size() < MAX_REQUESTED && REQUESTED.add(this)) {
@@ -364,12 +370,16 @@ final class CityBuilding {
         return found != null ? found : (gates = worship().gates());
     }
 
-    /** What a place of worship is made of, for as long as somebody has it. Two threads may both work it out; they get the same. */
+    /** What a place of worship is made of, for as long as somebody has it. Whoever asks while it is worked out waits for that. */
     CityWorship worship() {
         WeakReference<CityWorship> kept = worship;
         CityWorship found = kept == null ? null : kept.get();
-        if (found == null) worship = new WeakReference<>(found = new CityWorship(this));
-        return found;
+        return found != null ? found : RotatingCache.singleFlight(JOINING, this, () -> {
+            WeakReference<CityWorship> other = worship;
+            CityWorship made = other == null ? null : other.get();
+            if (made == null) worship = new WeakReference<>(made = new CityWorship(this));
+            return made;
+        });
     }
 
     void keep(CityIndoors found) { indoors = new WeakReference<>(found); }
@@ -563,7 +573,7 @@ final class CityBuilding {
             solidRail = parent.solidRail;
             terraced = false;
             ruin = 0;
-            entered = streets && !belfry && room() >= 3;
+            entered = streets && (!belfry || place != null) && room() >= 3;
             return;
         }
         split = null;
@@ -721,9 +731,10 @@ final class CityBuilding {
             hipped = attic || (style & 1) == 0;
             parapet = rise == 0 && height > 4 && (kit != null || (style & 2) == 0);
             int room = top - rise - (parapet ? 1 : 0) - base;
-            entered = streets && !home && !belfry && room >= 3;
+            // The foot of a tower is part of the church round it.
+            entered = streets && !home && (!belfry || place != null) && room >= 3;
             boolean loft = home && roof != null && !guessed && CityHome.loft(h) && lofty(h);
-            storey = !home ? entered && !nave ? CityHome.STOREY : blocks : loft ? CityHome.STOREY : CityHome.storey(room);
+            storey = !home ? entered && !nave && !belfry ? CityHome.STOREY : blocks : loft ? CityHome.STOREY : CityHome.storey(room);
             dip = loft && h % CityHome.STOREY != 0 ? h - CityHome.STOREY : Integer.MAX_VALUE;
             this.attic = loft ? (h + 1) / CityHome.STOREY - CityHome.fit(room, storey) : home && roof != null && storey == CityHome.STOREY && attic(room) ? 1 : 0;
             terraced = tower && height > 50 && base == ground && depth > 6 && style % 3 != 0;

@@ -37,6 +37,8 @@ final class CityPlan {
         int land(int x, int z);
         int water(int x, int z);
         double latitude(int x, int z);
+        /** Not a number where nobody knows. */
+        default double longitude(int x, int z) { return Double.NaN; }
         default int realm(int x, int z) { return Ecoregions.NO_REALM; }
         default int typicalHeight(int x, int z) { return 0; }
         /** What roofs are like at a place, or null for those of the styles before streets-v4. */

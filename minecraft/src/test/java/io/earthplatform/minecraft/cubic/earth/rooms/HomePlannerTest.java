@@ -182,6 +182,46 @@ class HomePlannerTest {
             Furniture.TABLE, Furniture.BIG_TABLE, Furniture.COUNTER);
     private static final Set<Furniture> TABLES = EnumSet.of(Furniture.SMALL_TABLE, Furniture.TABLE, Furniture.BIG_TABLE);
 
+    /** An upper floor as large as a flat has several bedrooms, and what is large all the same has things to do in every part of it. */
+    @Test
+    void largeBedroomsAndLandingsAreNoEmptyHalls() {
+        int rooms = 0, large = 0;
+        double sum = 0;
+        for (int seed = 0; seed < 160; seed++) {
+            double w = 11 + seed % 8, d = 10 + seed / 8 % 5;
+            HomeFixture home = HomeFixture.of("detached", HomeFixture.rectangle(w, d), seed % 3 == 0 ? 20 : 0, 1, false, 3, seed * 77L + 5, 4, 4);
+            HomePlan plan = HomePlanner.plan(home.shape());
+            if (!plan.furnished()) continue;
+            HomeShape s = home.shape();
+            for (int f = 1; f < plan.floors(); f++) {
+                java.util.Set<Long> known = new java.util.HashSet<>();
+                for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) {
+                    Room room = plan.room(x, f, z);
+                    if (room != Room.BEDROOM && room != Room.LANDING || !known.add(x * 10000L + z)) continue;
+                    java.util.ArrayDeque<int[]> queue = new java.util.ArrayDeque<>(List.of(new int[]{x, z}));
+                    int area = 0, used = 0;
+                    while (!queue.isEmpty()) {
+                        int[] at = queue.remove();
+                        area++;
+                        int cell = plan.at(at[0], f, 1, at[1]);
+                        if (HomeCell.element(cell) == Element.FURNITURE && !HomeCell.furniture(cell).walkable()) used++;
+                        for (Side side : Side.values()) if (plan.room(at[0] + side.dx, f, at[1] + side.dz) == room && HomeCell.element(plan.at(at[0] + side.dx, f, 1, at[1] + side.dz)) != Element.WALL
+                                && known.add((at[0] + side.dx) * 10000L + at[1] + side.dz)) queue.add(new int[]{at[0] + side.dx, at[1] + side.dz});
+                    }
+                    rooms++;
+                    if (area < 36) continue;
+                    large++;
+                    sum += used / (double) area;
+                    String where = room + " of " + area + " blocks in a house of " + w + " by " + d + ", " + used + " of them furniture";
+                    assertTrue(used * 6 > area, where);
+                    assertTrue(room != Room.BEDROOM || area < 60, where);
+                }
+            }
+        }
+        assertTrue(rooms > 400 && large > 9, rooms + " rooms, " + large + " large ones");
+        assertTrue(sum / large > .3, "furniture on " + sum / large);
+    }
+
     @Test
     void furnitureKeepsClearOfDoorsStairsAndWindows() {
         for (HomeFixture home : planned()) keepsClear(home.name(), home.shape(), plan(home));
@@ -239,8 +279,8 @@ class HomePlannerTest {
                         assertTrue(beside == null || beside == Room.LANDING || beside == Room.BEDROOM, where + " leaves the " + beside + " open to the stairs");
                     }
                 } else if (e == Element.FURNITURE && HomeCell.furniture(cell).tall()) {
-                    // Nor is a plant or a shelf in the way of somebody who comes in.
-                    if (h == 1 && (HomeCell.furniture(cell) == Furniture.BIG_PLANT || HomeCell.furniture(cell) == Furniture.BOOKSHELF))
+                    // Nor is a wardrobe, a fridge, a plant or a shelf in the way of somebody who comes in.
+                    if (h == 1)
                         for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
                             assertFalse(HomeCell.element(plan.at(x + dx, f, 1, z + dz)) == Element.DOOR, where + " stands beside a door");
                     for (Side side : Side.values()) assertFalse(s.window(x + side.dx, f, z + side.dz), where + " covers a window");

@@ -205,7 +205,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,looks=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v1";
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,looks=v1,worship=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v1";
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -491,6 +491,10 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Override public double latitude(int x, int z) {
         var p = grid().tryBlockCentre(x, z);
         return p == null ? 0 : p.latitude();
+    }
+    @Override public double longitude(int x, int z) {
+        var p = grid().tryBlockCentre(x, z);
+        return p == null ? Double.NaN : p.longitude();
     }
     @Override public double scale(int x, int z) { return grid().groundMetresPerBlock(x, z); }
     @Override public boolean pathless(int x, int z, int step) { return snowedUnder(x, z, step); }

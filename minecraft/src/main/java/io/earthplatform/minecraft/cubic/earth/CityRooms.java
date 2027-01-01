@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.minecraft.cubic.earth.rooms.Element;
+import io.earthplatform.minecraft.cubic.earth.rooms.Furniture;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomeCell;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomePlan;
 import io.earthplatform.minecraft.cubic.earth.rooms.Mount;
@@ -9,13 +10,16 @@ import io.earthplatform.minecraft.cubic.earth.rooms.Premises;
 import io.earthplatform.minecraft.cubic.earth.rooms.Room;
 import io.earthplatform.minecraft.cubic.earth.rooms.Storeys;
 import javax.annotation.Nullable;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.LayeredCauldronBlock;
 import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.StainedGlassBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.AttachFace;
 import net.minecraft.world.level.block.state.properties.BedPart;
@@ -28,7 +32,8 @@ import static net.minecraft.world.level.block.Blocks.*;
 
 /**
  * The rooms inside one building of a streets-v4 world. <b>Interiors plug in here.</b> Homes, as {@link CityHome} picks them,
- * get the rooms and furniture of the home planner. Flats, offices, shops and the like get the {@link Storeys} that {@link CityIndoors} finds room for.
+ * get the rooms and furniture of the home planner. Flats, offices, shops and the like get the {@link Storeys} that {@link CityIndoors} finds room for,
+ * and places of worship one high {@link CityShrine}.
  *
  * <p>{@link CityBuilding#rooms()} makes one the first time a near cube asks, and {@link RoomPlans} keeps it for the next, so
  * plan the whole building in the constructor and keep {@link #state} to a lookup. Only the storeys of a building that is no home are planned when
@@ -59,6 +64,8 @@ class CityRooms {
     /** The looks its flats take turns with. */
     private final CityDecor[] flats;
     private final CityDecor decor;
+    /** The one high room of a place of worship, which is no storey, or null. */
+    @Nullable final CityShrine shrine;
     /** Fewer houses than this within sight of a home, and it is a farm. */
     private static final int NEIGHBOURS = 3;
     /** The way tubes of light run on a ceiling: along the building. */
@@ -78,11 +85,12 @@ class CityRooms {
         this.building = building;
         // With no place for a front door nothing is changed: lights behind walls would help nobody.
         this.plan = plan != null && plan.any() && (plan.furnished() || building.door().any()) ? plan : null;
-        Premises premises = building.entered ? CityIndoors.of(building).premises() : null;
+        Premises premises = building.entered && building.holy == null ? CityIndoors.of(building).premises() : null;
         storeys = premises == null ? null : new Storeys(premises, building::logOnce);
         long look = CityBuilding.mix(building.id ^ building.seed ^ 0x486f6d65L);
-        decor = this.plan == null && !building.entered ? null : CityDecor.of(building.whole().region, this.plan == null ? 0 : building.area() * this.plan.floors(), look,
+        decor = this.plan == null && !building.entered && building.holy == null ? null : CityDecor.of(building.whole().region, this.plan == null ? 0 : building.area() * this.plan.floors(), look,
                 this.plan != null && building.nearby(CityHome.STREET).buildings().size() < NEIGHBOURS);
+        shrine = building.holy == null || this.plan != null ? null : new CityShrine(building, decor);
         entry = premises == null || premises.ways().isEmpty() ? null : premises.ways().getFirst();
         tubes = premises != null && Math.abs(premises.frame().ax()) > .7 ? Direction.EAST : Direction.SOUTH;
         flats = new CityDecor[storeys == null ? 0 : 16];
@@ -96,7 +104,7 @@ class CityRooms {
     }
 
     /** About how much heap this holds. */
-    long bytes() { return 96L + (plan == null ? 0 : plan.bytes()) + (storeys == null ? 0 : storeys.bytes()); }
+    long bytes() { return 96L + (plan == null ? 0 : plan.bytes()) + (storeys == null ? 0 : storeys.bytes()) + (shrine == null ? 0 : shrine.bytes()); }
 
     /** Whether all is planned that a cube reads, given by its first column and its heights. */
     boolean ready(int x0, int z0, int y0, int y1) {
@@ -121,6 +129,7 @@ class CityRooms {
      * @return the block to place; the shell's own leaves it alone
      */
     BlockState state(CityBuilding.Slice s, int y) {
+        if (shrine != null) return shrine.state(s, y);
         if (building.entered) return entered(s, y);
         int above = y - building.bottom();
         // The highest storey can reach up into the roof, which stays as it is.
@@ -133,7 +142,7 @@ class CityRooms {
             // Nobody outside can see the wall between two homes.
             if (shellWall && s.door() == 0 && HomeCell.element(plan.at(s.x(), floor, height, s.z())) == Element.WALL) return decor.wall().defaultBlockState();
             BlockState shell = s.shell(y);
-            return !shellWall && above > 0 && shell.isAir() ? decor.wall().defaultBlockState() : shell;
+            return !shellWall && above > 0 && (shell.isAir() || height > 0 && masonry(s, shell)) ? decor.wall().defaultBlockState() : shell;
         }
         if (height == 0 && floor > 0 && plan.at(s.x(), floor, 0, s.z()) == 0) {
             int under = plan.at(s.x(), floor - 1, plan.floorHeight(floor - 1) - 1, s.z());
@@ -148,19 +157,20 @@ class CityRooms {
         if (cell == Storeys.NOT_INSIDE) {
             BlockState shell = s.shell(y);
             // Where nobody can go no dark space stays behind either: over the rooms, or in all of a building without a way in.
-            return above > 0 && s.inset() >= 1.05 && shell.isAir() && s.door() == 0 ? decor.wall().defaultBlockState() : shell;
+            if (above <= 0 || s.inset() < 1.05 || s.door() != 0) return shell;
+            return shell.isAir() || storeys != null && above != storeys.base(storeys.floor(above)) && masonry(s, shell) ? decor.wall().defaultBlockState() : shell;
         }
         // Most of a building is air, and needs no second look.
         int floor = storeys.floor(above), height = above - storeys.base(Math.min(floor, storeys.floors() - 1));
-        if (cell == HomeCell.AIR && height > 2 && lid(s, floor, above)) return SMOOTH_QUARTZ_SLAB.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.TOP);
+        if (cell == HomeCell.AIR && height > 2 && lid(s, floor, above, y)) return SMOOTH_QUARTZ_SLAB.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.TOP);
         if (cell == HomeCell.AIR) return (height != 1 ? AIR : storeys.lampUnder(s.x(), floor, s.z()) ? mat(s, floor) : floor == 0 && doormat(s) ? GRAY_CARPET : AIR).defaultBlockState();
         int flat = storeys.flat(s.x(), floor, s.z());
         if (height == 0 && cell == 0) return (storeys.lampUnder(s.x(), floor, s.z()) ? PEARLESCENT_FROGLIGHT : boards(s, floor)).defaultBlockState();
         if (HomeCell.element(cell) == Element.LIGHT && flat == 0 && HomeCell.mount(cell) != Mount.INSET) {
             Premises.Use use = storeys.use(Math.min(floor, storeys.floors() - 1));
-            if (HomeCell.mount(cell) == Mount.CEILING) return use.cosy() ? LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true) : rod(ceiling(use) == null ? Direction.DOWN : tubes);
+            if (HomeCell.mount(cell) == Mount.CEILING) return use.cosy() ? LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true) : rod(ceiling(use) == null || chained(s, above) ? Direction.DOWN : tubes);
             // On the stairs it hangs over people's heads.
-            if (HomeCell.mount(cell) == Mount.WALL && storeys.stairwell(s.x(), s.z())) return rod(CityHome.compass(cell));
+            if (HomeCell.mount(cell) == Mount.WALL && storeys.stairwell(s.x(), floor, s.z())) return rod(CityHome.compass(cell));
             if (use.cosy()) return HomeCell.mount(cell) == Mount.WALL ? facing(WALL_TORCH, CityHome.compass(cell)) : LANTERN.defaultBlockState();
         }
         if (HomeCell.element(cell) == Element.FLOOR) return landing.defaultBlockState();
@@ -173,18 +183,27 @@ class CityRooms {
 
     /** A floor is the ceiling below it too. Where that one has to be white or light grey, both are. Flats have boards, the same all over a building. */
     private Block boards(CityBuilding.Slice s, int floor) {
-        if (storeys.stairwell(s.x(), s.z())) return landing;
+        if (storeys.stairwell(s.x(), floor, s.z())) return landing;
         Block under = floor > 0 && storeys.inside(s.x(), floor - 1, s.z()) ? ceiling(storeys.use(floor - 1)) : null;
         if (under != null) return under;
         Block own = storeys.flat(s.x(), floor, s.z()) > 0 ? decor.wood().light() : ground(storeys.use(floor));
         return own == null ? building.floor() : own;
     }
 
-    /** Whether a white ceiling hangs there: over the highest storey is the roof, which is what people see from the street. Nobody hits their head. */
-    private boolean lid(CityBuilding.Slice s, int floor, int above) {
-        if (floor != storeys.floors() - 1 || above != storeys.base(floor + 1) - 1 || storeys.stairwell(s.x(), s.z())) return false;
+    /**
+     * Whether a white ceiling hangs there: where no room is over a storey there is the roof, which is what people see from the street. Nobody hits
+     * their head, on a step up to a door neither, and a window in the roof stays free.
+     */
+    private boolean lid(CityBuilding.Slice s, int floor, int above, int y) {
+        if (floor == storeys.floors() || above != storeys.base(floor + 1) - 1 || storeys.inside(s.x(), floor + 1, s.z()) || storeys.stairwell(s.x(), floor, s.z())) return false;
         Premises.Use use = storeys.use(floor);
-        return use != Premises.Use.STORE && ceiling(use) != null;
+        return use != Premises.Use.STORE && ceiling(use) != null && !(floor == 0 && storeys.step(s.x(), s.z())) && !(s.shell(y + 1).getBlock() instanceof StainedGlassBlock);
+    }
+
+    /** Whether what is in a block hangs on a chain. */
+    private boolean chained(CityBuilding.Slice s, int above) {
+        int over = storeys.at(s.x(), above + 1, s.z());
+        return over != Storeys.NOT_INSIDE && HomeCell.element(over) == Element.FURNITURE && HomeCell.furniture(over) == Furniture.CHAIN;
     }
 
     /** Whether a column is the one inside the front door of flats, offices or a hotel. */
@@ -289,9 +308,12 @@ class CityRooms {
                 case TABLE -> decor.modern() ? rod(Direction.UP) : LANTERN.defaultBlockState();
                 case INSET -> AIR.defaultBlockState();
             };
-            case FURNITURE -> furniture(s, cell, height, decor);
+            case FURNITURE -> furniture(s, y, cell, decor);
         };
     }
+
+    /** Whether a block is the inner half of a thick wall, which people only see from their rooms: no bricks there, but what the other walls are made of. */
+    private static boolean masonry(CityBuilding.Slice s, BlockState shell) { return s.edge() && shell.isSolidRender(EmptyBlockGetter.INSTANCE, BlockPos.ZERO); }
 
     /** What fills the space a furnished home leaves between its rooms and the slope, where a lower roof beside it would leave a hole or the shell has a window. */
     private BlockState over(CityBuilding.Slice s, int y) {
@@ -307,7 +329,7 @@ class CityRooms {
 
     private static BlockState facing(Block block, Direction way) { return block.defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, way); }
 
-    private BlockState furniture(CityBuilding.Slice s, int cell, int height, CityDecor decor) {
+    private BlockState furniture(CityBuilding.Slice s, int y, int cell, CityDecor decor) {
         Direction out = CityHome.compass(cell), back = out.getOpposite();
         CityDecor.Wood wood = decor.wood();
         int part = HomeCell.part(cell);
@@ -330,9 +352,7 @@ class CityRooms {
             case SMALL_TABLE, BIG_TABLE -> wood.slab().defaultBlockState().setValue(SlabBlock.TYPE, SlabType.TOP);
             case COFFEE_TABLE -> wood.slab().defaultBlockState();
             case CHAIR -> facing(wood.stairs(), back);
-            // The ends turn the corner, as arms.
-            case SOFA, WIDE_SOFA -> facing(decor.seat(), back).setValue(BlockStateProperties.STAIRS_SHAPE, part == 0 ? StairsShape.INNER_RIGHT
-                    : part == HomeCell.furniture(cell).parts() - 1 ? StairsShape.INNER_LEFT : StairsShape.STRAIGHT);
+            case SOFA, WIDE_SOFA -> sofa(s, y, decor.seat(), out, part, HomeCell.furniture(cell).parts());
             case ARMCHAIR -> facing(decor.seat(), back);
             case SINK, BASIN, BATH -> WATER_CAULDRON.defaultBlockState().setValue(LayeredCauldronBlock.LEVEL, 3);
             case TAP -> facing(TRIPWIRE_HOOK, out);
@@ -364,7 +384,10 @@ class CityRooms {
         };
     }
 
-    /** What shelves hold, below and on top: small things, so that they look like goods and not like a wall of cubes. Air is a board of the shelf itself. */
+    /**
+     * What shelves hold, below and on top: small things, so that they look like goods and not like a wall of cubes. Air is a board of the shelf
+     * itself. A crate is hollow, so none is below, where things stand on it, and a full one would give bone meal away.
+     */
     private record Shelf(BlockState[] under, BlockState[] on) { }
     private static final BlockState BOARD = AIR.defaultBlockState();
     private static BlockState crate(int full) { return COMPOSTER.defaultBlockState().setValue(BlockStateProperties.LEVEL_COMPOSTER, full); }
@@ -373,11 +396,11 @@ class CityRooms {
     private static BlockState[] all(Object... from) {
         return java.util.Arrays.stream(from).map(b -> b instanceof Block block ? block.defaultBlockState() : (BlockState) b).toArray(BlockState[]::new);
     }
-    private static final Shelf GOODS = new Shelf(all(BOARD, BOOKSHELF, BOARD, crate(3), BOARD),
+    private static final Shelf GOODS = new Shelf(all(BOARD, BOOKSHELF, BOARD, STRIPPED_SPRUCE_WOOD, BOARD),
             all(jars(RED_CANDLE), WHITE_CARPET, BOOKSHELF, jars(LIGHT_BLUE_CANDLE), POTTED_AZALEA, YELLOW_CARPET, jars(GREEN_CANDLE), OAK_SLAB, LIGHT_BLUE_CARPET, POTTED_RED_TULIP, jars(CANDLE), BOOKSHELF));
-    private static final Shelf FOOD = new Shelf(all(crate(8), BOARD, crate(6), BOARD, crate(7)),
-            all(jars(RED_CANDLE), crate(6), jars(ORANGE_CANDLE), CAKE, jars(LIME_CANDLE), SMOOTH_SANDSTONE_SLAB, jars(YELLOW_CANDLE), MOSS_CARPET, jars(GREEN_CANDLE), jars(WHITE_CANDLE)));
-    private static final Shelf BREAD = new Shelf(all(BOARD, BOARD, crate(5)), all(SMOOTH_SANDSTONE_SLAB, CAKE, MUD_BRICK_SLAB, SMOOTH_SANDSTONE_SLAB, GRANITE_SLAB));
+    private static final Shelf FOOD = new Shelf(all(STRIPPED_OAK_WOOD, BOARD, BOARD, STRIPPED_SPRUCE_WOOD, BOARD),
+            all(jars(RED_CANDLE), crate(6), jars(ORANGE_CANDLE), crate(4), CAKE, crate(5), jars(LIME_CANDLE), SMOOTH_SANDSTONE_SLAB, jars(YELLOW_CANDLE), MOSS_CARPET, crate(6), jars(GREEN_CANDLE), jars(WHITE_CANDLE), crate(3)));
+    private static final Shelf BREAD = new Shelf(all(BOARD, BOARD, STRIPPED_OAK_WOOD), all(SMOOTH_SANDSTONE_SLAB, CAKE, MUD_BRICK_SLAB, SMOOTH_SANDSTONE_SLAB, GRANITE_SLAB));
     private static final Shelf MEDICINE = new Shelf(all(WHITE_CONCRETE, LIME_CONCRETE, WHITE_CONCRETE),
             all(jars(WHITE_CANDLE), jars(LIME_CANDLE), jars(LIGHT_BLUE_CANDLE), WHITE_CARPET, jars(GREEN_CANDLE), jars(WHITE_CANDLE), LIME_CARPET));
     private static final Block[] BOXES = {SPRUCE_PLANKS, OAK_PLANKS, STRIPPED_OAK_WOOD, HAY_BLOCK, BIRCH_PLANKS, BROWN_WOOL, LIGHT_GRAY_WOOL};
@@ -396,6 +419,30 @@ class CityRooms {
     private BlockState goods(Block[] from, CityBuilding.Slice s, int part) { return from[kind(from.length, s, part)].defaultBlockState(); }
     private BlockState goods(BlockState[] from, CityBuilding.Slice s, int part) { return from[kind(from.length, s, part)]; }
     private int kind(int of, CityBuilding.Slice s, int part) { return (int) Math.floorMod(CityBuilding.mix(building.id + (s.x() >> 1) * 31L + (s.z() >> 1) * 1009L + part * 7L), (long) of); }
+
+    /**
+     * An end looks along the sofa. Beside a seat that looks into the room the game makes a corner of it, back and arm, and keeps it whatever changes
+     * beside it. Two such ends side by side would be none, so a short sofa has one arm. Nor is there one where another seat is beside it.
+     */
+    private BlockState sofa(CityBuilding.Slice s, int y, Block seat, Direction out, int part, int parts) {
+        Direction back = out.getOpposite(), end = part == parts - 1 ? out.getClockWise() : part == 0 && parts > 2 ? out.getCounterClockWise() : null;
+        return end == null || seat(s, y, end) ? facing(seat, back) : facing(seat, end).setValue(BlockStateProperties.STAIRS_SHAPE, end.getCounterClockWise() == back ? StairsShape.INNER_LEFT : StairsShape.INNER_RIGHT);
+    }
+
+    /** Whether somebody can sit right beside a block. Of another flat, which may not be planned yet, there is only the wall. */
+    private boolean seat(CityBuilding.Slice s, int y, Direction way) {
+        int x = s.x() + way.getStepX(), z = s.z() + way.getStepZ(), above = y - building.bottom(), cell;
+        if (plan != null) cell = plan.at(x, plan.floorAt(above), above - plan.level(plan.floorAt(above)), z);
+        else {
+            int floor = storeys.floor(above);
+            if (!storeys.inside(x, floor, z) || storeys.flat(x, floor, z) != storeys.flat(s.x(), floor, s.z())) return false;
+            cell = storeys.at(x, above, z);
+        }
+        return HomeCell.element(cell) == Element.FURNITURE && switch (HomeCell.furniture(cell)) {
+            case CHAIR, ARMCHAIR, SOFA, WIDE_SOFA -> true;
+            default -> false;
+        };
+    }
 
     private static BlockState worktop(Block stairs, Direction high) { return facing(stairs, high).setValue(BlockStateProperties.HALF, Half.TOP); }
 
