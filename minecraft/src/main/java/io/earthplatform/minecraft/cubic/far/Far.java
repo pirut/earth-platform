@@ -286,6 +286,17 @@ public final class Far {
         return hole;
     }
 
+    /**
+     * The columns a distance past the default adds around a position: those in their level's square at {@code outer}
+     * which that level's square at the default distance does not hold. The coarsest level's alone with the normal
+     * sharpness choices; the extreme ones widen the level under it too. None at the default distance or less.
+     */
+    public static java.util.function.LongPredicate added(int bx, int bz, int finest, int hole, int outer) {
+        if (outer <= DEFAULT_OUTER) return key -> false;
+        Window all = new Window(bx, bz, finest, hole, outer), usual = new Window(bx, bz, finest, hole, DEFAULT_OUTER);
+        return key -> all.contains(key) && !usual.contains(key);
+    }
+
     /** True for the middle columns of a level around a position, which the next finer level draws instead. */
     public static boolean refined(int level, int x, int z, int bx, int bz) { return refined(level, x, z, bx, bz, MIN_LEVEL); }
 

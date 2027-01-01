@@ -11776,6 +11776,13 @@ public class EarthGenerator extends SurfaceGenerator {
         });
     }
 
+    /** How far round an arrival the far levels' climate is fetched, one square after another, nearest first. */
+    static double[] farClimateReaches(int outer, double dry) {
+        double usual = Math.max(24000, (Math.min(outer, Far.DEFAULT_OUTER) + 1) * (double) Far.width(Far.MAX_LEVEL) + dry);
+        double all = Math.max(24000, (outer + 1) * (double) Far.width(Far.MAX_LEVEL) + dry);
+        return all > usual ? new double[] {24000, usual, all} : new double[] {24000, all};
+    }
+
     /** @param awaited whether someone waits for a landing here, with the far levels' own fetch to follow: theirs is left to that */
     private void fetchArea(int x, int z, double most, boolean far, boolean awaited) {
         record Tile(int zoom, int x, int y) {}
@@ -11865,9 +11872,10 @@ public class EarthGenerator extends SurfaceGenerator {
             // the last of a trip's data to come in, over half of them rows nothing read until the far levels did.
             // The far levels read climate across their whole square, and their rock layers look a zone's reach past
             // that: some 230 rows of each variable, which came in one request each as the columns needed them. The
-            // rows of the levels nearest the player first, which are made first.
+            // rows of the levels nearest the player first, which are made first, and those as far as the default
+            // distance before the rest of a farther one.
             double[] reaches = !far ? new double[] {dryReach(x, z)}
-                    : new double[] {24000, Math.max(24000, (Far.outer() + 1) * (double) Far.width(Far.MAX_LEVEL) + Strata.dryReach(grid.groundMetresPerBlock(x, z)))};
+                    : farClimateReaches(Far.outer(), Strata.dryReach(grid.groundMetresPerBlock(x, z)));
             add.accept("climate", () -> {
                 try {
                     for (double reach : reaches) {

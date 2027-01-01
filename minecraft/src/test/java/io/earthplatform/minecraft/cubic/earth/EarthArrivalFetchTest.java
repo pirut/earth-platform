@@ -256,6 +256,14 @@ class EarthArrivalFetchTest {
         return Long.toHexString(hash);
     }
 
+    /** Behind a landing at a farther distance, the climate as far as the default distance is in before the rest is asked for. */
+    @Test void theFarClimateIsFetchedNearestFirst() {
+        double width = Far.width(Far.MAX_LEVEL), usual = (Far.DEFAULT_OUTER + 1) * width + 500;
+        assertArrayEquals(new double[] {24000, usual, 98 * width + 500}, EarthGenerator.farClimateReaches(97, 500));
+        assertArrayEquals(new double[] {24000, usual}, EarthGenerator.farClimateReaches(Far.DEFAULT_OUTER, 500));
+        assertArrayEquals(new double[] {24000, 10 * width + 500}, EarthGenerator.farClimateReaches(9, 500));
+    }
+
     /** The world's load and the first player's wait ask for the same home; a server spawn moved elsewhere is its own fetch. */
     @Test void aNewWorldsLoadAndItsFirstPlayerShareOneFetch() throws Exception {
         Home home = Home.TOWN;

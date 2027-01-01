@@ -415,12 +415,12 @@ class FarKeepTest {
             // Standing still, and moved on by more than a column of the coarsest level.
             for (int bx : new int[] {8, 3 * Far.width(Far.MAX_LEVEL) + 8}) {
                 // The near gate shut: the ground round the player is still missing, so only the backdrop is asked for.
-                var shut = previews(bx, false);
+                var shut = previews(bx, Far.MIN_LEVEL, false);
                 assertTrue(shut.size() > 0);
                 for (long key : shut) assertTrue(Far.level(key) >= 7 && fromPlayer(key, bx) <= backdrop, Far.level(key) + " " + fromPlayer(key, bx));
                 // Open, whenever that is: the rings near by, then the edge, all of it. What is in view comes first, as
                 // ever, so the order is looked at among that.
-                var open = previews(bx, true);
+                var open = previews(bx, Far.MIN_LEVEL, true);
                 int firstEdge = -1, lastRing = -1, edge = 0;
                 for (int i = 0; i < open.size(); i++) {
                     long key = open.getLong(i);
@@ -443,15 +443,68 @@ class FarKeepTest {
         return Math.max(Math.abs(Far.x(key) - Far.column(bx, Far.level(key))), Math.abs(Far.z(key) - Far.column(8, Far.level(key))));
     }
 
-    /** The stand-ins a plan asks for at (bx, 8), with the two finest levels' columns held or not. */
-    private static it.unimi.dsi.fastutil.longs.LongArrayList previews(int bx, boolean near) {
+    /**
+     * High up the finest level drawn is the backdrop's, and the edge's columns are of the two finest: they have no say
+     * in when the ground near by is in, so the edge is asked for as soon as that is.
+     */
+    @Test void highUpTheEdgeDoesNotWaitForItsOwnRealColumns() {
+        int before = Far.detail();
+        try {
+            for (int detail : new int[] {22, 48}) {
+                Far.detail(detail);
+                var added = added(Far.BACKDROP_LEVEL);
+                var asked = new it.unimi.dsi.fastutil.longs.LongOpenHashSet(previews(8, Far.BACKDROP_LEVEL, true));
+                assertTrue(added.size() > 0 && asked.containsAll(added), "distance " + detail + ": the edge");
+            }
+        } finally {
+            Far.detail(before);
+        }
+    }
+
+    /** With the extreme choices the level under the coarsest widens with the distance too: that is edge as well. */
+    @Test void everythingAFartherDistanceAddsWaitsForTheRingsNearBy() {
+        int before = Far.detail();
+        try {
+            Far.detail(48);
+            Far.sharpness(4.0);
+            var added = added(Far.MIN_LEVEL);
+            assertTrue(added.longStream().anyMatch(key -> Far.level(key) < Far.MAX_LEVEL), "precondition");
+            for (long key : previews(8, Far.MIN_LEVEL, false)) assertTrue(!added.contains(key), "asked with the ground missing");
+            var open = previews(8, Far.MIN_LEVEL, true);
+            int firstAdded = -1, lastRing = -1, seenAdded = 0;
+            for (int i = 0; i < open.size(); i++) {
+                long key = open.getLong(i);
+                boolean seen = FarRenderer.standInOrder(key, 8, 8, 0, 1, Far.MIN_LEVEL, Far.hole(), Far.outer()) < 4L << 40;
+                if (added.contains(key)) seenAdded++;
+                if (!seen) continue;
+                if (added.contains(key)) { if (firstAdded < 0) firstAdded = i; }
+                else if (Far.level(key) < Far.MAX_LEVEL) lastRing = i;
+            }
+            assertTrue(seenAdded > 0 && new it.unimi.dsi.fastutil.longs.LongOpenHashSet(open).containsAll(added), "all of it, in the end");
+            assertTrue(lastRing >= 0 && lastRing < firstAdded, "last ring " + lastRing + ", first added " + firstAdded);
+        } finally {
+            Far.detail(before);
+            Far.sharpness(1.0);
+        }
+    }
+
+    /** The columns at (8, 8) that are not there at the default distance. */
+    private static it.unimi.dsi.fastutil.longs.LongOpenHashSet added(int finest) {
+        var out = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+        Far.around(8, 8, finest, Far.hole(), Far.outer(), out::add);
+        Far.around(8, 8, finest, Far.hole(), Far.DEFAULT_OUTER, out::remove);
+        return out;
+    }
+
+    /** The stand-ins a plan asks for at (bx, 8), with the two finest levels' columns held or not: those the default distance has. */
+    private static it.unimi.dsi.fastutil.longs.LongArrayList previews(int bx, int finest, boolean near) {
         var columns = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<FarRenderer.Column>();
-        if (near) new Far.Window(bx, 8, Far.MIN_LEVEL, Far.hole(), Far.outer()).forEach(key -> {
-            if (Far.level(key) <= Far.MIN_LEVEL + 1 && !Far.refined(Far.level(key), Far.x(key), Far.z(key), bx, 8, Far.MIN_LEVEL))
+        if (near) new Far.Window(bx, 8, finest, Far.hole(), Math.min(Far.outer(), Far.DEFAULT_OUTER)).forEach(key -> {
+            if (Far.level(key) <= finest + 1 && !Far.refined(Far.level(key), Far.x(key), Far.z(key), bx, 8, finest))
                 columns.put(key, new FarRenderer.Column(key, 0, new net.minecraft.world.level.chunk.LevelChunkSection[0], new char[256], null, false));
         });
         var none = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
-        return new FarRenderer.PlanSnapshot(bx, 8, null, Far.MIN_LEVEL, Far.hole(), Far.outer(), 0, 1, null,
+        return new FarRenderer.PlanSnapshot(bx, 8, null, finest, Far.hole(), Far.outer(), 0, 1, null,
                 net.minecraft.world.phys.Vec3.ZERO, 0, 0, FarZoom.Motion.STILL, 0, 0, null, columns, none, none, none, none, true,
                 new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(), 0, new FarRenderer.PlanResult(), null, false, java.util.List.of()).compute().out().previews;
     }
