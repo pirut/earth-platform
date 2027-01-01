@@ -131,6 +131,64 @@ class FieldShapesTest {
         }
     }
 
+    /** The one answer of a cut field: its number's, whatever its shape and whichever tile is asked. */
+    private static void assertByNumber(FieldShapes.Hit hit) {
+        assertEquals((hit.id() >>> 33 & 1) == 0, hit.eastWest(), hit.name());
+    }
+
+    /** Names enough that their numbers give both answers, for a long field over two tiles. */
+    @Test void aCutFieldOverTwoTilesGoesByItsNumberInBothAndReadsNoFurtherTile(@TempDir Path cache) throws Exception {
+        Set<Boolean> answers = new HashSet<>();
+        for (int n = 0; n < 8; n++) {
+            String name = "30ABC_0_0-" + n;
+            byte[] file = FieldFixture.archive(tiles(
+                    new int[] {X, Y}, FieldFixture.tile(one(name, box(3900, 1000, 4224, 2000))),
+                    new int[] {X + 1, Y}, FieldFixture.tile(one(name, box(-128, 1000, 1500, 2000)))), true);
+            try (FieldFixture.Server server = new FieldFixture.Server(file)) {
+                for (int side = 0; side < 2; side++) {
+                    // Each side from a session and a cache of its own.
+                    try (FieldShapes shapes = open(server, cache.resolve(n + "-" + side))) {
+                        int before = server.asked.size();
+                        FieldShapes.Hit hit = at(shapes, X + side, side == 0 ? 3950 : 1000, 1500);
+                        assertEquals(name, hit.name());
+                        assertByNumber(hit);
+                        answers.add(hit.eastWest());
+                        assertEquals(3, server.asked.size() - before, "the header, the leaf directory and its own tile");
+                    }
+                }
+            }
+        }
+        assertEquals(2, answers.size());
+    }
+
+    @Test void aCutFieldOverFourTilesGoesByItsNumberInAll(@TempDir Path cache) throws Exception {
+        for (int n = 0; n < 8; n++) {
+            String name = "30ABC_0_0-" + n;
+            byte[] file = FieldFixture.archive(tiles(
+                    new int[] {X, Y}, FieldFixture.tile(one(name, box(3000, 3900, 4224, 4224))),
+                    new int[] {X + 1, Y}, FieldFixture.tile(one(name, box(-128, 3900, 1000, 4224))),
+                    new int[] {X, Y + 1}, FieldFixture.tile(one(name, box(3000, -128, 4224, 200))),
+                    new int[] {X + 1, Y + 1}, FieldFixture.tile(one(name, box(-128, -128, 1000, 200)))), true);
+            try (FieldFixture.Server server = new FieldFixture.Server(file); FieldShapes shapes = open(server, cache.resolve("" + n))) {
+                for (int tile = 0; tile < 4; tile++) {
+                    double x = tile % 2 == 0 ? 3500 : 500, y = tile < 2 ? 4000 : 100;
+                    FieldShapes.Area one = shapes.area(latitude(Y + tile / 2, y + 1), longitude(X + tile % 2, x), latitude(Y + tile / 2, y - 1), longitude(X + tile % 2, x));
+                    FieldShapes.Hit hit = one.at(latitude(Y + tile / 2, y), longitude(X + tile % 2, x));
+                    assertEquals(name, hit.name());
+                    assertByNumber(hit);
+                }
+            }
+        }
+    }
+
+    @Test void aFieldHigherThanItIsWideRunsNorthAndSouth(@TempDir Path cache) throws Exception {
+        byte[] high = FieldFixture.archive(tiles(
+                new int[] {X, Y}, FieldFixture.tile(one("30ABC_0_0-8", box(1000, 500, 1400, 3000)))), true);
+        try (FieldFixture.Server server = new FieldFixture.Server(high); FieldShapes shapes = open(server, cache)) {
+            assertFalse(at(shapes, X, 1200, 1500).eastWest());
+        }
+    }
+
     @Test void aFieldAcrossATileSideIsOneFieldWithNoEdgeThere(@TempDir Path cache) throws Exception {
         try (FieldFixture.Server server = new FieldFixture.Server(twoTiles()); FieldShapes shapes = open(server, cache)) {
             FieldShapes.Area both = area(shapes, X, 2900, 900, X + 1, 1000, 3100);
