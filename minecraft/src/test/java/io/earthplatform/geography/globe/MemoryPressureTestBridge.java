@@ -6,7 +6,7 @@ public final class MemoryPressureTestBridge {
 
     public static void triggerHigh() {
         long max = 4L << 30;
-        new MemoryPressure.Judge(MemoryPressure.Judge.Kind.G1, max, max, msg -> {}).collected("G1 Old Generation", "System.gc()", max / 10 * 9, -1, 10, System.nanoTime());
+        new MemoryPressure.Judge(MemoryPressure.Judge.Kind.G1, max, max, msg -> {}).collected("G1 Old Generation", "System.gc()", max / 10 * 9, 10, System.nanoTime());
     }
 
     public static void awaitShrinks() {
