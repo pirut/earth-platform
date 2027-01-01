@@ -123,8 +123,8 @@ final class StoreyMaker {
             case LOBBY -> lobby();
             case SHOP -> shop();
             case STORE -> store();
-            case CHURCH -> church(3, StoreyMaker::altar, Furniture.CHAIR);
-            case STAGE -> { if (!church(5, Fittings::stage, Furniture.ARMCHAIR)) common(); }
+            case CHURCH -> church(lengthwise(), false, 0, 3, StoreyMaker::altar, Furniture.CHAIR);
+            case STAGE -> { if (!theatre()) common(); }
             case COMMON -> common();
             case ROOMS, CLASSROOMS, WARDS, SURGERY -> new Chambers(this).make(p.uses()[floor]);
             default -> new Fittings(this).make(p.uses()[floor]);
@@ -243,9 +243,10 @@ final class StoreyMaker {
         }
     }
 
-    /** Whether the door of a flat is beside a block of the corridor. */
+    /** Whether the door of a flat or a room is beside a block of the corridor. */
     private boolean doorstep(int i, long seed) {
-        if (sizes != null) return false;
+        for (int s : step) if (HomeCell.element(cells[size + i + s]) == Element.DOOR) return true;
+        if (flats == 0) return false;
         Storey now = new Storey(p, floor, layers, cells, label, flats, seed);
         for (int s : step) if (label[i + s] > FLATS && now.has(label[i + s] - FLATS)) {
             HomePlan door = HomePlanner.door(now.shape(label[i + s] - FLATS));
@@ -1067,7 +1068,7 @@ final class StoreyMaker {
     }
 
     /** Benches or seats on both sides of a way down the middle, and what they look at, an altar or a stage, at the far end from the door. False if they are for a stage and there is no place for that, or none for a seat before it. */
-    private boolean church(int across, Group altar, Furniture seat) {
+    private boolean church(boolean along, boolean close, int shift, int across, Group altar, Furniture seat) {
         int x0 = width, x1 = 0, z0 = p.depth(), z1 = 0;
         for (int i = 0; i < size; i++) if (free[i]) {
             x0 = Math.min(x0, i % width);
@@ -1075,7 +1076,6 @@ final class StoreyMaker {
             z0 = Math.min(z0, i / width);
             z1 = Math.max(z1, i / width);
         }
-        boolean along = Math.abs(p.frame().ax()) > .7;
         int door = Math.max(access, 0);
         // Everybody looks at the altar.
         Side front = along ? door % width * 2 > x0 + x1 ? Side.WEST : Side.EAST : door / width * 2 > z0 + z1 ? Side.NORTH : Side.SOUTH;
@@ -1083,15 +1083,16 @@ final class StoreyMaker {
         int seen = Math.clamp(along ? x1 - x0 : z1 - z0, 1, 200);
         int inward = front == Side.WEST || front == Side.NORTH ? 1 : -1;
         boolean placed = false;
-        for (int k = 2; k < 14 && !placed; k++) {
-            int at = end + inward * k, middle = middle(along, at);
+        for (int k = close ? 0 : 2; k < 14 && !placed; k++) {
+            int at = end + inward * k, middle = middle(along, at) + shift;
             placed = along ? place(at, middle - across / 2, front.opposite(), across, 1, altar) : place(middle - across / 2, at, front.opposite(), across, 1, altar);
             if (placed) end = at;
         }
         if (!placed && across > 3) return false;
         int benches = 0;
-        for (int k = 4; k < seen - 2; k += 2) for (int side = -1; side <= 1; side += 2) for (int wide = 6; wide >= 2; wide -= 2) {
-            int at = end + inward * k, middle = middle(along, at), from = side < 0 ? middle - 1 - wide : middle + 2, each = wide;
+        for (int k = close ? 2 : 4; k < (close ? seen + 1 : seen - 2); k += 2) for (int side = -1; side <= (close ? -1 : 1); side += 2) for (int wide = close ? 9 : 6; wide >= 2; wide -= 2) {
+            // Before a stage that close nobody needs a way down the middle.
+            int at = end + inward * k, middle = middle(along, at) + shift, from = close ? middle - wide / 2 : side < 0 ? middle - 1 - wide : middle + 2, each = wide;
             Group bench = s -> { for (int c = 0; c < each; c++) s.put(seat, c, 0, 0, OUT); };
             if (along ? place(at, from, front, wide, 1, bench) : place(from, at, front, wide, 1, bench)) { benches++; break; }
         }
@@ -1099,6 +1100,26 @@ final class StoreyMaker {
         plants(150);
         return true;
     }
+
+    /** Seats before a stage. In a narrow house the rows go along it, close to the stage, and not where one comes in. */
+    private boolean theatre() {
+        if (theatre(lengthwise(), false, 0)) return true;
+        for (int shift : new int[]{0, 4, -4, 6, -6}) if (theatre(!lengthwise(), true, shift)) return true;
+        return false;
+    }
+
+    /** Puts up all of it, or nothing. */
+    private boolean theatre(boolean along, boolean close, int shift) {
+        short[] bare = cells.clone();
+        boolean[] open = free.clone(), kept = keep.clone();
+        if (church(along, close, shift, 5, Fittings::stage, Furniture.ARMCHAIR)) return true;
+        System.arraycopy(bare, 0, cells, 0, bare.length);
+        System.arraycopy(open, 0, free, 0, size);
+        System.arraycopy(kept, 0, keep, 0, size);
+        return false;
+    }
+
+    private boolean lengthwise() { return Math.abs(p.frame().ax()) > .7; }
 
     /** The middle of the nave where a line crosses it, as few churches stand along the grid. */
     private int middle(boolean along, int line) {
