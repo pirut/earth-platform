@@ -263,16 +263,29 @@ public final class HomePlanner {
         return false;
     }
 
-    /** How high the free space right behind a block of the outer wall reaches on the highest floor, in blocks over it: 0 if an inner wall is there. Only once rooms are settled. */
+    /**
+     * How high the rooms or stairs right behind a block of the outer wall reach on the highest floor, in blocks over it: 0 if an inner wall is
+     * there, -1 if there is no more than filled space or a niche that leads nowhere. Only once rooms are settled.
+     */
     public int behind(int x, int z) {
-        int at = (z - shape.minZ + 1) * site.stride + x - shape.minX + 1, floor = shape.floors() - 1, high = 0;
-        Layout layout = divided[floor].layout;
+        int at = (z - shape.minZ + 1) * site.stride + x - shape.minX + 1, floor = shape.floors() - 1, high = -1;
         for (int step : site.step) {
             int cell = at + step;
-            if (site.inside[cell] && !walled(layout, divided[floor].stairs, floor, cell)) high = Math.max(high, site.clear(floor, cell));
+            if (!site.inside[cell]) continue;
+            if (walled(divided[floor].layout, divided[floor].stairs, floor, cell)) high = Math.max(high, 0);
+            else if (used(floor, cell)) high = Math.max(high, site.clear(floor, cell));
         }
         return high;
     }
+
+    /** Whether a free block belongs to a room or to stairs, or is a niche beside such a block. */
+    private boolean used(int floor, int cell) {
+        if (lived(floor, cell)) return true;
+        for (int step : site.step) if (site.inside[cell + step] && lived(floor, cell + step)) return true;
+        return false;
+    }
+
+    private boolean lived(int floor, int cell) { return divided[floor].layout.room[cell] >= 0 || Stairs.taken(divided[floor].stairs.use[floor][cell]); }
 
     private HomePlan.Reason divide() {
         flooded = new boolean[site.size];

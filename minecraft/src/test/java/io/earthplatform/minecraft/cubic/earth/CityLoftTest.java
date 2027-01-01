@@ -199,6 +199,85 @@ class CityLoftTest {
         none(other, homes().size(), "panes that look different from afar");
     }
 
+    /** In a row a window has to look past the houses next door, not at their walls. */
+    @Test void windowsInTheRoofLookPastTheNeighbours() {
+        int lofts = 0, blind = 0;
+        for (CityFront.Kit kit : List.of(CityFront.GERMAN, CityFront.BRITISH)) for (int wide : new int[]{9, 11, 13, 16}) for (int beside : new int[]{11, 20}) for (long id : new long[]{25823880, 7, 8, 9, 10, 11, 12, 13, 14, 15}) {
+            Building made = new Building(id, List.of(new double[]{0, 0, wide, 0, wide, 15, 0, 15}), 5, 0, "", null, CityUse.HOME);
+            List<Building> row = new ArrayList<>(List.of(made));
+            for (int side : new int[]{-10, wide}) row.add(new Building(id + 1000 + side, List.of(new double[]{side, 0, side + 10, 0, side + 10, 15, side, 15}), beside, 0, "", null, CityUse.HOME));
+            Land land = new Land(kit, CityFrontTest.KITS.get(kit), 7, row);
+            CityBuilding home = new CityBuilding(made, 1234, land);
+            if (!home.home || home.roof == null || home.rooms().plan == null || !home.front().loft().any()) continue;
+            lofts++;
+            boolean open = false;
+            List<CityBuilding> others = row.stream().skip(1).map(b -> new CityBuilding(b, 1234, land)).toList();
+            for (int z = 0; z < 15; z++) for (int x = 0; x < wide; x++) for (int y = home.bottom() + home.front().loft().floor() + 1; y <= home.top; y++) {
+                if (!home.front().loft().glass(x, y - home.bottom() - home.front().loft().floor(), z)) continue;
+                for (Direction side : Direction.Plane.HORIZONTAL) {
+                    int nx = x + side.getStepX(), nz = z + side.getStepZ(), at = y;
+                    open |= home.sample(nx + .5, nz + .5, 1) == null && others.stream().map(o -> o.sample(nx + .5, nz + .5, 1)).noneMatch(s -> s != null && s.roof() >= at);
+                }
+            }
+            if (!open) blind++;
+        }
+        assertTrue(lofts > 10, lofts + " storeys in the roof");
+        assertEquals(0, blind, "storeys in the roof with glass against the neighbours only, of " + lofts);
+    }
+
+    /** Bits of the highest storey that are cut off from it are filled, and what is filled has no window; nor is there glass in the middle of a house. */
+    @Test void noGlassBelongsToWhatIsFilled() {
+        int cut = 0, filled = 0, within = 0;
+        List<Home> seen = new ArrayList<>(homes());
+        for (var outline : Map.of("L 10x10+4x2.5", new double[]{0, 0, 14, 0, 14, 2.5, 10, 2.5, 10, 10, 0, 10}, "L 12x12+6x4", OUTLINES.get("L 12x12+6x4"),
+                "U 12.3x11", new double[]{0, 0, 12.3, 0, 12.3, 11, 8.5, 11, 8.5, 5, 3.8, 5, 3.8, 11, 0, 11}).entrySet())
+            for (int angle = 0; angle < 90; angle += outline.getKey().startsWith("U") ? 11 : 15) for (int height : new int[]{8, 11, 12}) for (int id = 1; id <= 6; id++) {
+                Building made = new Building(id * 7919L + angle, List.of(turned(outline.getValue(), angle)), height, 0, "", null, CityUse.HOME);
+                Land land = new Land(CityFront.GERMAN, CityFrontTest.KITS.get(CityFront.GERMAN), 0, List.of(made));
+                CityBuilding home = new CityBuilding(made, 1234, land);
+                if (home.home && home.roof != null && home.rooms().plan != null && home.rooms().plan.furnished()) seen.add(new Home(outline.getKey() + " at " + angle + ", " + height + " m, id " + id, home, home, home.rooms().plan));
+            }
+        Map<String, Integer> faults = new TreeMap<>(), inner = new TreeMap<>();
+        for (Home home : seen) {
+            int wide = home.x1() - home.x0() + 3, last = home.plan.floors() - 1;
+            int[] piece = new int[wide * (home.z1() - home.z0() + 3)], size = new int[piece.length + 1];
+            int pieces = 0;
+            for (int z = home.z0(); z <= home.z1(); z++) for (int x = home.x0(); x <= home.x1(); x++) {
+                var s = home.at(x, z);
+                if (home.plan.inside(x, z) && s != null) for (int y = home.built.bottom() + 1; y < s.roof(); y++) {
+                    within++;
+                    if (near(s, y).is(home.built.glazing()) && HomeCell.element(home.plan.at(x, Math.min(last, home.plan.floorAt(y - home.built.bottom())), 1, z)) != Element.GLASS) inner.merge(home.what + " at " + x + ", " + y + ", " + z, 1, Integer::sum);
+                }
+                int from = (z - home.z0() + 1) * wide + x - home.x0() + 1;
+                if (piece[from] != 0 || !home.plan.inside(x, z)) continue;
+                var todo = new java.util.ArrayDeque<Integer>(List.of(from));
+                piece[from] = ++pieces;
+                while (!todo.isEmpty()) {
+                    int at = todo.pop();
+                    size[pieces]++;
+                    for (int step : new int[]{1, -1, wide, -wide}) if (piece[at + step] == 0 && home.plan.inside((at + step) % wide + home.x0() - 1, (at + step) / wide + home.z0() - 1)) {
+                        piece[at + step] = pieces;
+                        todo.push(at + step);
+                    }
+                }
+            }
+            if (pieces < 2) continue;
+            cut++;
+            int main = 1;
+            for (int p = 2; p <= pieces; p++) if (size[p] > size[main]) main = p;
+            for (int z = home.z0(); z <= home.z1(); z++) for (int x = home.x0(); x <= home.x1(); x++) {
+                if (!home.built.front().loft().window(x, z)) continue;
+                int at = (z - home.z0() + 1) * wide + x - home.x0() + 1, rooms = 0, scraps = 0;
+                for (int step : new int[]{1, -1, wide, -wide}) if (piece[at + step] == main) rooms++; else if (piece[at + step] != 0) scraps++;
+                filled += scraps;
+                if (scraps > 0 && rooms == 0) faults.merge(home.what + " at " + x + ", " + z, 1, Integer::sum);
+            }
+        }
+        assertTrue(cut > 20 && within > 500000, cut + " homes with a bit cut off, " + within + " blocks");
+        none(faults, cut, "windows of what is filled");
+        none(inner, seen.size(), "blocks of glass inside a home");
+    }
+
     /** Three blocks left under the eaves are a storey, and no other one starts above it in the slope. */
     @Test void noStoreyStartsOverTheEaves() {
         int homes = 0;

@@ -242,9 +242,11 @@ class CityInteriorTest {
     }
     /** Not on the roof, nor in the air under it, where the wall beside a window is low. */
     @Test void everyCurtainHangsOnAWall() {
-        int curtains = 0, loose = 0, homes = 0;
-        for (CityFront.Kit kit : KITS.keySet()) for (int[] size : new int[][]{{10, 12, 8}, {9, 11, 8}, {12, 10, 11}, {11, 13, 12}}) for (int id = 1; id <= 12; id++) {
-            CityBuilding home = new Street(kit).add(id * 131L, 0, size[0], size[1], size[2]);
+        int curtains = 0, loose = 0, homes = 0, hung = 0;
+        // In houses of 15 and 16 metres the roof comes down on the outer walls alone, and the ceiling between them is level.
+        for (CityFront.Kit kit : KITS.keySet()) for (double[] size : new double[][]{{10, 12, 8, 0}, {9, 11, 8, 0}, {12, 10, 11, 0}, {11, 13, 12, 0}, {10.2, 9, 15, .1}, {10, 12, 15, 0}, {9, 11, 16, 0}, {12.4, 9.7, 16, .3}})
+            for (int id = 1; id <= 12; id++) {
+            CityBuilding home = new Street(kit).add(id * 131L, size[3], size[0], size[1], (int) size[2]);
             if (!home.home || home.rooms().plan == null) continue;
             homes++;
             Inside in = Inside.of(kit, home);
@@ -257,9 +259,53 @@ class CityInteriorTest {
                         && (!in.plan.inside(wall.getX(), wall.getZ()) || HomeCell.element(in.plan.at(wall.getX(), floor, over - in.plan.level(floor), wall.getZ())) == Element.WALL);
                 if (!held) loose++;
             }
+            for (BlockPos pos : in.blocks.keySet()) {
+                int over = pos.getY() - home.bottom(), floor = in.plan.floorAt(over);
+                if (floor >= in.plan.floors()) continue;
+                int cell = in.plan.at(pos.getX(), floor, over - in.plan.level(floor), pos.getZ());
+                if (HomeCell.element(cell) != Element.FURNITURE || !HANGS.contains(HomeCell.furniture(cell))) continue;
+                hung++;
+                Side out = HomeCell.facing(cell);
+                var slice = home.sample(pos.getX() - out.dx + .5, pos.getZ() - out.dz + .5, 1);
+                BlockState back = slice == null || pos.getY() >= slice.roof() ? Blocks.AIR.defaultBlockState() : slice.state(pos.getY(), 1, CitySampling.NEAR);
+                if (!back.isCollisionShapeFullBlock(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO) || back.is(home.glazing())) loose++;
+            }
         }
-        assertTrue(homes > 200 && curtains > 2000, homes + " homes, " + curtains + " curtains");
-        assertEquals(0, loose, "curtains on no wall, of " + curtains);
+        assertTrue(homes > 400 && curtains > 4000 && hung > 1000, homes + " homes, " + curtains + " curtains, " + hung + " shelves and pictures");
+        assertEquals(0, loose, "curtains, shelves and pictures on no wall, of " + (curtains + hung));
+    }
+    private static final EnumSet<Furniture> HANGS = EnumSet.of(Furniture.WALL_SHELF, Furniture.PICTURE, Furniture.CUPBOARD, Furniture.HOOD);
+
+    /** The doorway of the bare shell is no reason to take a window for a wall, whether a house stands alone or in a row. */
+    @Test void theRoomsKnowTheGlassBesideTheDoor() {
+        int panes = 0, unknown = 0, other = 0, homes = 0;
+        for (CityFront.Kit kit : KITS.keySet()) for (int wide = 6; wide <= 12; wide += 2) for (int height : new int[]{8, 11}) for (boolean row : new boolean[]{false, true}) {
+            Street street = new Street(kit);
+            List<CityBuilding> built = new ArrayList<>();
+            for (int k = 0; k < (row ? 5 : 1); k++) built.add(street.add(k * 131L + wide, k * wide, wide, 10, height));
+            for (CityBuilding home : built) {
+                if (!home.home || home.rooms().plan == null || !home.rooms().plan.furnished()) continue;
+                homes++;
+                HomePlan plan = home.rooms().plan;
+                var shape = CityHome.shape(home);
+                for (int z = -1; z <= 11; z++) for (int x = (int) home.minX - 1; x <= home.maxX + 1; x++) {
+                    var s = home.sample(x + .5, z + .5, 1);
+                    if (s == null || plan.inside(x, z) || s.door() != 0) continue;
+                    boolean glass = false;
+                    for (int h = 1; h < plan.floorHeight(0); h++) {
+                        boolean near = s.state(home.bottom() + h, 1, CitySampling.NEAR).is(home.glazing());
+                        glass |= near;
+                        if (near != s.state(home.bottom() + h, 1, CitySampling.FAR).is(home.glazing())) other++;
+                    }
+                    if (!glass) continue;
+                    panes++;
+                    if (!shape.window(x, 0, z)) unknown++;
+                }
+            }
+        }
+        assertTrue(homes > 100 && panes > 300, homes + " homes, " + panes + " columns of glass");
+        assertEquals(0, unknown, "columns of glass the rooms do not know, of " + panes);
+        assertEquals(0, other, "blocks that are glass only near or only from afar");
     }
     private static boolean curtain(HomePlan plan, int x, int f, int h, int z) {
         int cell = plan.at(x, f, h, z);

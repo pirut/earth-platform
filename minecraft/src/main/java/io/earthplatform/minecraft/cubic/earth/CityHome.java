@@ -279,7 +279,7 @@ final class CityHome {
             loft = Loft.NONE;
         }
 
-        /** The glass up in the roof, or none if an inner wall stands behind all of it. */
+        /** The glass up in the roof, but for panes with only filled space behind them, or none if no room gets light from it. */
         private Loft lit() {
             HomeShape shape = draft.shape();
             boolean lit = false;
@@ -287,7 +287,9 @@ final class CityHome {
             for (int i = 0; i < glass.length; i++) if (glass[i] != 0) {
                 xs[count] = shape.minX + i % shape.width;
                 zs[count] = shape.minZ + i / shape.width;
-                lit |= (glass[i] & (2 << planner.behind(xs[count], zs[count])) - 1) != 0;
+                int high = planner.behind(xs[count], zs[count]);
+                if (high < 0) continue;
+                lit |= (glass[i] & (2 << high) - 1) != 0;
                 panes[count++] = glass[i];
             }
             return !lit ? Loft.NONE : new Loft(draft.floor(), java.util.Arrays.copyOf(xs, count), java.util.Arrays.copyOf(zs, count), java.util.Arrays.copyOf(panes, count));
@@ -411,13 +413,13 @@ final class CityHome {
      * Glass for a storey in the roof that gets none from the grid of the front: in the middle of each gable, or if none is high enough, in the
      * middle of the walls under the eaves.
      */
-    private static void middle(CityBuilding.Slice[] columns, int[] lids, int[] glass, int wide, int floor, int height, java.util.function.IntPredicate hidden) {
+    private static void middle(CityBuilding.Slice[] columns, boolean[] taken, int[] lids, int[] glass, int wide, int floor, int height, java.util.function.IntPredicate hidden) {
         int[] tops = new int[columns.length];
         java.util.Arrays.fill(tops, OUT);
         int best = OUT;
         for (int i = 0; i < columns.length; i++) {
             CityBuilding.Slice s = columns[i];
-            if (s == null || lids[i] != OUT || s.corner() || s.face() < 0 || s.chimney()) continue;
+            if (s == null || taken[i] || lids[i] != OUT || s.corner() || s.face() < 0 || s.chimney()) continue;
             int high = behind(lids, i, wide);
             if (high <= floor + 1 || hidden.test(i)) continue;
             // The block under the slope stays one of the wall.
@@ -487,18 +489,19 @@ final class CityHome {
         if (loft) {
             int last = floors - 1, floor = home.bottom() + levels[last];
             boolean lit = false;
+            java.util.function.IntPredicate hidden = i -> hidden(home, lots, columns, i, x0, z0, wide, levels, heights) > last;
             for (int i = 0; i < columns.length; i++) {
                 CityBuilding.Slice s = columns[i];
                 if (s == null || taken[i] || lids[i] != OUT) continue;
                 // Only what has room behind it, not the filled space under the slope or a chimney. Which walls stand in there makes no difference, or a
                 // front would not look the same from both ends.
                 int high = behind(lids, i, wide);
-                for (int h = 1; h < heights[last] && floor + h < high; h++) if (s.glass(floor + h, true)) {
-                    glass[i] |= 1 << h;
-                    lit = true;
-                }
+                for (int h = 1; h < heights[last] && floor + h < high; h++) if (s.glass(floor + h, true)) glass[i] |= 1 << h;
+                // A pane against the house next door lets no light in.
+                if (glass[i] != 0 && hidden.test(i)) glass[i] = 0;
+                lit |= glass[i] != 0;
             }
-            if (!lit) middle(columns, lids, glass, wide, floor, heights[last], i -> hidden(home, lots, columns, i, x0, z0, wide, levels, heights) > last);
+            if (!lit) middle(columns, taken, lids, glass, wide, floor, heights[last], hidden);
         }
         for (int i = 0; i < columns.length; i++) {
             int x = x0 + i % wide, z = z0 + i / wide;
