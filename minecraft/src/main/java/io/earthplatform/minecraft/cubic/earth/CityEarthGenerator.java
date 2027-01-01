@@ -42,6 +42,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     private static final int LAST_CITY_LEVEL = 3;
     /** The value of a world's {@code earth.landmarks}. Without one it has none. */
     public static final String LANDMARKS_V1 = Landmarks.ID;
+    /** The value of a world's {@code earth.structures}. Without one Minecraft's structures stand wherever its own rules put them. */
+    public static final String STRUCTURES_CLEAR = StructureSites.ID;
     /** A missing saved style is the original city generator, never today's creation default. */
     public enum Style {
         V1(""), WATERFRONT_V2("waterfront-v2"), HORIZON_V3("horizon-v3"),
@@ -71,6 +73,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     @Nullable private final WorldCoverSource cityCover;
     @Nullable private final CityStreets streets;
     @Nullable private final Landmarks landmarks;
+    @Nullable private StructureSites structureSites;
     /** What a bamboo jungle is where a landmark keeps it clear. Grass has nearly the same green in both. */
     private final net.minecraft.core.Holder<Biome> lawn;
     private final RotatingCache<Long, Boolean> warmCoasts = new RotatingCache<>(2048);
@@ -154,6 +157,28 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         lawn = biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.SPARSE_JUNGLE);
         this.landmarks = landmarks && style.atLeast(Style.HORIZON_V3) ? new Landmarks(grid(), SEA) : null;
     }
+
+    /** Before the world opens: keeps Minecraft's own surface buildings clear of the real ones. Not in styles before horizon-v3. */
+    public void enableClearStructures() {
+        if (horizonCities()) structureSites = new StructureSites(source, landmarks, grid(), this::onTick, streets != null);
+    }
+    public boolean keepsStructuresClear() { return structureSites != null; }
+
+    /** How often a search found nothing while a place that the rule asks about was not known. */
+    private final java.util.concurrent.atomic.AtomicInteger unsureSearches = new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * Changes with every such search, so that who was told of none can know, and ask again for nothing. Not with a search for
+     * what the rule never asks about: that reads the ground on the server thread, as it always did, and once is enough.
+     */
+    int unsureSearches() { return unsureSearches.get(); }
+
+    @Override public net.minecraft.core.BlockPos locate(java.util.function.Predicate<net.minecraft.world.level.levelgen.structure.Structure> structure, int x, int z, int radius) {
+        Located found = search(structure, x, z, radius);
+        if (found.at() == null && found.waiting()) unsureSearches.incrementAndGet();
+        return found.at();
+    }
+    @Override protected java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> structureSites() { return structureSites; }
 
     @Override protected boolean cities() { return true; }
     @Override public String credits() { return super.credits() + ". Cities & Roads: " + CitySource.CREDIT

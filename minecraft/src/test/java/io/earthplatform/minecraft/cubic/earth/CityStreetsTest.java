@@ -266,6 +266,19 @@ class CityStreetsTest {
         assertNotEquals(GRAY_CONCRETE, base(paving(tight.cell(5, 26))));
     }
 
+    @Test void minecraftsBuildingsKeepClearOfStreetsAsWideAsTheyAre() {
+        for (String kind : new String[] {"motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service", "track", "path"})
+            for (boolean urban : new boolean[] {false, true}) for (boolean oneWay : new boolean[] {false, true}) for (boolean bridge : new boolean[] {false, true}) {
+                Road road = new Road(0, 0, 90, 0, kind, kind.equals("track"), bridge, oneWay, bridge ? 1 : 0, 0, 0, info("Germany", urban));
+                var town = new Town(FLAT, "Germany", new Features(List.of(), List.of(road)));
+                double drawn = (bridge ? CityRoads.design(road, CityPlan.rank(kind), 1) : town.streets.design(road, CityPlan.rank(kind))).extent;
+                double kept = StructureSites.halfWidth(road, 1, true);
+                assertEquals(drawn, kept, kind + ", " + urban + ", " + oneWay + ", " + bridge);
+            }
+        Road main = road(0, 0, 90, 0, "primary", false, true, "Germany");
+        assertTrue(StructureSites.halfWidth(main, 1, true) > StructureSites.halfWidth(main, 1) + 1);
+    }
+
     private static long carriageway(Town town) {
         return IntStream.range(-16, 16).mapToObj(x -> town.cell(x, 26)).filter(c -> carriage(c)).count();
     }

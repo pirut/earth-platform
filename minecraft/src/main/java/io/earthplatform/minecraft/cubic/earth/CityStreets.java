@@ -828,6 +828,13 @@ final class CityStreets {
         return design;
     }
 
+    /** The profile of a street with no house near it, which takes no more than the street itself to know. */
+    static CityRoads open(Road road, int rank, double scale) {
+        RoadInfo info = road.info();
+        if (info == null || road.bridge() || road.dirt() || fast(road) || rank < 3 || sized(road) || !info.urban()) return CityRoads.design(road, rank, scale);
+        return CityRoads.design(road, rank, scale, new Section(usual(rank, road.oneWay(), shared(road, info), false), 0, 0, 0, 0, null, SMOOTH_STONE, null, null, false, false));
+    }
+
     /** Whether a street can be paved from front to front, without working out its profile. */
     boolean pavable(Road road, int rank) {
         RoadInfo info = road.info();

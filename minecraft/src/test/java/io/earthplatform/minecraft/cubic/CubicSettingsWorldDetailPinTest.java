@@ -355,6 +355,44 @@ class CubicSettingsWorldDetailPinTest {
     }
 
     @Test
+    void onlyNewCityWorldsKeepStructuresClearAndKeepTheirChoice() throws Exception {
+        String flag = "earthplatform.earth.structures", before = System.clearProperty(flag);
+        try {
+            Path wild = tempDir.resolve("wild-structures"), city = tempDir.resolve("city-structures"), off = tempDir.resolve("any-structures");
+            CubicSettings.pinEarth(wild, EarthSettings.defaults(), "", false);
+            assertNull(loadProps(wild).getProperty("earth.structures"));
+            CubicSettings.pinEarth(city, EarthSettings.defaults(), "", true);
+            assertEquals("clear-v1", loadProps(city).getProperty("earth.structures"));
+            System.setProperty(flag, "false");
+            CubicSettings.pinEarth(off, EarthSettings.defaults(), "", true);
+            assertNull(loadProps(off).getProperty("earth.structures"));
+            // The save decides, not today's setting. A city world from before this has no pin and stays as it is.
+            assertTrue(((CityEarthGenerator) open(city)).keepsStructuresClear());
+            System.setProperty(flag, "clear-v1");
+            byte[] saved = Files.readAllBytes(off.resolve("generator.properties"));
+            assertFalse(((CityEarthGenerator) open(off)).keepsStructuresClear());
+            assertArrayEquals(saved, Files.readAllBytes(off.resolve("generator.properties")));
+            // No level of the far view draws Minecraft's structures, so what is stored of it is good for both.
+            assertEquals(open(city).farFingerprint(), open(off).farFingerprint());
+            // A pin without cities means nothing, and neither does one in a world of an older city style.
+            Path stray = tempDir.resolve("stray-structures"), old = tempDir.resolve("old-structures");
+            writeEarthProperties(stray, Map.of("earth.structures", "clear-v1"));
+            assertEquals(EarthGenerator.class, open(stray).getClass());
+            writeEarthProperties(old, Map.of("earth.cities", "openfreemap-v1", "earth.cityStyle", "waterfront-v2", "earth.structures", "clear-v1"));
+            assertFalse(((CityEarthGenerator) open(old)).keepsStructuresClear());
+            System.setProperty(flag, "clear-v2");
+            Path bad = tempDir.resolve("bad-structures");
+            assertThrows(IllegalStateException.class, () -> CubicSettings.pinEarth(bad, EarthSettings.defaults(), "", true));
+            assertFalse(Files.exists(bad.resolve("generator.properties")));
+            writeEarthProperties(bad, Map.of("earth.cities", "openfreemap-v1", "earth.cityStyle", "horizon-v3", "earth.structures", "clear-v2"));
+            assertThrows(IllegalStateException.class, () -> open(bad));
+        } finally {
+            if (before == null) System.clearProperty(flag);
+            else System.setProperty(flag, before);
+        }
+    }
+
+    @Test
     void onlyNewCityWorldsGetLandmarksAndKeepTheirChoice() throws Exception {
         String flag = "earthplatform.earth.landmarks", before = System.clearProperty(flag);
         try {
