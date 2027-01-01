@@ -1476,4 +1476,93 @@ class LakeLevelsTest {
             @Override public boolean joinsSea(int x, int z) { return true; }
         }, ground);
     }
+
+    // Lagoons beside the sea -------------------------------------------------------------------
+
+    /** Ground the survey tells nothing of: patches of 64 blocks up to 30 m either way about a height. */
+    private static double blurred(int x, int z, double about) { return about + noise(x >> 6, z >> 6, 30); }
+
+    private static LakeLevels beside(boolean sea, Wet water, LakeLevels.Ground ground) {
+        return new LakeLevels(new LakeLevels.WaterMap() {
+            @Override public Water at(int x, int z) { return water.at(x, z) ? Water.LAKE : Water.NONE; }
+            @Override public boolean nearSea(int x, int z) { return sea; }
+        }, ground);
+    }
+
+    @Test
+    void aLagoonWhoseGroundTellsNothingHasTheSeasLevel() {
+        // Rodrigo de Freitas in Rio, 700 m from the ocean: half of its ground reads under 3 m, between -32 and 85.
+        Wet lagoon = circle(0, 0, 700);
+        LakeLevels.Ground ground = (x, z) -> lagoon.at(x, z) ? blurred(x, z, 2) : 6;
+        Answer whole = only(beside(true, lagoon, ground), columns(lagoon, -700, -700, 700, 700, 9));
+        assertTrue(whole.unmeasured(), whole.toString());
+        assertEquals(0, whole.surface());
+        assertEquals(-4, whole.bed(-25, 4), "no reading is a bed");
+        // Rio's reads rougher than that in places and smoother in others: this is as smooth as water with a level may be, but about no level.
+        LakeLevels.Ground smoother = (x, z) -> lagoon.at(x, z) ? noise(x >> 6, z >> 6, 19) : 6;
+        assertTrue(only(beside(true, lagoon, smoother), columns(lagoon, -700, -700, 700, 700, 9)).unmeasured());
+        LakeLevels inland = beside(false, lagoon, ground);
+        for (int[] at : columns(lagoon, -700, -700, 700, 700, 90)) assertFalse(inland.at(at[0], at[1]).unmeasured(), "far from the sea");
+    }
+
+    @Test
+    void groundOverTheSeaOrAPoldersShoreIsNoLagoon() {
+        Wet water = circle(0, 0, 700);
+        List<int[]> columns = columns(water, -700, -700, 700, 700, 90);
+        LakeLevels.Ground slope = (x, z) -> 2 + (x + 700) * 0.1, high = (x, z) -> water.at(x, z) ? blurred(x, z, 25) : 30, low = (x, z) -> water.at(x, z) ? blurred(x, z, 0) : -4,
+                // The foot of a mountain in shadow: most of it low, but all of it over the sea. And a bay with its middle well up a mountain.
+                foot = (x, z) -> !water.at(x, z) ? 10 : noise(x >> 6, z >> 6, 1) < 0.2 ? 5 + noise(x >> 3, z >> 3, 4) : 50, up = (x, z) -> !water.at(x, z) ? 10 : noise(x >> 6, z >> 6, 1) < -0.35 ? -3 : 30 + noise(x >> 6, z >> 6, 30);
+        for (LakeLevels.Ground ground : List.of(slope, high, low, foot, up)) {
+            LakeLevels levels = beside(true, water, ground);
+            for (int[] at : columns) assertFalse(levels.at(at[0], at[1]).unmeasured(), "at " + at[0] + ", " + at[1]);
+        }
+    }
+
+    @Test
+    void aLagoonsCoveIsItsOwnWhateverItReadsAndARiverIsNot() {
+        Wet round = circle(0, 0, 700), cove = box(600, -250, 1000, 250), river = box(-2200, -20, -600, 20);
+        Wet all = (x, z) -> round.at(x, z) || cove.at(x, z) || river.at(x, z);
+        LakeLevels.Ground ground = (x, z) -> x < -690 ? 3 + (-690 - x) * 0.02 : x > 720 ? 45 : all.at(x, z) ? blurred(x, z, 2) : 6;
+        LakeLevels levels = beside(true, all, ground);
+        for (int[] at : columns(cove, 600, -250, 1000, 250, 7)) assertTrue(levels.at(at[0], at[1]).unmeasured(), "cove at " + at[0] + ", " + at[1] + " " + levels.at(at[0], at[1]));
+        for (int[] at : columns(river, -2200, -20, -1000, 20, 7)) assertFalse(levels.at(at[0], at[1]).unmeasured(), "river at " + at[0] + ", " + at[1]);
+        List<int[]> places = new ArrayList<>();
+        for (int[] at : columns(all, -2200, -700, 1000, 700, 61)) places.add(new int[] {at[0], at[1], 1});
+        LakeLevels.WaterMap map = new LakeLevels.WaterMap() {
+            @Override public Water at(int x, int z) { return all.at(x, z) ? Water.LAKE : Water.NONE; }
+            @Override public boolean nearSea(int x, int z) { return x > 500; }
+        };
+        assertTrue(new LakeLevels(map, ground).at(-600, 0).unmeasured(), "the sea near one side of it is near enough");
+        sameInAnyOrder("lagoon", map, ground, places);
+    }
+
+    @Test
+    void waterReadUnderTheSeaBesideItHasTheSeasLevelUnlessItsShoreLiesLowToo() {
+        // Lagoa da Conceicao, Florianopolis: read at -1.5 m all over, behind a mile of dunes.
+        Wet lagoon = circle(0, 0, 400);
+        record Case(boolean sea, double shore, double level) {}
+        for (Case of : List.of(new Case(true, 2, 0), new Case(true, -1, -1.5), new Case(false, 2, -1.5))) {
+            LakeLevels.Ground ground = (x, z) -> lagoon.at(x, z) ? -1.5 : of.shore;
+            assertEquals(of.level, only(beside(of.sea, lagoon, ground), columns(lagoon, -400, -400, 400, 400, 9)).surface(), 1e-6, of.toString());
+        }
+        // An arm that opens on it, read two metres over the sea, is one with it; behind a strip of land it is a lake of its own.
+        for (int gap : new int[] {0, 24}) {
+            Wet arm = box(390 + gap, -60, 900, 60), whole = (x, z) -> lagoon.at(x, z) && x < 390 || arm.at(x, z);
+            LakeLevels levels = beside(true, whole, (x, z) -> arm.at(x, z) ? 2 : lagoon.at(x, z) ? -1.5 : 3);
+            for (int[] at : columns(arm, 480, -60, 900, 60, 9)) assertEquals(gap == 0 ? 0 : 2, levels.at(at[0], at[1]).surface(), 1e-6, "gap " + gap);
+        }
+        // Over the sea it was measured there, and stays: Slapton Ley stands 3 m over the beach before it.
+        assertEquals(1.5, only(beside(true, lagoon, (x, z) -> lagoon.at(x, z) ? 1.5 : 3), columns(lagoon, -400, -400, 400, 400, 9)).surface(), 1e-6);
+    }
+
+    @Test
+    void allThatTouchesALagoonIsItsOwnThoughItsGroundReadsFarUnderIt() {
+        Wet round = circle(0, 0, 700), thread = box(690, 1, 704, 4), scrap = box(704, 0, 720, 16);
+        Wet all = (x, z) -> round.at(x, z) || thread.at(x, z) || scrap.at(x, z);
+        LakeLevels levels = beside(true, all, (x, z) -> scrap.at(x, z) || thread.at(x, z) || z < -690 ? -25 : round.at(x, z) ? blurred(x, z, 2) : 6);
+        for (Wet part : List.of(thread, scrap)) for (int[] at : columns(part, 690, 0, 720, 16, 1))
+            assertTrue(levels.at(at[0], at[1], 1).unmeasured(), at[0] + ", " + at[1] + " " + levels.at(at[0], at[1], 1));
+        assertTrue(levels.at(0, -702, 32).unmeasured(), "a wide voxel of its shore");
+        assertFalse(levels.at(0, -702, 1).level(), "a dry column of it");
+    }
 }

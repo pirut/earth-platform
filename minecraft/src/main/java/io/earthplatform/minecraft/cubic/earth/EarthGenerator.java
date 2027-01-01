@@ -1735,8 +1735,10 @@ public class EarthGenerator extends SurfaceGenerator {
             boolean[] under = drownedMemo == null ? new boolean[1] : drownedMemo.under;
             double drowned = drownedMemo == null ? drownedLevel(x, z, under) : drownedLevel(drownedMemo, x, z);
             int lake = Double.isNaN(drowned) ? DRY : drownedLake(memo, x, z, voxel, drowned);
+            // Nor does a lagoon whose bed nobody measured show that land beside it drowned: that is its bank, and holds it.
+            if (!Double.isNaN(drowned) && besideLagoon(x, z, voxel)) y = Math.max(y, SEA);
             // A mountainside in shadow is no reservoir, though its slope may read as one the survey is older than.
-            if (!Double.isNaN(drowned) && (lake != DRY || !drownedByShade(x, z, voxel, drowned))) {
+            else if (!Double.isNaN(drowned) && (lake != DRY || !drownedByShade(x, z, voxel, drowned))) {
                 int level = Mth.floor(SEA + 0.5 + drowned);
                 if (lake != DRY) level = lake;
                 if (under[0] && y < level) { out[0] = y; out[1] = level; return; }
@@ -1746,7 +1748,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // Nor does ground beside a lake or river, unless it lies well below it, as under a dam.
         if (cover != null) {
             // A lake with one level has it whatever single readings of its shore say, so more of a shore rises to it.
-            if (held != DRY && y < held && y >= held - LAKE_SHORE) y = held;
+            if (held != DRY && y < held && (y >= held - LAKE_SHORE || held == SEA && besideLagoon(x, z, voxel))) y = held;
             int shore = lakeLevels == null ? shore(dem, memo, x, z, voxel) : beside;
             // In layered rock, terraces and the rock's noise may cut further below it, as along the Colorado.
             if (shore != DRY && y < shore && y >= shore - (rock != null ? 12 : 4)) y = shore;
@@ -4818,6 +4820,10 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Widest voxels, in blocks, whose lakes take their one level: these lie within some eleven kilometres, and wider ones would read the finest land cover for the whole view. */
     private static final int LAKE_VOXEL = 32;
+    /** How far off the sea's level, in blocks, the older rules put the water of a {@link #farLagoon}. */
+    private static final int LAGOON_READS = 60;
+    /** Range of the ground round a {@link #farLagoon}, in metres as {@link #relief}: 24 and more in Rio and 15 at Florianopolis, under 8 in Holland and round most of Miami. */
+    private static final double LAGOON_RELIEF = 14;
     /** Blocks the ground beside a lake with one level may lie under it and still rise to it; ground lower than that lies behind a dam. */
     private static final int LAKE_SHORE = 12;
 
@@ -4837,8 +4843,29 @@ public class EarthGenerator extends SurfaceGenerator {
         @Override public LakeLevels.Water at(int x, int z) { return mappedWater(x, z); }
         @Override public boolean wet(int x, int z) { return isWorldCoverWater(coverMemo(), x, z, 1) || worldCoverAt(x, z, 1) == WorldCoverSource.NO_DATA; }
         @Override public boolean joinsSea(int x, int z) { return followsToSea(x, z); }
+        @Override public boolean nearSea(int x, int z) { return seaNear(x, z, SEA_NEAR); }
         @Override public boolean river(int x, int z) { return rivers != null && rawCover(coverMemo(), x, z, 1) == RIVER; }
         @Override public double metresPerBlock(int x, int z) { return grid.groundMetresPerBlock(x + 0.5, z + 0.5); }
+    }
+
+    /** Metres from a lagoon within which the open sea lies, over a barrier of sand or a town, how far off it may be from the middle of one, and the share of either it is looked for in. */
+    private static final double SEA_NEAR = 1200, SEA_ABOUT = 4800, SEA_STEP = 0.25;
+    /** Metres to all four sides the open sea reaches there: a tidal river, as the Thames in London, is narrower. */
+    private static final double SEA_WIDE = 250;
+
+    /** Whether the open sea lies near a column in one of eight directions, by the land cover alone, for no lake's level may ask for one. */
+    private boolean seaNear(int x, int z, double reach) {
+        double metres = grid.groundMetresPerBlock(x + 0.5, z + 0.5);
+        if (!(metres > 0)) return false;
+        for (double part = SEA_STEP; part <= 1; part += SEA_STEP) for (int d = 0; d < 8; d++) {
+            double off = part * reach;
+            int px = x + Mth.floor(RING_X[d] * off / metres), pz = z + Mth.floor(RING_Z[d] * off / metres);
+            if (!followsToSea(px, pz)) continue;
+            int wide = Mth.floor(SEA_WIDE / metres), open = 0;
+            for (int o = 0; o < 4; o++) if (followsToSea(px + (int) RING_X[2 * o] * wide, pz + (int) RING_Z[2 * o] * wide)) open++;
+            if (open == 4) return true;
+        }
+        return false;
     }
 
     /** Share of the time, in percent, from which the record saw water somewhere too often for a shadow, which comes and goes with the season. */
@@ -5176,6 +5203,24 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     private int lakeSurface(GlobalElevation dem, double x, double z, int voxel, @Nullable boolean[] flagsOut) {
+        int surface = reachSurface(dem, x, z, voxel, flagsOut);
+        return farLagoon(x, z, voxel, surface) ? SEA : surface;
+    }
+
+    /**
+     * Whether water in a voxel too wide for the lakes' own levels is a lagoon that has the sea's. The survey errs so far only
+     * beside hills, whose slopes it blurs into the water, so in flat country, and where the older rules give that level
+     * anyway, nothing is asked: a lake's level takes the finest land cover and all the ground under it.
+     */
+    private boolean farLagoon(double x, double z, int voxel, int surface) {
+        if (lakeLevels == null || voxel <= LAKE_VOXEL || quick() || surface == SEA || Math.abs(surface - SEA) > LAGOON_READS) return false;
+        int bx = Mth.floor(x), bz = Mth.floor(z);
+        if (relief(bx, bz) <= LAGOON_RELIEF || !seaNear(bx, bz, SEA_ABOUT)) return false;
+        LakeLevels.Answer lake = foundLake(bx, bz, LAKE_VOXEL);
+        return lake.level() && lake.surface() == 0;
+    }
+
+    private int reachSurface(GlobalElevation dem, double x, double z, int voxel, @Nullable boolean[] flagsOut) {
         double r = Math.max(8, voxel);
         double here = dem.metres(x + 0.5, z + 0.5);
         double east = dem.metres(x + 0.5 + r, z + 0.5), west = dem.metres(x + 0.5 - r, z + 0.5);
@@ -6265,6 +6310,19 @@ public class EarthGenerator extends SurfaceGenerator {
             break;
         }
         return DRY;
+    }
+
+    /** Whether the water round a column, by the walk of {@link #drownedLake}, is a lagoon with the sea's level over ground that tells nothing ({@link LakeLevels.Answer#unmeasured}). */
+    private boolean besideLagoon(int x, int z, int voxel) {
+        if (lakeLevels == null || voxel > LAKE_VOXEL || quick()) return false;
+        int spacing = WATER_CELL / WATER_SAMPLES, sx = Math.floorDiv(x - spacing / 2, spacing), sz = Math.floorDiv(z - spacing / 2, spacing);
+        for (int c = 0; c < 4; c++) for (int d = 0; d < 4; d++) for (int step = 0; step <= ENCLOSED; step++) {
+            int px = sx + (c & 1) + (int) RING_X[2 * d] * step, pz = sz + (c >> 1) + (int) RING_Z[2 * d] * step;
+            if (survey(Math.floorDiv(px, WATER_SAMPLES), Math.floorDiv(pz, WATER_SAMPLES)).kind[Math.floorMod(pz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(px, WATER_SAMPLES)] == DRY_LAND) continue;
+            if (foundLake(px * spacing + spacing / 2, pz * spacing + spacing / 2, 1).unmeasured()) return true;
+            break;
+        }
+        return false;
     }
 
     /** Exact support results, including dry answers, private to this generator and thread's CoverMemo. */
@@ -8770,9 +8828,13 @@ public class EarthGenerator extends SurfaceGenerator {
     /** The sea's biome and floor at a depth. @param warm whether winters are warm @param reefs {@link #reefShare} */
     Surface seaSurface(int x, int z, int depth, double t, double slope, boolean warm, double reefs, int voxel) {
         Surface ocean = oceanSurface(x, z, depth, t);
-        if (ocean.biome() == warmOcean && !warm && reefs == 0) ocean = lukewarm(ocean);
+        // A lagoon over a bed nobody measured has no shallows to tell: one sheet of water has one color.
+        if (ocean.biome() == warmOcean && (!warm && reefs == 0 || lakeLevels != null && voxel <= LAKE_VOXEL && !quick() && foundLake(x, z, Math.max(voxel, COLOR_REACH)).unmeasured())) ocean = lukewarm(ocean);
         return shoreV1 && t >= -2 ? shoreBed(ocean, x, z, depth, t, slope, true, reefs, voxel) : ocean;
     }
+
+    /** Blocks across within which a column with water of no lake, as the river map's along a bank, has the color of the lagoon beside it. */
+    private static final int COLOR_REACH = 16;
 
     /** Mean of the coldest quarter, in degrees, of a warm sea. */
     private static final double REEF_WINTER = 18.2;

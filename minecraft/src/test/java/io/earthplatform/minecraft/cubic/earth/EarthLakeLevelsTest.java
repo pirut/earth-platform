@@ -349,4 +349,59 @@ class EarthLakeLevelsTest {
             generator.coverWater.put(key, mapped);
         }
     }
+
+    /** A lagoon whose ground the survey reads up to 30 m high and low, a beach and a town 440 m wide, and the ocean; hills on its other side. */
+    private static final IntBinaryOperator LAGOON = (x, z) -> x >= 600 ? WorldCoverSource.NO_DATA : LAKE.applyAsInt(x, z);
+    private static final DoubleBinaryOperator BLURRED = (x, z) -> x >= 600 ? -10 : x < -300 ? 5 + 0.3 * (-300 - x) : Math.hypot(x, z) > RADIUS + 8 ? 5 : 2 + 26 * Math.sin(x / 19 + 1) * Math.cos(z / 23);
+
+    @Test
+    void aLagoonWhoseGroundTellsNothingIsTheSeasNearAndFar() throws Exception {
+        try (SyntheticWorld world = new SyntheticWorld(BLURRED, LAGOON)) {
+            int[] before = columns(world, generator(world, 3), inOrder(), 4), after = columns(world, generator(world, 4), inOrder(), 4);
+            assertTrue(levels(before).size() > 3, "v3 keeps its steps: " + levels(before));
+            assertEquals(Set.of(SEA), levels(after));
+            assertEquals(0, under(after), "its banks hold it");
+            int side = 2 * HALF;
+            for (int k = 0; k < side * side; k++) if (after[2 * k + 1] != DRY) assertTrue(after[2 * k] < SEA && after[2 * k] > SEA - 30, "no bed is the survey's: " + after[2 * k]);
+            List<Integer> order = inOrder();
+            Collections.shuffle(order, new Random(329));
+            assertArrayEquals(after, columns(world, generator(world, 4), order, 8));
+            EarthGenerator generator = generator(world, 4);
+            int[] out = new int[2];
+            for (int far = 1; far <= 7; far++) {
+                int voxel = 1 << far, water = 0;
+                for (int dz = -128; dz < 128; dz += voxel) for (int dx = -128; dx < 128; dx += voxel) {
+                    generator.farGround(far, world.homeX + dx, world.homeZ + dz, out);
+                    if (out[1] == DRY) continue;
+                    water++;
+                    assertEquals(SEA, out[1], "level " + far + " at " + dx + ", " + dz);
+                }
+                assertTrue(water > 0, "level " + far);
+            }
+            // One sheet has one color, the sea's.
+            Set<String> colors = new HashSet<>();
+            for (int k = 0; k < side * side; k += 97) if (after[2 * k + 1] != DRY)
+                colors.add(generator.surface(world.homeX - HALF + k % side, world.homeZ - HALF + k / side, after[2 * k], after[2 * k + 1], 0).biome().unwrapKey().orElseThrow().location().getPath());
+            assertFalse(colors.contains("river"), "colors " + colors);
+        }
+    }
+
+    @Test
+    void aLagoonInTheTropicsHasOneColor() throws Exception {
+        // Rio's stood in two: turquoise over what passed for shallows along its banks, blue in its middle.
+        try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, -22.973, -43.212, BLURRED, LAGOON)) {
+            EarthGenerator generator = generator(world, 4);
+            int[] out = new int[2];
+            for (int voxel = 1, level = 0; level <= 4; voxel *= 2, level++) {
+                Set<String> colors = new HashSet<>();
+                for (int dz = -170; dz < 170; dz += Math.max(7, voxel)) for (int dx = -170; dx < 170; dx += Math.max(7, voxel)) {
+                    int x = world.homeX + dx, z = world.homeZ + dz;
+                    if (level == 0) generator.ground(x, z, out); else generator.farGround(level, x, z, out);
+                    if (out[1] == DRY) continue;
+                    colors.add(String.valueOf((level == 0 ? generator.surface(x, z, out[0], out[1], 0) : generator.farSurface(level, x, z, out[0], out[1], 0)).biome().value().getWaterColor()));
+                }
+                assertEquals(1, colors.size(), "level " + level + " " + colors);
+            }
+        }
+    }
 }
