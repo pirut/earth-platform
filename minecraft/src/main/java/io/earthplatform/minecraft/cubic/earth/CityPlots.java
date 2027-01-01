@@ -539,7 +539,7 @@ final class CityPlots {
                 if (x < west || z < north || x >= west + wide || z >= north + wide) continue;
                 if ((CityBuilding.mix(((long) x << 32) ^ z & 0xffffffffL ^ 0x54726565L) >>> 40) / (double) (1 << 24) >= chance) continue;
                 double from = Math.abs((x + .5 - road.x()) * dz - (z + .5 - road.z()) * dx);
-                if (from <= design.radius + .3 || from > design.radius + design.verge || !clear(built, x, z) || !apart(road, roads, x + .5, z + .5) || streets.doorway(x + .5, z + .5, 4)) continue;
+                if (from > design.radius + design.verge || !clear(built, x, z) || !apart(road, roads, x + .5, z + .5) || streets.doorway(x + .5, z + .5, 4)) continue;
                 spots.add(new int[] {x, z, 1});
             }
         }

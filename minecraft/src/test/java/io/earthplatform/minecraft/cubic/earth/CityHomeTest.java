@@ -483,9 +483,16 @@ class CityHomeTest {
     }
 
     @Test void aPathLeadsFromTheDoorToTheStreet() throws Exception {
-        writeVillage(save);
-        int paths = 0;
-        for (double slope : new double[] {0, .06}) try (var map = ground((x, z) -> 80 + x * slope)) {
+        int paths = 0, longest = 0;
+        for (double slope : new double[] {0, .06, .03}) {
+            writeVillage(save);
+            // Houses so far back that a chunk can have the path alone.
+            if (slope == .03) {
+                List<byte[]> layers = new ArrayList<>(List.of(CityFixture.road("", "residential", 0, 26, 300, 26)));
+                for (int i = 2; i < 8; i++) layers.add(CityFixture.building(8, new int[] {30 + i * 31, 67, 44 + i * 31, 67, 44 + i * 31, 79, 30 + i * 31, 79}));
+                CityFixture.write(save, 8192, 8192, CityFixture.join(layers.toArray(byte[][]::new)));
+            }
+            try (var map = ground((x, z) -> 80 + x * slope)) {
             CityEarthGenerator city = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
             World world = new World(city);
             for (int cx = 0; cx <= 14; cx++) for (int cz = 0; cz <= 11; cz++) city.generateZoom(cx, 5, cz);
@@ -496,6 +503,7 @@ class CityHomeTest {
                 int[] path = plots.path(house, home);
                 if (!plots.yard(house).path() || path.length == 0) continue;
                 paths++;
+                longest = Math.max(longest, path.length / 2);
                 String name = "home " + home.id + " on " + slope;
                 CityHome.Porch porch = home.porch();
                 int px = porch.x(porch.length() - 1), pz = porch.z(porch.length() - 1);
@@ -516,7 +524,8 @@ class CityHomeTest {
                 assertTrue(street, name + " ends at the street");
             }
         }
-        assertTrue(paths >= 12, paths + " paths");
+        }
+        assertTrue(paths >= 16 && longest > 16, paths + " paths of up to " + longest);
     }
 
     @Test void nothingIsCutInTwoByAPartHigherUp() throws Exception {

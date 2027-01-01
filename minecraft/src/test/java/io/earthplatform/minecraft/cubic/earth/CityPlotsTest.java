@@ -184,6 +184,14 @@ class CityPlotsTest {
         assertTrue(wild > 1500, "" + wild);
     }
 
+    @Test void aGardenGoesOnWhereAChunkHasNothingElse() {
+        List<Building> houses = new ArrayList<>();
+        for (int i = -6; i < 14; i++) for (int z : new int[] {16, 58, -50}) houses.add(house(houses.size() + 1, i * 24, z, 10, 10, 7));
+        var town = new Town(FLAT, "Germany", new Features(houses, List.of(road(-160, -12.5, 360, -12.5, "minor", false, true, "Germany"))));
+        assertTrue(town.local(16, 32, 16).buildings().isEmpty() && town.local(16, 32, 16).roads().isEmpty());
+        for (int x = 16; x < 32; x++) for (int z = 32; z < 48; z++) assertTrue(lawn(town.cell(x, z)) || pit(town.cell(x, z)) || !town.streets.plots.trees(x, z, 1).isEmpty(), x + ", " + z);
+    }
+
     @Test void aTerraceCloseToTheStreetHasNoLawnInFront() {
         for (int front : new int[] {23, 31}) {
             List<Building> row = new ArrayList<>();
@@ -355,6 +363,7 @@ class CityPlotsTest {
         for (int z : new int[] {37, 42, 47}) roads.add(road(-160, z + .5, 360, z + .5, z == 42 ? "service" : "path", false, true, "Germany"));
         var town = new Town(FLAT, "Germany", new Features(suburb("Germany").buildings(), roads));
         town.leafy = 1;
+        assertEquals(SMOOTH_STONE, base(paving(town.cell(0, 37))), "a path between houses is of stone");
         int trees = 0;
         for (Tree tree : town.streets.plots.trees(-64, -64, 256)) {
             if (Math.abs(tree.z() - 8) < 11) continue;
@@ -363,6 +372,20 @@ class CityPlotsTest {
                     && town.streets.plots.at(tree.x() + dx, tree.z() + dz, 1) == Ground.LAWN, tree + " " + dx + ", " + dz);
         }
         assertTrue(trees > 5, "" + trees);
+    }
+
+    @Test void noTreeGrowsIntoAStoreyOverThePavement() {
+        var avenue = avenue(.9);
+        List<Building> houses = new ArrayList<>(avenue.features.buildings());
+        for (int i = -3; i < 6; i++) houses.add(new Building(900 + i, List.of(new double[] {i * 40 + 2, 11, i * 40 + 40, 11, i * 40 + 40, 28, i * 40 + 2, 28}), 15, 4, ""));
+        var town = new Town(FLAT, "France", new Features(houses, avenue.features.roads()));
+        town.leafy = .9;
+        var cells = town.area(-64, 10, 192, 18);
+        for (int x = -64; x < 128; x++) for (int z = 11; z < 28; z++) for (int y = 64; y < 90; y++) {
+            BlockState state = Math.floorMod(x, 40) < 2 || cells[x + 64][z - 10] == null ? null : cells[x + 64][z - 10].state(y, 1, CitySampling.NEAR);
+            if (state != null) assertFalse(state.getBlock() instanceof LeavesBlock || state.is(OAK_LOG), "a tree in a room");
+        }
+        assertTrue(town.streets.plots.trees(-64, 10, 192).stream().anyMatch(t -> t.z() < 20), "there would be one");
     }
 
     @Test void noTreeStandsInAnother() {
@@ -471,6 +494,7 @@ class CityPlotsTest {
                 assertEquals(before, surface(late));
                 assertNotNull(late.lackedSince(mark), "also when the plans are there already");
                 assertNotEquals(surface(whole), before);
+                for (Tree tree : whole.streets().plots.trees(34, 18, 220)) if (tree.z() < 48) assertEquals(CityPlan.NO_FOOTING, whole.footing(tree.x(), tree.z()), "nobody walks through a trunk");
                 assertTrue(before.stream().anyMatch(tree -> tree.contains(":")), "cubes with trees");
                 refused[0] = false;
                 var forget = WorldCoverSource.class.getDeclaredMethod("forgetRefusals");
