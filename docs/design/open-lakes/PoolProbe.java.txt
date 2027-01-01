@@ -8,6 +8,7 @@ final class PoolProbe {
         Field cache = CubicSettings.class.getDeclaredField("cacheFolderOverride"); cache.setAccessible(true); cache.set(null, root.resolve("cache"));
         EarthShorelineTest.bootRegistries();
         Path world = Files.createTempDirectory("pool-probe");
+        Files.createDirectories(root.resolve("roads")); Files.createSymbolicLink(world.resolve("roads"), root.resolve("roads"));
         CubicSettings.pinEarth(world, EarthSettings.at(EarthSettings.DEFAULT_LATITUDE, EarthSettings.DEFAULT_LONGITUDE), "");
         EarthGenerator e = (EarthGenerator) CubicSettings.open(world, 1234L, EarthShorelineTest.biomes); e.enableShoreV2();
         System.out.println("roadless " + e.roadless() + " open " + e.openProbe);
@@ -15,7 +16,7 @@ final class PoolProbe {
             String[] p = args[k].split(","); int size = p.length > 3 ? Integer.parseInt(p[3]) : size0, n = size / 8;
             int[] c = e.block(Double.parseDouble(p[1]), Double.parseDouble(p[2]));
             int x0 = Math.floorDiv(c[0] - size / 2, 256) * 256, z0 = Math.floorDiv(c[1] - size / 2, 256) * 256;
-            float[][] rows = new float[n][6 * n]; long t = System.nanoTime();
+            e.probeLat = Double.parseDouble(p[1]); e.probeLon = Double.parseDouble(p[2]); float[][] rows = new float[n][6 * n]; long t = System.nanoTime();
             List<Future<?>> parts = new ArrayList<>();
             try (ExecutorService pool = Executors.newFixedThreadPool(4)) {
                 for (int f = 0; f < n; f += 8) { int first = f; parts.add(pool.submit(() -> {
@@ -26,6 +27,8 @@ final class PoolProbe {
                     } return null; })); }
                 for (Future<?> f : parts) f.get();
             }
+            Field rf = EarthGenerator.class.getDeclaredField("roads"); rf.setAccessible(true); System.out.println("lacking road tiles " + ((io.earthplatform.geography.globe.RoadMap) rf.get(e)).lacksAny());
+            int[] n9 = new int[2]; for (int j = 0; j < n; j += 128) for (int i = 0; i < n; i += 128) { var g = e.grid().tryGeographic(x0 + 8 * i, z0 + 8 * j); n9[1]++; if (((io.earthplatform.geography.globe.RoadMap) rf.get(e)).lacking(g.latitude(), g.longitude())) n9[0]++; } System.out.println("lacking at " + n9[0] + " of " + n9[1]);
             try (DataOutputStream d = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(root.resolve("raw/" + p[0] + (e.openProbe ? "-open" : "-closed") + ".bin"))))) {
                 d.writeInt(n); d.writeInt(x0); d.writeInt(z0); d.writeDouble(e.metresPerBlock(c[0], c[1]));
                 for (float[] r : rows) for (float v : r) d.writeFloat(v);
