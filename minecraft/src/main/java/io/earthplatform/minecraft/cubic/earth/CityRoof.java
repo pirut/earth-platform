@@ -37,13 +37,22 @@ final class CityRoof {
     final int rise;
     /** Whether it had to be cut off below its ridge. */
     final boolean flat;
+    /** Blocks from the eaves in to the ridge at its widest, whether it is cut off or not. */
+    final double half;
+    /** Whether a wall goes up into it somewhere, and does not end at the eaves all round. */
+    final boolean gabled;
     /** The block of its chimney. */
     private final int stackX, stackZ;
 
     /** Where a column is in the roof: how high the slope is there, and the way up. Each caller has its own. */
     private static final class Spot { double height, upX, upZ; }
 
-    private CityRoof(List<double[]> outline, double pitch, double cos, double sin, Wing[] wings, double[][] rings, boolean[][] gables, boolean[][] inner, double cap, int rise, boolean flat) {
+    private CityRoof(List<double[]> outline, double pitch, double cos, double sin, Wing[] wings, double[][] rings, boolean[][] gables, boolean[][] inner, double cap, int rise, boolean flat, double half) {
+        this.half = half;
+        boolean gabled = false;
+        if (wings != null) for (Wing w : wings) gabled |= !w.hip;
+        else for (boolean[] ring : gables) for (boolean gable : ring) gabled |= gable;
+        this.gabled = gabled;
         this.outline = outline; this.pitch = pitch; this.cos = cos; this.sin = sin; this.wings = wings;
         this.rings = rings; this.gables = gables; this.inner = inner; this.cap = cap; this.rise = rise; this.flat = flat;
         if (wings == null) { stackX = stackZ = Integer.MIN_VALUE; return; }
@@ -74,11 +83,13 @@ final class CityRoof {
             if (wings != null) {
                 int rise = 0;
                 boolean flat = false;
+                double half = 0;
                 for (Wing w : wings) {
+                    half = Math.max(half, w.half());
                     rise = Math.max(rise, (int) Math.floor(w.cap + 1e-9));
                     flat |= w.cap + 1 < w.half() * pitch;
                 }
-                return new CityRoof(outline, pitch, cos, sin, wings.toArray(Wing[]::new), null, null, null, 0, rise, flat);
+                return new CityRoof(outline, pitch, cos, sin, wings.toArray(Wing[]::new), null, null, null, 0, rise, flat, half);
             }
         }
         double[][] rings = new double[outline.size()][];
@@ -98,14 +109,14 @@ final class CityRoof {
                 gables[r][i] = square(ring, i) && square(ring, before) && length(ring, (i + 1) % n) > length && length(ring, before) > length;
             }
         }
-        CityRoof open = new CityRoof(outline, pitch, cos, sin, null, rings, gables, inner, Double.MAX_VALUE, 0, false);
+        CityRoof open = new CityRoof(outline, pitch, cos, sin, null, rings, gables, inner, Double.MAX_VALUE, 0, false, 0);
         double most0 = 0, step = Math.max(1, Math.sqrt((frame[1] - frame[0]) * (frame[3] - frame[2])) / 48);
         double[] box = bounds(outline.getFirst(), 1, 0);
         Spot spot = new Spot();
         for (double z = box[2] + step/2; z < box[3]; z += step) for (double x = box[0] + step/2; x < box[1]; x += step)
             if (inside(outline, x, z)) { open.at(x, z, spot); most0 = Math.max(most0, spot.height); }
         double cap = cap(most0 / pitch, pitch, most);
-        return new CityRoof(outline, pitch, cos, sin, null, rings, gables, inner, cap, (int) Math.floor(cap + 1e-9), cap + 1 < most0);
+        return new CityRoof(outline, pitch, cos, sin, null, rings, gables, inner, cap, (int) Math.floor(cap + 1e-9), cap + 1 < most0, most0 / pitch);
     }
 
     /** Where the slope ends in a level ridge: just under the highest point, so that no column falls short of it. */
@@ -175,6 +186,9 @@ final class CityRoof {
         }
         out.height = least == Double.MAX_VALUE ? 0 : Math.min(cap, least * pitch);
     }
+
+    /** How wide the part of it is that lies so many blocks over the eaves, or 0 if none does. */
+    double width(int over) { return over > rise ? 0 : Math.max(0, 2 * (half - Math.max(0, over) / pitch)); }
 
     boolean chimney(double x, double z) { return Math.floor(x) == stackX && Math.floor(z) == stackZ; }
 
