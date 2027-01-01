@@ -701,8 +701,8 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Loose sand, as red as the land is from orbit. */
     private Surface drySand(int kind, int x, int z, double slope, int voxel, ModdedBiomes modded) {
         BlockState top = DryGround.sandOf(patches::getValue, kind == DryMaps.RED, x, z, sandRed(kind, x, z), slope, voxel);
-        // The pink of sand between red rocks is clay, and dunes are sand.
-        if (top == SAND || top.is(Blocks.WHITE_TERRACOTTA) && inDunes(x, z)) return new Surface(desert, SAND, SANDSTONE, 0, 0, 0, 0, 0, false);
+        // The pink of sand between red rocks is clay, and dunes are sand. They turn rust where the land is as red as the Namib inland: the tan of the Lut and the Sahara is nearer to pale sand.
+        if (top == SAND || inDunes(x, z) && (top.is(Blocks.WHITE_TERRACOTTA) || frayed(redness(x, z), x, z, 0.5) < RUSTY)) return new Surface(desert, SAND, SANDSTONE, 0, 0, 0, 0, 0, false);
         // Biomes O' Plenty's orange sand lies between the two.
         if (top == RED_SAND && modded.hasOrangeSand() && DryGround.drift(patches::getValue, x + 9000, z, slope, voxel)) return new Surface(desert, modded.orangeSand, modded.orangeSandstone, 0, 0, 0, 0, 0, false);
         return new Surface(desert, top, top == RED_SAND ? RED_SANDSTONE : top, 0, 0, 0, 0, 0, false);
@@ -733,8 +733,11 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Whether a column's high ground is dunes. No quick stand-in asks, which has no such climate row. */
     private boolean dunes(int x, int z) { return reliefV3 && !quick() && sandPlain(x, z) && hardlyRains(x, z); }
 
+    /** How red from orbit the land is where the dunes of a sand sea are rust: the Namib's have 0.1 at the coast and 0.8 inland, the Nafud's and those of Ubari and the Lut up to 0.4. */
+    private static final double RUSTY = 0.48;
+
     /** How much of the floor between the dunes of a sand sea is sand, and the rise per run from which its slopes have more, up to all of {@link DryGround#ROCKY}. */
-    private static final double DUNE_FLOOR = 0.62, SAND_SLOPES = 0.08;
+    private static final double DUNE_FLOOR = 0.75, SAND_SLOPES = 0.08;
 
     /** How sure a column is to lie in one of the {@link SandSeas}, 0 to 1. A matter of its place alone: no level, quick stand-in or order of loading has another answer. */
     private double duneShare(int x, int z) {

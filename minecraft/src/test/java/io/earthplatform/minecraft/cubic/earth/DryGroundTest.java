@@ -198,7 +198,7 @@ class DryGroundTest {
     /** At the edge of a sea its sand runs out over some kilometres, at every level alike, and no answer depends on the one before. */
     @Test void aSandSeaHasASoftEdge() throws Exception {
         int mixed = 0;
-        for (double lat = 23.46; lat < 23.62; lat += 0.04) {
+        for (double lat = 23.49; lat < 23.585; lat += 0.01) {
             int[] found = new int[1];
             slopes(new double[] {lat, 53.3}, 0.5, WorldCoverSource.BARE, (v2, v3, x, z) -> {
                 int n = 400, near = 0, far = 0;
