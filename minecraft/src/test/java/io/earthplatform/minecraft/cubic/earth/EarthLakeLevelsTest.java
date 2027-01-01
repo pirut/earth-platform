@@ -493,13 +493,15 @@ class EarthLakeLevelsTest {
 
     /**
      * A lake 900 m from the edge of a land cover file, whose neighbor the server refuses. Nobody can tell whether the sea lies there, so the lake is no
-     * lagoon that stays one: with the file it is what it is in a world that never lacked it, whether that holds land or the sea.
+     * lagoon that stays one: with the file it is what it is in a world that never lacked it, whether that holds land or the sea. The same where an arm
+     * of the lake itself runs into that file.
      */
     @Test
     void aLakeBesideARefusedFileIsJudgedAnewOnceTheFileComes() throws Exception {
-        DoubleBinaryOperator lagoon = (x, z) -> Math.hypot(x, z) < RADIUS + 8 ? -1.3 : 5;
-        for (boolean ocean : new boolean[] {false, true}) for (int shore = 0; shore <= 2; shore++) {
-            try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, 36.2, -75.01, lagoon, LAKE);
+        for (boolean arm : new boolean[] {false, true}) for (boolean ocean : new boolean[] {false, true}) for (int shore = 0; shore <= 2; shore++) {
+            IntBinaryOperator water = (x, z) -> arm && x > 0 && Math.abs(z) < 48 ? WorldCoverSource.WATER : LAKE.applyAsInt(x, z);
+            DoubleBinaryOperator lagoon = (x, z) -> Math.hypot(x, z) < RADIUS + 8 || arm && x > 0 && Math.abs(z) < 56 ? -1.3 : 5;
+            try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, 36.2, -75.01, lagoon, water);
                  SyntheticWorld east = new SyntheticWorld(EarthShorelineTest.biomes, 36.2, -74.99, (x, z) -> 5, (x, z) -> ocean ? WorldCoverSource.NO_DATA : WorldCoverSource.GRASSLAND)) {
                 int pinned = shore;
                 withNeighbor(world, east, (cover, arrive) -> {
@@ -510,8 +512,11 @@ class EarthLakeLevelsTest {
                     int[] out = new int[2], far = new int[2];
                     long mark = late.lackMark();
                     late.ground(x, z, out);
-                    String of = "shore v" + pinned + (ocean ? " by the sea" : " inland");
+                    String of = (arm ? "an arm, " : "") + "shore v" + pinned + (ocean ? " by the sea" : " inland");
                     assertTrue(late.lackedSince(mark) != null, of + ": what is made of it hears that a file is lacking");
+                    mark = late.lackMark();
+                    late.ground(x - 40, z + 40, out);
+                    assertTrue(late.lackedSince(mark) != null, of + ": and so does what is made of it later");
                     late.farGround(6, x, z, far);
                     arrive.call();
                     late.ground(x, z, out);

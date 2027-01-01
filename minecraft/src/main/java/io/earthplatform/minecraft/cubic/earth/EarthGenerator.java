@@ -5236,7 +5236,11 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** {@link #joinsOpenSea} in worlds whose lakes have one level, where the answer depends on the place alone ({@link OpenSea}). */
-    boolean followsToSea(int x, int z) { return followsToSea(x, z, false); }
+    boolean followsToSea(int x, int z) {
+        if (!followsToSea(x, z, false)) return false;
+        if (waterLacked) seaForNow(x, z);
+        return true;
+    }
 
     /** As above; {@code certain} where the answer is kept: it throws where only a file its server refused could tell. */
     private boolean followsToSea(int x, int z, boolean certain) {
@@ -5279,9 +5283,20 @@ public class EarthGenerator extends SurfaceGenerator {
      * the survey is often the glacier's that lay there, and such water keeps the older rules.
      */
     private LakeLevels.Water mappedWater(int x, int z) {
-        if (!isWorldCoverWater(coverMemo(), x, z, 1))
-            return worldCoverAt(x, z, 1) == WorldCoverSource.NO_DATA ? LakeLevels.Water.SEA : LakeLevels.Water.NONE;
-        if (seaWater(x, z, 1)) return LakeLevels.Water.SEA;
+        if (!isWorldCoverWater(coverMemo(), x, z, 1)) {
+            if (worldCoverAt(x, z, 1) != WorldCoverSource.NO_DATA) return LakeLevels.Water.NONE;
+            GeoPoint point = warpedCoverPoint(x, z, 1);
+            return point != null && refused(point.latitude(), point.longitude(), coverOverview(x, z, 1)) ? LakeLevels.Water.REFUSED : LakeLevels.Water.SEA;
+        }
+        if (seaWater(x, z, 1)) {
+            // Water that runs on into a refused file counts as the sea's there.
+            try { if (waterLacked) followsToSea(x, z, true); }
+            catch (RefusedDataException unknown) {
+                if (Thread.currentThread().isInterrupted()) throw unknown;
+                return LakeLevels.Water.REFUSED;
+            }
+            return LakeLevels.Water.SEA;
+        }
         return besideIce(x, z) ? LakeLevels.Water.GLACIER : LakeLevels.Water.LAKE;
     }
 
@@ -7030,6 +7045,9 @@ public class EarthGenerator extends SurfaceGenerator {
     /** A cell's samples that are the sea ({@link WaterCell#sea}); a {@link #dry} cell has none, known without surveying it. */
     private long[] seaOf(int cx, int cz) { return dry(cx, cz) ? NO_SEA : waterCell(cx, cz).sea; }
 
+    /** Whether {@link #coverWater} ever lacked a refused file, so that it is worth asking what came of it. */
+    private volatile boolean waterLacked;
+
     /**
      * Which of a cell's samples the land cover maps as water, then which it has no data for (the
      * open sea), as {@link #survey} reads it: {@link #NO_SEA}'s length of words each.
@@ -7056,7 +7074,10 @@ public class EarthGenerator extends SurfaceGenerator {
             }
         }
         // A word more says that some of it is unknown only for now, or was when it was read: the file may have come before it was asked about.
-        if (lacking || asked != Long.MIN_VALUE && mapArrivals.getAsInt() != arrivals) mask = Arrays.copyOf(mask, mask.length + 1);
+        if (lacking || asked != Long.MIN_VALUE && mapArrivals.getAsInt() != arrivals) {
+            mask = Arrays.copyOf(mask, mask.length + 1);
+            waterLacked = true;
+        }
         coverWater.put(key, mask, made);
         return mask;
     }
@@ -7689,11 +7710,23 @@ public class EarthGenerator extends SurfaceGenerator {
             int k = Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES);
             if ((sea[k >> 6] >>> (k & 63) & 1) == 0) continue;
             double x1 = (sx + 0.5) * spacing, z1 = (sz + 0.5) * spacing;
-            if (waterBetween(x + 0.5, z + 0.5, x1, z1)) return true;
-            if (fine < 0) fine = coverOverview(x, z, voxel);
-            if (fine < WATER_OVERVIEW && waterBetween(x + 0.5, z + 0.5, x1, z1, fine)) return true;
+            boolean joined = waterBetween(x + 0.5, z + 0.5, x1, z1);
+            if (!joined) {
+                if (fine < 0) fine = coverOverview(x, z, voxel);
+                joined = fine < WATER_OVERVIEW && waterBetween(x + 0.5, z + 0.5, x1, z1, fine);
+            }
+            if (!joined) continue;
+            if (waterLacked && lakeLevels != null) seaForNow(Mth.floor(x), Mth.floor(z));
+            return true;
         }
         return false;
+    }
+
+    /** Notes that water which counts as the sea may do so only for as long as a file it runs on into is refused. */
+    private void seaForNow(int x, int z) {
+        int asOf = mapArrivals.getAsInt();
+        try { followsToSea(x, z, true); }
+        catch (RefusedDataException unknown) { lacksRefused(() -> lacksMap(asOf), unknown); }
     }
 
     /**

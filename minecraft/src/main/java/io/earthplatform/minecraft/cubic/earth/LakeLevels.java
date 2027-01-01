@@ -72,7 +72,9 @@ import javax.annotation.Nullable;
  */
 final class LakeLevels {
     /** What the map has at a block. Rivers from another map than the lakes' belong under {@link #NONE}: they part lakes; {@link WaterMap#river} tells of them. */
-    enum Water { NONE, LAKE, SEA, GLACIER }
+    enum Water { NONE, LAKE, SEA, GLACIER,
+        /** What a refused file would tell, counted as water. The water that runs on into it has no answer before the file has come. */
+        REFUSED }
 
     /** The mapped water at a block, by the very rule the world's columns are made by. */
     @FunctionalInterface interface WaterMap {
@@ -267,7 +269,7 @@ final class LakeLevels {
         int at(int i, int j) { return part[j * SIDE + i]; }
     }
     private static final Tile DRY = new Tile(new short[SIDE * SIDE], new byte[SIDE * SIDE]);
-    private static final int SEA = -1, ICE = -2;
+    private static final int SEA = -1, ICE = -2, REFUSED = -3;
 
     /** Greater water a scrap lies beside: the cell its water leads to, or else the nearest; the middle and the lowest of the scrap's ground, that cell's ground, whether the two touch, and whether the land {@link #fallsOn} beyond the scrap. */
     private record Beside(int cx, int cz, float middle, float lowest, float ground, boolean touches, boolean falls) {}
@@ -348,6 +350,7 @@ final class LakeLevels {
             case NONE: return NOT_WATER;
             case SEA: return JOINS_SEA.all;
             case GLACIER: return JOINS_ICE.all;
+            case REFUSED: throw refusal();
             case LAKE:
         }
         int cx = Math.floorDiv(x, CELL), cz = Math.floorDiv(z, CELL);
@@ -468,6 +471,7 @@ final class LakeLevels {
     private Answer answer(int cx, int cz, int part) {
         if (part == SEA) return JOINS_SEA.all;
         if (part == ICE) return JOINS_ICE.all;
+        if (part == REFUSED) throw refusal();
         long key = partKey(Math.floorDiv(cx, SIDE), Math.floorDiv(cz, SIDE), part);
         Found found = known.get(key);
         if (found == null) found = find(key);
@@ -525,6 +529,7 @@ final class LakeLevels {
                 case LAKE -> water;
                 case SEA -> SEA;
                 case GLACIER -> ICE;
+                case REFUSED -> REFUSED;
             };
             dry &= part[k] == 0;
         }
@@ -685,6 +690,7 @@ final class LakeLevels {
         Found follow(int most) {
             while (!ended() && parts.size() <= most) {
                 int joins = beside(poll(), beside);
+                if (joins == REFUSED) throw refusal();
                 if (joins != 0) return joins == SEA ? JOINS_SEA : JOINS_ICE;
                 for (int k = 0; k < beside.size(); k++) {
                     long next = beside.getLong(k);
@@ -740,6 +746,7 @@ final class LakeLevels {
                     if (seen.contains(tileKey(nx, nz))) continue;
                     Water line = line(cx, cz, e);
                     if (line == Water.NONE) continue;
+                    if (line == Water.REFUSED) throw refusal();
                     if (line != Water.LAKE) return line == Water.SEA ? JOINS_SEA : JOINS_ICE;
                     scoutOn(nx, nz, seen, far);
                     least = Math.min(least, Math.floorDiv(nx, SIDE));
@@ -784,6 +791,8 @@ final class LakeLevels {
             throw what;
         }
     }
+
+    private static RefusedDataException refusal() { return new RefusedDataException("Land cover to tell a lake from the sea by was refused"); }
 
     private Found find(long start, Body body) {
         Found whole = body.follow(LARGE);

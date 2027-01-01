@@ -96,7 +96,7 @@ final class OpenSea {
 
     private static long part(int qx, int qz, int part) { return (long) qx << 40 | (qz & 0xFFFFFL) << 20 | part; }
 
-    /** Follows a part, nearest first, and keeps what that tells for certain. */
+    /** Follows a part, nearest first, and keeps what that tells. What is unknown stays so for as long as this lives: once a refused file has come, the sea is followed anew. */
     private Way follow(long start) {
         LongOpenHashSet seen = new LongOpenHashSet();
         LongArrayList order = new LongArrayList();
@@ -120,12 +120,12 @@ final class OpenSea {
                     unknown |= next.doubt[other] != 0;
                     if (next.doubt[other] == REFUSED) continue;
                     if (!seen.add(part(nx, nz, other))) continue;
-                    if (order.size() == PARTS) return unknown ? Way.UNKNOWN : keep(start, Way.NONE);
+                    if (order.size() == PARTS) return keep(start, unknown ? Way.UNKNOWN : Way.NONE);
                     order.add(part(nx, nz, other));
                 }
             }
         }
-        if (unknown) return Way.UNKNOWN;
+        if (unknown) return keep(start, Way.UNKNOWN);
         for (long part : order) keep(part, Way.NONE);
         return Way.NONE;
     }
