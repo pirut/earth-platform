@@ -31,7 +31,22 @@ public record Premises(int minX, int minZ, int width, int depth, long seed, byte
         OFFICES,
         /** The ground floor of flats or offices with a desk to report to. */
         LOBBY,
-        SHOP, CAFE,
+        /** A shop with a bit of everything. */
+        SHOP,
+        RESTAURANT, FAST_FOOD, CAFE, BAR, BAKERY,
+        CLOTHES, GROCER, SALON, BANK, CHEMIST, BOOKS, HARDWARE,
+        /** A corridor with hotel rooms, each with a bath. */
+        ROOMS,
+        CLASSROOMS,
+        /** A corridor with beds for the sick in rows. */
+        WARDS,
+        /** Rooms to see a doctor in. */
+        SURGERY,
+        /** One high room for sports. */
+        GYM,
+        LIBRARY, MUSEUM,
+        /** Seats in rows that look at a stage. */
+        STAGE,
         /** One high room with racks. */
         STORE,
         /** One high room with benches. */

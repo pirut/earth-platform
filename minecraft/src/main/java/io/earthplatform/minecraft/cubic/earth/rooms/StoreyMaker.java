@@ -2,7 +2,9 @@ package io.earthplatform.minecraft.cubic.earth.rooms;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.List;
+import javax.annotation.Nullable;
 
 /**
  * Plans one storey of a building that is no home. Walls and stairwells come first, then a corridor with flats or an open floor, then furniture, and
@@ -20,18 +22,27 @@ final class StoreyMaker {
     private static final int SHINES = 8;
 
     private final Premises p;
-    private final int floor, plan, width, size, height, layers;
-    private final int[] step;
+    private final int floor, plan, height;
+    final int width, size, layers;
+    final int[] step;
     private final byte[] in;
-    private final short[] cells, label;
+    final short[] cells, label;
     /** Where people can walk, and where nothing may be put all the same. */
-    private final boolean[] free, keep;
-    private final Dice dice;
+    final boolean[] free, keep;
+    /** Where each block belongs to one of several rooms, the room, and the one that is being furnished. */
+    @Nullable short[] rooms;
+    int room;
+    final Dice dice;
     private final int[] queue;
     /** The stairwells of this storey, and the blocks inside its doors. */
     private final List<Shaft> shafts = new ArrayList<>();
     private int[] ways = {};
-    private int access = -1, flats;
+    int access = -1, flats;
+    /** Where the button of the lift can be, and the way the lift looks. */
+    private int[] calls = {};
+    private Side caller;
+    /** How this storey is divided if its rooms are no flats, or null if they are, or if it is not divided. */
+    @Nullable private Chambers.Sizes sizes;
     /** The walls of flats with their doors in them, and the blocks before those, where a torch would be in the way. */
     private boolean[] hung = {};
 
@@ -77,13 +88,33 @@ final class StoreyMaker {
         begin();
         if (p.lifts() && !shafts.isEmpty()) lift(shafts.getFirst());
         dropCutOff();
-        if (p.uses()[floor] == Premises.Use.FLATS) divide();
+        int room = 0;
+        for (short l : label) if (l == OPEN) room++;
+        // A floor of one room or two has none to spare for a corridor.
+        // Neither has a narrow wing of a school or a hospital: that is one long classroom or ward.
+        if (room >= 90 && (p.uses()[floor] == Premises.Use.ROOMS || p.frame().depth() >= 5.5)) sizes = Chambers.sizes(p.uses()[floor]);
+        if (p.uses()[floor] == Premises.Use.FLATS || sizes != null) {
+            short[] whole = label.clone();
+            divide();
+            if (sizes != null && p.uses()[floor] != Premises.Use.ROOMS) {
+                int behind = 0;
+                for (short l : label) if (l >= FLATS) behind++;
+                // So is a floor that would be more corridor than rooms.
+                if (2 * behind < room) {
+                    System.arraycopy(whole, 0, label, 0, size);
+                    flats = 0;
+                }
+            }
+        }
         raise();
-        List<Integer> shared = flats == 0 ? List.of() : share();
+        List<Integer> shared = flats == 0 || sizes != null ? List.of() : share();
         clearing();
+        for (int i : calls) keep[i] = true;
         // Whoever opens the door of a flat has to get out of it.
-        if (flats > 0) for (int i = 0; i < size; i++) if (free[i] && doors(i)) keep[i] = true;
-        switch (p.uses()[floor]) {
+        if (flats > 0 && sizes == null) for (int i = 0; i < size; i++) if (free[i] && doors(i)) keep[i] = true;
+        // In a shed there is no room for more than a cupboard, whatever it belongs to.
+        if (room < 24 && p.uses()[floor] != Premises.Use.CHURCH) common();
+        else switch (p.uses()[floor]) {
             case FLATS -> {
                 for (int i : shared) for (int k = 0; k < 2; k++) near(i, 0, 5, 3, 3, false, StoreyMaker::seats);
                 corridorPieces();
@@ -91,10 +122,12 @@ final class StoreyMaker {
             case OFFICES -> offices();
             case LOBBY -> lobby();
             case SHOP -> shop();
-            case CAFE -> cafe();
             case STORE -> store();
-            case CHURCH -> church();
+            case CHURCH -> church(lengthwise(), false, 0, 3, StoreyMaker::altar, Furniture.CHAIR);
+            case STAGE -> { if (!theatre()) common(); }
             case COMMON -> common();
+            case ROOMS, CLASSROOMS, WARDS, SURGERY -> new Chambers(this).make(p.uses()[floor]);
+            default -> new Fittings(this).make(p.uses()[floor]);
         }
         long seed = p.seed() ^ Dice.mix(plan + 1);
         if (flats > 0 && height <= 3) {
@@ -106,6 +139,7 @@ final class StoreyMaker {
                 if (i >= 0) hung[i] = hung[p.index(door.outX(), door.outZ())] = true;
             }
         }
+        button(seed);
         lamps();
         return new Storey(p, floor, layers, cells, label, flats, seed);
     }
@@ -191,12 +225,34 @@ final class StoreyMaker {
             Side out = shaft.into().opposite();
             // Pieces are counted to the right as they look out.
             boolean right = shaft.side() == out.right();
-            for (int part = 0; part < 4; part++) {
+            for (int part = 0; part < 2 * Math.min(3, layers - 1); part++) {
                 int across = right == (part % 2 == 0) ? first : first + 1;
                 cells[(1 + part / 2) * size + at(shaft, 0, across)] = HomeCell.piece(Furniture.LIFT, out, part);
             }
+            calls = new int[]{at(shaft, -1, outer), at(shaft, -1, first > 0 ? first - 1 : first + 2)};
+            caller = out;
             return;
         }
+    }
+
+    /** The button beside the lift, where there still is a wall when all rooms are laid out, and no door of a flat. */
+    private void button(long seed) {
+        for (int i : calls) if (free[i] && !doorstep(i, seed) && cells[2 * size + i] == HomeCell.AIR && cells[2 * size + i - caller.dz * width - caller.dx] == HomeCell.WALL) {
+            cells[2 * size + i] = HomeCell.piece(Furniture.BUTTON, caller, 0);
+            return;
+        }
+    }
+
+    /** Whether the door of a flat or a room is beside a block of the corridor. */
+    private boolean doorstep(int i, long seed) {
+        for (int s : step) if (HomeCell.element(cells[size + i + s]) == Element.DOOR) return true;
+        if (flats == 0) return false;
+        Storey now = new Storey(p, floor, layers, cells, label, flats, seed);
+        for (int s : step) if (label[i + s] > FLATS && now.has(label[i + s] - FLATS)) {
+            HomePlan door = HomePlanner.door(now.shape(label[i + s] - FLATS));
+            if (door.out() != null && p.index(door.outX(), door.outZ()) == i) return true;
+        }
+        return false;
     }
 
     /** Whether the free blocks round the lifts and the stairs they stand beside are one piece. */
@@ -259,8 +315,9 @@ final class StoreyMaker {
         Premises.Frame f = p.frame();
         boolean stairs = !shafts.isEmpty();
         int a = stairs ? front(shafts.getFirst(), 0) : access, b = stairs ? front(shafts.getFirst(), 1) : access;
+        double length = sizes == null ? LONG : sizes.length(), depth = sizes == null ? DEEP : sizes.depth();
         double at = (u(a) + u(b)) / 2, line = stairs ? (v(a) + v(b)) / 2 : Premises.line(f);
-        int strips = Math.max(1, (int) Math.round((2 * f.depth() - 2) / DEEP)), columns = Math.max(1, (int) Math.round((2 * f.reach() - 2) / LONG));
+        int strips = Math.max(1, (int) Math.round((2 * f.depth() - 2) / depth)), columns = Math.max(1, (int) Math.round((2 * f.reach() - 2) / length));
         double deep = 2 * f.depth() / strips, wide = 2 * f.reach() / columns;
         int home = Math.clamp((int) Math.floor((line + f.depth()) / deep), 0, strips - 1);
         double from = columns == 1 ? at - 1.6 : Math.min(at - 1.6, -f.reach() + wide - 2), to = columns == 1 ? at + 1.6 : Math.max(at + 1.6, f.reach() - wide + 2);
@@ -344,7 +401,13 @@ final class StoreyMaker {
         // Two blocks wide. What is in it already has no cost any more.
         for (int at = end; at >= 0; at = back[at]) if (label[at] != OPEN && cost[at] >= 0) {
             open(at);
-            for (int s : new int[]{1, width, width + 1}) if (label[at + s] >= FLATS) open(at + s);
+            // The one across the corner only if one gets to it past one of the two beside it.
+            boolean way = false;
+            for (int s : new int[]{1, width}) {
+                if (label[at + s] >= FLATS) open(at + s);
+                way |= label[at + s] == OPEN || label[at + s] >= FLATS;
+            }
+            if (way && label[at + width + 1] >= FLATS) open(at + width + 1);
         }
         return true;
     }
@@ -507,27 +570,31 @@ final class StoreyMaker {
 
     /** Joins what is too small for a flat, has no window or no way in to the flat beside it, digs ways to the rest, and numbers the flats. */
     private void merge() {
+        int least = sizes == null ? LEAST : sizes.least(), largest = sizes == null ? MOST : sizes.most();
+        boolean window = sizes == null || sizes.window();
         Pieces pieces = new Pieces();
         pieces.all();
         int[] piece = pieces.of;
+        // Rooms without a window that are better than none.
+        BitSet dark = new BitSet();
         // Each round leaves one piece or some blocks of flats less, so it comes to an end.
         for (;;) {
             int own = 0;
             // The smallest first, so that two halves of a flat find each other.
             for (int k = 1; k <= pieces.count; k++) {
                 int area = pieces.area[k];
-                if (area == 0 || area >= LEAST && pieces.light[k] > 0 && pieces.ways[k] > 0) continue;
+                if (area == 0 || area >= least && (!window || pieces.light[k] > 0 || dark.get(k)) && pieces.ways[k] > 0) continue;
                 if (own == 0 || area < pieces.area[own] || area == pieces.area[own] && pieces.first[k] < pieces.first[own]) own = k;
             }
             if (own == 0) break;
             int badArea = pieces.area[own];
-            boolean badWay = pieces.ways[own] > 0, badGlass = pieces.light[own] > 0, digs = badArea >= LEAST && badGlass;
+            boolean badWay = pieces.ways[own] > 0, badGlass = !window || pieces.light[own] > 0, digs = badArea >= least && (sizes == null ? badGlass : !badWay);
             int[] mine = pieces.blocks(own), border = new int[pieces.count + 1];
             // The piece beside it with the longest border.
             for (int i : mine) for (int s : step) border[piece[i + s]]++;
             border[own] = 0;
             int best = 0;
-            for (int k = 1; k <= pieces.count; k++) if (border[k] > 2 && pieces.area[k] + badArea <= MOST
+            for (int k = 1; k <= pieces.count; k++) if (border[k] > 2 && pieces.area[k] + badArea <= largest
                     && (best == 0 || border[k] > border[best] || border[k] == border[best] && pieces.first[k] < pieces.first[best])) best = k;
             if (best > 0 && !(digs && badArea > 60)) {
                 pieces.change(own, mine, best, label[pieces.first[best]]);
@@ -538,6 +605,10 @@ final class StoreyMaker {
                     pieces.dig();
                     continue;
                 }
+            }
+            if (sizes != null && badArea >= least && badWay) {
+                dark.set(own);
+                continue;
             }
             // What lies between a corridor and another flat stays free, as it may be the only way to that.
             boolean corridor = false, between = false;
@@ -581,7 +652,7 @@ final class StoreyMaker {
         for (Shaft shaft : shafts) for (int k = 0; k < 2; k++) clear(front(shaft, k), 1);
     }
 
-    private void clear(int i, int around) { around(i, around, keep); }
+    void clear(int i, int around) { around(i, around, keep); }
 
     private void around(int i, int far, boolean[] marked) {
         for (int dz = -far; dz <= far; dz++) for (int dx = -far; dx <= far; dx++) {
@@ -590,7 +661,7 @@ final class StoreyMaker {
         }
     }
 
-    private int area() {
+    int area() {
         int count = 0;
         for (boolean f : free) if (f) count++;
         return count;
@@ -604,7 +675,7 @@ final class StoreyMaker {
         if (x < 1 || z < 1 || x + w >= width || z + d >= p.depth()) return false;
         for (int dz = 0; dz < d; dz++) for (int dx = 0; dx < w; dx++) {
             int i = (z + dz) * width + x + dx;
-            if (!free[i] || keep[i]) return false;
+            if (!free[i] || keep[i] || rooms != null && rooms[i] != room) return false;
         }
         int runs = 0, first = -1;
         boolean last = false;
@@ -629,30 +700,48 @@ final class StoreyMaker {
             int i = (z + kind.partZ(facing, part)) * width + x + kind.partX(facing, part), h = 1 + lift + kind.partY(part);
             if (h < layers) cells[h * size + i] = HomeCell.piece(kind, facing, part);
             if (!kind.walkable() && !kind.thin()) free[i] = false;
+            // People can stand where bars hang down to the floor, but nothing else can.
+            if (kind.thin() && lift == 0) keep[i] = true;
         }
     }
 
     /** A group of furniture in a box of its own, drawn as seen from the side it faces: x from the left, z from the back. */
-    private interface Group { void put(Spot spot); }
-    private final class Spot {
+    interface Group { void put(Spot spot); }
+    final class Spot {
         final int x, z;
         final Side facing;
         final int wide, deep;
         Spot(int x, int z, Side facing, int wide, int deep) { this.x = x; this.z = z; this.facing = facing; this.wide = wide; this.deep = deep; }
         void put(Furniture kind, int across, int out, int lift, Side turned) {
             // Turned is told as if the group faced south, where east lies to the left of somebody who looks out of it.
-            int px, pz;
-            switch (facing) {
-                case SOUTH -> { px = x + across; pz = z + out; }
-                case NORTH -> { px = x + wide - 1 - across; pz = z + deep - 1 - out; }
-                case EAST -> { px = x + out; pz = z + wide - 1 - across; }
-                default -> { px = x + deep - 1 - out; pz = z + across; }
-            }
-            piece(kind, px, pz, lift, Side.of(turned.ordinal() + facing.ordinal() + 2));
+            int i = at(across, out);
+            piece(kind, i % width, i / width, lift, Side.of(turned.ordinal() + facing.ordinal() + 2));
+        }
+        void keep(int across, int out) { keep[at(across, out)] = true; }
+        void wall(int across, int out) {
+            int i = at(across, out);
+            for (int h = 1; h < layers; h++) cells[h * size + i] = HomeCell.WALL;
+            free[i] = false;
+        }
+        /** A door that leads in from the front. */
+        void door(int across, int out) {
+            int i = at(across, out);
+            wall(across, out);
+            for (int h = 1; h <= 2; h++) cells[h * size + i] = HomeCell.door(facing.opposite(), h == 2, false, false);
+            free[i] = true;
+            clear(i, 1);
+        }
+        private int at(int across, int out) {
+            return switch (facing) {
+                case SOUTH -> (z + out) * width + x + across;
+                case NORTH -> (z + deep - 1 - out) * width + x + wide - 1 - across;
+                case EAST -> (z + wide - 1 - across) * width + x + out;
+                default -> (z + across) * width + x + deep - 1 - out;
+            };
         }
     }
 
-    private boolean place(int x, int z, Side facing, int wide, int deep, Group group) {
+    boolean place(int x, int z, Side facing, int wide, int deep, Group group) {
         boolean turned = facing == Side.EAST || facing == Side.WEST;
         int w = turned ? deep : wide, d = turned ? wide : deep;
         if (!fits(x, z, w, d)) return false;
@@ -687,7 +776,7 @@ final class StoreyMaker {
     }
 
     /** Fills the floor with rows of a group, as close as they fit with a way between them. */
-    private int rows(Side facing, int wide, int deep, int between, int gap, Group group) {
+    int rows(Side facing, int wide, int deep, int between, int gap, Group group) {
         boolean turned = facing == Side.EAST || facing == Side.WEST;
         int lines = turned ? width : p.depth(), along = turned ? p.depth() : width, count = 0;
         for (int line = 2; line < lines; line += deep + between) for (int k = 1; k < along; k++)
@@ -699,27 +788,32 @@ final class StoreyMaker {
     }
 
     /** Puts a group as near to a block as it fits, but no closer than told, or nowhere. With a back it has to stand at a wall. */
-    private boolean near(int to, int least, int most, int wide, int deep, boolean back, Group group) {
+    boolean near(int to, int least, int most, int wide, int deep, boolean back, Group group) { return near(to, least, most, wide, deep, back, null, group); }
+
+    /** The same, facing one way only if one is given. */
+    boolean near(int to, int least, int most, int wide, int deep, boolean back, @Nullable Side only, Group group) {
         int tx = to % width, tz = to / width;
-        for (int far = least; far <= most; far++) for (int dz = -far; dz <= far; dz++) for (int dx = -far; dx <= far; dx++) {
-            if (Math.max(Math.abs(dx), Math.abs(dz)) != far) continue;
+        // No further than the floor goes, and only along the ring of blocks that far away.
+        int end = Math.min(most, Math.max(Math.max(tx, width - tx), Math.max(tz, p.depth() - tz)) + Math.max(wide, deep));
+        for (int far = least; far <= end; far++) for (int dz = -far; dz <= far; dz++) for (int dx = -far; dx <= far; dx += Math.abs(dz) == far ? 1 : 2 * far) {
             for (Side facing : Side.values()) {
+                if (only != null && facing != only) continue;
                 boolean turned = facing == Side.EAST || facing == Side.WEST;
                 int w = turned ? deep : wide, d = turned ? wide : deep, x = tx + dx - w / 2, z = tz + dz - d / 2;
-                if (x < 1 || z < 1 || x + w >= width || z + d >= p.depth() || back && !walls(x, z, w, d, facing)) continue;
+                if (x < 1 || z < 1 || x + w >= width || z + d >= p.depth() || back && !walls(x, z, w, d, facing, false)) continue;
                 if (place(x, z, facing, wide, deep, group)) return true;
             }
         }
         return false;
     }
 
-    /** Whether a box has a wall without windows at its back. */
-    private boolean walls(int x, int z, int w, int d, Side facing) {
+    /** Whether a box has a wall at its back, without windows unless those do no harm. */
+    boolean walls(int x, int z, int w, int d, Side facing, boolean windows) {
         int bx = facing == Side.EAST ? x - 1 : facing == Side.WEST ? x + w : x, bz = facing == Side.SOUTH ? z - 1 : facing == Side.NORTH ? z + d : z;
         boolean along = facing == Side.NORTH || facing == Side.SOUTH;
         for (int k = 0; k < (along ? w : d); k++) {
             int i = along ? bz * width + bx + k : (bz + k) * width + bx;
-            if (free[i] || cells[size + i] != HomeCell.WALL && in[i] != HomeShape.OUTER_WALL || (p.glass()[i] & (1 << p.tier()[floor])) != 0) return false;
+            if (free[i] || cells[size + i] != HomeCell.WALL && in[i] != HomeShape.OUTER_WALL || !windows && (p.glass()[i] & (1 << p.tier()[floor])) != 0) return false;
         }
         return true;
     }
@@ -750,20 +844,32 @@ final class StoreyMaker {
         s.put(Furniture.CHAIR, 1, 3, 0, BACK);
     }
 
-    private static void desk(Spot s) {
+    /** Something flat on a wall at the height of the eyes, where nothing may stand before it. */
+    void hang(Furniture kind, int i, Side out) {
+        if (cells[2 * size + i] != HomeCell.AIR) return;
+        cells[2 * size + i] = HomeCell.piece(kind, out, 0);
+        keep[i] = true;
+    }
+
+    static void basin(Spot s) {
+        s.put(Furniture.BASIN, 0, 0, 0, OUT);
+        s.put(Furniture.TAP, 0, 0, 1, OUT);
+    }
+
+    static void desk(Spot s) {
         s.put(Furniture.DESK, 1, 0, 0, OUT);
         s.put(Furniture.SCREEN, 1, 0, 1, OUT);
         s.put(Furniture.PLANT, 0, 0, 1, OUT);
         s.put(Furniture.CHAIR, 1, 1, 0, BACK);
     }
 
-    private static void table(Spot s) {
+    static void table(Spot s) {
         s.put(Furniture.CHAIR, 0, 0, 0, RIGHT);
         s.put(Furniture.SMALL_TABLE, 1, 0, 0, OUT);
         s.put(Furniture.CHAIR, 2, 0, 0, LEFT);
     }
 
-    private static void bigTable(Spot s) {
+    static void bigTable(Spot s) {
         for (int k = 0; k < 2; k++) {
             s.put(Furniture.CHAIR, 0, k, 0, RIGHT);
             s.put(Furniture.CHAIR, 3, k, 0, LEFT);
@@ -773,19 +879,19 @@ final class StoreyMaker {
         s.put(Furniture.VASE, 1, 0, 1, OUT);
     }
 
-    private static void seats(Spot s) {
+    static void seats(Spot s) {
         s.put(Furniture.WIDE_SOFA, 2, 0, 0, OUT);
         s.put(Furniture.COFFEE_TABLE, 1, 2, 0, OUT);
     }
 
-    private static void reception(Spot s) {
+    static void reception(Spot s) {
         s.put(Furniture.CHAIR, 1, 0, 0, OUT);
         for (int k = 0; k < 4; k++) s.put(Furniture.COUNTER, k, 1, 0, OUT);
         s.put(Furniture.SCREEN, 1, 1, 1, BACK);
         s.put(Furniture.VASE, 3, 1, 1, OUT);
     }
 
-    private static void kitchenette(Spot s) {
+    static void kitchenette(Spot s) {
         s.put(Furniture.COUNTER, 0, 0, 0, OUT);
         s.put(Furniture.SINK, 1, 0, 0, OUT);
         s.put(Furniture.COUNTER, 2, 0, 0, OUT);
@@ -795,9 +901,9 @@ final class StoreyMaker {
         s.put(Furniture.PLANT, 2, 0, 1, OUT);
     }
 
-    private static void plant(Spot s) { s.put(Furniture.BIG_PLANT, 0, 0, 0, OUT); }
+    static void plant(Spot s) { s.put(Furniture.BIG_PLANT, 0, 0, 0, OUT); }
 
-    private void plants(int each) {
+    void plants(int each) {
         int count = Math.clamp(area() / each, 1, 24);
         for (int k = 0, tries = count * 12; k < count && tries > 0; tries--) {
             int i = dice.below(size);
@@ -811,9 +917,9 @@ final class StoreyMaker {
         return false;
     }
 
-    private Side turn() { return Side.of(1 + dice.below(2)); }
+    Side turn() { return Side.of(1 + dice.below(2)); }
 
-    private void corridorPieces() {
+    void corridorPieces() {
         for (int i = 0; i < size; i++) if (free[i] && !keep[i] && dice.chance(.08f) && corner(i) && !doors(i)) place(i % width, i / width, Side.SOUTH, 1, 1, StoreyMaker::plant);
     }
 
@@ -838,7 +944,7 @@ final class StoreyMaker {
         plants(70);
     }
 
-    private int anywhere() {
+    int anywhere() {
         for (int k = 0; k < 40; k++) {
             int i = dice.below(size);
             if (free[i]) return i;
@@ -932,15 +1038,6 @@ final class StoreyMaker {
         plants(200);
     }
 
-    private void cafe() {
-        near(access, 4, 14, 4, 2, false, StoreyMaker::reception);
-        near(anywhere(), 0, 12, 4, 1, true, StoreyMaker::kitchenette);
-        Side way = turn();
-        rows(way, 4, 2, 2, 2, StoreyMaker::bigTable);
-        rows(way, 3, 1, 1, 1, StoreyMaker::table);
-        plants(60);
-    }
-
     private void common() {
         int area = area();
         if (area < 30) {
@@ -970,8 +1067,8 @@ final class StoreyMaker {
         }
     }
 
-    /** Benches on both sides of a way down the middle, and an altar at the far end from the door. */
-    private void church() {
+    /** Benches or seats on both sides of a way down the middle, and what they look at, an altar or a stage, at the far end from the door. False if they are for a stage and there is no place for that, or none for a seat before it. */
+    private boolean church(boolean along, boolean close, int shift, int across, Group altar, Furniture seat) {
         int x0 = width, x1 = 0, z0 = p.depth(), z1 = 0;
         for (int i = 0; i < size; i++) if (free[i]) {
             x0 = Math.min(x0, i % width);
@@ -979,24 +1076,50 @@ final class StoreyMaker {
             z0 = Math.min(z0, i / width);
             z1 = Math.max(z1, i / width);
         }
-        boolean along = Math.abs(p.frame().ax()) > .7;
         int door = Math.max(access, 0);
         // Everybody looks at the altar.
         Side front = along ? door % width * 2 > x0 + x1 ? Side.WEST : Side.EAST : door / width * 2 > z0 + z1 ? Side.NORTH : Side.SOUTH;
         int end = front == Side.WEST ? x0 : front == Side.EAST ? x1 : front == Side.NORTH ? z0 : z1;
         int seen = Math.clamp(along ? x1 - x0 : z1 - z0, 1, 200);
         int inward = front == Side.WEST || front == Side.NORTH ? 1 : -1;
-        for (int k = 2; k < 14; k++) {
-            int at = end + inward * k, middle = middle(along, at);
-            if (along ? place(at, middle - 1, front.opposite(), 3, 1, StoreyMaker::altar) : place(middle - 1, at, front.opposite(), 3, 1, StoreyMaker::altar)) { end = at; break; }
+        boolean placed = false;
+        for (int k = close ? 0 : 2; k < 14 && !placed; k++) {
+            int at = end + inward * k, middle = middle(along, at) + shift;
+            placed = along ? place(at, middle - across / 2, front.opposite(), across, 1, altar) : place(middle - across / 2, at, front.opposite(), across, 1, altar);
+            if (placed) end = at;
         }
-        for (int k = 4; k < seen - 2; k += 2) for (int side = -1; side <= 1; side += 2) for (int wide = 6; wide >= 2; wide -= 2) {
-            int at = end + inward * k, middle = middle(along, at), from = side < 0 ? middle - 1 - wide : middle + 2, each = wide;
-            Group bench = s -> { for (int c = 0; c < each; c++) s.put(Furniture.CHAIR, c, 0, 0, OUT); };
-            if (along ? place(at, from, front, wide, 1, bench) : place(from, at, front, wide, 1, bench)) break;
+        if (!placed && across > 3) return false;
+        int benches = 0;
+        for (int k = close ? 2 : 4; k < (close ? seen + 1 : seen - 2); k += 2) for (int side = -1; side <= (close ? -1 : 1); side += 2) for (int wide = close ? 9 : 6; wide >= 2; wide -= 2) {
+            // Before a stage that close nobody needs a way down the middle.
+            int at = end + inward * k, middle = middle(along, at) + shift, from = close ? middle - wide / 2 : side < 0 ? middle - 1 - wide : middle + 2, each = wide;
+            Group bench = s -> { for (int c = 0; c < each; c++) s.put(seat, c, 0, 0, OUT); };
+            if (along ? place(at, from, front, wide, 1, bench) : place(from, at, front, wide, 1, bench)) { benches++; break; }
         }
+        if (benches == 0 && across > 3) return false;
         plants(150);
+        return true;
     }
+
+    /** Seats before a stage. In a narrow house the rows go along it, close to the stage, and not where one comes in. */
+    private boolean theatre() {
+        if (theatre(lengthwise(), false, 0)) return true;
+        for (int shift : new int[]{0, 4, -4, 6, -6}) if (theatre(!lengthwise(), true, shift)) return true;
+        return false;
+    }
+
+    /** Puts up all of it, or nothing. */
+    private boolean theatre(boolean along, boolean close, int shift) {
+        short[] bare = cells.clone();
+        boolean[] open = free.clone(), kept = keep.clone();
+        if (church(along, close, shift, 5, Fittings::stage, Furniture.ARMCHAIR)) return true;
+        System.arraycopy(bare, 0, cells, 0, bare.length);
+        System.arraycopy(open, 0, free, 0, size);
+        System.arraycopy(kept, 0, keep, 0, size);
+        return false;
+    }
+
+    private boolean lengthwise() { return Math.abs(p.frame().ax()) > .7; }
 
     /** The middle of the nave where a line crosses it, as few churches stand along the grid. */
     private int middle(boolean along, int line) {
@@ -1079,7 +1202,7 @@ final class StoreyMaker {
     /** Whether no light gets through a block: a wall, or a full shelf. */
     private boolean dim(int i) {
         short cell = cells[size + i];
-        return cell == HomeCell.WALL || HomeCell.element(cell) == Element.FURNITURE && (HomeCell.furniture(cell) == Furniture.GOODS || HomeCell.furniture(cell) == Furniture.RACK);
+        return cell == HomeCell.WALL || HomeCell.element(cell) == Element.FURNITURE && HomeCell.furniture(cell).dark();
     }
 
     private int torch(int i) {
