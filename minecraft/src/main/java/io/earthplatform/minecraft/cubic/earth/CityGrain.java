@@ -47,7 +47,8 @@ final class CityGrain {
     /**
      * The far mesher gives a voxel the block that most of its neighbours show, so that what is strewn over much of a district grows
      * together and swallows the rest. So what there is much of comes in nine kinds that look alike or nearly so, one for each
-     * place of three by three voxels, and no voxel sees the same one twice. A block in several lists has the same place in each. A full block and a double slab look the same.
+     * place of three by three voxels, and no voxel sees the same one twice. A block in several lists has the same place in each. A
+     * full block and a double slab look the same.
      */
     private static final BlockState[] PAVED = nine(SMOOTH_STONE, ANDESITE_SLAB, LIGHT_GRAY_CONCRETE_POWDER, LIGHT_GRAY_WOOL, SMOOTH_STONE_SLAB, LODESTONE, CLAY, ANDESITE, POLISHED_DIORITE);
     private static final BlockState[] GRAY = nine(LIGHT_GRAY_CONCRETE, ANDESITE_SLAB, POLISHED_ANDESITE, LIGHT_GRAY_WOOL, COBBLESTONE_SLAB, COBBLESTONE, POLISHED_ANDESITE_SLAB, ANDESITE, STONE);
