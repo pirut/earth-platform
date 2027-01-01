@@ -42,7 +42,7 @@ import javax.management.openmbean.CompositeData;
  * whenever they next gain an entry. That costs little, so signs that may be mistaken are enough for it,
  * and nobody is told. But a full heap is none of them by itself: while a new place is made, garbage fills a 4 GB
  * heap every few seconds. It is one once nothing has shown for {@link #FULL_NANOS} that much of it is garbage
- * (less than {@link #LOW} in use). A heap that fills with things in use cannot wait for that: several collections in a row
+ * (less than {@link #LOW} in use). A heap that fills with things in use cannot wait for that: several collections
  * that each leave much more than the one before, up to the last reserve, are a reason at once (see {@link Climb}). Being
  * careful lasts at least {@link #HOLD_NANOS}, as the room its own trimming makes does not show that memory is plentiful.
  *
@@ -68,9 +68,10 @@ public final class MemoryPressure {
      */
     static final long FULL_NANOS = 10_000_000_000L;
     static final int FULL_COLLECTIONS = 4;
-    /** Collections in a row that must each have left more than the one before, and by what share of the heap. See {@link Climb}. */
+    /** Collections that must each have left more than the one before, by what share of the heap, and within what time. See {@link Climb}. */
     static final int CLIMBS = 4;
-    static final double CLIMB_SHARE = 0.025;
+    static final double CLIMB_SHARE = 0.02;
+    static final long CLIMB_NANOS = 15_000_000_000L;
     private static final long LOOK_MS = 500;
     /**
      * Looks in a row above {@link #HIGH} that are a reason to be careful where Java does not tell of the collections: a
@@ -403,7 +404,7 @@ public final class MemoryPressure {
             if (kind == Kind.WHOLE && !whole) return;
             collections++;
             Sign found = kind == Kind.G1 ? span.update((double) used / limit, pauses, collections, now) : Sign.NONE;
-            boolean full = staysFull(used, now), climbs = climb.update(used, most);
+            boolean full = staysFull(used, now), climbs = climb.update(used, most, now);
             Sign sign = Sign.SHORT;
             String why = "";
             if (whole && above(used)) why = ", after a whole-heap collection";
@@ -412,7 +413,7 @@ public final class MemoryPressure {
             else if (found == Sign.SHORT && !reserveGone(used, limit, most)) why = ", after its garbage was taken away";
             // One that made much room shows that garbage had filled the heap, and nothing is short.
             else if (allocationFailed(collector, cause)) sign = (double) used / limit < LOW ? Sign.NONE : Sign.CAREFUL;
-            // What a young collection left is mostly garbage where the game lets go of much, unless one after another leaves more.
+            // What a young collection left is mostly garbage where the game lets go of much, unless several in a short time each left more.
             else sign = found != Sign.NONE || (full || climbs) && reserveGone(used, limit, most) ? Sign.CAREFUL : Sign.NONE;
             if (sign != Sign.NONE) collectionsAtSign = collections;
             take(sign, why, used, limit, most, kind == Kind.WHOLE, true, now, log);
@@ -584,20 +585,23 @@ public final class MemoryPressure {
     }
 
     /**
-     * Whether the heap fills with things in use: {@link #CLIMBS} collections in a row each left at least
-     * {@link #CLIMB_SHARE} of the heap more than the one before. A wave of garbage comes with three collections at most, and the
-     * ones after it leave about as much or less: in none of four recorded flights, with 4 and 8 GB, was there such a climb up
-     * to the last reserve.
+     * Whether the heap fills with things in use: {@link #CLIMBS} collections within {@link #CLIMB_NANOS} each left at least
+     * {@link #CLIMB_SHARE} of the heap more than the one before. Between them there may be some that left about as much, as
+     * garbage arrives too; one that left that share less starts it anew. A wave of garbage mostly comes with fewer steps: what it
+     * gains altogether tells nothing, as one collection can leave half the heap more.
      */
     static final class Climb {
+        private final long[] steps = new long[CLIMBS];
         private long left = -1;
         private int climbs;
 
         /** One collection, and the bytes it left. */
-        boolean update(long used, long most) {
-            climbs = left >= 0 && used - left >= CLIMB_SHARE * most ? climbs + 1 : 0;
+        boolean update(long used, long most, long now) {
+            double step = CLIMB_SHARE * most;
+            if (left < 0 || used - left <= -step) climbs = 0;
+            else if (used - left >= step) steps[climbs++ % CLIMBS] = now;
             left = used;
-            return climbs >= CLIMBS;
+            return climbs >= CLIMBS && now - steps[climbs % CLIMBS] <= CLIMB_NANOS;
         }
     }
 
