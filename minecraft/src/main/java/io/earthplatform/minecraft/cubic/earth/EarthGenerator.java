@@ -29,6 +29,7 @@ import io.earthplatform.geography.globe.UsgsElevation;
 import io.earthplatform.geography.globe.ImagerySource;
 import io.earthplatform.geography.globe.MemoryPressure;
 import io.earthplatform.geography.globe.GlobeProjection;
+import io.earthplatform.geography.globe.HarborWalls;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.RiverMap;
 import io.earthplatform.geography.globe.SurfaceWaterSource;
@@ -143,6 +144,8 @@ public class EarthGenerator extends SurfaceGenerator {
     @Nullable private final RoadMap roads;
     /** Where water goes through under the map's bridges, or null as {@link #roads} is. */
     @Nullable private final BridgeWater bridges;
+    /** Breakwaters and harbour walls, or null as {@link #bridges} is; read with shore v2 alone. */
+    @Nullable private final HarborWalls walls;
     /** The tiles every height is read from: with {@link BareEarth}, the ground under towns in place of their roofs. */
     private final GlobalElevation.Tiles ground;
     private final int[] levelZoom = new int[Far.MAX_LEVEL + 1];
@@ -736,10 +739,12 @@ public class EarthGenerator extends SurfaceGenerator {
         if (this.roads == null) {
             this.ground = bare;
             bridges = null;
+            walls = null;
         } else {
             this.ground = new RoadlessGround(bare, roads, cover, this::lacksCover);
             asIs = bare == bareEarth ? ((RoadlessGround) ground).of(asIs) : ground;
             bridges = new BridgeWater(cover, roads, tiles::tile, this::lacksCover);
+            walls = new HarborWalls(cover, bridges, tiles::tile, this::lacksCover);
         }
         this.climate = climate;
         this.imagery = cover == null ? null : imagery;
@@ -1420,6 +1425,11 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     private void surveyed(GlobalElevation dem, int x, int z, double metres, double[] sample, int voxel, int[] out) {
+        if (harborWall(x, z, voxel)) {
+            out[0] = SEA + HARBOR_WALL;
+            out[1] = DRY;
+            return;
+        }
         if (sample[2] > 0.5 && !mappedShore(x, z, voxel) || offshore(x, z, metres, voxel)) {
             // Water the land cover maps behind the coast, and the detail tiles as land, is a lagoon or bay however
             // the detail reads its surface, a little over sea level or a little under: read either way, half of Lake
@@ -1436,7 +1446,9 @@ public class EarthGenerator extends SurfaceGenerator {
         CoverMemo memo = cover == null ? null : coverMemo.get();
         if (cover != null && bridgeDeck(memo, x, z, voxel)) {
             int surface = bridged(dem, memo, x, z, voxel);
-            if (surface != DRY && !(surface == SEA && causeway(SEA + 0.5 + metres - surface))) {
+            if (surface == SEA && causeway(SEA + 0.5 + metres - surface)) surface = DRY;
+            if (surface == DRY) surface = crumb(dem, memo, x, z, voxel);
+            if (surface != DRY) {
                 out[0] = surface == SEA ? lagoonBed(x, z, metres, voxel) : surface - inlandLakeDepth(x, z, surface, voxel);
                 out[1] = surface;
                 return;
@@ -2356,6 +2368,63 @@ public class EarthGenerator extends SurfaceGenerator {
                 (px, pz) -> waterLevel(dem, memo, px, pz, voxel));
     }
 
+    /** Blocks of ground that the largest crumb of a cleared deck covers ({@link #crumb}). */
+    private static final int CRUMB = 24;
+    /** What {@link #deck} says of a column with no deck that is cleared: water, land that never was one, or deck that stands. */
+    private static final int NO_LAND = Integer.MIN_VALUE + 1, NO_DECK = Integer.MIN_VALUE + 2, STANDS = Integer.MIN_VALUE + 3;
+
+    /**
+     * Surface of the water round a crumb of a cleared deck, or {@link #DRY}, in worlds with shore v2. The rays of {@link #bridged}
+     * miss a column here and there, and specks of one or a few stood in open water. A crumb is deck alone, no more than
+     * {@value #CRUMB} blocks of it that hang together, with cleared deck beside it. It is judged whole: each of its columns goes, or none.
+     * Far voxels bigger than that show larger pieces, and keep them.
+     */
+    private int crumb(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel) {
+        EarthShoreV2 coast = shoreV2(voxel);
+        GeoPoint here = coast == null || voxel * voxel > CRUMB ? null : grid.tryGeographic(x + 0.5, z + 0.5);
+        // In the midst of a town, where most built-up columns are, there is no water to stand in.
+        if (here == null || coast.oneSided(cover, here.latitude(), here.longitude(), coverOverview(x, z, voxel))) return DRY;
+        int most = CRUMB / (voxel * voxel), count = 1, surface = DRY;
+        int[] xs = new int[most + 1], zs = new int[most + 1];
+        xs[0] = x;
+        zs[0] = z;
+        for (int k = 0; k < count; k++) for (int b = -1; b <= 1; b++) next: for (int a = -1; a <= 1; a++) {
+            int px = xs[k] + a * voxel, pz = zs[k] + b * voxel;
+            for (int n = 0; n < count; n++) if (xs[n] == px && zs[n] == pz) continue next;
+            int deck = deck(dem, memo, px, pz, voxel);
+            if (deck == NO_DECK) return DRY;
+            if (deck == STANDS) {
+                if (count == most) return DRY;
+                xs[count] = px;
+                zs[count++] = pz;
+            } else if (deck != NO_LAND) surface = surface == DRY ? deck : Math.min(surface, deck);
+        }
+        return surface;
+    }
+
+    /** The surface of the water a column's deck is cleared to by {@link #bridged}, or {@link #NO_LAND}, {@link #NO_DECK} or {@link #STANDS}. */
+    private int deck(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel) {
+        if (memo.deckKeys == null) {
+            memo.decks = new int[COVER_MEMO_SIZE];
+            Arrays.fill(memo.deckKeys = new long[COVER_MEMO_SIZE], -1L);
+        }
+        long key = coverKey(x, z, voxel);
+        int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
+        if (memo.deckKeys[slot] == key) return memo.decks[slot];
+        long mark = lackMark();
+        int code = cover(memo, x, z, voxel), deck;
+        if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA || bridges != null && underDeck(x, z, voxel)) deck = NO_LAND;
+        else if (!bridgeDeck(memo, x, z, voxel) || harborWall(x, z, voxel)) deck = NO_DECK;
+        else {
+            deck = bridged(dem, memo, x, z, voxel);
+            if (deck == DRY || deck == SEA && causeway(SEA + 0.5 + dem.sample(x + 0.5, z + 0.5, new double[3]) - deck)) deck = STANDS;
+        }
+        if (lackMark() != mark) return deck;
+        memo.deckKeys[slot] = key;
+        memo.decks[slot] = deck;
+        return deck;
+    }
+
     /**
      * The water under a bridge the map has here, and its bed, or false: the lowest of the water that lies straight along the
      * deck's own ground in eight directions, or else that of the nearest. However wide the crossing and whatever its decks are
@@ -2412,15 +2481,37 @@ public class EarthGenerator extends SurfaceGenerator {
         // Nearly no column is near one, and the warp is what takes the time.
         GeoPoint here = grid.tryGeographic(x + 0.5, z + 0.5);
         if (here != null && !bridges.mayOpen(here.latitude(), here.longitude(), overview)) return false;
+        GeoPoint at = coverPixel(x, z, voxel, metresPerBlock, overview);
+        return at != null && bridges.opens(at.latitude(), at.longitude(), overview);
+    }
+
+    /** A place in the very pixel {@link #coverAt} reads for a point, or null off the world. */
+    @Nullable private GeoPoint coverPixel(double x, double z, int voxel, double metresPerBlock, int overview) {
         GeoPoint at = grid.tryGeographic(warpCoverX(x, z, voxel, metresPerBlock) + 0.5, warpCoverZ(x, z, voxel, metresPerBlock) + 0.5);
-        if (at == null) return false;
+        if (at == null) return null;
         EarthShoreV2 coast = shoreV2(voxel);
         if (coast != null && !coast.oneSided(cover, at.latitude(), at.longitude(), overview)) {
             double[] pixel = coastPixel(coast, x + 0.5, z + 0.5, overview, cover.code(at.latitude(), at.longitude(), overview));
-            if (pixel != null) return bridges.opens(pixel[0], pixel[1], overview);
+            if (pixel != null) return new GeoPoint(pixel[0], pixel[1]);
         }
-        return bridges.opens(at.latitude(), at.longitude(), overview);
+        return at;
     }
+
+    /** Blocks over the sea that the top of a breakwater or harbour wall stands. */
+    static final int HARBOR_WALL = 2;
+
+    /** Whether a column is a breakwater's, a harbour wall's or a pier's ({@link HarborWalls}): bare stone of one height. */
+    private boolean harborWall(int x, int z, int voxel) {
+        if (walls == null || shoreV2(voxel) == null || !near(wallCells, x, z, voxel, HarborWalls.LAST_OVERVIEW, walls::mayHold)) return false;
+        double metresPerBlock = grid.groundMetresPerBlock(x, z);
+        int overview = overview(metresPerBlock, voxel);
+        if (overview > HarborWalls.LAST_OVERVIEW) return false;
+        GeoPoint at = coverPixel(x, z, voxel, metresPerBlock, overview);
+        return at != null && walls.holds(at.latitude(), at.longitude(), overview);
+    }
+
+    /** By cells of {@link #near}, whether a harbour wall may lie in one. */
+    private final HydroCache<Byte> wallCells = new HydroCache<>(1 << 14);
 
     /** By cells of {@link #bridgesNear}, whether the map's bridges may have water in one, for voxels of a size: 0 or 1. */
     private final HydroCache<Byte> bridgeCells = new HydroCache<>(1 << 14);
@@ -2429,26 +2520,31 @@ public class EarthGenerator extends SurfaceGenerator {
      * Whether the map's bridges and causeways may have water at a column or some pixels from it. Nearly nowhere, and the shore
      * rays ask it for column after column: so once for a cell of eight voxels or more, with nothing projected for a column.
      */
-    private boolean bridgesNear(int x, int z, int voxel) {
+    private boolean bridgesNear(int x, int z, int voxel) { return near(bridgeCells, x, z, voxel, BridgeWater.LAST_OVERVIEW, bridges::mayOpen); }
+
+    /** Whether something the map or the land cover has as far as the {@code coarsest} overview may lie in a box of the globe, or some pixels from it. */
+    @FunctionalInterface private interface InBox { boolean any(double south, double west, double north, double east, int overview); }
+
+    private boolean near(HydroCache<Byte> cells, int x, int z, int voxel, int coarsest, InBox what) {
         int level = Integer.numberOfTrailingZeros(voxel), shift = Math.max(7, level + 3), cx = x >> shift, cz = z >> shift;
         long key = (long) level << 58 | (cx & 0x1FFFFFFFL) << 29 | cz & 0x1FFFFFFFL;
-        Byte known = bridgeCells.get(key);
+        Byte known = cells.get(key);
         if (known != null) return known != 0;
         long mark = lackMark();
-        boolean near = bridgesIn(cx << shift, cz << shift, 1 << shift, voxel);
-        if (lackMark() == mark) bridgeCells.put(key, (byte) (near ? 1 : 0));
+        boolean near = within(cx << shift, cz << shift, 1 << shift, voxel, coarsest, what);
+        if (lackMark() == mark) cells.put(key, (byte) (near ? 1 : 0));
         return near;
     }
 
-    private boolean bridgesIn(int x, int z, int width, int voxel) {
+    private boolean within(int x, int z, int width, int voxel, int coarsest, InBox what) {
         double south = 90, north = -90, west = 180, east = -180;
-        int first = BridgeWater.LAST_OVERVIEW + 1, last = 0;
+        int first = coarsest + 1, last = 0;
         for (int j = 0; j <= 2; j++) for (int i = 0; i <= 2; i++) {
             int overview = overview(grid.groundMetresPerBlock(x + i * width / 2, z + j * width / 2), voxel);
             first = Math.min(first, overview);
             last = Math.max(last, overview);
         }
-        if (first > BridgeWater.LAST_OVERVIEW) return false;
+        if (first > coarsest) return false;
         for (int j = 0; j <= 2; j++) for (int i = 0; i <= 2; i++) {
             GeoPoint at = grid.tryGeographic(x + i * width / 2.0, z + j * width / 2.0);
             if (at == null) return true;
@@ -2461,8 +2557,8 @@ public class EarthGenerator extends SurfaceGenerator {
         if (east - west > 90) return true;
         // Some room, as a cell's edges are not straight in every projection.
         double up = (north - south) / 8, over = (east - west) / 8;
-        for (int overview = first; overview <= Math.min(last, BridgeWater.LAST_OVERVIEW); overview++)
-            if (bridges.mayOpen(south - up, west - over, north + up, east + over, overview)) return true;
+        for (int overview = first; overview <= Math.min(last, coarsest); overview++)
+            if (what.any(south - up, west - over, north + up, east + over, overview)) return true;
         return false;
     }
 
@@ -3285,6 +3381,9 @@ public class EarthGenerator extends SurfaceGenerator {
         /** {@link #lakeLevel}'s answers by column, allocated only in worlds whose lakes have one level each. */
         long[] levelKeys;
         int[] levels;
+        /** {@link #deck}'s answers by column, allocated once it is asked. */
+        long[] deckKeys;
+        int[] decks;
         /** The highest lake with one level the last {@link #shore} found, or {@link #DRY}. */
         int shoreHeld = DRY;
         /** {@link #marginAt}'s answers, by {@link #coverKey}: they hang on nothing but land cover. */
@@ -7705,7 +7804,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private Surface columnSurface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
         Surface made = climateSurface(x, z, y, water, slope, voxel, imageryGround);
         EarthIslands.Flora flora = water != DRY ? EarthIslands.Flora.NONE : island(x, z);
-        if (flora == EarthIslands.Flora.NONE) return made;
+        if (flora == EarthIslands.Flora.NONE || harborWall(x, z, voxel)) return made;
         Local local = local(x, z, y);
         if (local == null) return made;
         double[] mix = forestMix.get();
@@ -7794,7 +7893,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // Marked before the sand is chosen, so what its beach lacked is remembered with the column too.
         long mark = forestV2 ? lackMark() : 0;
         EarthShoreV2 coast = cover == null || water != DRY ? null : shoreV2(voxel);
-        Surface shore = coast == null ? null : coast.surface(x, z, y, slope, voxel);
+        Surface shore = coast == null ? null : harborWall(x, z, voxel) ? new Surface(stonyShore, STONE, STONE, 0, 0, 0, 0, 0, false) : coast.surface(x, z, y, slope, voxel);
         if (!forestV2) return shore != null ? shore : mappedSurface(x, z, y, water, slope, voxel, imageryGround);
         ColumnMemo memo = columnMemo.get();
         memo.cleared = memo.dwarfPines = false;
@@ -10773,7 +10872,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (reliefV2) appendStamp(stamp, "relief=" + (reliefV3 ? RELIEF_V3 : RELIEF_V2));
         else if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
         // The number after v2 goes up with every change to its look until it is released: saved far terrain is made again.
-        if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 != null ? SHORE_V2 + ".4" : SHORE_V1));
+        if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 != null ? SHORE_V2 + ".6" : SHORE_V1));
         if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
         if (islandPlants) appendStamp(stamp, "islandPlants=" + ISLAND_PLANTS_V1);
         if (lakeLevels != null) appendStamp(stamp, "hydrology=" + HYDROLOGY_V4);
