@@ -272,26 +272,31 @@ public final class HomePlanner {
         for (int step : site.step) {
             int cell = at + step;
             if (!site.inside[cell]) continue;
-            if (walled(divided[floor].layout, divided[floor].stairs, floor, cell)) high = Math.max(high, 0);
-            else high = Math.max(high, used(floor, cell) ? site.clear(floor, cell) : partition(floor, cell) ? 0 : -1);
+            Layout layout = divided[floor].layout;
+            Stairs stairs = divided[floor].stairs;
+            if (used(layout, stairs, floor, cell) && !walled(layout, stairs, floor, cell)) high = Math.max(high, site.clear(floor, cell));
+            else if (!niche(layout, floor, cell) || partition(layout, stairs, floor, cell)) high = Math.max(high, 0);
         }
         return high;
     }
 
     /** Whether a free block belongs to a room or to stairs, or is a niche beside such a block. */
-    private boolean used(int floor, int cell) {
-        if (lived(floor, cell)) return true;
-        for (int step : site.step) if (site.inside[cell + step] && lived(floor, cell + step)) return true;
+    private boolean used(Layout layout, Stairs stairs, int floor, int cell) {
+        if (lived(layout, stairs, floor, cell)) return true;
+        for (int step : site.step) if (site.inside[cell + step] && lived(layout, stairs, floor, cell + step)) return true;
         return false;
     }
 
     /** Whether a niche ends at an inner wall with a room or stairs on its other side. */
-    private boolean partition(int floor, int cell) {
-        for (int step : site.step) if (site.inside[cell + step] && used(floor, cell + step)) return true;
+    private boolean partition(Layout layout, Stairs stairs, int floor, int cell) {
+        for (int step : site.step) if (site.inside[cell + step] && used(layout, stairs, floor, cell + step)) return true;
         return false;
     }
 
-    private boolean lived(int floor, int cell) { return divided[floor].layout.room[cell] >= 0 || Stairs.taken(divided[floor].stairs.use[floor][cell]); }
+    private boolean lived(Layout layout, Stairs stairs, int floor, int cell) { return layout.room[cell] >= 0 || Stairs.taken(stairs.use[floor][cell]); }
+
+    /** Whether a block is too low to stand in, but has a window that light could come in by. */
+    private boolean niche(Layout layout, int floor, int cell) { return site.low(floor, cell) && layout.window(cell); }
 
     private HomePlan.Reason divide() {
         flooded = new boolean[site.size];
@@ -452,9 +457,10 @@ public final class HomePlanner {
         return best;
     }
 
-    /** Whether an inner wall stands in a block, or what is too low to stand in. A door may still go through it. */
+    /** Whether an inner wall stands in a block, or what is too low to stand in, but for a niche before a window that {@link #behind} counts. A door may still go through it. */
     private boolean walled(Layout layout, Stairs stairs, int floor, int cell) {
-        return layout.room[cell] < 0 && (!site.inside[cell] || !Stairs.taken(stairs.use[floor][cell])) && !(site.low(floor, cell) && layout.window(cell));
+        return !site.inside[cell] || !lived(layout, stairs, floor, cell) && !(niche(layout, floor, cell)
+                && (used(layout, stairs, floor, cell) || partition(layout, stairs, floor, cell)));
     }
 
     private void writeWalls(Layout layout, Stairs stairs, int floor) {
@@ -464,7 +470,7 @@ public final class HomePlanner {
             int cell = (i / shape.width + 1) * site.stride + i % shape.width + 1;
             int room = layout.room[cell];
             if (room >= 0) rooms[floor * plane + i] = (byte) (layout.type[room].ordinal() + 1);
-            // Under a slope the shell stays over the ceiling, and what is too low to stand in is wall but for the niche of a window.
+            // Under a slope the shell stays over the ceiling, and what is too low to stand in is wall but for the niche of a window by a room.
             int top = site.clear(floor, cell);
             boolean wall = walled(layout, stairs, floor, cell);
             for (int h = 1; h < height; h++) put(floor, h, cell, h > top ? HomeCell.EMPTY : wall && (h >= 3 || !layout.gap[cell]) ? HomeCell.WALL : HomeCell.AIR);

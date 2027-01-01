@@ -413,24 +413,28 @@ final class CityHome {
      * Glass for a storey in the roof that gets none from the grid of the front: in the middle of each gable, or if none is high enough, in the
      * middle of the walls under the eaves.
      */
-    private static void middle(CityBuilding.Slice[] columns, boolean[] taken, int[] lids, int[] glass, int wide, int floor, int height, java.util.function.IntPredicate hidden) {
-        int[] tops = new int[columns.length];
+    private static void middle(CityBuilding.Slice[] columns, boolean[] taken, int[] lids, int[] glass, int wide, int floor, int height, java.util.function.IntUnaryOperator shade) {
+        int[] tops = new int[columns.length], shaded = new int[columns.length];
         java.util.Arrays.fill(tops, OUT);
         int best = OUT;
         for (int i = 0; i < columns.length; i++) {
             CityBuilding.Slice s = columns[i];
             if (s == null || taken[i] || lids[i] != OUT || s.corner() || s.face() < 0 || s.chimney()) continue;
             int high = behind(lids, i, wide);
-            if (high <= floor + 1 || hidden.test(i)) continue;
+            if (high <= floor + 1) continue;
             // The block under the slope stays one of the wall.
-            best = Math.max(best, tops[i] = Math.min(Math.min(floor + height, high), Math.max(s.eave(), s.roof() - 1)) - 1);
+            int top = Math.min(Math.min(floor + height, high), Math.max(s.eave(), s.roof() - 1)) - 1;
+            if (top <= floor) continue;
+            shaded[i] = shade.applyAsInt(i);
+            while (top > floor && (shaded[i] >> top - floor & 1) != 0) top--;
+            if (top > floor) best = Math.max(best, tops[i] = top);
         }
         int from = Math.min(best, floor + 2);
         if (from <= floor) return;
         java.util.Map<Integer, Double> ends = new java.util.HashMap<>();
         for (int i = 0; i < columns.length; i++) if (tops[i] >= from) ends.merge(columns[i].face(), columns[i].end(), Math::max);
         for (int i = 0; i < columns.length; i++) if (tops[i] >= from && columns[i].end() > ends.get(columns[i].face()) - 1)
-            for (int y = from; y <= tops[i]; y++) glass[i] |= 1 << y - floor;
+            for (int y = from; y <= tops[i]; y++) glass[i] |= 1 << y - floor & ~shaded[i];
     }
 
     /** @param roofed whether the highest storey may reach up into the roof */
@@ -489,7 +493,7 @@ final class CityHome {
         if (loft) {
             int last = floors - 1, floor = home.bottom() + levels[last];
             boolean lit = false;
-            java.util.function.IntPredicate hidden = i -> hidden(home, lots, columns, i, x0, z0, wide, levels, heights) > last;
+            java.util.function.IntUnaryOperator shade = i -> shade(home, lots, columns, i, x0, z0, wide, floor, heights[last]);
             for (int i = 0; i < columns.length; i++) {
                 CityBuilding.Slice s = columns[i];
                 if (s == null || taken[i] || lids[i] != OUT) continue;
@@ -498,10 +502,10 @@ final class CityHome {
                 int high = behind(lids, i, wide);
                 for (int h = 1; h < heights[last] && floor + h < high; h++) if (s.glass(floor + h, true)) glass[i] |= 1 << h;
                 // A pane against the house next door lets no light in.
-                if (glass[i] != 0 && hidden.test(i)) glass[i] = 0;
+                if (glass[i] != 0) glass[i] &= ~shade.applyAsInt(i);
                 lit |= glass[i] != 0;
             }
-            if (!lit) middle(columns, taken, lids, glass, wide, floor, heights[last], hidden);
+            if (!lit) middle(columns, taken, lids, glass, wide, floor, heights[last], shade);
         }
         for (int i = 0; i < columns.length; i++) {
             int x = x0 + i % wide, z = z0 + i / wide;
@@ -556,6 +560,32 @@ final class CityHome {
             if (floors <= 0) return 0;
         }
         return floors;
+    }
+
+    /**
+     * The blocks over a floor, as bits, at which every outer side of a wall block has a wall of another building right against it. Only outlines
+     * and roofs count, never what is planned in there, so it is the same for each of two homes and from afar.
+     */
+    private static int shade(CityBuilding home, List<Lot> lots, CityBuilding.Slice[] columns, int i, int x0, int z0, int wide, int floor, int height) {
+        int all = (1 << height) - 1;
+        for (int step : new int[]{-wide, -1, 1, wide}) {
+            int n = i + step, x = x0 + n % wide, z = z0 + n / wide, side = 0;
+            if (columns[n] != null) continue;
+            for (Lot other : lots) {
+                if (x + .5 < other.west || x + .5 > other.east || z + .5 < other.north || z + .5 > other.south) continue;
+                // A surveyed tower stands as its parts, which can leave some of its outline free.
+                List<CitySource.Building> parts = home.terrain().parts(other.building);
+                for (CitySource.Building part : parts.isEmpty() ? List.of(other.building) : parts) {
+                    CityBuilding.Slice wall = home.terrain().building(part, home.seed).column(x + .5, z + .5, 1);
+                    if (wall == null || home.terrain().cleared(x, z, wall.roof())) continue;
+                    // Its foundation goes down to the ground, but what starts higher up is open below.
+                    for (int h = 0; h < height; h++) if (floor + h <= wall.roof() && (wall.grounded() || floor + h >= wall.bottom())) side |= 1 << h;
+                }
+            }
+            all &= side;
+            if (all == 0) break;
+        }
+        return all;
     }
 
     /** A building nearby and its bounds, which rule most questions out at once. */
