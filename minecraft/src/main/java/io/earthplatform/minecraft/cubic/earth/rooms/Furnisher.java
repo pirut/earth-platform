@@ -482,7 +482,7 @@ final class Furnisher {
             write(Furniture.BED, at + site.step[facing.right().ordinal()], facing);
         } else {
             twin = false;
-            placed = place(Furniture.BED, 0);
+            placed = place(Furniture.BED, 0) || must(Furniture.BED, 0);
         }
         if (!placed) return;
         int pillow = at, right = site.step[facing.right().ordinal()];
