@@ -224,14 +224,14 @@ class CityRoomsPlanningTest {
             Town town = new Town();
             town.arrived.countDown();
             town.kept = new RoomPlans(RoomPlans.LIMIT);
-            Building mapped = new Building(302, List.of(new double[]{0,0, 90,0, 90,60, 0,60}), 60, 0, "", null, use);
+            Building mapped = new Building(302, List.of(new double[]{0,0, 90,0, 90,60, 0,60}), 80, 0, "", null, use);
             CityBuilding tower = new CityBuilding(mapped, 1234, town);
             CityPlan plan = CompletableFuture.supplyAsync(() -> CityPlan.build(32, 16, 1, town, new CitySource.Features(List.of(mapped), List.of()), b -> tower)).join();
-            for (int y = 64; y < 128; y += 16) {
+            for (int y = 64; y < 144; y += 16) {
                 int from = y;
                 // From the ninth storey on they share the plans of those below.
                 if (from < 96) assertThrowsExactly(MissingTerrainException.class, () -> plan.rooms(from, from + 15), "nobody has planned these storeys");
-                else try { plan.rooms(from, from + 15); } catch (MissingTerrainException later) { assertEquals(112, from, "only the highest storey is one of its own"); }
+                else try { plan.rooms(from, from + 15); } catch (MissingTerrainException later) { assertEquals(128, from, "only the highest storeys, and the one under a setback, are some of their own"); }
                 town.work();
                 CityRooms rooms = plan.rooms(from, from + 15).getFirst();
                 long before = rooms.storeys.bytes();
@@ -240,7 +240,7 @@ class CityRoomsPlanningTest {
                 assertTrue(town.jobs.isEmpty());
                 assertEquals(rooms.bytes(), town.kept.awaitedBytes(), "what came later is counted too");
             }
-            assertDoesNotThrow(() -> plan.rooms(64, 127), "all of them stay");
+            assertDoesNotThrow(() -> plan.rooms(64, 143), "all of them stay");
             assertEquals(1, town.plans.get());
         }
     }
