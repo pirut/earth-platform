@@ -42,11 +42,11 @@ final class SydneyOperaHouseModel {
 
     static LandmarkModel whole() {
         Builder b = new Builder(-115, 71, 0, HEIGHT, -151, 79);
-        int granite = b.matter(Matter.of(Blocks.WHITE_TERRACOTTA, Blocks.WHITE_TERRACOTTA, 2)), window = b.matter(Blocks.BROWN_TERRACOTTA);
+        // The far view takes terracotta for ground, but no other block has this pale pink, and round the podium there is only its own paving.
+        int granite = b.matter(Matter.of(Blocks.WHITE_TERRACOTTA, Blocks.WHITE_TERRACOTTA, 2)), window = b.matter(Matter.of(Blocks.BROWN_TERRACOTTA, Blocks.SOUL_SOIL, 1));
         int tile = b.matter(Matter.of(Blocks.SMOOTH_QUARTZ, Blocks.SMOOTH_QUARTZ, 12)), rib = b.matter(Matter.of(Blocks.WHITE_CONCRETE, Blocks.SMOOTH_QUARTZ, 12));
         // Bronze-tinted panes that are dark by day, as there is less light behind them than before them. The bars between are
-        // hardly wider than the edge of a pane, which draws the upright ones. From afar all of it is the one
-        // dark bronze these two make together, of a block that the far view does not take for ground as it does terracotta.
+        // hardly wider than the edge of a pane, which draws the upright ones. From afar all of it is the one dark bronze these two make together.
         int glass = b.matter(Matter.of(Blocks.BROWN_STAINED_GLASS, Blocks.SOUL_SOIL, 1)), hall = b.matter(Matter.of(Blocks.GRAY_TERRACOTTA, Blocks.SOUL_SOIL, 1));
         int paving = b.matter(Blocks.SMOOTH_STONE), wall = b.matter(Blocks.STONE_BRICKS);
         // A sea wall one block over the paving on every side but the land's.

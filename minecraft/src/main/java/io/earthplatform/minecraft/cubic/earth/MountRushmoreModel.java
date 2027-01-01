@@ -51,7 +51,7 @@ final class MountRushmoreModel {
      * larger ones that would be half a face. Neither changes where the stone is.
      */
     private static void afar(Builder b) {
-        int gap = b.matter(Matter.thin(Blocks.STONE, Blocks.STONE, 1, 1)), eye = b.matter(Matter.thin(Blocks.POLISHED_ANDESITE, Blocks.POLISHED_ANDESITE, 1, 1));
+        int gap = b.matter(Matter.thin(Blocks.STONE, Blocks.COBBLESTONE, 1, 1)), eye = b.matter(Matter.thin(Blocks.POLISHED_ANDESITE, Blocks.POLISHED_ANDESITE, 1, 1));
         for (int i = 1; i < HEADS.length; i++) {
             double x = (HEADS[i-1][0] + HEADS[i][0])/2, z = wall(x), front = Math.max(HEADS[i-1][1], HEADS[i][1]) + 4, low = CHIN - 1, high = CHIN + HEAD - 3.5;
             // As far out as the cheek of the one that stands further forward, or that would hide it.

@@ -122,8 +122,10 @@ final class Landmarks {
     }
 
     /** What stands in one column of cells, or null if no landmark is near it. */
-    @Nullable Stamp stamp(int x0, int z0, int step, Ground ground) {
-        Stamp out = null;
+    @Nullable Stamp stamp(int x0, int z0, int step, Ground ground) { return stamp(null, x0, z0, step, ground); }
+
+    /** The same, added to what others have there. */
+    @Nullable Stamp stamp(@Nullable Stamp out, int x0, int z0, int step, Ground ground) {
         for (Placed p : placed) if (p.near(x0, z0, 16*step)) {
             if (out == null) out = new Stamp(x0, z0, step);
             p.stamp(p.settled(ground), out);
@@ -134,6 +136,20 @@ final class Landmarks {
     /** Whether a landmark fills one block's column. */
     boolean fills(int x, int z, Ground ground) {
         for (Placed p : placed) if (p.near(x, z, 1) && p.shape(p.settled(ground), x, z, 1) != Shape.NONE) return true;
+        return false;
+    }
+
+    /** Whether part of a landmark is where somebody on the ground would have their feet or head, and it is not only far over them. */
+    boolean stands(int x, int z, Ground ground) {
+        for (Placed p : placed) if (p.near(x, z, 1)) {
+            Seat seat = p.settled(ground);
+            Shape shape = p.shape(seat, x, z, 1);
+            if (shape == Shape.NONE) continue;
+            double floor = p.mark.model().get().floor;
+            int over = seat.y - (int) floor + shape.top - ground.land(x, z);
+            // Over lower ground its foot goes on down to it.
+            if (shape.has(over-1) || shape.has(over-2) || shape.bottom() <= floor && over > shape.rows.size()) return true;
+        }
         return false;
     }
 
@@ -396,7 +412,7 @@ final class Landmarks {
                 // The stamp puts the lowest row at the seat, and in these that is not what is level with the ground.
                 case LEVEL -> new Seat(x, z, level(land) + 1 + (int) mark.model().get().floor);
                 // What is square to the compass and alike on both sides of its middle comes out even if that is the middle of a block.
-                case FLOOR -> new Seat(Math.floor(x) + .5, Math.floor(z) + .5, land.land((int) Math.floor(x), (int) Math.floor(z)) + 1 + (int) mark.model().get().floor);
+                case FLOOR, MAST -> new Seat(Math.floor(x) + .5, Math.floor(z) + .5, land.land((int) Math.floor(x), (int) Math.floor(z)) + 1 + (int) mark.model().get().floor);
                 case LEDGE -> new Seat(x, z, land.land((int) Math.floor(x), (int) Math.floor(z)) + 1 + (int) mark.model().get().floor);
                 case GROUND -> {
                     boolean square = mark.bearing() == 0;
@@ -448,7 +464,11 @@ final class Landmarks {
                 Shape shape = shape(seat, cellX, cellZ, step);
                 if (shape == Shape.NONE) continue;
                 double dx = cellX + step*.5 - seat.x, dz = cellZ + step*.5 - seat.z, mx = dx*ix + dz*iz, mz = dx*jx + dz*jz;
-                Column made = new Column(shape, seat.y - (int) floor + shape.top, step, shape.bottom() <= floor, mark.footing().cuts && !model.lies.has(mx, mz), model.yard.at(mx, mz), null);
+                boolean grounded = shape.bottom() <= floor, airy = !grounded && mark.footing() == Landmark.Footing.MAST;
+                int top = seat.y - (int) floor + shape.top;
+                // The cell is not lowered for its sake, so it goes in the nearest voxels.
+                if (airy && step > 1) top = Math.floorDiv(top + 1 + (step >> 1), step)*step - 1;
+                Column made = new Column(shape, top, step, grounded, mark.footing().cuts && !model.lies.has(mx, mz), airy, model.yard.at(mx, mz), null);
                 // Two that overlap: the higher one, whatever the order of the table.
                 if (out.cells[i] == null || made.top > out.cells[i].top) out.cells[i] = made;
             }
@@ -902,17 +922,20 @@ final class Landmarks {
         final boolean grounded;
         /** Whether ground that lies higher makes way for it. */
         final boolean cuts;
+        /** Whether it is far over everything here, which stays just as it would be without it. */
+        final boolean airy;
         /** What {@link LandmarkModel.Yard} says of it. */
         private final double yard;
         /** What a path that crosses a yard is made of. */
         @Nullable private final BlockState path;
 
-        private Column(Shape shape, int top, int step, boolean grounded, boolean cuts, double yard, @Nullable BlockState path) {
+        private Column(Shape shape, int top, int step, boolean grounded, boolean cuts, boolean airy, double yard, @Nullable BlockState path) {
             this.shape = shape;
             this.top = top;
             this.step = step;
             this.grounded = grounded;
             this.cuts = cuts;
+            this.airy = airy;
             this.yard = yard;
             this.path = path;
             low = top+1 - shape.rows.size()*step;
@@ -925,11 +948,11 @@ final class Landmarks {
             if (Double.isNaN(yard)) return !cuts && ground >= top ? null : this;
             // A landmark that cuts nothing away only lies on the ground there.
             int to = (int) Math.round(ground + yard*(cuts ? top-ground : Math.max(0, top-ground)));
-            return to == ground ? null : to == top ? this : new Column(shape, to, step, grounded, cuts, yard, null);
+            return to == ground ? null : to == top ? this : new Column(shape, to, step, grounded, cuts, airy, yard, null);
         }
         boolean yard() { return !Double.isNaN(yard); }
         /** With a path over it. */
-        Column paved(BlockState path) { return new Column(shape, top, step, grounded, cuts, yard, path); }
+        Column paved(BlockState path) { return new Column(shape, top, step, grounded, cuts, airy, yard, path); }
         boolean over(int y) { return row(y) < 0; }
         boolean under(int y) { return row(y) >= shape.rows.size(); }
         /** Where the middle of a voxel ends up once the cell is lowered. */

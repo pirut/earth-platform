@@ -347,7 +347,7 @@ class LandmarksTest {
                 assertEquals(kept, with.walled(x, z), where);
                 assertFalse(without.walled(x, z), where);
                 assertEquals(kept ? 0 : then.grass(), now.grass(), where);
-                assertEquals(kept ? 0 : then.flowers(), now.flowers(), where);
+                if (kept) assertTrue(now.flowers() <= 0, where); else assertEquals(then.flowers(), now.flowers(), where);
                 if (kept) assertFalse(with.pumpkins(x, z), where);
                 else assertEquals(without.pumpkins(x, z), with.pumpkins(x, z), where);
                 assertSame(then.top(), now.top(), where);
@@ -367,6 +367,30 @@ class LandmarksTest {
             double[] p = grid.toBlock(at[0], at[1]);
             assertEquals(at[2] == 1, marks.grounds((int) p[0], (int) p[1]), at[0] + " " + at[1]);
         }
+    }
+
+    /** Woods have mushrooms in their shade, also where no grass grows. A lawn has none, and keeps its trees. */
+    @Test void noMushroomsGrowOnALawn() throws Exception {
+        try (Scene scene = new Scene(LIBERTY, (dx, dz) -> 30, WorldCoverSource.TREE_COVER)) {
+            CityEarthGenerator with = scene.city(true), without = scene.city(false);
+            int then = 0, trees = 0;
+            // Away from the statue, where nothing but the lawn can keep them from growing.
+            for (int cz = (scene.z >> 4) - 12; cz <= (scene.z >> 4) + 12; cz++) for (int cx = (scene.x >> 4) + 8; cx <= (scene.x >> 4) + 13; cx++) {
+                int x = (cx << 4) + 8, z = (cz << 4) + 8, y = without.surfaceY(x, z);
+                if (Math.hypot(x-scene.x, z-scene.z)*with.grid().groundMetresPerBlock(x, z) > LIBERTY.kept() - 20) continue;
+                if (with.placementSurface(x, z, y, Integer.MIN_VALUE, 0).trees() > 0) trees++;
+                for (int cy = y >> 4; cy <= (y >> 4) + 1; cy++) {
+                    assertEquals(0, mushrooms(with.generateZoom(cx, cy, cz)), cx + " " + cy + " " + cz);
+                    then += mushrooms(without.generateZoom(cx, cy, cz));
+                }
+            }
+            assertTrue(then > 20 && trees > 50, then + " mushrooms without it, trees in " + trees + " chunks with it");
+        }
+    }
+    private static int mushrooms(LevelChunkSection section) {
+        int out = 0;
+        for (int i = 0; i < 4096; i++) { BlockState state = section.getBlockState(i & 15, i >> 8, i >> 4 & 15); if (state.is(Blocks.RED_MUSHROOM) || state.is(Blocks.BROWN_MUSHROOM)) out++; }
+        return out;
     }
 
     /** Grass round the moai as far as one can see, though they themselves are asked for no further than 90 m; and no bamboo at the foot of a tower. */
@@ -1622,6 +1646,22 @@ class LandmarksTest {
         }
     }
 
+    /** The same for all that is built, standing or not: grass grows over a terrace that the far view takes for rock. */
+    @Test void nothingBuiltIsOfAGroundBlockFromAfar() {
+        // The rock and the sand that some of them stand on or are cut from are ground. So are the pyramids, which are as they always were.
+        // Round the podium in Sydney there is no grass, only its own paving.
+        Map<String, Set<Block>> ground = Map.of("sydney-opera-house", Set.of(Blocks.WHITE_TERRACOTTA), "christ-the-redeemer", Set.of(Blocks.STONE), "mount-rushmore", Set.of(Blocks.ANDESITE), "great-sphinx", Set.of(Blocks.SANDSTONE, Blocks.SAND));
+        var before = io.earthplatform.minecraft.cubic.client.FarCoverShown.bindGround();
+        try {
+            for (Landmark mark : Landmark.ALL) if (!mark.id().startsWith("pyramid")) {
+                Set<Block> found = new HashSet<>();
+                for (LandmarkModel.Matter matter : mark.model().get().matters) if (io.earthplatform.minecraft.cubic.client.FarCoverShown.ground(matter.far())) found.add(matter.far().getBlock());
+                assertEquals(ground.getOrDefault(mark.id(), Set.of()), found, mark.id());
+            }
+            for (LandmarkModel.Matter matter : Turbines.model(100, 0).matters) assertFalse(io.earthplatform.minecraft.cubic.client.FarCoverShown.ground(matter.far()));
+        } finally { io.earthplatform.minecraft.cubic.TestTags.restore(net.minecraft.core.registries.BuiltInRegistries.BLOCK, before); }
+    }
+
     /** Home at the scale of the place itself, and further north or south, where a block is more of its ground. */
     private static final double[] METRES = {1, 1.15, 1.25, 1.33, 1.4};
     private static MercatorGrid ground(Landmark mark, double metres) { return new MercatorGrid(home(mark).metresPerBlock()*metres); }
@@ -1676,10 +1716,12 @@ class LandmarksTest {
                 for (LandmarkModel.Line line : fine) assertFalse(line.in(metres), mark.id() + " with home at " + home.id() + ", at " + metres);
             }
             for (LandmarkModel.Line line : fine) assertTrue(line.in(1.00001), mark.id());
-            // Those of a W give way to some without slopes, with nothing between the two.
+            // Those of a W give way to some without slopes, with nothing between the two. Its posts do not count.
+            LandmarkModel model = mark.model().get();
+            List<LandmarkModel.Line> own = model.lines.stream().filter(line -> !model.matters.get(line.matter()-1).near().is(Blocks.SMOOTH_STONE)).toList();
             for (double metres = 1.00001; metres < Landmark.COARSEST_GROUND; metres += .01) {
                 double block = metres;
-                assertTrue(mark.model().get().lines.stream().anyMatch(line -> line.in(block)), mark.id() + " at " + block + " m a block");
+                assertTrue(own.stream().anyMatch(line -> line.in(block)), mark.id() + " at " + block + " m a block");
             }
         }
     }
@@ -1892,6 +1934,7 @@ class LandmarksTest {
             assertTrue(layers.get(3).get(key(front, z)).is(Blocks.POLISHED_DIORITE_STAIRS), at + ", his beard");
             assertTrue(layers.get(2).get(key(front-2, z)).is(Blocks.POLISHED_DIORITE), at + ", his hair");
             assertNull(layers.get(4).get(key(front, z)), at + ", nothing under the beard");
+            assertTrue(layers.get(0).values().stream().allMatch(state -> state.is(Blocks.POLISHED_DIORITE) || state.is(Blocks.POLISHED_DIORITE_STAIRS)), at + ", his crown");
         }
     }
 
@@ -1971,7 +2014,7 @@ class LandmarksTest {
                 boolean in = false;
                 for (int right = -80/step; right <= 60/step; right++) {
                     Object[] front = row.get(right);
-                    boolean pale = front != null && (((BlockState) front[1]).is(Blocks.POLISHED_DIORITE) || ((BlockState) front[1]).is(Blocks.SMOOTH_STONE)), gap = front != null && ((BlockState) front[1]).is(Blocks.STONE);
+                    boolean pale = front != null && (((BlockState) front[1]).is(Blocks.POLISHED_DIORITE) || ((BlockState) front[1]).is(Blocks.SMOOTH_STONE)), gap = front != null && ((BlockState) front[1]).is(Blocks.COBBLESTONE);
                     if (front != null && ((BlockState) front[1]).is(Blocks.POLISHED_ANDESITE)) eyes.add(right);
                     if (front != null) assertFalse(((BlockState) front[1]).is(Blocks.DEEPSLATE) || ((BlockState) front[1]).is(Blocks.TUFF), "a dark mark in voxels of " + step);
                     if (pale && !in) runs++;

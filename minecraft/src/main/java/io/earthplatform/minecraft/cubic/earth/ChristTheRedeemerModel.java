@@ -67,7 +67,9 @@ final class ChristTheRedeemerModel {
         b.box(-.6, .6, p+26, p+27, 1.4, 2.4, stone);
         b.figure(0, 0, 2.5, NECK, 0, new Head());
         b.line(0, 0, 0, 0, p, 0, granite, 64);
-        b.line(0, p, 0, 0, p+29.8, 0, stone, 64);
+        // In blocks the crown over his neck is hair, and a voxel of 2 m would take the head for too thin.
+        b.line(0, p, 0, 0, NECK, 0, stone, 64);
+        b.line(0, NECK, 0, 0, p+29.8, 0, stone, 2, 64);
         return b.build();
     }
 
@@ -113,7 +115,8 @@ final class ChristTheRedeemerModel {
     /** Two small terraces with low walls on the rock, with stairs between them and down behind. */
     private static void summit(Builder b) {
         int rock = b.matter(Blocks.STONE), seam = b.matter(Matter.of(Blocks.ANDESITE, Blocks.STONE, 1));
-        int wall = b.matter(Blocks.ANDESITE), paving = b.matter(Matter.of(Blocks.POLISHED_ANDESITE, Blocks.ANDESITE, 1)), railing = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.ANDESITE, 1));
+        // From afar all of it is of a block that is not taken for ground, or the grass beside it would grow over it.
+        int wall = b.matter(Matter.of(Blocks.ANDESITE, Blocks.STONE_BRICKS, 1)), paving = b.matter(Matter.of(Blocks.POLISHED_ANDESITE, Blocks.STONE_BRICKS, 1)), railing = b.matter(Matter.of(Blocks.SMOOTH_STONE, Blocks.STONE_BRICKS, 1));
         // Rough, and wider the farther down, as the summit is.
         b.add(-16, 16, FLOOR, 0, -20, 22, (x, y, z) -> {
             double rough = Math.sin(x*.9 + z*.35)*.7 + Math.sin(z*.8 - x*.45 + 2)*.7 + Math.sin(y*.9 + x*.5)*.4;
