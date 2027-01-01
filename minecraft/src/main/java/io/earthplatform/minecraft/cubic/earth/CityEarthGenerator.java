@@ -581,6 +581,43 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         return new CityPlan.Looks(roofs, onlyFronts != null ? onlyFronts : CityFront.kit(country, p.latitude(), roofs), country);
     }
 
+    /** By square of {@link CityGrain#DISTRICT} blocks. {@link #CUT} where the map ends or jumps within it. */
+    private final HydroCache<CityGrain.District> farDistricts = new HydroCache<>(4096);
+    private static final CityGrain.District CUT = new CityGrain.District(null, false, false, false, false);
+
+    @Override public CityGrain.District district(int x, int z) {
+        if (!regionalRoofs || !streetCities()) return null;
+        int mx = CityGrain.District.middle(x), mz = CityGrain.District.middle(z);
+        long key = (long) mx << 32 | mz & 0xffffffffL;
+        CityGrain.District known = farDistricts.get(key);
+        // A stand-in has only a rough idea of the rain, and nothing is kept of that.
+        boolean guessed = quick() && cityClimate != null;
+        if (known == null) {
+            known = inOnePiece(grid(), mx, mz, CityGrain.DISTRICT / 2) ? CityGrain.District.at(this, mx, mz, true, guessed) : CUT;
+            if (known == CUT || !guessed) farDistricts.put(key, known);
+        }
+        return known != CUT ? known : CityGrain.District.at(this, x, z, false, guessed);
+    }
+
+    /** Whether the map goes on without an edge or a cut from the middle of a square to its corners. */
+    static boolean inOnePiece(io.earthplatform.geography.globe.GlobeProjection grid, int x, int z, int reach) {
+        var middle = grid.tryGeographic(x, z);
+        if (middle == null) return false;
+        double most = 2 * Math.sqrt(2) * reach * grid.groundMetresPerBlock(x, z);
+        for (int i = 0; i < 4; i++) {
+            var corner = grid.tryGeographic(x + (i % 2 * 2 - 1) * reach, z + (i / 2 * 2 - 1) * reach);
+            if (corner == null || apart(middle, corner) > most) return false;
+        }
+        return true;
+    }
+
+    /** Metres between two places, straight through the ground, which is as good for short ways. */
+    private static double apart(io.earthplatform.geography.GeoPoint a, io.earthplatform.geography.GeoPoint b) {
+        double north = Math.toRadians(a.latitude()), other = Math.toRadians(b.latitude()), up = Math.sin(north) - Math.sin(other),
+                round = Math.toRadians(a.longitude() - b.longitude()), across = Math.cos(north) * Math.cos(other) * (2 - 2 * Math.cos(round)), out = Math.cos(north) - Math.cos(other);
+        return 6_371_000 * Math.sqrt(up * up + out * out + across);
+    }
+
     /** A fixed neighbourhood around the lot, independent of the camera, zoom and request order. */
     @Override public int typicalHeight(int x, int z) {
         int west = x & ~127, north = z & ~127;
@@ -1032,6 +1069,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             super.farPreview(level, cx, cz, out);
             job.sampling = false;
             stampDistant(job, cx, cz, out);
+            out.provisional |= job.horizon.provisional();
         } finally { restoreFarJob(job.previous); }
     }
 

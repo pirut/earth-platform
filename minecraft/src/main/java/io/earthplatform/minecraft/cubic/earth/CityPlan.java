@@ -51,6 +51,10 @@ final class CityPlan {
             CityRoofKit roofs = roofs(x, z);
             return roofs == null ? null : new Looks(roofs, fronts(x, z, roofs));
         }
+        /** What far districts are like in the square of the world a place lies in, or null where there are no {@link #roofs}. The same whoever asks. */
+        @Nullable default CityGrain.District district(int x, int z) {
+            return CityGrain.District.at(this, CityGrain.District.middle(x), CityGrain.District.middle(z), true, false);
+        }
         double scale(int x, int z);
         default CityBridges bridges() { return null; }
         /** Landmarks in one column of cells, or null if none is near it, or this world has none. */
@@ -361,7 +365,7 @@ final class CityPlan {
         // An empty square can still be paved, as a court.
         if (streets != null && !(features.buildings().isEmpty() && features.roads().isEmpty() && spans.isEmpty() && shore == null
                 && !streets.centre(x0, z0, step*16) && !streets.plots.any(x0, z0, step*16) && (step > CityStreets.TRACKS || terrain.tracks(x0, z0, step*16).isEmpty()))) {
-            for (int i = 0; i < profiles.length; i++) if (profiles[i] != null && !roads.get(i).bridge()) bend(plan, field, roads.get(i), profiles[i], x0, z0, step, minX, maxX, minZ, maxZ);
+            for (int i = 0; i < profiles.length; i++) if (profiles[i] != null && !roads.get(i).bridge() && (step < 8 || rank(roads.get(i).kind()) >= 5)) bend(plan, field, roads.get(i), profiles[i], x0, z0, step, minX, maxX, minZ, maxZ);
             int[][] entrances = step == 1 ? streets.entrances(x0, z0, target) : null;
             List<Road> sorted = roads;
             CityRoads[] designs = profiles;

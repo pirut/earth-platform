@@ -3669,6 +3669,17 @@ public class EarthGenerator extends SurfaceGenerator {
         return worldCoverAt(x, z, voxel) == WorldCoverSource.BUILT_UP;
     }
 
+    /**
+     * The land cover itself that {@link #isWorldCoverBuiltUp} goes by. Where its server refused the file, what is being made lacks it.
+     *
+     * @param kept whether what is made is kept, and not a quick stand-in
+     */
+    int rawWorldCover(int x, int z, int voxel, boolean kept) {
+        if (cover == null) return WorldCoverSource.NO_DATA;
+        int code = worldCoverAt(x, z, voxel);
+        return code == WorldCoverSource.NO_DATA && kept ? lateCover(x, z, voxel) : code;
+    }
+
     boolean isWorldCoverWater(int ix, int iz, int voxel) { return isWorldCoverWater(coverMemo(), ix, iz, voxel); }
 
     /** Warps cover-sampling coordinates with the fine-voxel jitter shared by {@link #coverAt}, {@link #isWorldCoverWater}, and {@link #warpedCoverPoint}. */

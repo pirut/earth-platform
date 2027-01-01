@@ -561,11 +561,37 @@ class CityPlotsTest {
                     assertTrue(out.provisional, "level " + level + ", " + off);
                     assertFalse(late.farDataReady(level, (cx >> level) + off, cz >> level));
                 }
+                // Farther out a town is drawn by the land cover alone, and it is noted there as well.
+                for (int level = 4; level <= 6; level++) {
+                    mark = late.lackMark();
+                    assertEquals(0, districts(late, level, cx >> level, cz >> level, true).size());
+                    assertNotNull(late.lackedSince(mark), "level " + level);
+                    mark = late.lackMark();
+                    districts(late, level, cx >> level, cz >> level, false);
+                    assertNull(late.lackedSince(mark), "a quick stand-in waits for nothing");
+                    var out = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+                    late.farColumnCompact(level, cx >> level, cz >> level, out);
+                    assertTrue(out.provisional, "level " + level);
+                    assertFalse(late.farDataReady(level, cx >> level, cz >> level));
+                }
                 refused[0] = false;
                 var forget = WorldCoverSource.class.getDeclaredMethod("forgetRefusals");
                 forget.setAccessible(true);
                 forget.invoke(cover);
                 for (int wait = 0; wait < 1000 && Double.isNaN(late.leafy(x, z)); wait++) Thread.sleep(10);
+                for (int level = 4; level <= 6; level++) {
+                    mark = late.lackMark();
+                    var there = districts(late, level, cx >> level, cz >> level, true);
+                    for (int wait = 0; wait < 1000 && there.isEmpty(); wait++) {
+                        Thread.sleep(10);
+                        mark = late.lackMark();
+                        there = districts(late, level, cx >> level, cz >> level, true);
+                    }
+                    assertNull(late.lackedSince(mark), "level " + level);
+                    assertTrue(there.size() > 200, "level " + level + ": " + there.size());
+                    assertEquals(districts(whole, level, cx >> level, cz >> level, true), there);
+                    assertTrue(late.farDataReady(level, cx >> level, cz >> level));
+                }
                 mark = late.lackMark();
                 assertTrue(late.inBuiltUp(x, z, 1));
                 assertEquals(tops(whole, cx, cz + 40), tops(late, cx, cz + 40));
@@ -581,6 +607,22 @@ class CityPlotsTest {
                 }
             }
         } finally { server.stop(0); }
+    }
+
+    /** What a far column shows where it is town, by its cells. */
+    private static java.util.Map<Integer, BlockState> districts(CityEarthGenerator city, int level, int cx, int cz, boolean finished) {
+        var horizon = new CityHorizon(city, level, cx, cz).roofs(city, 1234);
+        if (finished) horizon.real();
+        var land = new io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface(EarthShorelineTest.biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS), PODZOL.defaultBlockState(), DIRT.defaultBlockState(), 0, 0, 0, 0, 0, false);
+        java.util.Map<Integer, BlockState> out = new java.util.HashMap<>();
+        for (int i = 0; i < 18 * 18; i++) {
+            int x = (cx * 16 + i % 18 - 1 << level) + (1 << level - 1), z = (cz * 16 + i / 18 - 1 << level) + (1 << level - 1);
+            int[] sample = {70, io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.DRY};
+            horizon.raise(x, z, sample);
+            BlockState top = horizon.surface(x, z, sample[0], sample[1], 0, land).top();
+            if (!top.is(PODZOL)) out.put(i, top);
+        }
+        return out;
     }
 
     /** San Gorgonio Pass: what the map calls built up along a freeway is the desert round it, and a desert town is still paved. */

@@ -1,24 +1,31 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.MercatorGrid;
+import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.IntSupplier;
 import javax.annotation.Nullable;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * Deterministic v3 raised city districts for distant far columns (final levels 4–8 and previews 0–8).
+ * Deterministic raised city districts for distant far columns (final levels 4–8 and previews 0–8).
  *
- * <p>Uses only {@link EarthGenerator#isWorldCoverBuiltUp(int, int, int)} at the current {@code 1 << level}
- * overview (matching {@code preparePreview}, with no z14 or extra overviews), accepting only dry
- * ESA {@code BUILT_UP} support. Wilderness columns allocate no scratch arrays; urban candidates
- * lazily share a 19x19 sub-grid corner cache and a bounded macro-grid neighborhood cache (Ring-1 at
- * {@code max(32, v)} and Ring-2 at {@code 2 * max(32, v)}) to reject lone pixels and thin highways
- * while lifting sparse settlements low and dense urban cores taller via anti-aliased world-space
- * skyline noise in {@code [4, 72]} blocks (rendered cleanly at 256-block voxels via engine drops).
+ * <p>Uses only the land cover at the current {@code 1 << level} overview (matching {@code preparePreview}, with no z14 or extra
+ * overviews). Wilderness columns allocate no scratch arrays; urban candidates lazily share a 19x19 sub-grid corner cache and a
+ * bounded macro-grid neighborhood cache (Ring-1 at {@code max(32, v)} and Ring-2 at {@code 2 * max(32, v)}) to reject lone
+ * pixels and thin highways.
+ *
+ * <p>In horizon-v3 each dry {@code BUILT_UP} cell is one roof, low in sparse settlements and taller in dense urban cores via
+ * anti-aliased world-space skyline noise in {@code [4, 72]} blocks (rendered cleanly at 256-block voxels via engine drops).
+ *
+ * <p>In streets-v4 ({@link #roofs}) each cell shows a roof, a street, paving or a yard as {@link CityGrain} has it, and only roofs
+ * and towers rise, as high as the {@link CityHeightSource} says. Grass and trees right beside built-up cells get houses as well.
+ * A town without known heights is low. What is made for keeps notes where it lacked the land cover or the heights.
  */
 public final class CityHorizon {
     private static final int LATTICE = 18;
@@ -27,7 +34,7 @@ public final class CityHorizon {
 
     static final int MIN_LIFT = 4;
     static final int MAX_LIFT = 72;
-    /** As high as streets-v4 builds a town it knows no heights of, but for a quarter of what horizon-v3 puts on top. */
+    /** The highest that streets-v4 builds in a town it knows no heights of. */
     private static final int LOW = 9;
 
     private static final long SALT_CLUSTER = 0x517CC1B727220A95L;
@@ -71,12 +78,18 @@ public final class CityHorizon {
     /** Where streets-v4 learns what the buildings of a place are like, and what they are like in this column, looked up with its first one. */
     private CityPlan.Terrain roofed;
     private long seed;
-    /** What each cell shows in streets-v4, and what says so. */
-    private CityGrain.Piece[] pieces;
-    private CityGrain grain;
-    private CityPlan.Looks grained;
-    private CityPlan.Looks looks;
-    private boolean looked;
+    /** What each cell shows in streets-v4 and has under that, and what says so for each kind of place met so far. */
+    private BlockState[] tops, unders;
+    private final List<CityGrain> grains = new ArrayList<>(1);
+    /** Of {@link #grains} the one for each square of the world the column touches, found when it is wanted. */
+    private CityGrain[] squares;
+    private int firstSquareX, firstSquareZ, squaresWide;
+    /** Whether any of it was guessed, for a quick stand-in. */
+    private boolean guessed;
+    /** Whether built-up land lies in or near the column, once asked. */
+    private Boolean settled;
+    /** Whether it is noted that the land cover of some cell was refused, which is enough to have the whole column made again. */
+    private boolean lacking;
     private final EarthGenerator generator;
     private CityHeightSource heights;
     private final int cx, cz;
@@ -129,7 +142,8 @@ public final class CityHorizon {
             this.macroShift = Math.max(level, 4);
             this.macroHalf = 1 << (macroShift - 1);
             this.ringStep = level <= 4 ? 2 : 1;
-            int pad = 2 * ringStep;
+            // As far as nearby looks.
+            int pad = 3 * ringStep;
             int minLatticeX = x0 - voxel + half;
             int maxLatticeX = x0 + Far.SIZE * voxel + half;
             int minLatticeZ = z0 - voxel + half;
@@ -167,21 +181,8 @@ public final class CityHorizon {
         return this;
     }
 
-    /**
-     * One look at the middle does for a column, which is 4 km wide at most. It waits for the first roof, as it can need the
-     * climate, and most columns have no roof. Where the map ends in the middle of a column each cell looks for itself.
-     */
-    @Nullable private CityPlan.Looks looks(int x, int z) {
-        if (roofed == null) return null;
-        if (!looked) {
-            looks = roofed.looks(x0 + (Far.SIZE << level >> 1), z0 + (Far.SIZE << level >> 1));
-            looked = true;
-        }
-        return looks != null ? looks : roofed.looks(x, z);
-    }
-
-    /** Whether the column was raised without heights that are still to come. */
-    boolean provisional() { return asked && heights.provisional(); }
+    /** Whether the column was raised without heights that are still to come, or by a guess at how dry the place is. */
+    boolean provisional() { return guessed || asked && heights.provisional(); }
 
     /** Decided at the first cell that wants to know, before anything in the column is raised, and then kept to. */
     private CityHeightSource heights() {
@@ -197,18 +198,18 @@ public final class CityHorizon {
         if (!active || sample == null || sample.length < 2) return;
         int slot = latticeSlot(x, z);
         if (slot >= 0 && roofs != null) roofs[slot] = 0;
-        if (slot >= 0 && pieces != null) pieces[slot] = null;
+        if (slot >= 0 && tops != null) tops[slot] = null;
         if (sample[1] != SurfaceGenerator.DRY) return;
 
         int mx = x >> macroShift;
         int mz = z >> macroShift;
         boolean built = level >= 4 && slot >= 0 && macroBuilt != null ? macroIsBuilt(mx, mz) : isBuilt(x, z);
         // In streets-v4 a house can stand between trees or on grass, as far as the land cover knows.
-        if (!built && (roofed == null || slot < 0)) return;
+        if (!built && (roofed == null || slot < 0 || !settled())) return;
 
         ensureScratch();
         if (level >= 4 && slot >= 0) setMacroBuilt(mx, mz, built);
-        if (!built && (!nearby(mx, mz) || looks(x, z) == null)) return;
+        if (!built && !nearby(mx, mz)) return;
 
         int rs = ringStep;
         int n = macroIsBuilt(mx, mz - rs) ? 1 : 0;
@@ -221,6 +222,7 @@ public final class CityHorizon {
         int sw = macroIsBuilt(mx - rs, mz + rs) ? 1 : 0;
 
         int ring1 = n + s + e + w + ne + nw + se + sw;
+        if (!built && (!between(x, z, mx, mz, ring1) || grain(x, z) == null)) return;
         // A village or a lone block has few built-up neighbours, as a road through fields has; measured buildings tell them apart.
         if (ring1 < 3 && !heights().stands(x, z)) return;
         if (ring1 == 3) {
@@ -239,12 +241,15 @@ public final class CityHorizon {
         if (slot >= 0) {
             CityGrain grain = grain(x, z);
             if (grain != null) {
-                CityGrain.Piece piece = grain.at(x, z, lift, built, ring1, heights().tower());
-                if (piece == null) return;
-                if (pieces == null) pieces = new CityGrain.Piece[LATTICE * LATTICE];
-                pieces[slot] = piece;
+                if (!grain.at(x, z, lift, built, ring1, heights().tower())) return;
+                if (tops == null) {
+                    tops = new BlockState[LATTICE * LATTICE];
+                    unders = new BlockState[LATTICE * LATTICE];
+                }
+                tops[slot] = grain.top;
+                unders[slot] = grain.under;
                 // A street or a yard is as high as the land.
-                if (piece.roof()) sample[0] += lift;
+                if (grain.roof) sample[0] += CityGrain.level(lift, level);
                 return;
             }
         }
@@ -258,20 +263,57 @@ public final class CityHorizon {
 
     /** Whether any of the nine nearest points of a coarse grid is built up, which asks for few cells where nothing is. */
     private boolean nearby(int mx, int mz) {
-        int r = ringStep << 1, x = Math.floorDiv(mx + (r >> 1), r) * r, z = Math.floorDiv(mz + (r >> 1), r) * r;
+        int r = ringStep << 1, x = coarse(mx), z = coarse(mz);
         for (int j = -r; j <= r; j += r) for (int i = -r; i <= r; i += r) if (macroIsBuilt(x + i, z + j)) return true;
         return false;
     }
 
-    @Nullable private CityGrain grain(int x, int z) {
-        CityPlan.Looks here = looks(x, z);
-        if (here == null) return null;
-        if (grain == null || !here.equals(grained)) {
-            int width = Far.SIZE << level;
-            grain = new CityGrain(here, roofed.latitude(x0 + (width >> 1), z0 + (width >> 1)), roofed.dry(x0 + (width >> 1), z0 + (width >> 1)), seed, level, x0, z0);
-            grained = here;
+    private int coarse(int m) { return Math.floorDiv(m + ringStep, ringStep << 1) * (ringStep << 1); }
+
+    /** Whether {@link #nearby} holds for any cell of the column, so that open country is done with at once. */
+    private boolean settled() {
+        if (settled == null) {
+            int r = ringStep << 1, west = coarse(x0 - voxel + half >> macroShift) - r, east = coarse(x0 + Far.SIZE * voxel + half >> macroShift) + r,
+                    north = coarse(z0 - voxel + half >> macroShift) - r, south = coarse(z0 + Far.SIZE * voxel + half >> macroShift) + r;
+            boolean found = false;
+            for (int z = north; z <= south && !found; z += r) for (int x = west; x <= east && !found; x += r)
+                found = isBuilt((x << macroShift) + macroHalf, (z << macroShift) + macroHalf);
+            settled = found;
         }
-        return grain;
+        return settled;
+    }
+
+    /**
+     * Whether houses stand in a cell that is not built up as the land cover has it: a garden or a wooded plot, right beside a
+     * built-up cell with more of them round it. In the open, and inside a park or a wood, which nothing else tells this far out, none do.
+     */
+    private boolean between(int x, int z, int mx, int mz, int ring1) {
+        if (ring1 < 3) return false;
+        if (!macroIsBuilt(mx, mz - 1) && !macroIsBuilt(mx, mz + 1) && !macroIsBuilt(mx + 1, mz) && !macroIsBuilt(mx - 1, mz)) return false;
+        int code = generator.rawWorldCover(x, z, voxel, false);
+        return code == WorldCoverSource.GRASSLAND || code == WorldCoverSource.TREE_COVER;
+    }
+
+    /** What says what the districts round a cell show. Asked only where there are some, as it can need the climate. */
+    @Nullable private CityGrain grain(int x, int z) {
+        if (roofed == null) return null;
+        if (squares == null) {
+            firstSquareX = Math.floorDiv(x0 - voxel, CityGrain.DISTRICT);
+            firstSquareZ = Math.floorDiv(z0 - voxel, CityGrain.DISTRICT);
+            squaresWide = (LATTICE * voxel) / CityGrain.DISTRICT + 2;
+            squares = new CityGrain[squaresWide * squaresWide];
+        }
+        int i = Math.floorDiv(x, CityGrain.DISTRICT) - firstSquareX, j = Math.floorDiv(z, CityGrain.DISTRICT) - firstSquareZ;
+        boolean inside = i >= 0 && i < squaresWide && j >= 0 && j < squaresWide;
+        if (inside && squares[j * squaresWide + i] != null) return squares[j * squaresWide + i];
+        CityGrain.District here = roofed.district(x, z);
+        if (here == null) return null;
+        guessed |= here.guessed();
+        CityGrain made = null;
+        for (int k = 0; k < grains.size() && made == null; k++) if (grains.get(k).suits(here)) made = grains.get(k);
+        if (made == null) grains.add(made = new CityGrain(here, seed, level, x0, z0));
+        if (inside && here.whole()) squares[j * squaresWide + i] = made;
+        return made;
     }
 
     /** The horizon-v3 height of the cell being raised, from the built-up land in and round it. */
@@ -321,16 +363,15 @@ public final class CityHorizon {
         }
         int lift = computeLift(x, z, density, voxel);
         // That makes towers of every dense town. Most are low, and where nothing was measured streets-v4 takes them to be.
-        return lift <= LOW || looks(x, z) == null ? lift : LOW + (lift - LOW) / 4;
+        return lift <= LOW || grain(x, z) == null ? lift : LOW;
     }
 
     /** Returns the remembered roof surface (preserving biome, no trees/scrub), or {@code original}. */
     public Surface surface(int x, int z, int ground, int water, int slope, Surface original) {
-        if (original == null || !active || roofs == null && pieces == null || water != SurfaceGenerator.DRY) return original;
+        if (original == null || !active || roofs == null && tops == null || water != SurfaceGenerator.DRY) return original;
         int slot = latticeSlot(x, z);
         if (slot < 0) return original;
-        CityGrain.Piece piece = pieces == null ? null : pieces[slot];
-        if (piece != null) return new Surface(original.biome(), piece.top(), piece.under(), 0, 0, 0, 0, 0, false);
+        if (tops != null && tops[slot] != null) return new Surface(original.biome(), tops[slot], unders[slot], 0, 0, 0, 0, 0, false);
         if (roofs == null) return original;
         int roofId = roofs[slot];
         if (roofId <= 0 || roofId >= ROOF_TOP.length) return original;
@@ -355,7 +396,11 @@ public final class CityHorizon {
 
     private boolean isBuilt(int x, int z) {
         if (cutProjection && generator.grid().tryGeographic(x + 0.5, z + 0.5) == null) return false;
-        return generator.isWorldCoverBuiltUp(x, z, voxel);
+        if (roofed == null || !real || lacking) return generator.isWorldCoverBuiltUp(x, z, voxel);
+        long mark = generator.lackMark();
+        boolean built = generator.rawWorldCover(x, z, voxel, true) == WorldCoverSource.BUILT_UP;
+        lacking = generator.lackMark() != mark;
+        return built;
     }
 
     private boolean cornerIsBuilt(int ux, int uz) {
