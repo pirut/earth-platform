@@ -740,11 +740,16 @@ class EarthSeaFloorTest {
 
     @Test
     void coralGrowsInWaterAtTheSeasLevelAlone() throws Exception {
-        try (var world = new SyntheticWorld((x, z) -> -8, (x, z) -> WorldCoverSource.WATER)) {
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 2, -81.4, (x, z) -> reefDepth(x, z), (x, z) -> reefDepth(x, z) > 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
             EarthGenerator pinned = generator(world, world.tiles, true);
-            var bed = new io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface(pinned.seaSurface(0, 0, 7, 25, 0, true, 0, 1).biome(), Blocks.SAND.defaultBlockState(), Blocks.SAND.defaultBlockState(), 0, 0, 0, 0, 0, false);
-            for (int k = 0; k < 4000; k++) for (int over : new int[] {2, 12, 24})
-                assertEquals(-1, pinned.seaLife(bed, world.homeX + k * 3, world.homeZ, 7, SEA + over).coral(), "a lagoon " + over + " blocks up is a lake");
+            int corals = 0;
+            for (int k = 0; k < 40_000; k++) {
+                int x = world.homeX + k % 200 * 3, z = world.homeZ + 50 + k / 200;
+                var bed = pinned.seaSurface(x, z, 9, 27, 0, true, pinned.reefShare(x, z), 1);
+                if (pinned.seaLife(bed, x, z, 9, SEA).coral() >= 0) corals++;
+                for (int over : new int[] {2, 12, 24}) assertEquals(-1, pinned.seaLife(bed, x, z, 9, SEA + over).coral(), "a lagoon " + over + " blocks up is a lake");
+            }
+            assertTrue(corals > 1000, "reefs in the sea there: " + corals);
         }
     }
 
