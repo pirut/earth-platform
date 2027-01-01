@@ -988,7 +988,11 @@ final class CityBuilding {
             return sloped(y) ? CityRoof.state(building.tile, kit) : building.outside(this, y).defaultBlockState();
         }
         /** Whether there is glass at a height, with rooms in the roof or without. Only for planning them: {@link #shell} has what comes of it. */
-        boolean glass(int y, boolean loft) { return building.block(this, y, 1, loft) == building.palette.glazing; }
+        boolean glass(int y, boolean loft) {
+            // The shell's own doorway is closed in a home that gets a front door, so a window beside or under its lintel counts.
+            Slice closed = !entry ? this : new Slice(building, x, z, roof, eave, along, u, v, wall, edge, false, corner, chimney, dormer, inset, end, kit, face, door, closing, pane, bottom);
+            return building.block(closed, y, 1, loft) == building.palette.glazing;
+        }
         /** Whether a block is the top of a slope. A chimney there is only bricks. */
         private boolean sloped(int y) { return y == roof && kit >= CityRoof.FULL && y > bottom && building.block(this, y, 1) == building.tile.full(); }
         BlockState state(int y, int voxel, CitySampling purpose) {

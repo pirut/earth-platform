@@ -109,10 +109,10 @@ class CityRooms {
         };
     }
 
-    /** What fills the space a furnished home leaves between its rooms and the slope, where a lower roof beside it would leave a hole. */
+    /** What fills the space a furnished home leaves between its rooms and the slope, where a lower roof beside it would leave a hole or the shell has a window. */
     private BlockState over(CityBuilding.Slice s, int y) {
         BlockState shell = s.shell(y);
-        return shell.isAir() ? decor.wall().defaultBlockState() : shell;
+        return shell.isAir() || shell.is(building.glazing()) ? decor.wall().defaultBlockState() : shell;
     }
 
     /** Kitchens and baths have tiles, but not upstairs, where they would show in the ceiling below. */
