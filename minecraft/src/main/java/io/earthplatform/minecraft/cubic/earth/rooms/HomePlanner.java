@@ -103,9 +103,9 @@ public final class HomePlanner {
     public HomePlan plan() {
         if (refused != HomePlan.Reason.NONE) return made(null, null, new long[0], refused);
         fewCount = 0;
-        HomePlan.Reason reason = checked;
-        if (reason == HomePlan.Reason.NONE && entrance < 0) reason = HomePlan.Reason.NO_ENTRANCE;
-        if (reason == HomePlan.Reason.NONE) reason = furnish();
+        settle();
+        HomePlan.Reason reason = outcome;
+        if (reason == HomePlan.Reason.NONE) furnish();
         if (reason != HomePlan.Reason.NONE && reason != HomePlan.Reason.TOO_LARGE) openPlan();
         if (doorBlock >= 0) hangFrontDoor();
         return made(cells, rooms, cells == null ? HomePlan.pack(few, fewCount) : null, reason);
@@ -241,7 +241,40 @@ public final class HomePlanner {
     /** True for an outer wall block that the way to the front door runs through. */
     boolean leadsOut(int cell) { return passage[cell]; }
 
-    private HomePlan.Reason furnish() {
+    /** What {@link #settle} came to, or null before it. */
+    private HomePlan.Reason outcome;
+    /** The divided floors of a home that gets rooms. */
+    private Furnisher[] divided;
+
+    /** Settles the stairs and how the floors are divided, which {@link #plan} goes on from. It comes out the same whether that is asked for apart or not. */
+    public void settle() {
+        if (outcome == null) outcome = refused != HomePlan.Reason.NONE ? refused : checked != HomePlan.Reason.NONE ? checked : entrance < 0 ? HomePlan.Reason.NO_ENTRANCE : divide();
+    }
+
+    /** Whether there will be rooms. Only once they are settled. */
+    public boolean furnished() { return divided != null; }
+
+    /** Whether there will be a room to sleep in. Only once they are settled. */
+    public boolean sleeps() {
+        if (divided != null) for (Furnisher furnisher : divided) for (int i : site.blocks) {
+            int room = furnisher.layout.room[i];
+            if (room >= 0 && (furnisher.layout.type[room] == Room.BEDROOM || furnisher.layout.type[room] == Room.STUDIO)) return true;
+        }
+        return false;
+    }
+
+    /** How high the free space right behind a block of the outer wall reaches on the highest floor, in blocks over it: 0 if an inner wall is there. Only once rooms are settled. */
+    public int behind(int x, int z) {
+        int at = (z - shape.minZ + 1) * site.stride + x - shape.minX + 1, floor = shape.floors() - 1, high = 0;
+        Layout layout = divided[floor].layout;
+        for (int step : site.step) {
+            int cell = at + step;
+            if (site.inside[cell] && !walled(layout, divided[floor].stairs, floor, cell)) high = Math.max(high, site.clear(floor, cell));
+        }
+        return high;
+    }
+
+    private HomePlan.Reason divide() {
         flooded = new boolean[site.size];
         queue = new int[site.area];
         int floors = shape.floors();
@@ -266,20 +299,20 @@ public final class HomePlanner {
             if (least > 0 && round < 2 && floors > 1) round = 1;
             else break;
         }
-        if (kept != null) {
-            Furnisher[] done = kept;
-            int plane = shape.width * shape.depth;
-            cells = new short[plane * layers[floors]];
-            rooms = new byte[plane * floors];
-            for (Furnisher furnisher : done) writeWalls(furnisher.layout, furnisher.stairs, furnisher.floor);
-            writeStairs(done[0].stairs);
-            for (Furnisher furnisher : done) furnisher.run();
-            for (int at = 0; at < site.size; at++) if (site.outerWall[at] && !passage[at])
-                for (int f = 0, lined = shape.lined(site.shapeIndex(at)) & ~site.windows[at]; f < floors; f++)
-                    if ((lined >> f & 1) != 0) for (int h = 1; h < shape.floorHeight(f); h++) put(f, h, at, HomeCell.WALL);
-            return HomePlan.Reason.NONE;
-        }
-        return reason;
+        divided = kept;
+        return kept != null ? HomePlan.Reason.NONE : reason;
+    }
+
+    private void furnish() {
+        int floors = shape.floors(), plane = shape.width * shape.depth;
+        cells = new short[plane * layers[floors]];
+        rooms = new byte[plane * floors];
+        for (Furnisher furnisher : divided) writeWalls(furnisher.layout, furnisher.stairs, furnisher.floor);
+        writeStairs(divided[0].stairs);
+        for (Furnisher furnisher : divided) furnisher.run();
+        for (int at = 0; at < site.size; at++) if (site.outerWall[at] && !passage[at])
+            for (int f = 0, lined = shape.lined(site.shapeIndex(at)) & ~site.windows[at]; f < floors; f++)
+                if ((lined >> f & 1) != 0) for (int h = 1; h < shape.floorHeight(f); h++) put(f, h, at, HomeCell.WALL);
     }
 
     /** How many upper floors have no bed, and whether the home has no toilet. */
@@ -400,6 +433,11 @@ public final class HomePlanner {
         return best;
     }
 
+    /** Whether an inner wall stands in a block, or what is too low to stand in. A door may still go through it. */
+    private boolean walled(Layout layout, Stairs stairs, int floor, int cell) {
+        return layout.room[cell] < 0 && (!site.inside[cell] || !Stairs.taken(stairs.use[floor][cell])) && !(site.low(floor, cell) && layout.window(cell));
+    }
+
     private void writeWalls(Layout layout, Stairs stairs, int floor) {
         int plane = shape.width * shape.depth, height = shape.floorHeight(floor);
         for (int i = 0; i < plane; i++) {
@@ -409,7 +447,7 @@ public final class HomePlanner {
             if (room >= 0) rooms[floor * plane + i] = (byte) (layout.type[room].ordinal() + 1);
             // Under a slope the shell stays over the ceiling, and what is too low to stand in is wall but for the niche of a window.
             int top = site.clear(floor, cell);
-            boolean wall = room < 0 && (!site.inside[cell] || !Stairs.taken(stairs.use[floor][cell])) && !(site.low(floor, cell) && layout.window(cell));
+            boolean wall = walled(layout, stairs, floor, cell);
             for (int h = 1; h < height; h++) put(floor, h, cell, h > top ? HomeCell.EMPTY : wall && (h >= 3 || !layout.gap[cell]) ? HomeCell.WALL : HomeCell.AIR);
         }
     }

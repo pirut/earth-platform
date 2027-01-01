@@ -665,9 +665,9 @@ final class CityIndoors {
         }
         HomePlan door = HomePlanner.door(shape.ways(ground != null ? ground::steps : (x, z, out) -> opens(hosts, x, z, out) ? 0 : HomeShape.Ways.NONE).build());
         if (door.out() == null) return null;
-        if (ground == null) return new CityHome.Front(door, CityHome.Porch.NONE, true);
+        if (ground == null) return new CityHome.Front(door, CityHome.Porch.NONE, CityHome.Loft.NONE, true);
         CityHome.Porch porch = ground.porch(door.outX(), door.outZ(), door.out());
-        return porch == null ? null : new CityHome.Front(door, porch);
+        return porch == null ? null : new CityHome.Front(door, porch, CityHome.Loft.NONE);
     }
 
     private boolean opens(List<CityIndoors> hosts, int x, int z, Side... sides) {

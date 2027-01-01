@@ -123,7 +123,7 @@ class CityRooms {
             BlockState shell = s.shell(y);
             return !shellWall && above > 0 && shell.isAir() ? decor.wall().defaultBlockState() : shell;
         }
-        return state(s, plan.at(s.x(), floor, height, s.z()), height, tiled(s, floor), decor);
+        return state(s, y, plan.at(s.x(), floor, height, s.z()), height, tiled(s, floor), decor);
     }
 
     /** The same in a building that is no home. */
@@ -140,14 +140,14 @@ class CityRooms {
         int height = above - storeys.base(Math.min(floor, storeys.floors() - 1));
         // Flats have boards on the floor, the same all over a building, as they are the ceiling below too.
         if (height == 0 && flat > 0 && cell == 0) return decor.wood().planks().defaultBlockState();
-        return state(s, cell, height, false, flat == 0 ? decor : flats[flat * 7 & 15]);
+        return state(s, y, cell, height, false, flat == 0 ? decor : flats[flat * 7 & 15]);
     }
 
-    private BlockState state(CityBuilding.Slice s, int cell, int height, boolean tiled, CityDecor decor) {
+    private BlockState state(CityBuilding.Slice s, int y, int cell, int height, boolean tiled, CityDecor decor) {
         return switch (HomeCell.element(cell)) {
             // The floor, and the free space of an open-plan home, whatever the shell has there: the inner half of a thick wall,
             // a column in the middle, or a slab under the roof at head height.
-            case EMPTY -> (height == 0 ? tiled ? decor.tile() : building.floor() : AIR).defaultBlockState();
+            case EMPTY -> height > 0 && plan != null && plan.furnished() ? over(s, y) : (height == 0 ? tiled ? decor.tile() : building.floor() : AIR).defaultBlockState();
             case AIR, OPENING, PASSAGE -> AIR.defaultBlockState();
             case WALL -> decor.wall().defaultBlockState();
             case FLOOR -> building.floor().defaultBlockState();
@@ -158,6 +158,12 @@ class CityRooms {
                     : LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, HomeCell.mount(cell) == Mount.CEILING);
             case FURNITURE -> furniture(s, cell, height, decor);
         };
+    }
+
+    /** What fills the space a furnished home leaves between its rooms and the slope, where a lower roof beside it would leave a hole. */
+    private BlockState over(CityBuilding.Slice s, int y) {
+        BlockState shell = s.shell(y);
+        return shell.isAir() ? decor.wall().defaultBlockState() : shell;
     }
 
     /** Kitchens and baths have tiles, but not upstairs, where they would show in the ceiling below. */

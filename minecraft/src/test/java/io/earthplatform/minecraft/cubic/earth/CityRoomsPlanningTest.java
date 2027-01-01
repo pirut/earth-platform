@@ -224,8 +224,9 @@ class CityRoomsPlanningTest {
             Town town = new Town();
             town.arrived.countDown();
             town.kept = new RoomPlans(RoomPlans.LIMIT);
-            CityBuilding tower = new CityBuilding(new Building(302, List.of(new double[]{0,0, 90,0, 90,60, 0,60}), 60, 0, "", null, use), 1234, town);
-            CityPlan plan = CompletableFuture.supplyAsync(() -> CityPlan.build(32, 16, 1, town, new CitySource.Features(List.of(tower.feature()), List.of()), b -> tower)).join();
+            Building mapped = new Building(302, List.of(new double[]{0,0, 90,0, 90,60, 0,60}), 60, 0, "", null, use);
+            CityBuilding tower = new CityBuilding(mapped, 1234, town);
+            CityPlan plan = CompletableFuture.supplyAsync(() -> CityPlan.build(32, 16, 1, town, new CitySource.Features(List.of(mapped), List.of()), b -> tower)).join();
             for (int y = 64; y < 128; y += 16) {
                 int from = y;
                 assertThrowsExactly(MissingTerrainException.class, () -> plan.rooms(from, from + 15), "nobody has planned these storeys");
