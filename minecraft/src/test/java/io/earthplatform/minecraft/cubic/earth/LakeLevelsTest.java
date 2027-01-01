@@ -1565,4 +1565,69 @@ class LakeLevelsTest {
         assertTrue(levels.at(0, -702, 32).unmeasured(), "a wide voxel of its shore");
         assertFalse(levels.at(0, -702, 1).level(), "a dry column of it");
     }
+
+    @Test
+    void aReservoirByTheCoastIsNoLagoonForItsShoreStandsHigh() {
+        // A valley flooded after its survey, its floor about the sea's level, behind a dam 80 blocks wide.
+        Wet water = circle(0, 0, 700);
+        for (double shore : new double[] {15, 25, 45}) {
+            LakeLevels levels = beside(true, water, (x, z) -> water.at(x, z) ? blurred(x, z, 2) : x > 600 && Math.abs(z) < 40 ? 3 : shore);
+            for (int[] at : columns(water, -700, -700, 700, 700, 90)) assertFalse(levels.at(at[0], at[1]).unmeasured(), "shore at " + shore);
+        }
+        // Hills on three sides of it are no dam: a third of Rio's shore is a mountain's foot.
+        assertTrue(only(beside(true, water, (x, z) -> water.at(x, z) ? blurred(x, z, 2) : x > 300 ? 2 : 45), columns(water, -700, -700, 700, 700, 19)).unmeasured());
+    }
+
+    @Test
+    void waterFarUnderTheSeaBesideItKeepsItsLevel() {
+        // Quarries, a salt pan and a polder's lake behind its dike, all with a rim over the sea.
+        Wet water = circle(0, 0, 400);
+        for (double level : new double[] {-55, -18, -5, -4})
+            assertEquals(level, only(beside(true, water, (x, z) -> water.at(x, z) ? level : 5), columns(water, -400, -400, 400, 400, 9)).surface(), 1e-6);
+        // Nor is one a lagoon for want of a level: a pit with a rough floor.
+        LakeLevels pit = beside(true, water, (x, z) -> water.at(x, z) ? blurred(x, z, -25) : 5);
+        for (int[] at : columns(water, -400, -400, 400, 400, 40)) assertFalse(pit.at(at[0], at[1]).unmeasured());
+        // Nor does one that opens on a lagoon go with it.
+        Wet lagoon = circle(0, 0, 400), basin = circle(700, 0, 390), whole = (x, z) -> lagoon.at(x, z) && x < 390 || basin.at(x, z) && x >= 390;
+        LakeLevels levels = beside(true, whole, (x, z) -> !whole.at(x, z) ? 10 : x >= 390 ? -6 : -1.5);
+        assertEquals(0, levels.at(0, 0).surface(), 1e-6);
+        assertEquals(-6, levels.at(800, 0).surface(), 1e-6);
+    }
+
+    @Test
+    void aBasinBesideALagoonWhoseGroundTellsNothingFollowsItToo() {
+        Wet lagoon = circle(0, 0, 400), basin = circle(1000, 0, 390), strait = box(300, -90, 700, 90), whole = (x, z) -> lagoon.at(x, z) || basin.at(x, z) || strait.at(x, z);
+        for (double[] of : new double[][] {{1.8, 0}, {-1.5, 0}, {9, 9}}) {
+            LakeLevels levels = beside(true, whole, (x, z) -> !whole.at(x, z) ? 6 : x < 480 ? blurred(x, z, 2) : of[0]);
+            assertTrue(levels.at(0, 0).unmeasured());
+            for (int[] at : columns(basin, 700, -300, 1400, 300, 19)) assertEquals(of[1], levels.at(at[0], at[1]).surface(), 1e-6, Arrays.toString(of));
+        }
+    }
+
+    /** What a refused file leaves open is no answer: it is thrown, not worked out again for each column, and found once the file has come. */
+    @Test
+    void aLakeThatOnlyARefusedFileCouldJudgeIsJudgedOnceItCame() {
+        for (double ground : new double[] {-1.5, 1, Double.NaN}) for (boolean sea : new boolean[] {false, true}) {
+            Wet lake = circle(0, 0, 400);
+            AtomicLong arrivals = new AtomicLong(), asked = new AtomicLong();
+            LakeLevels levels = new LakeLevels(new LakeLevels.WaterMap() {
+                @Override public Water at(int x, int z) { return lake.at(x, z) ? Water.LAKE : Water.NONE; }
+                @Override public boolean nearSea(int x, int z) { return joinsSea(x, z); }
+                @Override public boolean joinsSea(int x, int z) {
+                    asked.incrementAndGet();
+                    if (arrivals.get() == 0) throw new io.earthplatform.geography.RefusedDataException("refused");
+                    return sea;
+                }
+                @Override public int arrivals() { return (int) arrivals.get(); }
+            }, (x, z) -> !lake.at(x, z) ? 5 : Double.isNaN(ground) ? blurred(x, z, 2) : ground);
+            assertThrows(io.earthplatform.geography.RefusedDataException.class, () -> levels.at(0, 0));
+            long before = asked.get();
+            for (int[] at : columns(lake, -400, -400, 400, 400, 40)) assertThrows(io.earthplatform.geography.RefusedDataException.class, () -> levels.at(at[0], at[1]));
+            assertEquals(before, asked.get(), "asked once");
+            assertEquals(0, levels.known(), "nothing of it is kept");
+            arrivals.incrementAndGet();
+            Answer answer = levels.at(0, 0);
+            if (Double.isNaN(ground)) assertEquals(sea, answer.unmeasured()); else assertEquals(sea ? 0 : ground, answer.surface(), 1e-6);
+        }
+    }
 }

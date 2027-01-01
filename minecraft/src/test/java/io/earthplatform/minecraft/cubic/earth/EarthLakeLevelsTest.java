@@ -10,6 +10,7 @@ import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
+import io.earthplatform.geography.globe.LocalServers;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -403,5 +404,140 @@ class EarthLakeLevelsTest {
                 assertEquals(1, colors.size(), "level " + level + " " + colors);
             }
         }
+    }
+
+    /** A barrier lagoon on a flat coast, read a block under the sea, with no hill anywhere. */
+    @Test
+    void aLagoonOnAFlatCoastIsTheSeasFromEveryDistance() throws Exception {
+        try (SyntheticWorld world = new SyntheticWorld((x, z) -> x >= 1100 ? -10 : Math.hypot(x, z) < 708 ? -1.5 : 3,
+                (x, z) -> x >= 1100 ? WorldCoverSource.NO_DATA : Math.hypot(x, z) < 700 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND)) {
+            EarthGenerator generator = generator(world, 4);
+            int[] out = new int[2];
+            generator.ground(world.homeX, world.homeZ, out);
+            assertEquals(SEA, out[1]);
+            for (int far = 1; far <= 8; far++) for (int dz = -512; dz <= 512; dz += 128) for (int dx = -512; dx <= 512; dx += 128) {
+                if (Math.hypot(dx, dz) > 540) continue;
+                generator.farGround(far, world.homeX + dx, world.homeZ + dz, out);
+                assertEquals(SEA, out[1], "level " + far + " at " + dx + ", " + dz);
+            }
+        }
+    }
+
+    /** Under a mountain, over ground that reads as steep as one: no shadow takes the water away from afar, and the island in it, which reads far under the sea, stays land. */
+    @Test
+    void aLagoonUnderAMountainKeepsItsWaterAndItsIslandFromEveryDistance() throws Exception {
+        IntBinaryOperator water = (x, z) -> x >= 1100 ? WorldCoverSource.NO_DATA : Math.hypot(x, z) < 700 && !(Math.abs(x) < 130 && Math.abs(z) < 130) ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        DoubleBinaryOperator ground = (x, z) -> x >= 1100 ? -10 : Math.hypot(x, z) > 708 ? x < -500 ? 5 + 0.9 * (-500 - x) : 5
+                : Math.abs(x) < 140 && Math.abs(z) < 140 ? -25 : 2 + 30 * Math.sin(x / 55.0 + 1) * Math.cos(z / 60.0);
+        try (SyntheticWorld world = new SyntheticWorld(ground, water)) {
+            EarthGenerator generator = generator(world, 4);
+            int[] out = new int[2];
+            for (int far = 0; far <= 7; far++) for (int dz = -576; dz <= 576; dz += 64) for (int dx = -576; dx <= 576; dx += 64) {
+                double off = Math.hypot(dx, dz);
+                if (far == 0) generator.ground(world.homeX + dx, world.homeZ + dz, out); else generator.farGround(far, world.homeX + dx, world.homeZ + dz, out);
+                String at = "level " + far + " at " + dx + ", " + dz + ": " + out[0] + " " + out[1];
+                if (off < 560 && Math.max(Math.abs(dx), Math.abs(dz)) > 200) assertEquals(SEA, out[1], at);
+                if (Math.max(Math.abs(dx), Math.abs(dz)) <= 64) assertTrue(out[1] == DRY && out[0] >= SEA, at);
+            }
+        }
+    }
+
+    /** A tidal river 384 m wide is no open sea, though it joins it: a lake beside it keeps its level. */
+    @Test
+    void aTidalRiverIsNoOpenSea() throws Exception {
+        for (int wide : new int[] {470, 1400}) {
+            int bank = 700;
+            try (SyntheticWorld world = new SyntheticWorld((x, z) -> z >= 4000 ? -10 : x >= bank && x < bank + wide ? -2 : Math.hypot(x, z) < RADIUS + 8 ? -1.3 : 4,
+                    (x, z) -> z >= 4000 ? WorldCoverSource.NO_DATA : x >= bank && x < bank + wide ? WorldCoverSource.WATER : LAKE.applyAsInt(x, z))) {
+                int[] out = new int[2];
+                generator(world, 4).ground(world.homeX, world.homeZ, out);
+                assertEquals(wide < 1000 ? SEA - 1 : SEA, out[1], wide + " blocks wide");
+            }
+        }
+    }
+
+    /**
+     * A lake 900 m from the edge of a land cover file, whose neighbor the server refuses. Nobody can tell whether the sea lies there, so the lake is no
+     * lagoon that stays one: with the file it is what it is in a world that never lacked it, whether that holds land or the sea.
+     */
+    @Test
+    void aLakeBesideARefusedFileIsJudgedAnewOnceTheFileComes() throws Exception {
+        DoubleBinaryOperator lagoon = (x, z) -> Math.hypot(x, z) < RADIUS + 8 ? -1.3 : 5;
+        for (boolean ocean : new boolean[] {false, true}) for (int shore = 0; shore <= 2; shore++) {
+            try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, 36.2, -75.01, lagoon, LAKE);
+                 SyntheticWorld east = new SyntheticWorld(EarthShorelineTest.biomes, 36.2, -74.99, (x, z) -> 5, (x, z) -> ocean ? WorldCoverSource.NO_DATA : WorldCoverSource.GRASSLAND)) {
+                int pinned = shore;
+                withNeighbor(world, east, (cover, arrive) -> {
+                    EarthGenerator late = generator(world, world.tiles, cover, 4);
+                    if (pinned == 1) late.enableShoreV1();
+                    if (pinned == 2) late.enableShoreV2();
+                    int x = world.homeX, z = world.homeZ;
+                    int[] out = new int[2], far = new int[2];
+                    long mark = late.lackMark();
+                    late.ground(x, z, out);
+                    String of = "shore v" + pinned + (ocean ? " by the sea" : " inland");
+                    assertTrue(late.lackedSince(mark) != null, of + ": what is made of it hears that a file is lacking");
+                    late.farGround(6, x, z, far);
+                    arrive.call();
+                    late.ground(x, z, out);
+                    late.farGround(6, x, z, far);
+                    assertEquals(ocean ? SEA : SEA - 1, out[1], of);
+                    assertEquals(ocean ? SEA : SEA - 1, far[1], of + " from afar");
+                    mark = late.lackMark();
+                    late.ground(x + 1, z, out);
+                    assertTrue(late.lackedSince(mark) == null, of + ": nothing is lacking any more");
+                    EarthGenerator clean = generator(world, world.tiles, cover, 4);
+                    if (pinned == 1) clean.enableShoreV1();
+                    if (pinned == 2) clean.enableShoreV2();
+                    int[] there = new int[2];
+                    for (int dz = -200; dz <= 200; dz += 20) for (int dx = -200; dx <= 200; dx += 20) {
+                        late.ground(x + dx, z + dz, out);
+                        clean.ground(x + dx, z + dz, there);
+                        assertArrayEquals(there, out, of + " at " + dx + ", " + dz);
+                    }
+                });
+            }
+        }
+    }
+
+    private interface Neighbor { void test(WorldCoverSource cover, java.util.concurrent.Callable<Void> arrive) throws Exception; }
+
+    /** A world's land cover with its neighbor to the east, whose file the server refuses until told that it does so no more. */
+    private static void withNeighbor(SyntheticWorld world, SyntheticWorld east, Neighbor test) throws Exception {
+        var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var gate = LocalServers.create();
+        try (var client = java.net.http.HttpClient.newHttpClient()) {
+            gate.createContext("/", exchange -> {
+                try (exchange) {
+                    String path = exchange.getRequestURI().getPath().substring(1);
+                    boolean beside = path.contains("N36W075");
+                    if (beside && refused.get()) { exchange.sendResponseHeaders(403, -1); return; }
+                    var ask = java.net.http.HttpRequest.newBuilder((beside ? east : world).coverBase.resolve(path));
+                    String range = exchange.getRequestHeaders().getFirst("Range");
+                    if (range != null) ask.header("Range", range);
+                    var answer = client.send(ask.build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+                    answer.headers().firstValue("Content-Range").ifPresent(value -> exchange.getResponseHeaders().set("Content-Range", value));
+                    exchange.sendResponseHeaders(answer.statusCode(), answer.body().length == 0 ? -1 : answer.body().length);
+                    exchange.getResponseBody().write(answer.body());
+                } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            });
+            gate.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
+            gate.start();
+            var base = java.net.URI.create("http://127.0.0.1:" + gate.getAddress().getPort() + "/");
+            try (WorldCoverSource cover = new WorldCoverSource(base, null, true, 64, 8, Duration.ofSeconds(10))) {
+                test.test(cover, () -> {
+                    refused.set(false);
+                    var forget = WorldCoverSource.class.getDeclaredMethod("forgetRefusals");
+                    forget.setAccessible(true);
+                    forget.invoke(cover);
+                    int before = cover.arrivalCounter().getAsInt();
+                    for (int wait = 0; wait < 1000 && cover.arrivalCounter().getAsInt() == before; wait++) {
+                        cover.askRefused();
+                        Thread.sleep(10);
+                    }
+                    return null;
+                });
+            }
+        } finally { gate.stop(0); }
     }
 }
