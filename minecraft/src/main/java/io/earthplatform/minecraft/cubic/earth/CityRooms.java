@@ -152,6 +152,7 @@ class CityRooms {
         }
         // Most of a building is air, and needs no second look.
         int floor = storeys.floor(above), height = above - storeys.base(Math.min(floor, storeys.floors() - 1));
+        if (cell == HomeCell.AIR && height > 2 && lid(s, floor, above)) return SMOOTH_QUARTZ_SLAB.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.TOP);
         if (cell == HomeCell.AIR) return (height != 1 ? AIR : storeys.lampUnder(s.x(), floor, s.z()) ? mat(s, floor) : floor == 0 && doormat(s) ? GRAY_CARPET : AIR).defaultBlockState();
         int flat = storeys.flat(s.x(), floor, s.z());
         if (height == 0 && cell == 0) return (storeys.lampUnder(s.x(), floor, s.z()) ? PEARLESCENT_FROGLIGHT : boards(s, floor)).defaultBlockState();
@@ -177,6 +178,13 @@ class CityRooms {
         if (under != null) return under;
         Block own = storeys.flat(s.x(), floor, s.z()) > 0 ? decor.wood().light() : ground(storeys.use(floor));
         return own == null ? building.floor() : own;
+    }
+
+    /** Whether a white ceiling hangs there: over the highest storey is the roof, which is what people see from the street. Nobody hits their head. */
+    private boolean lid(CityBuilding.Slice s, int floor, int above) {
+        if (floor != storeys.floors() - 1 || above != storeys.base(floor + 1) - 1 || storeys.stairwell(s.x(), s.z())) return false;
+        Premises.Use use = storeys.use(floor);
+        return use != Premises.Use.STORE && ceiling(use) != null;
     }
 
     /** Whether a column is the one inside the front door of flats, offices or a hotel. */

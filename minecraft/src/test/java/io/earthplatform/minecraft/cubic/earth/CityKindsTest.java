@@ -133,6 +133,7 @@ class CityKindsTest {
 
     /** Under white or light grey ceilings with the lamps in them, and no lantern: a hospital, a school, offices and a shop below others. */
     @Test void brightRoomsHaveLightCeilingsAndNoLanterns() {
+        int hung = 0;
         Set<Block> light = Set.of(Blocks.WHITE_CONCRETE, Blocks.WHITE_WOOL, Blocks.PEARLESCENT_FROGLIGHT);
         for (CityUse use : new CityUse[]{CityUse.HEALTH, CityUse.EDUCATION, CityUse.OFFICE, CityUse.RETAIL, CityUse.LODGING}) for (int id = 0; id < 4; id++) {
             CityBuilding b = building(new Town(), 20 + id, use, CityKind.NONE, 18, CityIndoorsTest.turned(CityIndoorsTest.box(0, 0, 46, 20), 20));
@@ -142,6 +143,11 @@ class CityKindsTest {
                 CityBuilding.Slice column = b.sample(x + .5, z + .5, 1);
                 // Stairs have a tone of their own.
                 if (column == null || column.edge() || s.stairwell(x, z)) continue;
+                int last = s.floors() - 1, high = s.base(last + 1) - 1;
+                if (high - s.base(last) > 2 && !s.use(last).name().equals("FLATS") && s.at(x, high, z) == HomeCell.AIR) {
+                    assertEquals(Blocks.SMOOTH_QUARTZ_SLAB, column.state(b.bottom() + high, 1, CitySampling.NEAR).getBlock(), use + ": under the roof");
+                    hung++;
+                }
                 for (int f = 0; f + 1 < s.floors(); f++) {
                     String where = use + " " + id + " floor " + f + ", a " + s.use(f) + " under a " + s.use(f + 1);
                     int top = s.base(f + 1), cell = s.at(x, top - 1, z);
@@ -159,6 +165,7 @@ class CityKindsTest {
             }
             assertTrue(lamps >= 5 * (s.floors() - 1) && mats > lamps / 3, use + ": " + lamps + " lamps, " + mats + " mats in " + s.floors() + " storeys");
         }
+        assertTrue(hung > 3000, hung + " blocks of ceiling under roofs");
     }
 
     /** Nobody lives or works by the light of a torch today, and there is a mat inside the front door. */
