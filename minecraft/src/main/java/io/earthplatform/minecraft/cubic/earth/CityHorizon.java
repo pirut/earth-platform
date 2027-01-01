@@ -5,6 +5,7 @@ import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.util.function.IntSupplier;
+import javax.annotation.Nullable;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -65,6 +66,11 @@ public final class CityHorizon {
         Blocks.POLISHED_ANDESITE.defaultBlockState()
     };
 
+    private static final java.util.Map<CityRoofKit, BlockState[]> TOPS = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Where the kinds of roofs come from in streets-v4, and what they and the walls of the column are like, looked up with its first roof. */
+    private CityPlan.Terrain roofed;
+    private CityPlan.Looks looks;
+    private boolean looked;
     private final EarthGenerator generator;
     private CityHeightSource heights;
     private final int cx, cz;
@@ -146,6 +152,40 @@ public final class CityHorizon {
     CityHorizon real() {
         real = true;
         return this;
+    }
+
+    /** Gives houses and blocks the roofs they have close up, by what is usual at a place. The highest buildings are flat and pale everywhere. */
+    CityHorizon roofs(CityPlan.Terrain terrain) {
+        roofed = terrain;
+        return this;
+    }
+
+    /**
+     * One look at the middle does for a column, which is 4 km wide at most. It waits for the first roof, as it can need the
+     * climate, and most columns have no roof. Where the map ends in the middle of a column each cell looks for itself.
+     */
+    @Nullable private CityPlan.Looks looks(int x, int z) {
+        if (roofed == null) return null;
+        if (!looked) {
+            looks = roofed.looks(x0 + (Far.SIZE << level >> 1), z0 + (Far.SIZE << level >> 1));
+            looked = true;
+        }
+        return looks != null ? looks : roofed.looks(x, z);
+    }
+
+    static BlockState[] tops(CityRoofKit kit) {
+        return TOPS.computeIfAbsent(kit, k -> {
+            BlockState[] tops = ROOF_TOP.clone();
+            // Four looks for each kind, as many of them tiled as buildings have a pitched roof. Where larger ones are flat, so are
+            // some of the lower ones between them.
+            for (int i = 0; i < 4; i++) {
+                tops[1 + i] = (k.houses() < i*25 + 12 || i > 1 && k.blocks() < 20 ? k.flats()[i] : k.tiles()[i * k.tiles().length / 4].full()).defaultBlockState();
+                tops[5 + i] = (k.blocks() < i*25 + 12 ? k.flats()[i] : k.blockTiles()[i * k.blockTiles().length / 4].full()).defaultBlockState();
+            }
+            // Few towers are dark, close up or from here.
+            tops[12] = Blocks.SMOOTH_STONE.defaultBlockState();
+            return tops;
+        });
     }
 
     /** Whether the column was raised without heights that are still to come. */
@@ -267,7 +307,9 @@ public final class CityHorizon {
         if (slot < 0) return original;
         int roofId = roofs[slot];
         if (roofId <= 0 || roofId >= ROOF_TOP.length) return original;
-        return new Surface(original.biome(), ROOF_TOP[roofId], ROOF_UNDER[roofId], 0, 0, 0, 0, 0, false);
+        CityPlan.Looks here = looks(x, z);
+        return new Surface(original.biome(), (here == null ? ROOF_TOP : tops(here.roofs()))[roofId],
+                here == null ? ROOF_UNDER[roofId] : roofId == 9 ? Blocks.CLAY.defaultBlockState() : roofId < 9 ? CityFront.unders(here.fronts())[roofId] : ROOF_UNDER[roofId], 0, 0, 0, 0, 0, false);
     }
 
     private void ensureScratch() {
