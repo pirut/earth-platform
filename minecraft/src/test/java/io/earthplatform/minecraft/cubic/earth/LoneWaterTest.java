@@ -149,6 +149,21 @@ class LoneWaterTest {
         assertEquals(BARE, cliff.cover(new LoneWater(cliff), 3, 3), "no land known round it");
     }
 
+    @Test
+    void waterOfTheLandCoverInAGorgeStays() {
+        Ground gorge = new Ground();
+        gorge.river = (x, y) -> false;
+        gorge.seen = (x, y) -> 0;
+        gorge.percent = 60;
+        for (int wide : new int[] {2, 3}) {
+            gorge.cover = (x, y) -> x >= 0 && x < wide && y >= 0 && y < 4 - wide / 3 ? WATER : BARE;
+            gorge.metres = (x, y) -> 500 + 17.0 * y + (gorge.cover.at(x, y) == WATER ? 0 : 60);
+            assertEquals(wide == 2 ? BARE : WATER, gorge.cover(new LoneWater(gorge), 1, 1), wide == 2 ? "eight pixels are a speck" : "nine are a river's");
+        }
+        gorge.metres = (x, y) -> 500 + 17.0 * y;
+        assertEquals(BARE, gorge.cover(new LoneWater(gorge), 1, 1), "on an open slope");
+    }
+
     /** Shade, lines and specks at random: every pixel answers the same whoever asks first. */
     @Test
     void theAnswerIsTheSameInAnyOrder() {

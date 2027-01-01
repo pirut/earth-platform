@@ -59,10 +59,10 @@ class EarthLoneWaterTest {
     @Test
     void aSpeckOfTheLandCoverOnACliffIsGround() throws Exception {
         // The line of the river map at home, which neither map saw and no stream drains to, goes as well.
-        IntBinaryOperator speck = (x, z) -> Math.abs(x) < 15 && Math.abs(z - 105) < 15 ? WorldCoverSource.WATER : WorldCoverSource.BARE;
+        IntBinaryOperator speck = (x, z) -> Math.abs(x) < 8 && Math.abs(z - 105) < 8 ? WorldCoverSource.WATER : WorldCoverSource.BARE;
         try (SyntheticWorld world = slope(60, speck); SyntheticWorld bare = slope(60, (x, z) -> WorldCoverSource.BARE); Line line = new Line(world, 0); Line same = new Line(bare, 0)) {
             int[] before = wetColumns(world, line, 3), without = wetColumns(bare, same, 3);
-            assertTrue(before[0] > without[0] + 20, "older worlds keep it: " + before[0] + " to " + without[0]);
+            assertTrue(before[0] > without[0] + 10, "older worlds keep it: " + before[0] + " to " + without[0]);
             assertArrayEquals(new int[4], wetColumns(world, line, 4));
         }
     }

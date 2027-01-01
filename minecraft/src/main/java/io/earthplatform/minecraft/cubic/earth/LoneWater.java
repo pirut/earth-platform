@@ -26,7 +26,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *     the elevation blurs into the slopes round them;
  * <li>the river map has no stream drained from the elevation in more than one in {@value #DRAINED} of its pixels. One that runs by is
  *     drawn beside it, and is not its water;
- * <li>and it does not lie among fields, where it may be rice on terraces.
+ * <li>it does not lie among fields, where it may be rice on terraces;
+ * <li>and where only the land cover has it, and it is of more than {@value #SPECK} pixels, most of it lies in no valley: a river in a gorge
+ *     may be too narrow for the record, and its stream drained beside it.
  * </ul>
  *
  * <p>A stream's mark is some two hundred metres wide, and where one runs along the foot of a rock it lies over the rock's shade too.
@@ -60,7 +62,7 @@ final class LoneWater {
         double partEast(int row);
     }
 
-    static final int CELL = 16, PARTS = 9, MIDDLE = 4, MOST = 1024, BOTH = 4, DRAINED = 10, WIDE = 4, RING = 8, LAID = 3;
+    static final int CELL = 16, PARTS = 9, MIDDLE = 4, MOST = 1024, BOTH = 4, DRAINED = 10, WIDE = 4, RING = 8, LAID = 3, SPECK = 8;
     static final int STEEP = 15, CLIFF = 40;
     static final double RISE = 5, VALLEY = 10;
     /** Metres from the middle of a part to that of the next to its south. */
@@ -200,7 +202,8 @@ final class LoneWater {
             int every = (sorted.length + READ - 1) / READ, count = (sorted.length + every - 1) / every;
             long[] some = new long[count];
             for (int k = 0; k < count; k++) some[k] = sorted[k * every];
-            return steep(some, covered > recorded ? CLIFF : STEEP) && !(seenOnly && inValley(some));
+            boolean cover = covered > recorded;
+            return steep(some, cover ? CLIFF : STEEP) && !((seenOnly || cover && patch.size() > SPECK) && inValley(some));
         }
     }
 
