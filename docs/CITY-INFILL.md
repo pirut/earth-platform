@@ -70,7 +70,7 @@ Most places fall in two groups. Where people have mapped the houses, 71 to 96 of
 2. Each side is walked from its start. Wherever a house of the size that is usual there fits, one is set, or a smaller one. It must not touch a mapped building, a street and its pavement, closed ground or another house.
 3. Two more rows follow behind the first, as deep blocks have houses in their middle. Small houses then fill corners in countries that build wall to wall.
 
-**What stands on them.** By country: wall to wall (Egypt, South Asia, Latin America, the Mediterranean, the Middle East), very narrow houses (Vietnam), a house in a small yard (most of Africa, Indonesia), a house in a garden (northern Europe, North America, Japan), or long blocks of flats where roofs are high (China, Korea, Central Asia). Size and storeys follow the height map, with a spread from house to house; a main street has higher ones.
+**What stands on them.** By country: wall to wall (Egypt, South Asia, Latin America, the Mediterranean, the Middle East), very narrow houses (Vietnam), a house in a small yard (most of Africa, Indonesia), a house in a garden (northern Europe, North America, Japan), or long blocks of flats where roofs are high (China, Korea, Central Asia). Size and storeys follow the height map, with a spread from house to house; a main street has higher ones, and a house is at most about three times as high as it is wide.
 
 **The same from every side.** A tile is worked out whole, from what that tile holds, and no house reaches over its edge. So chunks, far levels 0 to 3 and neighbours agree, and no tile waits for the next. Land cover and heights are saved with the world in `cities/infill-v1`, 1 to 4 KB for each tile. A street is then the same years later, or when a server does not answer. If the heights do not come within 20 seconds, the town is built with the usual height of the country, and stays so.
 
@@ -83,4 +83,5 @@ Most places fall in two groups. Where people have mapped the houses, 71 to 96 of
 - The height map knows a mean of 90 m. A lone tower makes its neighbours too high.
 - Squares and yards that are neither mapped nor told apart by land cover are built over if a street leads past them.
 - There is a gap of a few metres along the edges of map tiles, every 1.2 to 2.4 km.
+- One-storey houses, as in Kinshasa or the edge of Jakarta, have their own roofs up to 4 m voxels. In the ring of 8 m voxels they are lower than a voxel, and the far renderer evens their colour into the pavement round them (`FarMesher.evenCover`), as it does with mapped ones. From 16 m voxels on the horizon has the colours of a town again.
 - Steep ground is not asked about. Land cover says that houses are there, and the building code sets each on its own slope.

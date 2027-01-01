@@ -550,7 +550,7 @@ public final class CityInfill {
         /** What stands at a place, in metres: how wide and deep, how far behind the pavement, and how far from the next. */
         private record Lot(double wide, double deep, double least, double back, double gap, boolean vacant, double tall) {
             int height(double narrow) {
-                int storeys = (int) Math.clamp(Math.round(Math.min(tall, 4.5 * narrow) / 3), 1, 60);
+                int storeys = (int) Math.clamp(Math.round(Math.min(tall, 3.2 * narrow) / 3), 1, 60);
                 return 3 * storeys + 1;
             }
         }
