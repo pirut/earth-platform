@@ -354,6 +354,68 @@ class CityIndoorsShapesTest {
         assertTrue(in[0] > 2000, in[0] + " buildings with rooms");
     }
 
+    /** What is wrong with the doors between buildings that were mapped in rows, a few blocks into each other: a door needs a wall of its own building. */
+    private static String doorOfANeighbor(int seed) {
+        Random dice = new Random(seed * 53L + 11);
+        Town town = new Town();
+        int angle = dice.nextInt(3) * dice.nextInt(90), height = 9 + dice.nextInt(16);
+        double x = 0;
+        for (int column = 0; column < 3; column++) {
+            double wide = 9 + dice.nextInt(12), z = 0;
+            for (int row = 0; row < 3; row++) {
+                double deep = 9 + dice.nextInt(12);
+                town.buildings.add(new Building(1 + dice.nextInt(100000), List.of(turned(box(x, z, wide, deep), angle)), height + dice.nextInt(3), 0, "", null, CityUse.OFFICE));
+                z += deep - dice.nextInt(30) / 10.;
+            }
+            x += wide - dice.nextInt(30) / 10.;
+        }
+        List<CityBuilding> row = town.buildings.stream().map(b -> town.building(b, 1234)).toList();
+        int inner = 0;
+        for (CityBuilding b : row) {
+            CityHome.Front front = b.entered ? CityIndoors.of(b).front() : CityHome.Front.NONE;
+            if (front.door().out() == null || !front.inner()) continue;
+            inner++;
+            int x1 = front.door().outX(), z1 = front.door().outZ();
+            Side back = front.door().out().opposite();
+            // The wall the door leads through, from outside in.
+            while (b.column(x1 + .5, z1 + .5, 1) == null) { x1 += back.dx; z1 += back.dz; }
+            double atX = x1 + .5, atZ = z1 + .5;
+            CityBuilding.Slice own = b.column(atX, atZ, 1);
+            for (CityBuilding other : row) {
+                CityBuilding.Slice theirs = other == b ? null : other.column(atX, atZ, 1);
+                if (theirs != null && CityBuilding.Slice.ORDER.compare(theirs, own) < 0) return "row " + seed + " at " + angle + ": the door of " + b.id + " is in the wall of " + other.id;
+            }
+        }
+        return inner == 0 ? "" : "sound";
+    }
+
+    @Test void noDoorStandsInTheWallOfANeighbor() {
+        List<String> found = IntStream.range(0, 600).parallel().mapToObj(CityIndoorsShapesTest::doorOfANeighbor).toList();
+        List<String> faults = found.stream().filter(f -> f.startsWith("row")).toList();
+        assertEquals(0, faults.size(), () -> faults.size() + " of 600, such as\n" + String.join("\n", faults.stream().limit(8).toList()));
+        long sound = found.stream().filter("sound"::equals).count();
+        assertTrue(sound > 150, sound + " rows with doors between buildings");
+    }
+
+    /** Each wing needs a way dug to it, and that should not take a look at all of the floor every time. */
+    @Test void aCombOfFlatsIsPlannedWithLittleMemory() {
+        int wings = 20;
+        List<Double> ring = new ArrayList<>(List.of(0., 0., wings * 16. - 4, 0.));
+        for (int k = wings - 1; k >= 0; k--) {
+            ring.addAll(List.of(k * 16 + 12., 300., k * 16., 300.));
+            if (k > 0) ring.addAll(List.of(k * 16., 16., k * 16 - 4., 16.));
+        }
+        Premises p = CityIndoors.of(new Town().add(77, CityUse.HOME, 9, ring.stream().mapToDouble(v -> v).toArray())).premises();
+        Storeys storeys = new Storeys(p);
+        var bean = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long before = bean.getThreadAllocatedBytes(Thread.currentThread().threadId());
+        // One column of one storey, so next to no flats.
+        storeys.plan(4, 4, 4, 4, 0, 3, true);
+        long mb = bean.getThreadAllocatedBytes(Thread.currentThread().threadId()) - before >> 20;
+        System.out.println(mb + " MB for a comb of " + p.width() + " by " + p.depth());
+        assertTrue(mb < 50, mb + " MB");
+    }
+
     /** Large blocks of flats round a courtyard. Flats can lie deep in them, and halls go round corners. */
     @Test void flatsRoundACourtyardAreAllReachedAndLit() {
         List<String> faults = IntStream.range(0, 48).parallel().mapToObj(seed -> {
@@ -378,24 +440,52 @@ class CityIndoorsShapesTest {
         Premises.Use[] uses = p.uses().clone();
         // Nobody knows what this is for.
         uses[2] = null;
-        Premises odd = new Premises(p.minX(), p.minZ(), p.width(), p.depth(), p.seed(), p.tiers(), p.tier(), p.glass(), p.heights(), uses, p.frame(), p.shafts(), p.tops(), p.below(), p.ways(), p.lifts());
+        // Two by two blocks in a corner (1 is room, 2 is wall) lie behind a wall, so nobody gets to them.
+        byte[][] tiers = p.tiers().clone();
+        int corner = -1, apart = 0;
+        for (int k = 0; k < tiers.length; k++) {
+            byte[] cells = tiers[k] = tiers[k].clone();
+            corner = 0;
+            while (cells[corner] != 1) corner++;
+            for (int c = 0; c < 3; c++) cells[corner + 2 + c * p.width()] = cells[corner + 2 * p.width() + c] = 2;
+        }
+        Premises odd = new Premises(p.minX(), p.minZ(), p.width(), p.depth(), p.seed(), tiers, p.tier(), p.glass(), p.heights(), uses, p.frame(), p.shafts(), p.tops(), p.below(), p.ways(), p.lifts());
         List<RuntimeException> told = new ArrayList<>();
-        Storeys broken = new Storeys(odd, told::add), again = new Storeys(odd, told::add), sound = new Storeys(p);
+        Storeys broken = new Storeys(odd, told::add), again = new Storeys(odd, told::add), sound = new Storeys(new Premises(p.minX(), p.minZ(), p.width(), p.depth(), p.seed(), tiers, p.tier(), p.glass(), p.heights(), p.uses(), p.frame(), p.shafts(), p.tops(), p.below(), p.ways(), p.lifts()));
         for (int y = 0; y < 32; y += 16) for (int x = -16; x < 32; x += 16) assertTrue(broken.plan(x, 0, x + 15, 15, y, y + 15, true));
         for (int y = 31; y >= 0; y--) again.at(5, y, 5);
         assertEquals(2, told.size(), "once for each");
         assertNotEquals(sound.use(2), broken.use(2));
-        int free = 0, lamps = 0;
+        int free = 0;
+        java.util.Map<Integer, Integer> far = new java.util.HashMap<>();
+        java.util.ArrayDeque<Integer> todo = new java.util.ArrayDeque<>();
         for (int y = 0; y < broken.base(broken.floors()); y++) for (int z = -2; z < 23; z++) for (int x = -2; x < 33; x++) {
             int cell = broken.at(x, y, z);
             assertEquals(cell, again.at(x, y, z));
             if (broken.floor(y) != 2) {
                 // Storeys that were alike with that one have a plan of their own now, which looks different.
                 if (broken.floor(y) < 2) assertEquals(sound.at(x, y, z), cell);
-            } else if (y == broken.base(2) + 1 && cell == HomeCell.AIR) free++;
-            else if (HomeCell.element(Math.max(cell, 0)) == Element.LIGHT && y == broken.base(2) + 3) lamps++;
+            } else if (y == broken.base(2) + 1) {
+                int i = (z + 2) * 100 + x + 2;
+                if (cell == HomeCell.AIR) free++;
+                if (cell == HomeCell.AIR && HomeCell.element(Math.max(broken.at(x, y + 2, z), 0)) == Element.LIGHT) {
+                    far.put(i, 0);
+                    todo.add(i);
+                }
+                int atX = x - p.minX() - corner % p.width(), atZ = z - p.minZ() - corner / p.width();
+                if (atX < 0 || atX > 1 || atZ < 0 || atZ > 1) continue;
+                apart++;
+                for (int h = 0; h < 3; h++) assertEquals(Element.WALL, HomeCell.element(Math.max(broken.at(x, y + h, z), 0)), "nobody gets to " + x + ", " + z);
+            }
         }
-        assertTrue(free > 300 && lamps > 20, free + " free blocks, " + lamps + " lamps");
+        assertEquals(4, apart);
+        // By the way light takes, round walls and not through them.
+        while (!todo.isEmpty()) {
+            int i = todo.pop();
+            for (int step : new int[]{-100, -1, 1, 100}) if (broken.at((i + step) % 100 - 2, broken.base(2) + 1, (i + step) / 100 - 2) == HomeCell.AIR && far.putIfAbsent(i + step, far.get(i) + 1) == null) todo.add(i + step);
+        }
+        assertTrue(free > 300 && far.size() >= free, free + " free blocks, " + far.size() + " lit");
+        assertTrue(far.values().stream().allMatch(steps -> steps <= 9), "the farthest block is " + far.values().stream().max(Integer::compare) + " from a lamp");
     }
 
     /** Workers that need different storeys do not wait for each other, and one that is stopped does not go through all of a tower first. */
@@ -467,6 +557,58 @@ class CityIndoorsShapesTest {
             assertTrue(Math.abs(storeys.bytes() - held) < .1 * held, use + " at " + angle + ": " + storeys.bytes() + " bytes said, " + held + " held");
             // Thirty storeys share four plans, the lowest and the highest have their own.
             assertTrue(held < 1_200_000, held + " bytes");
+        }
+    }
+
+    /** Flats planned before a worker is stopped stay, and so does what they take. So do those planned for somebody who only reads. */
+    @Test void flatsCountFromWhenTheyAreThere() throws Exception {
+        CityBuilding tower = new Town().add(8, CityUse.HOME, 121, box(0, 0, 50, 30));
+        Premises p = CityIndoors.of(tower).premises();
+        Storeys whole = new Storeys(p), stopped = new Storeys(p), read = new Storeys(p);
+        assertTrue(whole.plan(-2, -2, 52, 32, 0, 130, true));
+        long none = stopped.bytes();
+        var made = Storeys.class.getDeclaredField("made");
+        made.setAccessible(true);
+        var storeys = (java.util.concurrent.atomic.AtomicReferenceArray<?>) made.get(stopped);
+        boolean[] done = new boolean[1];
+        Thread worker = new Thread(() -> done[0] = stopped.plan(-2, -2, 52, 32, 4, 7, true));
+        worker.start();
+        // Stopped as soon as there is a flat.
+        for (boolean any = false; !any && worker.isAlive(); ) {
+            Object storey = storeys.get(1);
+            if (storey == null) continue;
+            var field = storey.getClass().getDeclaredField("flats");
+            field.setAccessible(true);
+            var flats = (java.util.concurrent.atomic.AtomicReferenceArray<?>) field.get(storey);
+            for (int k = 0; k < flats.length(); k++) any |= flats.get(k) != null;
+        }
+        worker.interrupt();
+        worker.join();
+        assertFalse(done[0], "stopped halfway");
+        assertTrue(stopped.bytes() > none);
+        assertTrue(stopped.plan(-2, -2, 52, 32, 0, 130, true));
+        assertEquals(whole.bytes(), stopped.bytes(), "bytes after a stop");
+        for (int y = 0; y < read.base(read.floors()); y++) for (int z = -2; z <= 32; z++) for (int x = -2; x <= 52; x++) read.at(x, y, z);
+        assertEquals(whole.bytes(), read.bytes(), "bytes of what was only read");
+    }
+
+    /** A neighbor that starts higher on a slope stands on a foundation, and that goes down through what this one would have for rooms. */
+    @Test void aFoundationUpTheSlopeTakesTheRoomsItGoesThrough() {
+        for (int rise : new int[]{3, 6, 11, 30}) {
+            Town town = new Town();
+            town.edge = 40;
+            town.rise = rise;
+            CityBuilding low = town.add(50, CityUse.OFFICE, 20, box(0, 0, 32, 20)), high = town.add(51, CityUse.OFFICE, 20, box(26, 0, 40, 20));
+            assertEquals(low.bottom() + rise, high.bottom());
+            Storeys storeys = low.rooms().storeys;
+            assertNotNull(storeys);
+            int inside = 0;
+            for (int y = 0; y < storeys.base(storeys.floors()); y++) for (int z = 0; z < 20; z++) for (int x = 0; x < 32; x++) {
+                if (x < 26 && storeys.at(x, y, z) != Storeys.NOT_INSIDE) inside++;
+                if (x >= 26) assertEquals(Storeys.NOT_INSIDE, storeys.at(x, y, z), "a room in the foundation " + rise + " up, at " + x + ", " + y + ", " + z);
+            }
+            assertTrue(inside > 4000, inside + " blocks of rooms");
+            assertEquals(List.of(), faults(List.of(low), true), rise + " up");
         }
     }
 

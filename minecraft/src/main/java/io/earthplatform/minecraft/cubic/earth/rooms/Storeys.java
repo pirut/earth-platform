@@ -89,9 +89,7 @@ public final class Storeys {
                 // A large storey takes long enough that the workers of the cubes beside this one come for it too.
                 synchronized (locks[plan[f]]) { storey(f); }
             }
-            long more = storey(f).plan(x0, z0, x1, z1, make);
-            if (more < 0) return false;
-            bytes.addAndGet(more);
+            if (!storey(f).plan(x0, z0, x1, z1, make)) return false;
         }
         return true;
     }
@@ -149,9 +147,11 @@ public final class Storeys {
         try { found = new StoreyMaker(premises, first[k], k).make(); }
         catch (RuntimeException bug) {
             broken.accept(bug);
-            found = Storey.bare(premises, first[k]);
+            try { found = new StoreyMaker(premises, first[k], k).hall(); }
+            catch (RuntimeException again) { found = Storey.filled(premises, first[k]); }
         }
         found.broken = broken;
+        found.held = bytes;
         if (!made.compareAndSet(k, null, found)) return made.get(k);
         bytes.addAndGet(found.bytes());
         return found;

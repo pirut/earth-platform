@@ -180,7 +180,7 @@ final class CityIndoors {
         for (int k = 0; k < lots.size() && winners.size() < 60; k++) {
             CityBuilding other = overlapping(k);
             boolean[] stands = new boolean[in.length];
-            if (other == null || other.bottom() < bottom || other.top <= bottom || other.bottom() >= top - 1 || !lots.get(k).stand(x0, z0, wide, deep, stands)) continue;
+            if (other == null || other.bottom() < bottom || other.top <= bottom || other.bottom() >= top - 1 && !founded(other) || !lots.get(k).stand(x0, z0, wide, deep, stands)) continue;
             int count = 0;
             int[] taken = new int[in.length], high = new int[in.length];
             for (int i = 0; i < in.length; i++) if (stands[i] && in[i]) {
@@ -209,7 +209,7 @@ final class CityIndoors {
         for (int f = 0, y = bottom; f < heights.length; y += heights[f++]) {
             double margin = Math.max(b.margin(y, y + heights[f] - 1), 1.05);
             BitSet there = new BitSet();
-            for (int w = 0; w < winners.size(); w++) if (winners.get(w).bottom() < y + heights[f] && winners.get(w).top >= y) {
+            for (int w = 0; w < winners.size(); w++) if ((winners.get(w).bottom() < y + heights[f] || founded(winners.get(w))) && winners.get(w).top >= y) {
                 int[] at = places.get(w), high = roofs.get(w);
                 for (int c = 0; c < at.length; c++) if (high[c] >= y) there.set(at[c]);
             }
@@ -237,6 +237,9 @@ final class CityIndoors {
         tier = which;
         return tiers = found.toArray(new byte[0][]);
     }
+
+    /** Whether a building that starts higher up a slope has a foundation down to the ground, right through what it stands over. */
+    private static boolean founded(CityBuilding other) { return other.base == other.ground; }
 
     /** Where other buildings stand, and no door of this one can. */
     private BitSet others() {
@@ -680,7 +683,7 @@ final class CityIndoors {
         var shape = new HomeShape.Builder(sx, sz, w, d).seed(CityBuilding.mix(b.id ^ b.seed ^ 0x446f6f72L)).use(HomeUse.TERRACED).floors(CityHome.STOREY);
         for (int z = 0; z < d; z++) for (int x = 0; x < w; x++) {
             int wx = sx + x, wz = sz + z, i = index(wx, wz);
-            if (ground != null && others().get(i)) shape.taken(wx, wz);
+            if (ground != null ? others().get(i) : lost.get(i)) shape.taken(wx, wz);
             // What stands beside the door has to be there already.
             if (!in[i] || tiers[0][i] == 0) for (CityIndoors other : hosts) if (other.inBox(wx, wz) && other.tiers()[0][other.index(wx, wz)] == WALL && !opens(hosts, wx, wz)) {
                 shape.taken(wx, wz);

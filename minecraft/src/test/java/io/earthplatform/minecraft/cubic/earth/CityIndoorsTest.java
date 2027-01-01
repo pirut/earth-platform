@@ -36,14 +36,16 @@ import org.junit.jupiter.api.Test;
 class CityIndoorsTest {
     @BeforeAll static void bootstrap() throws Exception { CityStyleFixtureTest.bootstrap(); }
 
-    /** Flat land with a fixed set of buildings and one street. */
+    /** Flat land, or with one step up, with a fixed set of buildings and one street. */
     static final class Town implements CityPlan.Terrain {
         final List<Building> buildings = new ArrayList<>();
         final Map<Long, List<Building>> parts = new HashMap<>();
         private final Map<Building, CityBuilding> made = Collections.synchronizedMap(new HashMap<>());
         boolean streets = true;
         List<Road> roads = List.of(new Road(-200, -12, 300, -12, "residential", false, false, false, 0, 0, 0));
-        @Override public int land(int x, int z) { return 64; }
+        /** From where on towards the east the ground is how much higher. */
+        int edge = Integer.MAX_VALUE, rise;
+        @Override public int land(int x, int z) { return x < edge ? 64 : 64 + rise; }
         @Override public int water(int x, int z) { return -100; }
         @Override public double latitude(int x, int z) { return 52; }
         @Override public double scale(int x, int z) { return 1; }

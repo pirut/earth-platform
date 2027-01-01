@@ -53,13 +53,28 @@ final class StoreyMaker {
         dice = new Dice(p.seed() + plan * 0x5851f42d4c957f2dL ^ 0x53746f72657973L);
     }
 
-    Storey make() {
+    /** The space, the walls of the stairwells and the way in. */
+    private void begin() {
         for (int i = 0; i < size; i++) if (in[i] == HomeShape.INSIDE) label[i] = OPEN;
         for (int k = 0; k < p.shafts().size(); k++) if (p.last(k) >= floor) shafts.add(p.shafts().get(k));
         for (Shaft shaft : shafts) stairwell(shaft);
         if (floor == 0) ways = p.ways().stream().mapToInt(way -> p.index(way.x(), way.z())).toArray();
         if (ways.length > 0) access = ways[0];
         else if (!shafts.isEmpty()) access = front(shafts.getFirst(), 0);
+    }
+
+    /** One hall with nothing but lamps, for a storey that nobody knows how to plan. */
+    Storey hall() {
+        begin();
+        dropCutOff();
+        raise();
+        clearing();
+        lamps();
+        return new Storey(p, floor, layers, cells, label, 0, 0);
+    }
+
+    Storey make() {
+        begin();
         if (p.lifts() && !shafts.isEmpty()) lift(shafts.getFirst());
         dropCutOff();
         if (p.uses()[floor] == Premises.Use.FLATS) divide();
@@ -278,18 +293,27 @@ final class StoreyMaker {
 
     /** Makes a way of two blocks between two places, along what is a corridor already where there is one. */
     private void join(int from, int to) {
-        boolean[] target = new boolean[size];
-        target[to] = true;
-        dig(new int[]{from}, 1, target);
+        if (search(new int[]{from}, 1, to)) for (int k = 0; k < opened; k++) label[open[k]] = OPEN;
     }
 
-    /** The shortest way from some blocks to a target. Steps through a corridor cost next to nothing, and along an outer wall more, as windows belong to rooms. */
-    private boolean dig(int[] from, int count, boolean[] target) {
-        int[] cost = new int[size], back = new int[size];
+    /** What {@link #search} needs, for the next time too: a large floor can ask hundreds of times. */
+    private int[] cost, back, open;
+    private IntList[] ring;
+    /** How many blocks the way it found goes through that are no corridor yet, in {@link #open}. */
+    private int opened;
+
+    /** The shortest way from some blocks to another, or if that is -1, to any corridor. Steps through a corridor cost next to nothing, and along an outer wall more, as windows belong to rooms. */
+    private boolean search(int[] from, int count, int to) {
+        if (cost == null) {
+            cost = new int[size];
+            back = new int[size];
+            open = new int[size];
+            // Costs are small, so a ring of buckets does for a queue.
+            ring = new IntList[8];
+            for (int k = 0; k < ring.length; k++) ring[k] = new IntList();
+        }
         Arrays.fill(cost, Integer.MAX_VALUE);
-        // Costs are small, so a ring of buckets does for a queue.
-        IntList[] ring = new IntList[8];
-        for (int k = 0; k < ring.length; k++) ring[k] = new IntList();
+        for (IntList list : ring) list.count = 0;
         for (int k = 0; k < count; k++) {
             cost[from[k]] = 0;
             back[from[k]] = -1;
@@ -302,7 +326,7 @@ final class StoreyMaker {
             for (int k = 0; k < list.count && end < 0; k++) {
                 int at = list.of[k];
                 if (cost[at] != now) continue;
-                if (target[at]) { end = at; break; }
+                if (to < 0 ? label[at] == OPEN : at == to) { end = at; break; }
                 for (int s : step) {
                     int next = at + s;
                     if (label[next] != OPEN && label[next] < FLATS) continue;
@@ -316,13 +340,19 @@ final class StoreyMaker {
             list.count = 0;
         }
         if (end < 0) return false;
-        for (int at = end; at >= 0; at = back[at]) {
-            boolean dug = label[at] != OPEN;
-            label[at] = OPEN;
-            if (!dug) continue;
-            for (int s : new int[]{1, width, width + 1}) if (label[at + s] >= FLATS) label[at + s] = OPEN;
+        opened = 0;
+        // Two blocks wide. What is in it already has no cost any more.
+        for (int at = end; at >= 0; at = back[at]) if (label[at] != OPEN && cost[at] >= 0) {
+            open(at);
+            for (int s : new int[]{1, width, width + 1}) if (label[at + s] >= FLATS) open(at + s);
         }
         return true;
+    }
+
+    private void open(int i) {
+        if (cost[i] < 0) return;
+        cost[i] = -1;
+        open[opened++] = i;
     }
 
     private boolean beside(int i) {
@@ -346,10 +376,9 @@ final class StoreyMaker {
         /** The lowest block, and how many blocks, windows and places for a door it has. A piece that is gone has no blocks. */
         int[] first = new int[64], area = new int[64], light = new int[64], ways = new int[64];
         int count;
+        private int x0, x1, z0, z1;
 
         void all() {
-            Arrays.fill(of, 0);
-            count = 0;
             for (int i = 0; i < size; i++) if (label[i] >= FLATS && of[i] == 0) measure(i);
         }
 
@@ -400,17 +429,8 @@ final class StoreyMaker {
 
         /** Gives all blocks of a piece another label, that of the piece {@code into} or, if that is 0, one that is no flat. Only what is near is looked at again. */
         void change(int k, int[] mine, int into, short to) {
-            int x0 = width, x1 = 0, z0 = mine[0] / width, z1 = mine[mine.length - 1] / width;
-            for (int i : mine) {
-                x0 = Math.min(x0, i % width);
-                x1 = Math.max(x1, i % width);
-            }
-            // A door looks five blocks into a flat, and what is wall there hangs on the blocks beside.
-            x0 = Math.max(0, x0 - 6);
-            x1 = Math.min(width - 1, x1 + 6);
-            z0 = Math.max(0, z0 - 6);
-            z1 = Math.min(size / width - 1, z1 + 6);
-            doors(x0, x1, z0, z1, -1);
+            round(mine, mine.length);
+            doors(-1);
             for (int i : mine) {
                 label[i] = to;
                 of[i] = into;
@@ -426,7 +446,49 @@ final class StoreyMaker {
                 }
             }
             area[k] = 0;
-            doors(x0, x1, z0, z1, 1);
+            doors(1);
+        }
+
+        /** Opens the way that {@link #search} found. The pieces it goes through are measured again, as they may fall apart; of others only the doors can change. */
+        void dig() {
+            round(open, opened);
+            doors(-1);
+            int blocks = 0;
+            for (int n = 0; n < opened; n++) {
+                int k = of[open[n]];
+                if (k == 0 || area[k] == 0) continue;
+                // All of it, to start from.
+                int from = blocks;
+                list[blocks++] = first[k];
+                of[first[k]] = 0;
+                for (int head = from; head < blocks; head++) for (int s : step) if (of[list[head] + s] == k) {
+                    of[list[head] + s] = 0;
+                    list[blocks++] = list[head] + s;
+                }
+                area[k] = 0;
+            }
+            for (int n = 0; n < opened; n++) label[open[n]] = OPEN;
+            // Those cut up are no pieces at the moment, and get their doors counted with the rest.
+            doors(1);
+            for (int n = 0; n < blocks; n++) if (label[list[n]] >= FLATS && of[list[n]] == 0) measure(list[n]);
+        }
+
+        /** Sets the box in which doors can change with some blocks. */
+        private void round(int[] blocks, int count) {
+            x0 = width;
+            z0 = size;
+            x1 = z1 = 0;
+            for (int n = 0; n < count; n++) {
+                x0 = Math.min(x0, blocks[n] % width);
+                x1 = Math.max(x1, blocks[n] % width);
+                z0 = Math.min(z0, blocks[n] / width);
+                z1 = Math.max(z1, blocks[n] / width);
+            }
+            // A door looks five blocks into a flat, and what is wall there hangs on the blocks beside.
+            x0 = Math.max(0, x0 - 6);
+            x1 = Math.min(width - 1, x1 + 6);
+            z0 = Math.max(0, z0 - 6);
+            z1 = Math.min(size / width - 1, z1 + 6);
         }
 
         private void add(int k, int into) {
@@ -437,7 +499,7 @@ final class StoreyMaker {
             area[k] = 0;
         }
 
-        private void doors(int x0, int x1, int z0, int z1, int more) {
+        private void doors(int more) {
             for (int z = z0; z <= z1; z++) for (int i = z * width + x0; i <= z * width + x1; i++) if (of[i] != 0)
                 for (int s : step) if (label[i + s] == OPEN && doorway(i, s)) ways[of[i]] += more;
         }
@@ -472,10 +534,8 @@ final class StoreyMaker {
                 continue;
             }
             if (digs) {
-                boolean[] target = new boolean[size];
-                for (int i = 0; i < size; i++) target[i] = label[i] == OPEN;
-                if (dig(mine, badArea, target)) {
-                    pieces.all();
+                if (search(mine, badArea, -1)) {
+                    pieces.dig();
                     continue;
                 }
             }
