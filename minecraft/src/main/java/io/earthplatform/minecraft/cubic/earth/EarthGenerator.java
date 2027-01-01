@@ -8448,7 +8448,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (reef > 0) return new Surface(surface.biome(), SeaLife.coralBlock(coralKind(x, z)), SAND, 0, 0, 0, 0, 0, false);
             bed = ShoreRules.Bed.SAND;
             double meadow = SeaLife.meadow(patches::getValue, x, z, depth, reef), clean = clean(x, z);
-            bed = ShoreRules.silt(bed, 1 - clean, patch, patches.getValue(x / 29.0 - 5.7, z / 29.0 + 11.9));
+            if (clean < 1) bed = ShoreRules.silt(bed, depth, 1 - clean, patches.getValue(x / 310.0 + 4.1, z / 310.0 - 15.3), patch, patches.getValue(x / 29.0 - 5.7, z / 29.0 + 11.9));
             if (clean * meadow > 0.6) {
                 // Dense seagrass holds mud, on the sand below. Far columns draw no blades: moss has their colour there, so that a meadow is green from afar too.
                 if (voxel == 1) return new Surface(surface.biome(), MUD, SAND, 0, 0, 0, 0, 0, false);

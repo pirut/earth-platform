@@ -30,16 +30,17 @@ final class ShoreRules {
     }
 
     /**
-     * What lies on the floor of a harbour or an estuary in place of {@code bed}, in patches: mostly mud, some clay and gravel, and the sand that was there.
+     * What lies on the floor of a harbour or an estuary in place of {@code bed}: wide fields of mud with a little gravel and clay, and the
+     * sand that was there in places, most of them in the shallows, where the waves wash the mud away.
      *
      * @param mud 0 in clean water to 1
-     * @param patch broad noise from -1 to 1
-     * @param grain finer noise, which frays the patches' edges
+     * @param broad noise from -1 to 1 as wide as the fields
+     * @param patch narrower noise
+     * @param grain the finest, which frays their edges
      */
-    static Bed silt(Bed bed, double mud, double patch, double grain) {
-        double here = patch + 0.35 * grain;
-        if (mud <= 0 || here > 1.1 * mud - 0.6) return bed;
-        return here > -0.55 ? Bed.MUD : grain > -0.35 ? Bed.CLAY : Bed.GRAVEL;
+    static Bed silt(Bed bed, int depth, double mud, double broad, double patch, double grain) {
+        if (0.75 * broad + 0.35 * patch + 0.2 * grain > 1.85 * mud - 1.2 - 0.1 * Math.max(0, 5 - depth)) return bed;
+        return 0.8 * patch + 0.4 * grain > -0.65 ? Bed.MUD : grain > -0.35 ? Bed.GRAVEL : Bed.CLAY;
     }
 
     /** Habitat, not a claim of surveyed reef locations. Coral needs warm, shallow, gently sloping sea. */
