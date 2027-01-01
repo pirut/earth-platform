@@ -868,7 +868,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             System.arraycopy(cachedL0.water, 0, water, 0, water.length);
             for (int i = 0; i < 18 * 18; i++) {
                 int w = water[i];
-                int floor = w == DRY ? Integer.MIN_VALUE : w - width;
+                int floor = w == DRY ? Integer.MIN_VALUE : w - Math.max(width, FarColumn.DEEPEST);
                 ground[i] = Math.max(cachedL0.height[i], floor);
             }
         } else {

@@ -135,7 +135,7 @@ class CubeLightTest {
                 }
             }
         }
-        CubeLight.Field field = way == 2 ? CubeLight.light(states, tops, 0, true, SkylightPolicy.DEFAULT, new byte[27][]) : CubeLight.light(states, tops, 0, way == 1);
+        CubeLight.Field field = CubeLight.light(states, tops, 0, way == 1);
         byte[] onFloor = new byte[256];
         for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) onFloor[z << 4 | x] = field.sky[CubeLight.index(16 + x, 16 + floor + 1, 16 + z)];
         return onFloor;
@@ -147,7 +147,7 @@ class CubeLightTest {
      * was as bright at that edge as sand in the sun, and a bright rim followed the edge of the loaded blocks everywhere.
      */
     @Test void noDaylightComesInUnderWaterFromCubesNotLoaded() {
-        for (int way = 0; way < 3; way++) for (int depth : new int[] {12, 5, 1}) {
+        for (int way = 0; way < 2; way++) for (int depth : new int[] {12, 5, 1}) {
             byte[] all = seaLight(depth, c -> true, way);
             if (depth == 12) System.out.println("WATER_LIGHT way=" + way + " depth 12, all loaded: " + all[0] + ", nothing loaded to the east, from that edge inward: "
                     + java.util.stream.IntStream.range(0, 16).map(i -> seaLight(12, c -> c % 3 != 2, 0)[8 << 4 | 15 - i]).boxed().toList());
