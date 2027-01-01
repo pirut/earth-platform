@@ -37,18 +37,23 @@ public final class CitySource {
     /**
      * One outer ring and zero or more courtyards. Heights are metres above local ground. {@code use} is
      * {@link CityUse#UNKNOWN} and {@code kind} {@link CityKind#NONE} unless the source was asked for uses. A part split from a building keeps both of its parent.
+     * {@code place} is the outline of the place of worship that a part is mapped as one of many of, or null. It is no building in the lists of a query.
      */
-    public record Building(long id, List<double[]> rings, int height, int base, String colour, Building parent, CityUse use, CityKind kind) {
+    public record Building(long id, List<double[]> rings, int height, int base, String colour, Building parent, CityUse use, CityKind kind, Building place) {
+        public Building(long id, List<double[]> rings, int height, int base, String colour, Building parent, CityUse use, CityKind kind) {
+            this(id, rings, height, base, colour, parent, use, kind, null);
+        }
         public Building(long id, List<double[]> rings, int height, int base, String colour) {
             this(id, rings, height, base, colour, null);
         }
         public Building(long id, List<double[]> rings, int height, int base, String colour, Building parent) {
-            this(id, rings, height, base, colour, parent, parent == null ? CityUse.UNKNOWN : parent.use, parent == null ? CityKind.NONE : parent.kind);
+            this(id, rings, height, base, colour, parent, parent == null ? CityUse.UNKNOWN : parent.use, parent == null ? CityKind.NONE : parent.kind, parent == null ? null : parent.place);
         }
         public Building(long id, List<double[]> rings, int height, int base, String colour, Building parent, CityUse use) {
             this(id, rings, height, base, colour, parent, use, CityKind.NONE);
         }
         private Building with(CityUses.Found found) { return new Building(id, rings, height, base, colour, parent, found.use(), found.kind()); }
+        private Building in(Building place) { return new Building(id, rings, height, base, colour, parent, place.use, place.kind, place); }
     }
     /**
      * Mapped road attributes. {@code direction} is -1, 0 or +1 along the segment from (x, z) to (endX, endZ).
@@ -405,8 +410,14 @@ public final class CitySource {
         final List<Lot> lots = new ArrayList<>();
         final List<Road> roads = new ArrayList<>();
     }
-    /** {@code raw} is the footprint in its tile's grid, kept only when the source reads uses. */
-    private record Lot(Building building, Rectangle2D bounds, int edges, CityTile.Building raw) {}
+    /** {@code raw} is the footprint in its tile's grid, kept only when the source reads uses. {@code hidden} marks one of {@link CityTile#outlines}. */
+    private record Lot(Building building, Rectangle2D bounds, int edges, CityTile.Building raw, boolean hidden) {
+        List<CityTile.Building> alike(CityTile tile) { return hidden ? tile.outlines : tile.buildings; }
+    }
+    /** A place of worship of more ground than this, in square metres, is a precinct and not one house. */
+    private static final int LARGEST_PLACE = 40000;
+    /** What a hidden outline is that is no place of worship. */
+    private static final Building NO_PLACE = new Building(0, List.of(), 0, 0, "");
     private static final double URBAN_RADIUS = 64;
     private static final int URBAN_BUILDINGS = 4;
     private record Piece(int x, int z, Lot lot) {}
@@ -460,6 +471,8 @@ public final class CitySource {
         // Building centres by 64-block cell, for a bounded 3×3 neighbourhood count per road segment.
         final Map<Long, double[]> centres = new HashMap<>();
         final ConcurrentHashMap<Lot, Building> stitched = new ConcurrentHashMap<>();
+        /** The places of worship that hidden outlines are, or {@link #NO_PLACE}. */
+        final ConcurrentHashMap<CityTile.Building, Building> places = new ConcurrentHashMap<>();
         private CityTile rawTile;
         private volatile CityWaterfront.TileData waterfrontData;
 
@@ -473,7 +486,7 @@ public final class CitySource {
             if (!tile.areas.isEmpty() || !tile.strokes.isEmpty()) rawTile = tile;
             else waterfrontData = CityWaterfront.TileData.EMPTY;
             for (var b : tile.buildings) {
-                Lot lot = lot(tx, ty, b);
+                Lot lot = lot(tx, ty, b, false);
                 if (lot != null) {
                     // A copy that lies wholly on a neighbour's ground can be a mere piece of the building, and any query that meets it
                     // reads that neighbour too.
@@ -624,19 +637,43 @@ public final class CitySource {
         // the same building share positive area, unlike adjoining houses along a party wall.
         Building join(Lot lot) {
             if (!uses) return joinAsAsked(lot);
-            // The whole footprint is known only now, so this is where its use is decided, whether or not joining changed it.
-            Copy own = new Copy(tx, ty, lot, evidence, edition);
-            List<Copy> copies = own.whole() && lot.edges == 0 ? List.of(own) : copies(own);
-            Copy owner = copies.stream().filter(Copy::whole).min(Copy.ORDER).orElse(null);
-            // Uses are read from where the owner reaches, or a point beside the building could count from one side only.
-            if (owner != null && !owner.equals(own)) copies = owner.lot.edges == 0 ? List.of(owner) : copies(owner);
-            copies = copies.stream().sorted(Copy.ORDER).toList();
-            // Were a tile cut closer than the usual overlap, another copy would reach further.
-            if (owner != null) {
-                Copy most = owner;
-                if (!copies.stream().allMatch(most::covers)) owner = null;
+            List<Copy> copies = new ArrayList<>();
+            Building whole = joined(new Copy(tx, ty, lot, evidence, edition), copies);
+            Building place = place(whole, copies);
+            return place == null ? whole : whole.in(place);
+        }
+
+        /**
+         * The place of worship a part belongs to: the hidden outline that has most of its ground, or null. It is looked for in every tile that has
+         * some of the part, so it is the same whichever of them asks.
+         */
+        private Building place(Building part, List<Copy> copies) {
+            Building best = null;
+            for (Copy copy : copies) {
+                CityTile tile = tiles.at(copy.tx, copy.ty).tile();
+                for (CityTile.Building raw : tile.outlines) {
+                    int[] r = reach(raw);
+                    if (r[0] >= copy.east || r[2] <= copy.west || r[1] >= copy.south || r[3] <= copy.north) continue;
+                    Building found = places.get(raw);
+                    if (found == null) {
+                        Lot lot = lot(copy.tx, copy.ty, raw, true);
+                        if (lot != null) found = joined(new Copy(copy.tx, copy.ty, lot, copy.uses, copy.edition), new ArrayList<>());
+                        // By a point, not by the land it stands on. The first part can have the very same outline, so the place has an id of its own.
+                        boolean holy = found != null && found.use == CityUse.WORSHIP && found.kind != CityKind.NONE && squareMetres(found) <= LARGEST_PLACE;
+                        found = holy ? new Building(~found.id, found.rings, found.height, 0, found.colour, null, found.use, found.kind) : NO_PLACE;
+                        places.put(raw, found);
+                    }
+                    if (found == NO_PLACE || best != null && best.id <= found.id) continue;
+                    Area shared = area(part.rings);
+                    double all = size(shared);
+                    shared.intersect(area(found.rings));
+                    if (2 * size(shared) >= all) best = found;
+                }
             }
-            Building whole = owner != null ? owner.lot.building : union(copies);
+            return best;
+        }
+
+        private long squareMetres(Building whole) {
             double[] outline = whole.rings.getFirst();
             // Measure at the whole footprint's centre: this lot's own centre depends on the side that asked.
             double west = outline[0], east = west, north = outline[1], south = north;
@@ -647,7 +684,25 @@ public final class CitySource {
                 south = Math.max(south, outline[i + 1]);
             }
             double scale = projection.groundMetresPerBlock((west + east) / 2, (north + south) / 2);
-            long squareMetres = Math.round(areaSize(outline) / 2 * scale * scale);
+            return Math.round(areaSize(outline) / 2 * scale * scale);
+        }
+
+        /** The whole footprint is known only now, so this is where its use is decided, whether or not joining changed it. {@code from} gets the copies it was read from. */
+        private Building joined(Copy own, List<Copy> from) {
+            Lot lot = own.lot;
+            List<Copy> copies = own.whole() && lot.edges == 0 ? List.of(own) : copies(own);
+            Copy owner = copies.stream().filter(Copy::whole).min(Copy.ORDER).orElse(null);
+            // Uses are read from where the owner reaches, or a point beside the building could count from one side only.
+            if (owner != null && !owner.equals(own)) copies = owner.lot.edges == 0 ? List.of(owner) : copies(owner);
+            copies = copies.stream().sorted(Copy.ORDER).toList();
+            from.addAll(copies);
+            // Were a tile cut closer than the usual overlap, another copy would reach further.
+            if (owner != null) {
+                Copy most = owner;
+                if (!copies.stream().allMatch(most::covers)) owner = null;
+            }
+            Building whole = owner != null ? owner.lot.building : union(copies);
+            long squareMetres = squareMetres(whole);
             var pieces = copies.stream().map(c -> new CityUses.Piece(c.tx, c.ty, c.lot.raw.rings(), c.uses)).toList();
             CityUses.Found found = CityUses.of(pieces, squareMetres, whole.height, whole.base, whole.base == 0 && whole.height <= CityUse.TALLEST_RUIN);
             // The roof of a temple, mapped as a part of its own, needs what is under it.
@@ -677,12 +732,12 @@ public final class CitySource {
                     // Also a tile saved from another edition of the map: were it left out, the building would have two owners.
                     CityTiles.Snapshot neighbour = tiles.at(u, v);
                     BitSet seen = matched.computeIfAbsent(key(u, v), n -> new BitSet());
-                    var candidates = neighbour.tile().buildings;
+                    var candidates = copy.lot.alike(neighbour.tile());
                     for (int i = 0; i < candidates.size(); i++) {
                         var other = candidates.get(i);
                         if (seen.get(i) || !touches(other.rings().getFirst(), dx, dz)
                                 || !sameBuilding(copy, other, neighbour, dx, dz)) continue;
-                        Lot part = lot(u, v, other);
+                        Lot part = lot(u, v, other, copy.lot.hidden);
                         if (part == null) continue;
                         seen.set(i);
                         Copy made = new Copy(u, v, part, neighbour.tile().uses, neighbour.edition());
@@ -702,8 +757,8 @@ public final class CitySource {
             if (copy.edition.equals(neighbour.edition())) return change(copy.lot.raw, other) == 0 && sameGround(copy.lot.raw, other, dx, dz);
             if (!sameGround(copy.lot.raw, other, dx, dz)) return false;
             // Always from the northern or western tile, so that both sides get the same pairs.
-            var mine = tiles.at(copy.tx, copy.ty).tile().buildings;
-            var next = neighbour.tile().buildings;
+            var mine = copy.lot.alike(tiles.at(copy.tx, copy.ty).tile());
+            var next = copy.lot.alike(neighbour.tile());
             return dx + dz > 0 ? paired(mine, next, copy.lot.raw, other, dx, dz) : paired(next, mine, other, copy.lot.raw, -dx, -dz);
         }
 
@@ -754,7 +809,7 @@ public final class CitySource {
                         if (other.height() != house.height || other.base() != house.base ||
                                 !Objects.equals(other.colour(), house.colour)) continue;
                         if (!touches(other.rings().getFirst(), dx, dz)) continue;
-                        Lot part = lot(u, v, other);
+                        Lot part = lot(u, v, other, false);
                         if (part == null || !piece.lot.bounds.intersects(part.bounds)) continue;
                         if (u == tx && v == ty && Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) continue;
                         Area next = area(part.building.rings);
@@ -968,7 +1023,7 @@ public final class CitySource {
 
     private static int cell(double x) { return (int) Math.floor(x / 64); }
 
-    private Lot lot(int tx, int ty, CityTile.Building b) {
+    private Lot lot(int tx, int ty, CityTile.Building b, boolean hidden) {
         List<double[]> rings = new ArrayList<>(b.rings().size());
         int edges = 0;
         Rectangle2D box = null;
@@ -987,7 +1042,7 @@ public final class CitySource {
         }
         if (box == null || box.isEmpty() || box.getWidth() > 4096 || box.getHeight() > 4096) return null;
         Building house = new Building(identity(box, b.height(), b.base()), rings, b.height(), b.base(), b.colour());
-        return new Lot(house, box, edges, uses ? b : null);
+        return new Lot(house, box, edges, uses ? b : null, hidden);
     }
 
     private static long identity(Rectangle2D b, int h, int base) {

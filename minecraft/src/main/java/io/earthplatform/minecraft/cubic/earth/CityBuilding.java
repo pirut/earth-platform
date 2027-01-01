@@ -199,6 +199,12 @@ final class CityBuilding {
     /** The mapped building a surveyed tower was split from, or null. */
     @Nullable private final Building mapped;
     private volatile WeakReference<CityIndoors> indoors;
+    /** What the map has of a place of worship, and the whole place if this is one of its parts: they stand on one floor, look alike and share one plan. */
+    @Nullable final Building holy;
+    @Nullable private final CityBuilding place;
+    private volatile WeakReference<CityWorship> worship;
+    /** The front doors of such a place, by the part they are in. */
+    private volatile Map<Long, CityHome.Front> gates;
     private volatile CityHome.Front entrance;
     /** The columns that looking for the front door had to work out, for as long as they are about. */
     private volatile WeakReference<CityHome.Columns> columns;
@@ -256,6 +262,7 @@ final class CityBuilding {
     /** The same with all planned that one cube reads, as only some of the storeys of a large building are at first. */
     @Nullable private CityRooms rooms(@Nullable Cube cube) {
         if (!streets) return null;
+        if (place != null && entered) return place.rooms(cube);
         CityRooms plan = own;
         if (plan == null) {
             WeakReference<CityRooms> kept = rooms;
@@ -337,6 +344,7 @@ final class CityBuilding {
         CityHome.Front found = entrance;
         if (found != null) return found;
         try {
+            if (holy != null && entered) return entrance = (place == null ? this : place).gates().getOrDefault(id, CityHome.Front.NONE);
             if (entered) return entrance = CityIndoors.of(this).front();
             CityHome.Start start = new CityHome.Start(this);
             found = start.front();
@@ -349,6 +357,19 @@ final class CityBuilding {
             found = CityHome.Front.NONE;
         }
         return entrance = found;
+    }
+
+    private Map<Long, CityHome.Front> gates() {
+        Map<Long, CityHome.Front> found = gates;
+        return found != null ? found : (gates = worship().gates());
+    }
+
+    /** What a place of worship is made of, for as long as somebody has it. Two threads may both work it out; they get the same. */
+    CityWorship worship() {
+        WeakReference<CityWorship> kept = worship;
+        CityWorship found = kept == null ? null : kept.get();
+        if (found == null) worship = new WeakReference<>(found = new CityWorship(this));
+        return found;
     }
 
     void keep(CityIndoors found) { indoors = new WeakReference<>(found); }
@@ -463,7 +484,10 @@ final class CityBuilding {
         this.seed = seed;
         streets = terrain.streetCities();
         this.terrain = streets ? terrain : null;
-        long hash = mix(id ^ seed);
+        holy = streets && use == CityUse.WORSHIP ? feature : null;
+        Building around = holy == null ? null : feature.place() != null ? feature.place() : feature.parent();
+        place = around == null ? null : terrain.building(around, seed);
+        long hash = mix((place == null ? id : place.id) ^ seed);
         double[] outline = rings.getFirst();
         int face = 0;
         double longest = -1, dx = 1, dz = 0;
@@ -638,7 +662,8 @@ final class CityBuilding {
             storeys = floors;
         }
         int middle = Math.max(terrain.land(x, z), terrain.water(x, z));
-        if (terrain.streets() == null) ground = middle;
+        if (place != null) ground = place.ground;
+        else if (terrain.streets() == null) ground = middle;
         else {
             // In streets-v4 the ground floor is level with the street at the front. A storey from the ground under the
             // middle is the most: further down a steep hill the house would disappear in it.
@@ -648,10 +673,10 @@ final class CityBuilding {
         }
         height = h - feature.base();
         top = ground + h;
-        nave = use == CityUse.WORSHIP && slopes != null && !belfry && h > 10;
+        nave = use == CityUse.WORSHIP && !belfry && (place != null || slopes != null && h > 10);
         tower = h >= 36 && !belfry && !nave;
         // A guessed height goes by storeys, and whatever roof is on them makes no other building of a house.
-        house = (kit != null && storeys > 0 ? storeys <= 3 : h <= (slopes != null ? 14 : 12)) && area <= 420 && feature.base() == 0;
+        house = place == null && (kit != null && storeys > 0 ? storeys <= 3 : h <= (slopes != null ? 14 : 12)) && area <= 420 && feature.base() == 0;
         // The balconies of warm coast blocks run through their upper rooms.
         home = streets && feature.base() == 0 && !tower && !belfry && !(coastal && !house)
                 && lived(feature, guessed ? storeys : CityHome.storeys(h), house);
@@ -793,6 +818,13 @@ final class CityBuilding {
      * @param about  the same, or the height that is usual round it, or 0 if nothing is known
      */
     @Nullable private CityRoof slopes(Building feature, long hash, double area, int mapped, int about) {
+        if (place != null) {
+            // The parts of a church have the heights the map gives them. A long one on top of the others is its roof.
+            int high = feature.height() - feature.base();
+            if (feature.base() == 0 || kind != CityKind.CHURCH || kit.houses() < 50 || high < 4 || high > 20 || area < 100 || Math.max(depth, reach) < 1.8 * Math.min(depth, reach)) return null;
+            CityRoof ridge = CityRoof.of(rings, 1, high - 1, false);
+            return ridge.rise == 0 ? null : ridge;
+        }
         if (feature.base() != 0 || mapped >= 36 && !belfry && !(use == CityUse.WORSHIP && mapped <= 60) || mapped > 0 && mapped < 4) return null;
         boolean worship = use == CityUse.WORSHIP, small = area <= 420;
         int roll = (int) Math.floorMod(hash >>> 24, 100L);
@@ -1187,7 +1219,7 @@ final class CityBuilding {
                 else if (plant(u, v)) kit = PLANT;
                 if (kit != 0) roof = top;
             }
-        } else if (!bearing && rise == 0 && !house && depth > 7 && distance > 2 && height > 10) {
+        } else if (!bearing && rise == 0 && !house && !nave && depth > 7 && distance > 2 && height > 10) {
             // Keep lifts and ventilation below the surveyed roofline on parapeted roofs.
             if (Math.abs(u) < 3 && Math.abs(v) < 2) roof = top;
             else if (this.kit != null) {
@@ -1291,7 +1323,7 @@ final class CityBuilding {
             if (rise > 0) return roofMaterial;
             if (s.edge) return facade != null ? facade.rim(s.pane) : palette.trim;
             // Raised service housings and glazed skylights on broad flat roofs.
-            if (depth > 6 && Math.abs(s.u) < 3 && Math.abs(s.v) < 2) return POLISHED_ANDESITE;
+            if (depth > 6 && !nave && Math.abs(s.u) < 3 && Math.abs(s.v) < 2) return POLISHED_ANDESITE;
             // Plant stands a block over the roof. Panes level with it only looked like puddles.
             if (kit != null && y == top && s.inset > 2) return LIGHT_GRAY_CONCRETE;
             if (!tower && depth > 8 && kit == null && Math.floorMod(s.u, 9) < 2 && Math.floorMod(s.v, 15) < 6)

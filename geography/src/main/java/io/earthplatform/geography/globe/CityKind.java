@@ -8,6 +8,8 @@ public enum CityKind {
     RESTAURANT, FAST_FOOD, CAFE, BAR, BAKERY,
     CLOTHES, GROCER, SALON, BANK, CHEMIST, BOOKS, HARDWARE,
     SURGERY, LIBRARY, MUSEUM, STAGE,
+    /** Places of worship by their religion, which is what the map has for a subclass. Those it gives none are {@link #OTHER}. */
+    CHURCH, MOSQUE, SYNAGOGUE, TEMPLE,
     /** The map says what it is, and it is none of these. */
     OTHER,
     /** The map names nothing in it: its use, if it has one, is that of the land. Always the answer in styles before streets-v4. */
@@ -33,6 +35,10 @@ public enum CityKind {
             case "library" -> LIBRARY;
             case "museum", "gallery", "art_gallery", "art", "arts_centre" -> MUSEUM;
             case "theatre", "cinema" -> STAGE;
+            case "christian" -> CHURCH;
+            case "muslim" -> MOSQUE;
+            case "jewish" -> SYNAGOGUE;
+            case "hindu", "buddhist", "shinto", "taoist", "jain", "sikh" -> TEMPLE;
             default -> OTHER;
         };
     }

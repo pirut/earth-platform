@@ -31,6 +31,13 @@ final class CityTile {
     record Area(List<int[]> rings, int flags) {}
     record Stroke(int[] line, int flags) {}
     final List<Building> buildings = new ArrayList<>();
+    /**
+     * Outlines on the ground that the map hides in 3D, as it has the parts of those buildings on their own. Only read with uses: the point that
+     * says what a cathedral is lies in its outline, and in few of its parts.
+     */
+    final List<Building> outlines = new ArrayList<>();
+    private static final int MAX_OUTLINE_POINTS = 250000;
+    private int outlinePoints;
     final List<Road> roads = new ArrayList<>();
     final List<Area> areas = new ArrayList<>();
     final List<Stroke> strokes = new ArrayList<>();
@@ -261,7 +268,7 @@ final class CityTile {
         }
         String kind = "", colour = "", surface = "", bridge = "", sub = "", service = "";
         int height = 5, base = 0, level = 0;
-        boolean oneWay = false, intermittent = false, ramp = false, expressway = false;
+        boolean oneWay = false, intermittent = false, ramp = false, expressway = false, hidden = false;
         int direction = 0, lanes = 0, speed = 0;
         double width = 0;
         while (tags != null && tags.more()) {
@@ -270,7 +277,12 @@ final class CityTile {
             Object item = values.get(v);
             int n = item instanceof Number number ? (int) Math.round(number.doubleValue()) : 0;
             switch (keys.get(k)) {
-                case "hide_3d", "indoor" -> { if (n != 0) return; }
+                case "hide_3d" -> {
+                    if (n == 0) continue;
+                    if (!wantsUses || layerKind != Layer.BUILDING) return;
+                    hidden = true;
+                }
+                case "indoor" -> { if (n != 0) return; }
                 case "render_height" -> height = Math.clamp(n, 2, 900);
                 case "render_min_height" -> base = Math.max(0, n);
                 case "colour" -> colour = item.toString();
@@ -288,6 +300,10 @@ final class CityTile {
                 case "maxspeed", "speed" -> speed = (int) Math.clamp(Math.round(measure(item, true)), 0, 350);
                 case "intermittent" -> intermittent = n != 0;
             }
+        }
+        if (hidden) {
+            if (base == 0) outline(geometry, height, colour);
+            return;
         }
         boolean isBuilding = false;
         boolean isRoad = false;
@@ -386,6 +402,35 @@ final class CityTile {
                 if (strokeFlags != 0) strokes.add(new Stroke(line, strokeFlags));
             }
         }
+    }
+
+    /** Reads one hidden outline. The tile can do without it, so what is malformed or too much is left out. */
+    private void outline(Reader geometry, int height, String colour) {
+        List<Building> found = new ArrayList<>(1);
+        List<int[]> rings = null;
+        int x = 0, y = 0;
+        try {
+            while (geometry.more()) {
+                if (geometry.integer() != 9) return;
+                x = coord(x, geometry.signed());
+                y = coord(y, geometry.signed());
+                int command = geometry.integer(), count = command >>> 3;
+                if ((command & 7) != 2 || count < 2 || count > 65535 || (outlinePoints += count + 1) > MAX_OUTLINE_POINTS) return;
+                int[] line = new int[2 + count * 2];
+                line[0] = x;
+                line[1] = y;
+                for (int i = 2; i < line.length; i += 2) {
+                    line[i] = x = coord(x, geometry.signed());
+                    line[i + 1] = y = coord(y, geometry.signed());
+                }
+                if (geometry.integer() != 15) return;
+                long area = 0;
+                for (int i = 0, j = line.length - 2; i < line.length; j = i, i += 2) area += (long) line[j] * line[i + 1] - (long) line[i] * line[j + 1];
+                if (area > 0) found.add(new Building(rings = new ArrayList<>(1), height, 0, colour));
+                if (rings != null && area != 0) rings.add(line);
+            }
+        } catch (IOException malformed) { return; }
+        outlines.addAll(found);
     }
 
     private static boolean truthy(Object item) {
