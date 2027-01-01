@@ -383,7 +383,7 @@ class CityPlotsTest {
         var model = Turbines.model(100, 0);
         var with = avenue(1);
         with.marks = new Landmarks(new io.earthplatform.geography.globe.MercatorGrid(1), EarthGenerator.SEA,
-                List.of(new Landmark("turbine", -19 / 111319.0, 0, 0, Landmark.Footing.MAST, 100, 0, 0, 0, () -> model, (x, z) -> false)));
+                List.of(new Landmark("turbine", -19 / 111319.0, 0, 0, Landmark.Footing.MAST, 100, 0, 0, 0, 0, () -> model, (x, z) -> false)));
         var without = avenue(1);
         List<Tree> trees = without.streets.plots.trees(-64, -64, 128);
         int under = 0, trunks = 0;

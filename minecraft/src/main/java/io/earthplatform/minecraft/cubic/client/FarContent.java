@@ -14,9 +14,10 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 final class FarContent {
     private FarContent() {}
 
-    static long print(int bottom, @Nullable LevelChunkSection[] sections, char[] drops, @Nullable FarSurfacePacket packet) {
+    static long print(int bottom, @Nullable LevelChunkSection[] sections, char[] drops, @Nullable byte[] depths, @Nullable FarSurfacePacket packet) {
         long print = mix(bottom);
         for (char drop : drops) print = mix(print ^ drop);
+        if (depths != null) for (byte depth : depths) print = mix(print ^ depth);
         if (packet != null) return packet.print(mix(~print));
         print = mix(print ^ sections.length);
         for (LevelChunkSection section : sections) {
