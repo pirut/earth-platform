@@ -432,7 +432,7 @@ class CityStreetsTest {
         return cell != null && BRIDGE.get(cell) != null ? 2 * (int) DECK.get(cell) : halves(cell);
     }
 
-    @Test void bridgesAreThoseOfHorizonV3NearAndFar() throws Exception {
+    @Test void bridgesAreThoseOfHorizonV3NearAndFarButForTheRailings() throws Exception {
         List<Road> roads = new ArrayList<>(List.of(road(-90, 40, 0, 40, "primary", false, true, "Italy"), road(200, 60, 300, 70, "primary", false, true, "Italy"),
                 road(60, -60, 75, 200, "minor", false, true, "Italy"), road(-60, 100, 260, 20, "secondary", false, true, "Italy")));
         String[] kinds = {"primary", "motorway", "path", "service"};
@@ -455,7 +455,9 @@ class CityStreetsTest {
                     assertEquals(deck, DECK.get(a.cells[i]), where);
                     // An old street could stick out of the deck it ends on.
                     int top = halves(b.cells[i]) > 2 * deck && b.cells[i].top() > deck && !b.cells[i].state(deck + 1, step, CitySampling.FAR).is(STONE_BRICK_WALL) ? deck : deck + 3;
-                    for (int y = deck - 1; y <= top; y++) assertEquals(b.cells[i].state(y, step, level == 0 ? CitySampling.NEAR : CitySampling.FAR),
+                    // Railings stand where CityRailsTest says.
+                    for (int y = deck - 1; y <= top; y++) if (y != deck + 1 || !b.cells[i].state(y, step, CitySampling.FAR).is(STONE_BRICK_WALL)
+                            && !a.cells[i].state(y, step, CitySampling.FAR).is(STONE_BRICK_WALL)) assertEquals(b.cells[i].state(y, step, level == 0 ? CitySampling.NEAR : CitySampling.FAR),
                             a.cells[i].state(y, step, level == 0 ? CitySampling.NEAR : CitySampling.FAR), where + " y " + y);
                 }
             }
