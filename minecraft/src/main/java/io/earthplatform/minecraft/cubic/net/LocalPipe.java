@@ -66,10 +66,11 @@ public final class LocalPipe {
      * {@code said} is what goes ahead of it on the wire, null for a stand-in.
      */
     public record FarColumn(long key, int bottom, @Nullable LevelChunkSection[] sections, short[] drops,
-                            @Nullable FarSurfacePacket packet, boolean preview, int estimatedBytes, @Nullable CubePayloads.FarAsOf said) {
+                            @Nullable FarSurfacePacket packet, boolean preview, int estimatedBytes, @Nullable CubePayloads.FarAsOf said,
+                            @Nullable byte[] depths) {
         public FarColumn(long key, int bottom, @Nullable LevelChunkSection[] sections, short[] drops,
                          @Nullable FarSurfacePacket packet, boolean preview, int estimatedBytes) {
-            this(key, bottom, sections, drops, packet, preview, estimatedBytes, null);
+            this(key, bottom, sections, drops, packet, preview, estimatedBytes, null, null);
         }
     }
 

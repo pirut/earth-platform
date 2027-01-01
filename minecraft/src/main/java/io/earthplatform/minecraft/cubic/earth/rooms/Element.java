@@ -31,5 +31,7 @@ public enum Element {
      * A full block of glass beside the front door, where a wall would cover a window. Never a pane: a pane is too thin to
      * stop people walking round the door.
      */
-    GLASS
+    GLASS,
+    /** A block of the floor's own material, for a landing between two storeys. */
+    FLOOR
 }

@@ -162,6 +162,8 @@ public final class FarServer {
         final long key;
         final int bottom;
         final short[] drops;
+        /** See {@link FarColumn#depths}. */
+        @Nullable final byte[] depths;
         final boolean preview;
         @Nullable final FarSurfacePacket packet;
         @Nullable final LevelChunkSection[] sections;
@@ -183,12 +185,13 @@ public final class FarServer {
         /** See {@link #print}; 0 until it is worked out. */
         private volatile long print;
 
-        private Entry(long key, int bottom, short[] drops, boolean preview,
+        private Entry(long key, int bottom, short[] drops, @Nullable byte[] depths, boolean preview,
                       @Nullable FarSurfacePacket packet, @Nullable LevelChunkSection[] sections,
                       @Nullable CubePayloads.FarColumnData wire) {
             this.key = key;
             this.bottom = bottom;
             this.drops = drops;
+            this.depths = depths;
             this.preview = preview;
             this.packet = packet;
             this.sections = sections;
@@ -196,17 +199,19 @@ public final class FarServer {
             this.directBytes = directBytes(packet, sections);
         }
 
-        static Entry ofPacket(long key, int bottom, short[] drops, FarSurfacePacket packet, boolean preview) {
-            return new Entry(key, bottom, drops, preview, packet, null, null);
+        static Entry ofPacket(long key, int bottom, short[] drops, @Nullable byte[] depths, FarSurfacePacket packet, boolean preview) {
+            return new Entry(key, bottom, drops, depths, preview, packet, null, null);
         }
 
-        static Entry ofSections(long key, int bottom, short[] drops, LevelChunkSection[] sections, boolean preview) {
-            return new Entry(key, bottom, drops, preview, null, sections, null);
+        static Entry ofSections(long key, int bottom, short[] drops, @Nullable byte[] depths, LevelChunkSection[] sections, boolean preview) {
+            return new Entry(key, bottom, drops, depths, preview, null, sections, null);
         }
+
+        private byte[] wireDepths() { return depths == null ? EMPTY_BYTES : depths; }
 
         /** Keeps the wire form only if there is no other or {@code keepWire}: it is made again if a remote player asks. */
         static Entry fromWire(CubePayloads.FarColumnData wire, @Nullable FarSurfacePacket packet, @Nullable LevelChunkSection[] sections, boolean keepWire) {
-            return new Entry(wire.key(), wire.bottom(), wire.drops(), wire.preview(), packet, sections,
+            return new Entry(wire.key(), wire.bottom(), wire.drops(), wire.deep() ? wire.depths() : null, wire.preview(), packet, sections,
                     keepWire || packet == null && sections == null ? wire : null);
         }
 
@@ -226,19 +231,19 @@ public final class FarServer {
         int size() {
             CubePayloads.FarColumnData w = wire;
             // The wire form's size counts the drops, which it shares.
-            return directBytes + (w != null ? w.size() : DROPS_BYTES + 16);
+            return directBytes + (w != null ? w.size() : DROPS_BYTES + 16 + (depths == null ? 0 : depths.length));
         }
 
         boolean hasDirect() { return packet != null || sections != null; }
 
         LocalPipe.FarColumn toLocal(@Nullable CubePayloads.FarAsOf said) {
-            return new LocalPipe.FarColumn(key, bottom, sections, drops, packet, preview, size(), said);
+            return new LocalPipe.FarColumn(key, bottom, sections, drops, packet, preview, size(), said, depths);
         }
 
         /** Its fingerprint (see {@link FarPrints}), worked out once. */
         long print() {
             if (print != 0) return print;
-            if (hasDirect()) return print = FarPrints.ofDirect(bottom, packet, sections, drops);
+            if (hasDirect()) return print = FarPrints.withDepths(FarPrints.ofDirect(bottom, packet, sections, drops), depths);
             CubePayloads.FarColumnData w = wire;
             return w == null ? 0L : (print = FarPrints.of(w));
         }
@@ -260,19 +265,19 @@ public final class FarServer {
                 if (packet != null) {
                     try {
                         byte[] encoded = packet.encode(biomeIds);
-                        return new CubePayloads.FarColumnData(key, bottom, List.of(), drops, encoded, preview);
+                        return new CubePayloads.FarColumnData(key, bottom, List.of(), drops, encoded, preview, wireDepths());
                     } catch (IOException tooLong) {
                         List<LevelChunkSection> materialized = packet.materialize(biomeIds);
                         List<byte[]> bytes = new ArrayList<>(materialized.size());
                         for (LevelChunkSection s : materialized) bytes.add(s == null ? EMPTY_BYTES : CubeCodec.sectionBytes(s));
-                        return new CubePayloads.FarColumnData(key, bottom, bytes, drops, preview);
+                        return new CubePayloads.FarColumnData(key, bottom, bytes, drops, EMPTY_BYTES, preview, wireDepths());
                     }
                 }
                 List<byte[]> bytes = new ArrayList<>(sections == null ? 0 : sections.length);
                 if (sections != null) {
                     for (LevelChunkSection s : sections) bytes.add(s == null ? EMPTY_BYTES : CubeCodec.sectionBytes(s));
                 }
-                return new CubePayloads.FarColumnData(key, bottom, bytes, drops, preview);
+                return new CubePayloads.FarColumnData(key, bottom, bytes, drops, EMPTY_BYTES, preview, wireDepths());
             }
         }
     }
@@ -408,6 +413,11 @@ public final class FarServer {
      * eight far workers.
      */
     public static int previewWorkersFor(int cores, int workers) { return Math.max(workers, Math.min(cores - 2, 8)); }
+    /**
+     * Threads of their own for the stand-ins past the default distance's reach: thousands of them, each waiting on its
+     * own downloads, and on the same threads they held up what is near, for every player.
+     */
+    private static final int EDGE_WORKERS = Math.max(1, PREVIEW_WORKERS / 2);
     /** Whether the real columns leave processors to stand-ins being made; {@code -Dearthplatform.far.giveWay=false} for comparing. */
     private static final boolean GIVE_WAY = !"false".equals(System.getProperty("earthplatform.far.giveWay"));
     /** Stand-ins being made and not waiting on data: the processors the real columns leave them (see {@link FarWorkers#giveWay}). */
@@ -425,6 +435,9 @@ public final class FarServer {
      */
     private final java.util.concurrent.ThreadPoolExecutor previewWorkers = new java.util.concurrent.ThreadPoolExecutor(PREVIEW_WORKERS, PREVIEW_WORKERS, 30,
             java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.PriorityBlockingQueue<>(), NamedThreads.numbered("Earth far stand-ins", Thread.NORM_PRIORITY - 1));
+    /** The same for the stand-ins past the default distance (see {@link #EDGE_WORKERS}). */
+    private final java.util.concurrent.ThreadPoolExecutor edgeWorkers = new java.util.concurrent.ThreadPoolExecutor(EDGE_WORKERS, EDGE_WORKERS, 30,
+            java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.PriorityBlockingQueue<>(), NamedThreads.numbered("Earth far stand-ins, edge", Thread.MIN_PRIORITY));
     private final java.util.concurrent.atomic.AtomicLong previewOrder = new java.util.concurrent.atomic.AtomicLong();
     private final RotatingCache<Long, Entry> previewCache = new RotatingCache<>(PREVIEW_CACHE);
     /** Stand-ins waiting or being made. */
@@ -443,8 +456,9 @@ public final class FarServer {
 
     /** Takes the stand-in jobs nobody waits for out of the queue, and off the count of the player who started them. */
     private void discardUnwanted() {
-        if (previewsUnwanted.get() <= Math.max(UNWANTED_JOBS, previewWorkers.getQueue().size() / 4)) return;
+        if (previewsUnwanted.get() <= Math.max(UNWANTED_JOBS, (previewWorkers.getQueue().size() + edgeWorkers.getQueue().size()) / 4)) return;
         previewWorkers.getQueue().removeIf(job -> ((PreviewJob) job).discard());
+        edgeWorkers.getQueue().removeIf(job -> ((PreviewJob) job).discard());
     }
 
     /** A job that ended with its stand-in, or without one: it failed, or the real column was there first. */
@@ -459,6 +473,8 @@ public final class FarServer {
         /** The jobs its player has started and that have not run (see {@link Session#previewJobs}); null for one made ahead. */
         @Nullable private final AtomicInteger started;
         private boolean ahead, begun, over;
+        /** Whether it stands in the edge's queue. Set by the server's thread before the job is queued, read by the thread that runs it. */
+        private boolean edge;
         private int players;
 
         PreviewJob(long key, @Nullable AtomicInteger started) {
@@ -527,14 +543,18 @@ public final class FarServer {
             Entry before = previewCache.get(key);
             if (before != null) return before;
             // One waiting on data uses no processor: the real columns, which mostly wait on data over a new place, start meanwhile.
-            io.earthplatform.geography.globe.DataWaits.watch(waiting -> previewsAtWork.addAndGet(waiting ? -1 : 1));
-            previewsAtWork.incrementAndGet();
+            // The edge's take none from them: made while nothing else is, they would slow the real columns for the far edge alone.
+            boolean counted = !edge;
+            if (counted) {
+                io.earthplatform.geography.globe.DataWaits.watch(waiting -> previewsAtWork.addAndGet(waiting ? -1 : 1));
+                previewsAtWork.incrementAndGet();
+            }
             try {
                 FarColumn column = new FarColumn();
                 generator.farPreview(Far.level(key), Far.x(key), Far.z(key), column);
                 Entry data = column.sections.isEmpty() && column.packet != null
-                        ? Entry.ofPacket(key, column.bottom, column.drops, column.packet, true)
-                        : Entry.ofSections(key, column.bottom, column.drops, column.sections.toArray(LevelChunkSection[]::new), true);
+                        ? Entry.ofPacket(key, column.bottom, column.drops, column.depths, column.packet, true)
+                        : Entry.ofSections(key, column.bottom, column.drops, column.depths, column.sections.toArray(LevelChunkSection[]::new), true);
                 if (anyRemote()) data.wire(biomeIds);
                 previewCache.put(key, data);
                 return data;
@@ -549,14 +569,33 @@ public final class FarServer {
                 }
                 return null;
             } finally {
-                previewsAtWork.decrementAndGet();
+                if (counted) previewsAtWork.decrementAndGet();
                 io.earthplatform.geography.globe.DataWaits.watch(null);
             }
         }
     }
 
+    /**
+     * Whether a column lies in an edge a farther distance added ({@link Far#added}, which the client orders by). By its
+     * coarsest ancestor: the default distance's square reaches {@link Far#DEFAULT_OUTER} coarsest columns, and gives the
+     * finer levels a middle one short of that, as the coarsest level keeps its outer ring.
+     */
+    static boolean pastDefaultReach(long key, int bx, int bz) {
+        int shift = Far.MAX_LEVEL - Far.level(key);
+        int away = Math.max(Math.abs((Far.x(key) >> shift) - Far.column(bx, Far.MAX_LEVEL)),
+                Math.abs((Far.z(key) >> shift) - Far.column(bz, Far.MAX_LEVEL)));
+        return away > (shift == 0 ? Far.DEFAULT_OUTER : Far.DEFAULT_OUTER - 1);
+    }
+
+    /** A stand-in still waiting in the edge's queue, for a column that is near a player by now, moves to the others. */
+    private void nearer(PreviewJob job) {
+        if (!job.edge || !edgeWorkers.getQueue().remove(job)) return;
+        job.edge = false;
+        previewWorkers.execute(job);
+    }
+
     /** Has a stand-in made for a player that does not wait for it yet; false if that player has too many under way. */
-    private boolean awaitStandIn(Session session, long key) {
+    private boolean awaitStandIn(Session session, long key, boolean edge) {
         PreviewJob job = previewMaking.get(key);
         if (job == null || !job.join()) {
             if (session.previewJobs.get() >= PREVIEW_QUEUE) return false;
@@ -564,7 +603,8 @@ public final class FarServer {
             // One made ahead that a player now asks for moves up the queue.
             PreviewJob before = previewMaking.put(key, job);
             if (before != null) before.giveWay();
-            previewWorkers.execute(job);
+            job.edge = edge;
+            (edge ? edgeWorkers : previewWorkers).execute(job);
         }
         session.standIn(key).job = job;
         return true;
@@ -577,11 +617,16 @@ public final class FarServer {
     public void warmPreviews(int bx, int bz) {
         if (closed || !previews) return;
         // The backdrop alone: the finer levels' stand-ins read far more, and fetched ahead they held up the landing itself.
-        Far.around(bx, bz, Math.max(Far.PREVIEW_LEVEL, Far.BACKDROP_LEVEL), key -> {
+        backdrop(bx, bz, key -> {
             if (cache.containsKey(key) || previewCache.containsKey(key)) return;
             PreviewJob job = new PreviewJob(key, null);
             if (previewMaking.putIfAbsent(key, job) == null) previewWorkers.execute(job);
         });
+    }
+
+    /** The backdrop's columns round a place, as far as the default distance: a farther one's edge is asked for in its turn. */
+    private static void backdrop(int bx, int bz, LongConsumer out) {
+        Far.around(bx, bz, Math.max(Far.PREVIEW_LEVEL, Far.BACKDROP_LEVEL), Far.hole(), Math.min(Far.outer(), Far.DEFAULT_OUTER), out);
     }
 
     /** Whether the first real columns round a landing are made during the wait for it; {@code -Dearthplatform.far.warmGround=false} for comparing. */
@@ -636,7 +681,7 @@ public final class FarServer {
         int[] counts = new int[2];
         // Before what is left of the place the player came from.
         session.outbox.again();
-        Far.around(bx, bz, Math.max(Far.PREVIEW_LEVEL, Far.BACKDROP_LEVEL), key -> {
+        backdrop(bx, bz, key -> {
             counts[1]++;
             if (session.sent.contains(key)) return;
             Entry real = cache.get(key);
@@ -708,7 +753,7 @@ public final class FarServer {
             StandIn waits = session.standIns.get(key);
             if (waits == null) {
                 Entry made = previewCache.get(key);
-                if (session.standIns.size() >= PREVIEW_QUEUE || made == null && !awaitStandIn(session, key)) {
+                if (session.standIns.size() >= PREVIEW_QUEUE || made == null && !awaitStandIn(session, key, pastDefaultReach(key, bx, bz))) {
                     session.refuseStandIn(key);
                     continue;
                 }
@@ -716,6 +761,7 @@ public final class FarServer {
                 waits = session.standIns.get(key);
             }
             waits.zoomed = zoomed;
+            if (waits.job != null && !pastDefaultReach(key, bx, bz)) nearer(waits.job);
         }
     }
 
@@ -882,13 +928,16 @@ public final class FarServer {
         }
         /** Where the player stood when its stand-ins were last gone over for those left behind. */
         int sweptX, sweptZ;
-        void sweepStandIns(int bx, int bz) {
+        void sweepStandIns(int bx, int bz, java.util.function.Consumer<PreviewJob> near) {
             sweptX = bx;
             sweptZ = bz;
             for (var it = standIns.long2ObjectEntrySet().fastIterator(); it.hasNext(); ) {
                 var entry = it.next();
                 StandIn standIn = entry.getValue();
-                if (standIn.wantedAt(entry.getLongKey(), bx, bz)) continue;
+                if (standIn.wantedAt(entry.getLongKey(), bx, bz)) {
+                    if (standIn.job != null && standIn.made == null && !pastDefaultReach(entry.getLongKey(), bx, bz)) near.accept(standIn.job);
+                    continue;
+                }
                 refuseStandIn(entry.getLongKey());
                 it.remove();
                 dropped(standIn);
@@ -1010,6 +1059,7 @@ public final class FarServer {
         this.previews = generator.farPreviews(Far.MAX_LEVEL);
         this.blocks = generator.farBlocks();
         previewWorkers.allowCoreThreadTimeOut(true);
+        edgeWorkers.allowCoreThreadTimeOut(true);
         this.builds = new FarBuilds(storage.directory().resolveSibling("builds"));
         this.store = openStore(storage.directory().resolveSibling("far"), generator, biomes);
         if (builds.scanned()) scan = null;
@@ -1060,7 +1110,7 @@ public final class FarServer {
 
     /** A column as {@link FarStore} keeps it: everything but its key. */
     static byte[] stored(CubePayloads.FarColumnData column) {
-        int size = 8 + 512 + column.packet().length;
+        int size = 8 + 512 + column.packet().length + (column.deep() ? 256 : 0);
         for (byte[] section : column.sections()) size += 4 + section.length;
         java.nio.ByteBuffer out = java.nio.ByteBuffer.allocate(size);
         // A column of runs is told from one of sections by a count no column of sections has.
@@ -1070,6 +1120,8 @@ public final class FarServer {
             for (byte[] section : column.sections()) out.putInt(section.length).put(section);
         }
         for (short drop : column.drops()) out.putShort(drop);
+        // Last, and only where there is water: a column kept before there were any reads as one without.
+        if (column.deep()) out.put(column.depths());
         return out.array();
     }
 
@@ -1088,8 +1140,10 @@ public final class FarServer {
         }
         short[] drops = new short[256];
         for (int i = 0; i < 256; i++) drops[i] = in.getShort();
+        byte[] depths = new byte[in.remaining() == 256 ? 256 : 0];
+        in.get(depths);
         if (in.hasRemaining()) throw new IllegalArgumentException("Far column with bytes left over");
-        return new CubePayloads.FarColumnData(key, bottom, sections, drops, packet);
+        return new CubePayloads.FarColumnData(key, bottom, sections, drops, packet, false, depths);
     }
 
     /** Far columns a player asked for that have not been sent yet: its own terrain is still on its way. */
@@ -1509,11 +1563,11 @@ public final class FarServer {
                 ? runs(level, Far.x(key), Far.z(key), column, !edits.isEmpty()) : null;
         Entry data;
         if (runs != null) {
-            data = Entry.ofPacket(key, column.bottom, column.drops, runs, false);
+            data = Entry.ofPacket(key, column.bottom, column.drops, column.depths, runs, false);
         } else {
             if (level <= Far.EDIT_LEVELS) foldSavedCubes(level, Far.x(key), Far.z(key), column, edits);
             else foldBuilds(level, Far.x(key), Far.z(key), column);
-            data = Entry.ofSections(key, column.bottom, column.drops, column.sections.toArray(LevelChunkSection[]::new), false);
+            data = Entry.ofSections(key, column.bottom, column.drops, column.depths, column.sections.toArray(LevelChunkSection[]::new), false);
         }
         (runs != null ? madeRuns : madeDense).incrementAndGet();
         data.epoch = cacheEpoch;
@@ -1569,6 +1623,8 @@ public final class FarServer {
                 EarthPlatformMod.LOGGER.warn("Far column level {} at {}, {} came out differently as runs; sent as sections", level, columnX, columnZ);
             column.bottom = dense.bottom;
             System.arraycopy(dense.drops, 0, column.drops, 0, 256);
+            column.depths = dense.depths;
+            column.poured = dense.poured;
             column.packet = null;
             column.sections.addAll(dense.sections);
         }
@@ -1625,6 +1681,7 @@ public final class FarServer {
         if (edits.isEmpty()) return;
         int perCube = 16 >> level, cubes = 1 << level;
         boolean blocks = level == Far.FINEST_LEVEL;
+        FarBeds beds = FarBeds.of(level, columnX, columnZ, column);
         long touched = 0; // Far.MAX_SECTIONS is 64.
         int minX = columnX * cubes, minZ = columnZ * cubes;
         for (LongIterator it = edits.iterator(); it.hasNext();) {
@@ -1639,6 +1696,7 @@ public final class FarServer {
                     () -> column.provisional = true);
             LevelChunkSection target = section(column, sectionIndex);
             touched |= 1L << sectionIndex;
+            if (beds != null) beds.cube(CubeKey.x(key), CubeKey.y(key), CubeKey.z(key), cube);
             int baseX = (CubeKey.x(key) - minX) * perCube, baseY = voxelY & 15, baseZ = (CubeKey.z(key) - minZ) * perCube;
             for (int y = 0; y < perCube; y++) for (int z = 0; z < perCube; z++) for (int x = 0; x < perCube; x++) {
                 BlockState state = blocks ? blockVoxel(cube.getBlockState(x, y, z)) : downsample(cube, x << level, y << level, z << level, 1 << level);
@@ -1978,7 +2036,7 @@ public final class FarServer {
                 n++;
             }
             if (ticks % 200 == 0 || Math.abs((long) session.bx - session.sweptX) >= Far.width(Far.MAX_LEVEL) || Math.abs((long) session.bz - session.sweptZ) >= Far.width(Far.MAX_LEVEL))
-                session.sweepStandIns(session.bx, session.bz);
+                session.sweepStandIns(session.bx, session.bz, this::nearer);
             // Stand-ins first: they are what fills the view at once. For a remote player that is those in view, then a share
             // of the tick for the rest, so the ground looked at does not wait behind stand-ins for what is behind the player.
             session.standInsLeft = previewLimit;
@@ -2268,8 +2326,9 @@ public final class FarServer {
             Platform.INSTANCE.sendToPlayer(player, session.said = said);
             size += CubePayloads.FarAsOf.SIZE;
         }
-        Platform.INSTANCE.sendToPlayer(player, wire);
-        return size;
+        boolean deep = wire.deep() && Platform.INSTANCE.canSendToPlayer(player, CubePayloads.FarDeepColumn.TYPE);
+        Platform.INSTANCE.sendToPlayer(player, deep ? new CubePayloads.FarDeepColumn(wire) : wire);
+        return deep ? size : size - wire.depths().length;
     }
 
     public int cached() { return cache.size(); }
@@ -2300,6 +2359,7 @@ public final class FarServer {
         closed = true;
         workers.shutdownNow();
         previewWorkers.shutdownNow();
+        edgeWorkers.shutdownNow();
         // Summaries already asked for are written before the thread ends.
         summarizer.execute(builds::flush);
         summarizer.shutdown();

@@ -120,6 +120,15 @@ class FarColumnRunsTest {
         assertArrayEquals(drops, back.drops());
     }
 
+    @Test void aColumnWhoseWaterAloneIsDeeperHasItsOwnPrint() {
+        byte[] bytes = {9, 8, 7}, depths = new byte[256], deeper = new byte[256];
+        deeper[200] = 1;
+        long key = Far.key(4, 0, 0), none = FarPrints.of(new CubePayloads.FarColumnData(key, 0, List.of(), new short[256], bytes, false));
+        long one = FarPrints.of(new CubePayloads.FarColumnData(key, 0, List.of(), new short[256], bytes, false, depths));
+        assertNotEquals(none, one);
+        assertNotEquals(one, FarPrints.of(new CubePayloads.FarColumnData(key, 0, List.of(), new short[256], bytes, false, deeper)));
+    }
+
     @Test void theSameColumnInEitherFormHasItsOwnPrint() {
         short[] drops = new short[256];
         byte[] bytes = {9, 8, 7, 6, 5, 4, 3, 2, 1};

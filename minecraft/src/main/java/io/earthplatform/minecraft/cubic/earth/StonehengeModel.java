@@ -55,9 +55,15 @@ final class StonehengeModel {
         }
         b.whole();
         for (int n : LINTELS) beam(b, RADIUS, at(n), at(n)+12, 4.1, 5.1, lintel);
-        // The Heel Stone, by itself out on the axis, leaning in.
+        // The Heel Stone, by itself out on the axis, leaning in. Never dressed: wider above the grass than in it, then ever narrower to a blunt top.
         double hx = 77.4*sin(51), hz = 77.4*cos(51);
-        b.limb(hx, 0, hz, 1.4, hx-.8, 4.2, hz-.6, .9, (x, y, z) -> worn).part(STONES).line(hx-.3, .1, hz-.2, hx-.3, 3.8, hz-.2, worn, FINEST, 4);
+        int pale = standing(b, Blocks.STONE), pitted = standing(b, Blocks.COBBLESTONE);
+        b.add(hx-4, hx+3, 0, 4.7, hz-4, hz+3, (x, y, z) -> {
+            double lean = y*.3, e = x-hx + lean*sin(51), n = z-hz + lean*cos(51), along = e*sin(51) + n*cos(51), broad = e*cos(51) - n*sin(51);
+            double half = (y < 1.5 ? 1.25 + y*.1 : 1.4 - (y-1.5)*.27) + Math.sin(y*2.3 + broad*1.7)*.14;
+            return half > 0 && Math.pow(Math.abs(broad)/half, 2.4) + Math.pow(Math.abs(along)/(half*.85), 2.4) < 1;
+        }, (x, y, z) -> Math.sin(x*2.9 + y*1.7) + Math.sin(z*2.3 - y*2.1) > .9 ? pitted : y > 2.4 ? worn : pale);
+        b.part(STONES).line(hx-.3, .1, hz-.2, hx-.3, 3.8, hz-.2, worn, FINEST, 4);
         return b.build();
     }
 

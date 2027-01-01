@@ -39,6 +39,9 @@ public final class FarCoverShown {
         return previous;
     }
 
+    /** Whether the mesher takes a block for ground, and may show what lies beside it in its place. */
+    public static boolean ground(BlockState state) { return FarMesher.natural(state); }
+
     private static List<Holder<Block>> holders(Block... blocks) {
         return java.util.Arrays.stream(blocks).map(BuiltInRegistries.BLOCK::wrapAsHolder).toList();
     }
