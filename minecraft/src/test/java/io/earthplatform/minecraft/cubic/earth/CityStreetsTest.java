@@ -321,7 +321,7 @@ class CityStreetsTest {
         }
     }
 
-    private static void same(CityPlan.Cell a, CityPlan.Cell b, String where) {
+    static void same(CityPlan.Cell a, CityPlan.Cell b, String where) {
         assertEquals(a == null, b == null, where);
         if (a == null) return;
         assertEquals(a.top(), b.top(), where);

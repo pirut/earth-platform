@@ -482,6 +482,43 @@ class CityHomeTest {
         assertTrue(doors >= 80 && steps >= 20 && lost <= doors / 20, doors + " doors, " + steps + " with steps, " + lost + " homes without one");
     }
 
+    @Test void aPathLeadsFromTheDoorToTheStreet() throws Exception {
+        writeVillage(save);
+        int paths = 0;
+        for (double slope : new double[] {0, .06}) try (var map = ground((x, z) -> 80 + x * slope)) {
+            CityEarthGenerator city = CityStyleFixtureTest.city(map, save, CityEarthGenerator.Style.STREETS_V4);
+            World world = new World(city);
+            for (int cx = 0; cx <= 14; cx++) for (int cz = 0; cz <= 11; cz++) city.generateZoom(cx, 5, cz);
+            CityPlots plots = city.streets().plots;
+            for (CityBuilding home : CityStyleFixtureTest.buildings(city)) {
+                if (!home.home || home.porch().length() == 0) continue;
+                var house = city.nearbyBuildings((int) home.minX, (int) home.minZ, 8).stream().filter(b -> b.id() == home.id).findFirst().orElseThrow();
+                int[] path = plots.path(house, home);
+                if (!plots.yard(house).path() || path.length == 0) continue;
+                paths++;
+                String name = "home " + home.id + " on " + slope;
+                CityHome.Porch porch = home.porch();
+                int px = porch.x(porch.length() - 1), pz = porch.z(porch.length() - 1);
+                for (int k = 0; k < path.length; k += 2) {
+                    int x = path[k], z = path[k + 1], foot = city.footing(x, z);
+                    assertEquals(1, Math.abs(x - px) + Math.abs(z - pz), name + " goes on block by block");
+                    if (k > 0) assertTrue(Math.abs(foot - city.footing(px, pz)) <= 2, name + " has no step over a block");
+                    var block = world.at(x, foot + 1 >> 1, z).getBlock();
+                    assertTrue(Set.of(net.minecraft.world.level.block.Blocks.GRAVEL, net.minecraft.world.level.block.Blocks.SMOOTH_STONE, net.minecraft.world.level.block.Blocks.SMOOTH_STONE_SLAB).contains(block), name + " at " + x + ", " + z + ": " + block);
+                    // A tree that looks for a place asks for the one column, and has to see the path too.
+                    var features = city.nearby(x & ~15, z & ~15, 16);
+                    assertNotNull(CityPlan.placementCell(x, z, city, features, f -> city.building(f, 0)), name + " at " + x + ", " + z);
+                    px = x;
+                    pz = z;
+                }
+                boolean street = false;
+                for (Direction side : Direction.Plane.HORIZONTAL) street |= plots.street(px + side.getStepX(), pz + side.getStepZ());
+                assertTrue(street, name + " ends at the street");
+            }
+        }
+        assertTrue(paths >= 12, paths + " paths");
+    }
+
     @Test void nothingIsCutInTwoByAPartHigherUp() throws Exception {
         // Three equal houses. A part that starts a storey up stands on a corner of the second, and high over the third.
         List<byte[]> layers = new ArrayList<>();

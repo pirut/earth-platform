@@ -373,7 +373,7 @@ final class CityPlan {
         List<CityBridges.Span> spans = ground.spans;
         List<CitySource.Building> buildings = features.buildings();
         if (step == 1 && terrain.streetCities()) {
-            List<CitySource.Building> homes = input != null && input.homes != null ? input.homes : nearHomes(ground, terrain, target < 0 ? terrain.streets() : null);
+            List<CitySource.Building> homes = input != null && input.homes != null ? input.homes : nearHomes(ground, terrain, terrain.streets());
             if (input != null) input.homes = homes;
             if (!homes.isEmpty()) {
                 homes = new ArrayList<>(homes);
@@ -419,12 +419,12 @@ final class CityPlan {
                     cell.pace = k;
                 }
             }
-            if (b.home && step == 1 && target < 0 && terrain.streets() != null && terrain.streets().plots.approached(f, x0, z0)) {
+            if (b.home && step == 1 && terrain.streets() != null && terrain.streets().plots.approached(f, x0, z0)) {
                 BlockState paved = (terrain.streets().plots.yard(f).settled() ? SMOOTH_STONE : GRAVEL).defaultBlockState();
                 int[] path = terrain.streets().plots.path(f, b);
                 for (int k = 0; k < path.length; k += 2) {
                     int x = path[k] - x0, z = path[k+1] - z0;
-                    if (x < 0 || z < 0 || x > 15 || z > 15) continue;
+                    if (x < minX || z < minZ || x > maxX || z > maxZ) continue;
                     Cell cell = plan.cells[z*16 + x];
                     int land = terrain.land(path[k], path[k+1]);
                     if (cell != null && (cell.road != null || cell.pad == null && cell.shore != null) || terrain.water(path[k], path[k+1]) > land) continue;
