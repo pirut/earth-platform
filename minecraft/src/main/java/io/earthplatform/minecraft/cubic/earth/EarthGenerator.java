@@ -7893,6 +7893,7 @@ public class EarthGenerator extends SurfaceGenerator {
             plot = rules.decided(x, z, () -> as[0] = surface(x, z, ground, water, slope, voxel)).plot();
             made = as[0];
         }
+        if (reliefV3 && voxel >= VOTED_VOXEL && water == DRY && !quick()) made = mostly(made, x, z, ground, slope, voxel);
         if (forestV2 && voxel >= 8 && !quick()) {
             // Which country is gum country the ecoregion alone says, but for wet Tasmania, whose birch tenths are none:
             // rain, which would mean working out the climate again, is not asked.
@@ -7902,6 +7903,65 @@ public class EarthGenerator extends SurfaceGenerator {
             made = EarthForestV2.farCrowns(made, voxel, gums);
         }
         return rules == null ? made : rules.far(made, plot, level);
+    }
+
+    /**
+     * The smallest voxel, in blocks, that shows what most of its ground is ({@link #mostly}). Smaller ones are few pixels of the maps
+     * across, and near enough for a stone in the grass to be one.
+     */
+    private static final int VOTED_VOXEL = 64;
+    /** Where a wide voxel's ground is asked about beside its middle, in voxels from it. */
+    private static final double[] VOTE_X = {-0.3, 0.3, 0.3, -0.3}, VOTE_Z = {-0.3, 0.3, -0.3, 0.3};
+
+    /** What a far voxel of wild ground is to the eye. */
+    private enum Look { SNOW, ROCK, TURF, WOOD }
+
+    /**
+     * Relief v3's wide far voxel: what most of its ground is, of five places in it, rather than what lies at its middle. Snow
+     * beside rock and trees beside meadow lie in patches narrower than a voxel, so the middle alone threw a die for each, and
+     * strewed single white voxels over far rock and grey ones over far snow. Where the places are of two minds the middle is
+     * asked first, so as much of each is left as there is. They read the maps the middle reads, at the same sizes. Towns, fields,
+     * sand and water keep the middle's answer and have no say.
+     *
+     * @param middle the surface of the voxel's middle, at {@code x} and {@code z}
+     */
+    private Surface mostly(Surface middle, int x, int z, int y, int slope, int voxel) {
+        Look own = cover == null || !wild(x, z, voxel) ? null : look(middle);
+        if (own == null) return middle;
+        int[] votes = new int[Look.values().length];
+        Surface[] first = new Surface[votes.length];
+        votes[own.ordinal()] = 1;
+        first[own.ordinal()] = middle;
+        int best = own.ordinal();
+        for (int k = 0; k < VOTE_X.length; k++) {
+            int px = x + (int) Math.round(VOTE_X[k] * voxel), pz = z + (int) Math.round(VOTE_Z[k] * voxel);
+            if (!wild(px, pz, voxel)) continue;
+            Surface there = surface(px, pz, y, DRY, slope, voxel);
+            Look look = look(there);
+            if (look == null) continue;
+            int at = look.ordinal();
+            if (first[at] == null) first[at] = there;
+            if (++votes[at] > votes[best]) best = at;
+            // Three of five: the rest cannot change it.
+            if (votes[best] == 3) break;
+        }
+        return first[best];
+    }
+
+    /** Whether the map has wild ground at a far column: no town, field, water or marsh, and not the open sea. */
+    private boolean wild(int x, int z, int voxel) {
+        int code = landCover(x, z, voxel);
+        return code == WorldCoverSource.SNOW_AND_ICE || code == WorldCoverSource.TREE_COVER || code == WorldCoverSource.GRASSLAND
+                || code == WorldCoverSource.SHRUBLAND || code == WorldCoverSource.MOSS_AND_LICHEN
+                || code == WorldCoverSource.BARE && !inTown(x, z, voxel);
+    }
+
+    /** What a surface is to the eye, or null for ground that has no say. */
+    @Nullable private static Look look(Surface s) {
+        BlockState top = s.top();
+        if (top == SNOW_BLOCK || top == POWDER_SNOW) return Look.SNOW;
+        if (top == GRASS || top == MOSS || top == PODZOL || top == COARSE_DIRT || top == DIRT) return s.trees() > 0 ? Look.WOOD : Look.TURF;
+        return top == STONE || top == ANDESITE || top == DIORITE || top == CALCITE || top == TUFF || top == GRAVEL ? Look.ROCK : null;
     }
 
     private Surface surface(int x, int z, int y, int water, int slope, int voxel) { return surface(x, z, y, water, slope, voxel, imageryGround); }
