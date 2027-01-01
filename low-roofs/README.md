@@ -16,7 +16,9 @@ Mean color of a 1024 m square at each level, and in brackets its speckle: the sh
 | Kinshasa | `#717362` (23) | `#707261` (29) | `#6c6c5e` (35) → `#6b6c5c` (39) | `#868383` (10) → `#87807e` (23) | `#b7a696` (15 → 16) | `#b2a192` (24) | `#b2a89d` (29) |
 | Naperville, US suburb | `#586a48` (18) | `#566848` (18) | `#546745` (21) | `#637058` (25) → `#637057` (27) | `#506245` (22 → 23) | `#506345` (29) | `#406030` (41) |
 | Edam | `#6c6e52` (21) | `#6a6c50` (22) | `#6a6b4e` (26) → `#696b4e` (27) | `#6e735d` (24) → `#6f735d` (28) | `#746245` (19 → 20) | `#766247` (25) | `#616440` (21) |
-| Zermatt, steep village | `#626852` (19) | `#616851` (21) | `#616750` (26) → `#606750` (27) | `#676b5b` (29 → 32) | `#716f53` (30) → `#717053` (33) | `#626e4e` → `#636e4e` (31) | `#636b4c` (36) |
+| Zermatt, steep village | `#626852` (19) | `#616851` (21) | `#616750` → `#606750` (26) | `#676b5b` (29 → 32) | `#716f53` (30) → `#717053` (33) | `#626e4e` → `#636e4e` (31) | `#636b4c` (36) |
 | Farm plain, Beauce | `#486f29` (4.4) | `#74713f` (2.5) | `#74713f` (2.2) | `#71703e` (3.7) | `#6a6d3c` (5.4 → 5.7) | `#6f6a39` → `#706a39` (8.1) | `#79713d` (10) |
 | Snowfield, Alps | `#edf1f1` (1.9) | `#f3f3f3` (1.0) | `#f3f3f3` (1.5) | `#f5f5f4` (2.3) | `#fafafa` (1.8) | `#f0efef` (2.8) | `#fbfbfb` (1.9) |
 | Forest and lake, Finland | `#3f5335` (24) | `#3e5233` (23) | `#415234` (36) | `#415235` (46) | `#335430` (20) | `#33532e` (22) | `#385823` (23) |
+
+The Jakarta drawing "after" and the table were made again after the first council round (1 January 2027), with the sections next door known to the mesher as in the game. 81 pixels of the drawing and one value of the table (Zermatt, 4 m) moved. The other drawings are from before that round.
