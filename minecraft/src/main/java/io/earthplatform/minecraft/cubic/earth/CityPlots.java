@@ -373,7 +373,7 @@ final class CityPlots {
                 if (built.at(out * nx - (wall + side * (room + 1)) * nz, out * nz + (wall + side * (room + 1)) * nx)) break search;
             if (room <= most) continue;
             most = room;
-            double from = wall + side * 1.5, to = wall + side * (room >= 8 ? 4.5 : 3.5);
+            double from = wall + side * 1.2, to = wall + side * (room >= 8 ? 4.3 : 3.3);
             best = new double[] {Math.min(from, to), Math.max(from, to)};
         }
         return best;

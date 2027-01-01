@@ -51,7 +51,8 @@ class CityStreetsTest {
         final CityStreets streets;
         IntBinaryOperator water = (x, z) -> -100;
         java.util.function.IntFunction<String> border;
-        boolean shore;
+        boolean shore, dry;
+        double leafy = .3;
         int ice = Integer.MAX_VALUE;
         CityStreets.Query map;
 
@@ -71,6 +72,8 @@ class CityStreetsTest {
         @Override public boolean horizonCities() { return true; }
         @Override public CityStreets streets() { return streets; }
         @Override public String country(int x, int z) { return border == null ? country : border.apply(x); }
+        @Override public boolean dry(int x, int z) { return dry; }
+        @Override public double leafy(int x, int z) { return leafy; }
         @Override public boolean detailedCities() { return shore; }
         @Override public boolean pathless(int x, int z, int step) { return x >= ice; }
 
@@ -108,12 +111,12 @@ class CityStreetsTest {
                 new RoadInfo(0, false, false, 0, 0, 0, "", "", country, urban));
     }
 
-    private static Building house(int id, int x, int z, int width, int depth, int height) {
+    static Building house(int id, int x, int z, int width, int depth, int height) {
         return new Building(id, List.of(new double[]{x, z, x + width, z, x + width, z + depth, x, z + depth}), height, 0, "");
     }
 
     /** Blocks of houses of 40 by 40 with streets 12 wide between them; the streets' centre lines are at multiples of 52. */
-    private static List<Building> centre(int height) {
+    static List<Building> centre(int height) {
         List<Building> out = new ArrayList<>();
         for (int i = -4; i < 6; i++) for (int j = -4; j < 6; j++) out.add(house(out.size() + 1, i * 52 + 6, j * 52 + 6, 40, 40, height));
         return out;
@@ -133,7 +136,7 @@ class CityStreetsTest {
         return NONE;
     }
 
-    private static Block paving(CityPlan.Cell cell) {
+    static Block paving(CityPlan.Cell cell) {
         int halves = halves(cell);
         return halves == NONE ? null : cell.state(halves + 1 >> 1, 1, CitySampling.NEAR).getBlock();
     }
@@ -196,7 +199,7 @@ class CityStreetsTest {
         }
     }
 
-    private static Block base(Block paving) {
+    static Block base(Block paving) {
         return paving == TUFF_BRICK_SLAB ? TUFF_BRICKS : paving == STONE_BRICK_SLAB ? STONE_BRICKS : paving == POLISHED_ANDESITE_SLAB ? POLISHED_ANDESITE : paving == COBBLESTONE_SLAB ? COBBLESTONE : paving == BRICK_SLAB ? BRICKS : paving == DEEPSLATE_TILE_SLAB ? GRAY_CONCRETE
                 : paving == SMOOTH_STONE_SLAB ? SMOOTH_STONE : paving;
     }
