@@ -331,8 +331,8 @@ class CityStyleFixtureTest {
                 assertEquals(rest, new java.util.TreeMap<>(doors), "homes, furnished " + furnished);
                 // The streets change every mapped level, their plots the plain ground of a town in a quick look at it, and nothing else.
                 for (String part : WITH_STREETS) assertNotEquals(v3.remove(part), v4.remove(part), part);
-                for (int level = 0; level < 3; level++) assertNotEquals(v3.remove("preview" + level), v4.remove("preview" + level), "preview" + level);
-                assertEquals(6 + 2 * 5, v3.size());
+                for (int level = 0; level < 4; level++) assertNotEquals(v3.remove("preview" + level), v4.remove("preview" + level), "preview" + level);
+                assertEquals(3 * 5, v3.size());
                 assertEquals(v3, v4, "furnished " + furnished);
                 Set<CityUse> uses = new TreeSet<>();
                 for (CityBuilding b : buildings(streets)) uses.add(b.use);
