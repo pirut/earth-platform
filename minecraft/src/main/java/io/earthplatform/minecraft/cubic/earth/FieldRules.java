@@ -743,7 +743,7 @@ final class FieldRules {
                 if (voxel == 1) now.decide(x, z, new Plot(Blocks.DIRT_PATH, null, null, top));
             }
             case ROW -> { return new Surface(biome, top, under, 180, 0, 0, 0, 0, false); }
-            case BELT -> { return new Surface(biome, top, under, 350, 0, 0, 0, 0, false); }
+            case BELT -> { return new Surface(biome, top, under, 900, 0, 0, 0, 0, false); }
             // Rails are too thin to show from far off.
             case FENCE, GATE -> { if (voxel == 1) now.decide(x, z, new Plot(Blocks.GRASS_BLOCK, rails(stand, x, z), null, null)); }
         }
