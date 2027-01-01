@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
 
 /** Many buildings of random shape that are no homes, and towers on lower ones: one can get everywhere, and nowhere is it dark. */
 class CityIndoorsShapesTest {
-    private static final int SHAPES = 1000, TOWERS = 60;
+    private static final int SHAPES = 1000, TOWERS = 60, GAPS = Integer.getInteger("earth.gaps", 300);
 
     @BeforeAll static void bootstrap() throws Exception { CityStyleFixtureTest.bootstrap(); }
 
@@ -206,7 +206,69 @@ class CityIndoorsShapesTest {
             }
         }
 
-        /** Before the door of each flat there is nothing, and no torch hangs on one. */
+        /**
+         * With all doors shut somebody 0.6 blocks wide gets from no corridor into a room, and from no room into another. A leaf is 3/16 thick and at
+         * the near side of its block. Counts the doors, those one can walk round, and those that lead to where another leads too.
+         */
+        int[] gaps(List<String> where) {
+            int a = w * d, n = 16, wide = w * n, deep = d * n, all = 0, round = 0, joined = 0;
+            java.util.Set<Integer> known = new java.util.HashSet<>();
+            for (int f = 0; f < storeys.floors(); f++) {
+                switch (storeys.use(f)) { case ROOMS, CLASSROOMS, WARDS, SURGERY -> { } default -> { continue; } }
+                int y = storeys.base(f) + 1;
+                // Storeys over each other mostly are alike.
+                if (f > 1 && !known.add(java.util.Arrays.hashCode(java.util.Arrays.copyOfRange(cells, y * a, (y + 1) * a)))) continue;
+                // What is solid, summed up from the north-western corner.
+                int[] sum = new int[(wide + 1) * (deep + 1)];
+                List<Integer> doors = new ArrayList<>();
+                for (int i = 0; i < a; i++) if (cells[y * a + i] != Storeys.NOT_INSIDE && HomeCell.element(cells[y * a + i]) == Element.DOOR) doors.add(i);
+                for (int z = 0; z < deep; z++) for (int x = 0, row = 0; x < wide; x++) {
+                    int i = z / n * w + x / n, low = cells[y * a + i];
+                    boolean solid = low == Storeys.NOT_INSIDE || HomeCell.element(low) == Element.WALL || HomeCell.element(low) == Element.GLASS;
+                    if (!solid && HomeCell.element(low) == Element.DOOR) {
+                        Side in = HomeCell.facing(low);
+                        solid = (in == Side.EAST ? x % n : in == Side.WEST ? n - 1 - x % n : in == Side.SOUTH ? z % n : n - 1 - z % n) < 3;
+                    }
+                    if (solid) row++;
+                    sum[(z + 1) * (wide + 1) + x + 1] = sum[z * (wide + 1) + x + 1] + row;
+                }
+                int[] part = new int[wide * deep], queue = new int[wide * deep];
+                int parts = 0;
+                for (int from = 0; from < part.length; from++) {
+                    if (part[from] != 0 || !fits(sum, from % wide, from / wide, wide, deep)) continue;
+                    part[from] = ++parts;
+                    int count = 0;
+                    queue[count++] = from;
+                    for (int head = 0; head < count; head++) for (int step : new int[]{-wide, 1, wide, -1}) {
+                        int next = queue[head] + step;
+                        if (part[next] != 0 || !fits(sum, next % wide, next / wide, wide, deep)) continue;
+                        part[next] = parts;
+                        queue[count++] = next;
+                    }
+                }
+                java.util.Map<Integer, Integer> rooms = new java.util.HashMap<>();
+                for (int i : doors) {
+                    Side in = HomeCell.facing(cells[y * a + i]);
+                    int here = middle(part, i % w - in.dx, i / w - in.dz), behind = middle(part, i % w + in.dx, i / w + in.dz);
+                    all++;
+                    boolean way = here == behind, shared = !way && rooms.merge(behind, 1, Integer::sum) > 1;
+                    if (way) round++;
+                    if (shared) joined++;
+                    if (way || shared) where.add((way ? "a way round the door" : "a second door to the room") + " at " + (x0 + i % w) + ", " + (z0 + i / w) + " on storey " + f);
+                }
+            }
+            return new int[]{all, round, joined};
+        }
+
+        private int middle(int[] part, int x, int z) { return part[(z * 16 + 8) * w * 16 + x * 16 + 8]; }
+
+        private static boolean fits(int[] sum, int x, int z, int wide, int deep) {
+            if (x < 5 || z < 5 || x >= wide - 5 || z >= deep - 5) return false;
+            int row = wide + 1;
+            return sum[(z + 5) * row + x + 5] - sum[(z - 4) * row + x + 5] - sum[(z + 5) * row + x - 4] + sum[(z - 4) * row + x - 4] == 0;
+        }
+
+        /** Before the door of each flat there is nothing, no torch hangs on one, and no button beside it. */
         private void doors() {
             for (int i = w * d; i < cells.length - w * d; i++) {
                 if (cells[i] == Storeys.NOT_INSIDE) continue;
@@ -214,6 +276,8 @@ class CityIndoorsShapesTest {
                 int behind = i - facing.dx - facing.dz * w;
                 Element e = HomeCell.element(cells[i]);
                 if (e == Element.LIGHT && HomeCell.mount(cells[i]) == Mount.WALL && open(behind)) faults.add("a torch on a door or on nothing at height " + i / w / d);
+                if (e == Element.FURNITURE && HomeCell.furniture(cells[i]) == Furniture.BUTTON) for (int step : new int[]{-w, 1, w, -1}) if (HomeCell.element(Math.max(0, cells[i - w * d + step])) == Element.DOOR)
+                    faults.add("a button before a door at height " + i / w / d);
                 if (e == Element.DOOR && HomeCell.frontDoor(cells[i]) && HomeCell.element(cells[behind]) != Element.AIR && HomeCell.element(cells[behind]) != Element.PASSAGE && cells[behind] != 0)
                     faults.add("before the door of a flat at height " + i / w / d + " there is " + HomeCell.element(cells[behind]));
             }
@@ -234,6 +298,26 @@ class CityIndoorsShapesTest {
         System.out.println(use + ": " + in + " buildings as they should be, " + bad + " not, " + (SHAPES - bad - in) + " homes or closed");
         assertEquals(0, bad, () -> bad + " of " + SHAPES + ", such as\n" + String.join("\n", faults.stream().filter(f -> f.length() > 2).limit(8).toList()));
         assertTrue(in > SHAPES / 2, "most of them can be entered: " + in);
+    }
+
+    /** Of schools, hospitals, surgeries and hotels. */
+    @Test void nobodyGetsRoundAShutDoor() {
+        List<String> faults = java.util.Collections.synchronizedList(new ArrayList<>());
+        int[] sum = IntStream.range(0, GAPS).parallel().mapToObj(seed -> {
+            CityUse use = new CityUse[]{CityUse.EDUCATION, CityUse.HEALTH, CityUse.LODGING}[seed % 3];
+            CityBuilding b = shape(use, seed);
+            Tour tour = b.entered ? new Tour(b) : null;
+            if (tour == null || tour.storeys == null) return new int[3];
+            List<String> where = new ArrayList<>();
+            int[] found = tour.gaps(where);
+            for (String fault : where) faults.add(use + " shape " + seed + ": " + fault);
+            return found;
+        }).reduce(new int[3], (a, b) -> new int[]{a[0] + b[0], a[1] + b[1], a[2] + b[2]});
+        faults.stream().sorted().limit(40).forEach(System.out::println);
+        System.out.println("doors of rooms: " + sum[0] + ", with a way round them " + sum[1] + ", into a room that has another " + sum[2]);
+        assertTrue(sum[0] > 1000, sum[0] + " doors");
+        assertEquals(0, sum[1], "doors one can walk round");
+        assertEquals(0, sum[2], "rooms that lead into each other");
     }
 
     @Test void flatsOfAnyShape() { tour(CityUse.HOME); }

@@ -206,6 +206,15 @@ class CityKindsTest {
         assertTrue(tables > 0);
     }
 
+    /** Where the rows do not fit across a narrow house they go along it. */
+    @Test void aNarrowTheatreHasRowsAlongIt() {
+        for (int angle = 0; angle < 360; angle += 90) {
+            Walk theatre = walk(6, CityUse.CULTURE, CityKind.STAGE, 7, CityIndoorsTest.turned(CityIndoorsTest.box(0, 0, 14, 5), angle));
+            int seats = theatre.count(b -> b == Blocks.CRIMSON_STAIRS);
+            assertTrue(seats >= 6 && theatre.count(b -> b == Blocks.RED_WOOL) > 0, seats + " seats at " + angle);
+        }
+    }
+
     @Test void aHospitalHasWardsAndNobodySleepsThere() {
         Walk hospital = walk(8, CityUse.HEALTH, CityKind.NONE, 21, CityIndoorsTest.box(0, 0, 60, 20));
         int floors = hospital.floors("hospital").size();

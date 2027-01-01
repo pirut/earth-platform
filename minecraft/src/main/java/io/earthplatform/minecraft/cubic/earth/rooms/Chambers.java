@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth.rooms;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -105,22 +106,25 @@ final class Chambers {
             }
             blocks[start] = end - start;
         }
-        // All doors first, as they lead to what is corridor now.
-        for (int i = 0; i < size; i++) if (of[i] > 0 && wall(i)) for (int s = 0; s < 4; s++) {
-            int k = of[i], out = i + m.step[s], thick = thick(i, -m.step[s]);
-            if (!m.free[out] || thick == 0) continue;
-            // Into the largest piece, and in a corner, so that the walls stay free for furniture, but not where the wall ends.
-            int far = Math.abs((int) (i % width - x[k] / n[k])) + Math.abs((int) (i / width - z[k] / n[k])), beside = m.step[s + 1 & 3];
-            int score = 1000 * blocks[piece[i - thick * m.step[s]] - 1] + 800 - 100 * thick + Math.min(far, 60)
-                    - (m.label[i + beside] == StoreyMaker.OPEN || m.label[i - beside] == StoreyMaker.OPEN ? 50 : 0);
-            // With a hole beside the door only if the room gets none otherwise.
-            if (shuts(i, -m.step[s], beside, thick) < 0) score = 1;
-            if (score > best[k]) {
-                best[k] = score;
-                door[k] = i;
-                way[k] = s;
+        // All doors first, as they lead to what is corridor now. Where two would stand side by side, the second room looks again.
+        boolean[] taken = new boolean[size], look = new boolean[count + 1];
+        Arrays.fill(look, true);
+        for (boolean again = true; again; ) {
+            doors(x, z, n, piece, blocks, look, taken, door, way, best);
+            again = false;
+            for (int k = 1; k <= count; k++) if (look[k]) {
+                look[k] = false;
+                if (best[k] == 0) continue;
+                int back = -m.step[way[k]], thick = thick(door[k], back);
+                if (best[k] > 2 && beside(door[k], back, thick, taken)) {
+                    best[k] = 0;
+                    look[k] = again = true;
+                } else for (int d = 0; d < thick; d++) taken[door[k] + d * back] = true;
             }
         }
+        // Blocks that have to stay free, before and behind doors above all.
+        boolean[] held = m.keep.clone();
+        for (int k = 1; k <= count; k++) if (best[k] > 0) held[door[k] + m.step[way[k]]] = held[door[k] - thick(door[k], -m.step[way[k]]) * m.step[way[k]]] = true;
         List<Chamber> found = new ArrayList<>();
         boolean[] seen = new boolean[size];
         for (int k = 1; k <= count; k++) {
@@ -136,7 +140,8 @@ final class Chambers {
                 z0 = Math.min(z0, i / width);
                 z1 = Math.max(z1, i / width);
             }
-            int hangs = Math.max(0, shuts(door[k], back, m.step[way[k] + 1 & 3], thick));
+            int beside = m.step[way[k] + 1 & 3], hangs = best[k] <= 2 ? 0 : shuts(door[k], back, beside, thick);
+            if (best[k] <= 2) mend(door[k], back, beside, thick, held, true);
             for (int d = 0, i = door[k]; d < thick; d++, i += back) {
                 seen[i] = true;
                 for (int h = 1; h <= 2; h++) m.cells[h * size + i] = d == hangs ? HomeCell.door(in, h == 2, false, false) : HomeCell.AIR;
@@ -148,12 +153,69 @@ final class Chambers {
         }
         for (int i = 0; i < size; i++) if (of[i] > 0) {
             m.label[i] = best[of[i]] == 0 ? StoreyMaker.SOLID : StoreyMaker.OPEN;
-            m.free[i] = seen[i];
+            m.free[i] = seen[i] && !wall(i);
             if (!seen[i]) for (int h = 1; h < m.layers; h++) m.cells[h * size + i] = HomeCell.WALL;
         }
         // Nothing of these is left to plan later.
         m.flats = 0;
         return found;
+    }
+
+    /** The best place for the door of each room that looks for one. */
+    private void doors(long[] x, long[] z, int[] n, int[] piece, int[] blocks, boolean[] look, boolean[] taken, int[] door, int[] way, int[] best) {
+        for (int i = 0; i < size; i++) if (of[i] > 0 && wall(i)) for (int s = 0; s < 4; s++) {
+            int k = of[i], out = i + m.step[s], thick = thick(i, -m.step[s]);
+            if (!look[k] || !m.free[out] || thick == 0) continue;
+            // Into the largest piece, and in a corner, so that the walls stay free for furniture, but not where the wall ends.
+            int far = Math.abs((int) (i % width - x[k] / n[k])) + Math.abs((int) (i / width - z[k] / n[k])), beside = m.step[s + 1 & 3];
+            int score = 1000 * blocks[piece[i - thick * m.step[s]] - 1] + 800 - 100 * thick + Math.min(far, 60)
+                    - (m.label[i + beside] == StoreyMaker.OPEN || m.label[i - beside] == StoreyMaker.OPEN ? 50 : 0);
+            // Where something has to be walled up beside the door only if the room gets none otherwise, and last with a hole beside it.
+            if (beside(i, -m.step[s], thick, taken)) score = 1;
+            else if (shuts(i, -m.step[s], beside, thick) < 0) score = mend(i, -m.step[s], beside, thick, m.keep, false) ? 2 : 1;
+            if (score > best[k]) {
+                best[k] = score;
+                door[k] = i;
+                way[k] = s;
+            }
+        }
+    }
+
+    /** Whether the door of another room is beside one. */
+    private boolean beside(int i, int back, int thick, boolean[] taken) {
+        int side = Math.abs(back) == 1 ? width : 1;
+        for (int d = 0; d < thick; d++, i += back) if (taken[i - side] || taken[i + side]) return true;
+        return false;
+    }
+
+    /**
+     * Whether all holes beside a door in the first block of a wall can be walled up, or does that as far as it goes.
+     *
+     * @param held blocks that have to stay free
+     */
+    private boolean mend(int i, int back, int beside, int thick, boolean[] held, boolean now) {
+        boolean whole = true;
+        for (int d = 0, at = i; d < thick; d++, at += back) for (int next : new int[]{at - beside, at + beside}) {
+            if (of[next] == of[i] || wall(next) || of[next] == 0 && m.label[next] != StoreyMaker.OPEN) continue;
+            if (held[next] || !spare(next)) whole = false;
+            else if (now) {
+                if (of[next] == 0) m.label[next] = StoreyMaker.SOLID;
+                m.free[next] = false;
+                for (int h = 1; h < m.layers; h++) m.cells[h * size + next] = HomeCell.WALL;
+            }
+        }
+        return whole;
+    }
+
+    /** Whether the blocks round one of a corridor or a room still are one piece without it. */
+    private boolean spare(int i) {
+        int pieces = 0;
+        boolean[] same = new boolean[8];
+        int[] round = {-width, 1 - width, 1, 1 + width, width, width - 1, -1, -1 - width};
+        for (int k = 0; k < 8; k++) same[k] = of[i + round[k]] == of[i] && m.label[i + round[k]] == m.label[i] && !wall(i + round[k]);
+        // Each ends somewhere on the way round. What touches only at a corner is no piece.
+        for (int k = 0; k < 8; k += 2) if (same[k] && !(same[k + 1] && same[k + 2 & 7])) pieces++;
+        return pieces < 2;
     }
 
     private boolean wall(int i) { return m.cells[size + i] == HomeCell.WALL; }
@@ -165,14 +227,15 @@ final class Chambers {
     }
 
     /**
-     * In which block of a wall, counted from the corridor, a door shuts a room off: the room is not beside the blocks
-     * before it, nor the corridor beside those behind. -1 if in none, as at some corners.
+     * In which block of a wall, counted from the corridor, a door shuts a room off. Its leaf is at the near side of its block, so there is a way round
+     * it if the corridor lies beside that block or one behind it. Nor may a room lie beside one before it, or another room beside any. -1 if there
+     * is no such block, as at some corners.
      */
     private int shuts(int i, int back, int beside, int thick) {
         for (int d = 0; d < thick; d++) {
             boolean shut = true;
             for (int k = 0, at = i; k < thick && shut; k++, at += back) for (int side = -beside; side != 3 * beside; side += 2 * beside)
-                shut &= (k <= d || m.label[at + side] != StoreyMaker.OPEN) && (k >= d || of[at + side] == 0 || wall(at + side));
+                shut &= (k < d || m.label[at + side] != StoreyMaker.OPEN) && (of[at + side] == 0 || wall(at + side) || k >= d && of[at + side] == of[i]);
             if (shut) return d;
         }
         return -1;
