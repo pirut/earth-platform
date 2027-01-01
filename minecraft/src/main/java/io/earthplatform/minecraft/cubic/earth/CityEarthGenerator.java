@@ -196,7 +196,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             + (skyline != null ? ". Distant building heights: " + BuildingHeightSource.ATTRIBUTION + " (heights modified)" : ""); }
     @Override public String farFingerprint() {
         String legacy = super.farFingerprint() + ",cities=" + CitySource.ID + ",cityLod=2";
-        return legacy + (landmarks == null ? "" : ",landmarks=" + Landmarks.ID) + switch (style) {
+        return legacy + (landmarks == null ? "" : ",landmarks=" + Landmarks.LOOK) + switch (style) {
             case V1 -> "";
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
@@ -229,6 +229,8 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         @Override public boolean hurried() { return onTick(); }
         @Override public void lacks(java.util.function.BooleanSupplier good) { CityEarthGenerator.this.lacks(good); }
     };
+    /** The landmarks small or fine enough to need it. None in a world without landmarks. */
+    @Override public java.util.List<io.earthplatform.minecraft.cubic.far.Far.Sight> sights() { return landmarks == null ? java.util.List.of() : landmarks.sights(); }
     @Override @Nullable public Landmarks.Stamp landmarks(int x0, int z0, int step) {
         return landmarks == null ? null : landmarks.stamp(x0, z0, step, footings);
     }
