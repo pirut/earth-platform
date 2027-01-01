@@ -35,6 +35,11 @@ final class CityStreets {
     /** Blocks beside a street in which the ground is brought to its height. */
     private static final int BANK = 6;
     private static final int LOT = 64;
+    /**
+     * Blocks round a street in which its profile looks at houses, at most. The coverage at its middle mixes four squares, each
+     * judged with the eight round it, and its fronts can start half of 48 blocks from there and look {@value #REACH} to the side.
+     */
+    private static final int PROFILE = Math.max(3 * LOT, 24 + REACH + LOT);
     /** Built share of the ground: a town centre with narrow streets, and one paved throughout. */
     private static final double TOWN = .28, CENTRE = .40, DENSE = .48;
     /** Metres between the fronts up to which a street has no room for front gardens. */
@@ -88,6 +93,8 @@ final class CityStreets {
     private record Lots(long[] rows, int count, int houses, int height, String country) {}
     /** A doorway: the middle of its wall, the way along it, half its width, and the block people stand on inside. */
     private record Door(double x, double z, double ax, double az, double half, int ground) {}
+    /** The doorways in a square, and the ground of the streets whose profiles their floors go by: west, north, east, south, or null. */
+    private record Doors(Door[] doors, double[] streets) {}
     /**
      * Where a street meets the end of a bridge: by how much the smoothed ground is brought up or down, and up to where in full.
      * The bridge goes on in the direction given.
@@ -118,9 +125,11 @@ final class CityStreets {
     private final RotatingCache<Long, int[]> nodes = new RotatingCache<>(2048);
     private final RotatingCache<Long, Lots> lots = new RotatingCache<>(2048);
     private final RotatingCache<Long, Double> cores = new RotatingCache<>(2048);
-    private final RotatingCache<Long, Door[]> doors = new RotatingCache<>(1024);
+    private final RotatingCache<Long, Doors> doors = new RotatingCache<>(1024);
     private final RotatingCache<Long, End[]> ends = new RotatingCache<>(1024);
-    private final RotatingCache<Long, Pass[]> passes = new RotatingCache<>(1024);
+    /** The ways under bridges in a square, and the ground of the streets whose profiles went into them: west, north, east, south, or null. */
+    private record Under(Pass[] passes, double[] streets) {}
+    private final RotatingCache<Long, Under> passes = new RotatingCache<>(1024);
     /** Profiles, which go by the houses beside a street, and how those were laid then. */
     private record Designs(int laid, RotatingCache<Road, CityRoads> kept) {}
     private volatile Designs designs = new Designs(0, new RotatingCache<>(8192));
@@ -140,6 +149,17 @@ final class CityStreets {
         V known = kept.get(key);
         if (known != null) terrain.housesKept(laid, (cx - 1) * LOT, (cz - 1) * LOT, 3 * LOT);
         return known;
+    }
+    /** Ground, or none yet, and that of a street too. */
+    private static double[] with(@Nullable double[] ground, Road road) {
+        double west = Math.min(road.x(), road.endX()), north = Math.min(road.z(), road.endZ()), east = Math.max(road.x(), road.endX()), south = Math.max(road.z(), road.endZ());
+        return ground == null ? new double[] {west, north, east, south}
+                : new double[] {Math.min(ground[0], west), Math.min(ground[1], north), Math.max(ground[2], east), Math.max(ground[3], south)};
+    }
+    /** Something kept lacks what the houses lack that the profiles of the streets on some ground go by. */
+    private void profilesKept(int laid, double[] ground) {
+        int half = (int) Math.ceil(Math.max(ground[2] - ground[0], ground[3] - ground[1]) / 2) + PROFILE;
+        terrain.housesKept(laid, (int) Math.floor((ground[0] + ground[2]) / 2) - half, (int) Math.floor((ground[1] + ground[3]) / 2) - half, 2 * half + 1);
     }
 
     void shed() {
@@ -320,11 +340,17 @@ final class CityStreets {
      * Where streets pass under a bridge between its ends with less room than {@value #CLEAR} blocks. There they are brought down
      * by what is missing, but not below the ground. If that is too much they stay as they are, and end at the deck.
      */
-    private Pass[] passes(int cx, int cz) {
+    private Pass[] passes(int cx, int cz) { return under(cx, cz).passes; }
+
+    private Under under(int cx, int cz) {
         int laid = terrain.housesLaid();
         long key = town(cx, cz, laid);
-        Pass[] known = known(passes, key, laid, cx, cz);
-        if (known != null) return known;
+        Under known = known(passes, key, laid, cx, cz);
+        if (known != null) {
+            if (known.streets != null) profilesKept(laid, known.streets);
+            return known;
+        }
+        double[] streets = null;
         List<Pass> found = new ArrayList<>();
         List<Road> roads = query.at(cx * LOT, cz * LOT, LOT).roads();
         Streets net = null;
@@ -349,6 +375,7 @@ final class CityStreets {
             // A street the bridge ends at goes over to its deck.
             if (Math.min(bridge.before() + s, bridge.after() + span - s) <= wide || terrain.water(ix, iz) > terrain.land(ix, iz)) continue;
             CityRoads design = design(road, CityPlan.rank(road.kind()));
+            streets = with(streets, road);
             // The lowest the deck gets over the street, from one side of it to the other.
             double half = (Math.min(design.extent, design.radius + 2) + wide * cosine) / Math.abs(sine);
             int deck = Integer.MAX_VALUE;
@@ -368,13 +395,14 @@ final class CityStreets {
             if (net == null) {
                 int far = UNDER + EASE * DIP + REACH;
                 net = new Streets(cx * LOT - far, cz * LOT - far, LOT + 2 * far);
+                for (Road near : net.roads) streets = with(streets, near);
             }
             Map<Road, Ways> ways = net.from(road, t, flat + EASE * by);
             Pass pass = new Pass(by, flat, ways);
             // Too close to where the street leads up to a bridge it has no way down.
             if (ways.containsKey(road) && pass.depth(ways.get(road), t) >= by - .01) found.add(pass);
         }
-        Pass[] made = found.toArray(Pass[]::new), raced = passes.putIfAbsent(key, made);
+        Under made = new Under(found.toArray(Pass[]::new), streets), raced = passes.putIfAbsent(key, made);
         return raced == null ? made : raced;
     }
 
@@ -492,6 +520,19 @@ final class CityStreets {
             grade.reach(field, design(road, CityPlan.rank(road.kind())), road, CityPlan.rank(road.kind()), length, x, z);
         }
         return grade == null || !grade.covered ? (int) Math.round(smooth(x, z)) : grade.halves(field, x, z, false) + 1 >> 1;
+    }
+
+    /** Ground, or none yet, and that of the streets whose profiles {@link #doorstep} goes by: those at it, and those of the ways under bridges near it. */
+    private double[] doorstepStreets(@Nullable double[] ground, double x, double z) {
+        boolean paved = false;
+        for (Road road : at(x, z)) if (!road.bridge()) {
+            ground = with(ground, road);
+            paved = true;
+        }
+        if (!paved) return ground;
+        for (double[] under : near(x - REACH - 1, z - REACH - 1, 2 * REACH + 2, UNDER + EASE * DIP, (cx, cz) -> new double[][] {under(cx, cz).streets}))
+            if (under != null) ground = new double[] {Math.min(ground[0], under[0]), Math.min(ground[1], under[1]), Math.max(ground[2], under[2]), Math.max(ground[3], under[3])};
+        return ground;
     }
 
     /** What the streets that reach a column make of its height. Streets blend where they cross, so none ends in a step. */
@@ -615,8 +656,12 @@ final class CityStreets {
     private Door[] doors(int cx, int cz) {
         int laid = terrain.housesLaid();
         long key = town(cx, cz, laid);
-        Door[] known = known(doors, key, laid, cx, cz);
-        if (known != null) return known;
+        Doors known = known(doors, key, laid, cx, cz);
+        if (known != null) {
+            if (known.streets != null) profilesKept(laid, known.streets);
+            return known.doors;
+        }
+        double[] streets = null;
         List<Door> found = new ArrayList<>();
         for (var building : houses.at(cx * LOT, cz * LOT, LOT).buildings()) {
             if (building.base() != 0) continue;
@@ -629,9 +674,10 @@ final class CityStreets {
             if (Math.floorDiv((int) Math.floor(x), LOT) != cx || Math.floorDiv((int) Math.floor(z), LOT) != cz) continue;
             if (Math.hypot(outline[to] - outline[from], outline[to + 1] - outline[from + 1]) < 4) continue;
             found.add(new Door(x, z, made.ax, made.az, made.house ? .75 : 1.45, made.ground));
+            streets = doorstepStreets(streets, x, z);
         }
-        Door[] made = found.toArray(Door[]::new), raced = doors.putIfAbsent(key, made);
-        return raced == null ? made : raced;
+        Doors made = new Doors(found.toArray(Door[]::new), streets), raced = doors.putIfAbsent(key, made);
+        return raced == null ? made.doors : raced.doors;
     }
 
     /** For each column of a chunk, the floor of the nearest doorway in its low bits and the columns to it above; null without any. */
@@ -839,7 +885,7 @@ final class CityStreets {
         if (now.laid != laid) designs = now = new Designs(laid, new RotatingCache<>(8192));
         CityRoads design = now.kept.get(road);
         if (design != null) {
-            terrain.housesKept(laid, (int) Math.floor((road.x() + road.endX()) / 2) - LOT, (int) Math.floor((road.z() + road.endZ()) / 2) - LOT, 2 * LOT);
+            profilesKept(laid, with(null, road));
             return design;
         }
         RoadInfo info = road.info();

@@ -3,6 +3,7 @@ package io.earthplatform.geography.globe;
 import java.io.IOException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.FileVisitor;
@@ -266,7 +267,25 @@ public final class DiskCache {
      * replaces a file, also not after the last try: then the lock is thrown, and the caller has to come again.
      */
     public static void moveFirst(Path source, Path target) throws IOException {
-        moveFirst(source, target, (from, to, atomic) -> Files.move(from, to));
+        moveFirst(source, target, (from, to, atomic) -> first(from, to, (file, name, whole) -> Files.createLink(name, file)));
+    }
+
+    /**
+     * A second name for the file, and then the first one taken away: only one of several at once gets the name. Outside of Windows
+     * {@link Files#move} looks whether the name is free and then renames over whatever came in between, so it is only for where
+     * there are no such links.
+     */
+    static void first(Path source, Path target, Placer link) throws IOException {
+        try {
+            link.place(source, target, true);
+        } catch (FileAlreadyExistsException | NoSuchFileException told) {
+            throw told;
+        } catch (UnsupportedOperationException | FileSystemException without) {
+            Files.move(source, target);
+            return;
+        }
+        try { Files.deleteIfExists(source); }
+        catch (IOException ignored) { /* It has its place. The name that is left over does no harm. */ }
     }
 
     static void moveFirst(Path source, Path target, Placer placer) throws IOException {

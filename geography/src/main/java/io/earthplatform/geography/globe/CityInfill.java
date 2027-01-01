@@ -485,7 +485,10 @@ public final class CityInfill {
             if (over) DiskCache.moveReplacing(temp, file);
             else DiskCache.moveFirst(temp, file);
         } catch (FileAlreadyExistsException another) { /* Whoever was first has it. */ }
-        finally { Files.deleteIfExists(temp); }
+        finally {
+            try { Files.deleteIfExists(temp); }
+            catch (IOException ignored) { /* A virus scanner may still hold it. What was saved is saved. */ }
+        }
     }
 
     // The plots -------------------------------------------------------------------------------------

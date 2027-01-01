@@ -213,6 +213,42 @@ class CityTownTest {
         }
     }
 
+    /** A street's profile goes by houses more than two squares away. Those of the next tile of the map can be there for now only. */
+    @Test void aStreetsProfileSaysWhatTheNextTileLacks() throws Exception {
+        // In the middle of a row of tiles, where the edge of one is 130 blocks from a street that looks 4 to 24 blocks past it.
+        int ty = (int) ((.5 - Math.log(Math.tan(Math.PI / 4 + Math.toRadians(49.5) / 2)) / (2 * Math.PI)) * 16384), tx = (int) ((10.2 + 180) / 360 * 16384), edge;
+        double latitude = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * (ty + .5) / 16384))));
+        var settings = EarthSettings.at(latitude, 10.5);
+        var grid = io.earthplatform.geography.globe.GlobeProjection.of(settings.projection(), settings.metresPerBlock());
+        do edge = (int) Math.floor(grid.toBlock(latitude, ++tx / 16384.0 * 360 - 180)[0]); while (Math.floorMod(edge, 64) < 6 || Math.floorMod(edge, 64) > 24);
+        GeoPoint home = grid.tryGeographic(edge + 130, grid.toBlock(latitude, 10.5)[1]);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, home.latitude(), home.longitude(), (dx, dz) -> 30, (dx, dz) -> WorldCoverSource.BUILT_UP);
+             var server = io.earthplatform.geography.globe.HeightMapFixture.town((x, y) -> 320); var map = server.map(save.resolve("cache"), true); var later = server.map(save.resolve("later"), true)) {
+            CityEarthGenerator first = measured(world, home, save, map);
+            StructureSitesTest.Drawn drawn = streets(first, home).save(save);
+            CityFixture.fillIn(save);
+            int x = edge + 130, z = (int) drawn.z;
+            Path folder = save.resolve("cities").resolve("infill-" + CityInfill.ID), west = folder.resolve(tx - 1 + "/" + ty + ".bin.gz"), own = folder.resolve(tx + "/" + ty + ".bin.gz");
+            for (long end = System.nanoTime() + 20_000_000_000L; !Files.exists(west) || !Files.exists(own); Thread.sleep(5)) {
+                assertTrue(System.nanoTime() < end, "no surveys");
+                first.nearby(x - 256, z - 128, 256);
+            }
+            // The same save, but the tile to the west has to be measured again, and nobody answers.
+            Files.delete(west);
+            server.down = true;
+            CityEarthGenerator city = measured(world, home, save, later);
+            var info = new CitySource.RoadInfo(0, false, false, 0, 0, 0, "", "", "Germany", true);
+            for (int far : new int[] {0, 320}) {
+                var road = new CitySource.Road(x + far - 10, z, x + far + 10, z, "minor", false, false, false, 0, 0, 0, info);
+                for (String ask : List.of("made", "from memory")) {
+                    long mark = city.lackMark();
+                    city.streets().design(road, CityPlan.rank("minor"));
+                    assertEquals(far == 0, city.lackedSince(mark) != null, far + " blocks further, " + ask);
+                }
+            }
+        }
+    }
+
     /** Roots of trees in a far column look at their own cell only. A second list of them finds the map that the first one read. */
     @Test void rootsInATownLaidForNowSaySo() throws Exception {
         GeoPoint home = new GeoPoint(49.5, 10.5);
