@@ -137,6 +137,9 @@ final class CityGrain {
 
     private static BlockState doubled(Block slab) { return slab.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.DOUBLE); }
 
+    /** More than the voxels of a far column and those round it. */
+    private static final int KEPT = 32;
+
     private final District district;
     private final Tops tops;
     private final BlockState[] unders;
@@ -149,6 +152,8 @@ final class CityGrain {
     /** The middles of the quarters round this column, x and z in turn, or NaN until they are wanted. */
     private final int firstX, firstZ, wide;
     private final double[] middles;
+    /** The places {@link #quarterOf} was asked about, x and z in turn, and what it found: a voxel is asked about for its neighbours too. */
+    private final int[] places, quarters;
     /** The quarter last asked about, and how its grid lies. */
     private int turned = -1;
     private long quarter;
@@ -180,6 +185,8 @@ final class CityGrain {
         wide = (width + 2 * voxel) / QUARTER + 4;
         middles = level > STREETS ? null : new double[2 * wide * wide];
         if (middles != null) Arrays.fill(middles, Double.NaN);
+        places = middles == null ? null : new int[2 * KEPT * KEPT];
+        quarters = middles == null ? null : new int[KEPT * KEPT];
     }
 
     boolean suits(District other) { return district == other || district.like(other); }
@@ -306,6 +313,32 @@ final class CityGrain {
 
     /** 2 where a wide street runs over a voxel, 1 for one of those between the wide ones, 0 for none. */
     private int street(int x, int z, double share) {
+        int slot = (z >> shift & KEPT - 1) * KEPT + (x >> shift & KEPT - 1), nearest = quarters[slot] - 2;
+        if (nearest == -2 || places[2 * slot] != x || places[2 * slot + 1] != z) {
+            places[2 * slot] = x;
+            places[2 * slot + 1] = z;
+            quarters[slot] = (nearest = quarterOf(x, z)) + 2;
+        }
+        if (nearest < 0) return 2;
+        if (level >= WIDE) return 0;
+        double mx = middles[nearest], mz = middles[nearest + 1];
+        if (nearest != turned) {
+            turned = nearest;
+            quarter = mix((int) mx, (int) mz, SALT_QUARTER);
+            double turn = grid ? (quarter & 7) == 0 ? Math.PI / 4 : 0 : (quarter & 1023) * (Math.PI / 2048);
+            cos = Math.cos(turn);
+            sin = Math.sin(turn);
+        }
+        double along = (x - mx) * cos + (z - mz) * sin, across = (z - mz) * cos - (x - mx) * sin;
+        // At a level twice as coarse a street is twice as wide, and every other one is left.
+        int skip = Math.max(1, voxel >> SHIFT);
+        double length = skip * (176 + (quarter >>> 10 & 7) * 16), depth = skip * (112 + (quarter >>> 13 & 3) * 16);
+        double keep = (share - 2.0 * voxel / QUARTER) / (voxel / length + voxel / depth);
+        return on(along, across, length, 2 * depth, quarter, keep) || on(across, along, depth, 2 * length, ~quarter, keep) ? 1 : 0;
+    }
+
+    /** Where {@link #middles} has the quarter that a place is in, or -1 on a wide street. */
+    private int quarterOf(int x, int z) {
         int qx = Math.floorDiv(x, QUARTER) - firstX, qz = Math.floorDiv(z, QUARTER) - firstZ;
         int i0 = Math.max(0, qx - 1), i1 = Math.min(wide - 1, qx + 1), j0 = Math.max(0, qz - 1), j1 = Math.min(wide - 1, qz + 1), nearest = 0;
         double least = Double.MAX_VALUE;
@@ -329,21 +362,8 @@ final class CityGrain {
             next = at;
         }
         // Where a street is much narrower than a voxel, some are left out, the same ones from both sides.
-        if (edge < voxel * (level < WIDE ? .5 : .36) && (level < WIDE || (mix((int) (mx + middles[next]), (int) (mz + middles[next + 1]), SALT_STREET) >>> 40 & 127) < 77)) return 2;
-        if (level >= WIDE) return 0;
-        if (nearest != turned) {
-            turned = nearest;
-            quarter = mix((int) mx, (int) mz, SALT_QUARTER);
-            double turn = grid ? (quarter & 7) == 0 ? Math.PI / 4 : 0 : (quarter & 1023) * (Math.PI / 2048);
-            cos = Math.cos(turn);
-            sin = Math.sin(turn);
-        }
-        double along = (x - mx) * cos + (z - mz) * sin, across = (z - mz) * cos - (x - mx) * sin;
-        // At a level twice as coarse a street is twice as wide, and every other one is left.
-        int skip = Math.max(1, voxel >> SHIFT);
-        double length = skip * (176 + (quarter >>> 10 & 7) * 16), depth = skip * (112 + (quarter >>> 13 & 3) * 16);
-        double keep = (share - 2.0 * voxel / QUARTER) / (voxel / length + voxel / depth);
-        return on(along, across, length, 2 * depth, quarter, keep) || on(across, along, depth, 2 * length, ~quarter, keep) ? 1 : 0;
+        if (edge < voxel * (level < WIDE ? .5 : .36) && (level < WIDE || (mix((int) (mx + middles[next]), (int) (mz + middles[next + 1]), SALT_STREET) >>> 40 & 127) < 77)) return -1;
+        return nearest;
     }
 
     /** Whether a place is on one of the streets that lie a period apart, each of which has pieces missing. */
