@@ -276,21 +276,24 @@ final class CityCanals {
             short[] smooth = new short[SIDE * SIDE];
             for (int i = 0; i < smooth.length; i++) smooth[i] = eighths(height[(SIDE + i / SIDE) * JOINED + SIDE + i % SIDE]);
 
-            // A look at every fourth column each way tells whether water of another level is in it, and then all are looked at.
+            // A look at every fourth column each way tells where water of another level is in it, and then all round that are looked at.
             byte[] water = own.water;
+            boolean[] look = new boolean[smooth.length];
             short[] stands = null;
             int[] at = new int[2];
             int x0 = cx * SIDE, z0 = cz * SIDE;
-            for (int i = 0; i < smooth.length && water == own.water; i++) {
-                if ((i % SIDE & 3) != 2 || (i / SIDE & 3) != 2 || water[i] != CANAL) continue;
+            for (int i = 0; i < smooth.length; i++) {
+                if ((i % SIDE & 3) != 2 || (i / SIDE & 3) != 2 || own.water[i] != CANAL) continue;
                 ground.at(0, x0 + i % SIDE, z0 + i / SIDE, at);
-                if (at[1] > at[0] && Math.abs(at[1] - smooth[i] / 8.) > .5) water = water.clone();
+                if (at[1] <= at[0] || Math.abs(at[1] - smooth[i] / 8.) <= .5) continue;
+                if (water == own.water) water = water.clone();
+                for (int z = Math.max(0, i / SIDE - 4); z <= Math.min(SIDE - 1, i / SIDE + 4); z++) Arrays.fill(look, z * SIDE + Math.max(0, i % SIDE - 4), z * SIDE + Math.min(SIDE, i % SIDE + 5), true);
             }
             Map<Integer, float[]> further = new HashMap<>();
             for (int i = 0; i < smooth.length; i++) {
                 int k = (SIDE + i / SIDE) * JOINED + SIDE + i % SIDE;
                 boolean beside = water[i] == OTHER && (map[k - 1] == CANAL || map[k + 1] == CANAL || map[k - JOINED] == CANAL || map[k + JOINED] == CANAL);
-                if (!beside && (water == own.water || water[i] != CANAL)) continue;
+                if (!beside && (!look[i] || water[i] != CANAL)) continue;
                 ground.at(0, x0 + i % SIDE, z0 + i / SIDE, at);
                 if (at[1] <= at[0]) continue;
                 double over = at[1] - smooth[i] / 8.;
