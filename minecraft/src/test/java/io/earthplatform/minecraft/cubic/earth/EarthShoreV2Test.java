@@ -452,6 +452,50 @@ class EarthShoreV2Test {
         }
     }
 
+    /** Waikiki's and Nice's beaches lie between the houses and the sea: no lot, though buildings stand round about. */
+    @Test
+    void townsOwnBeachIsSandAndItsQuaysAreNot() throws Exception {
+        // 24 blocks of bare ground by the sea with the town behind, on an open coast and in a basin 300 blocks across. The coast runs
+        // aslant, so houses stand 40 blocks off on two sides of the beach.
+        for (boolean basin : new boolean[] {false, true}) for (int level : new int[] {0, 2}) {
+            IntBinaryOperator town = (x, z) -> {
+                double in = (z - x) * Math.sqrt(0.5);
+                if (in < 0) return !basin ? x > 1500 ? WorldCoverSource.NO_DATA : WorldCoverSource.WATER : in > -300 && Math.abs(z) < 300 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP;
+                return in < 24 ? WorldCoverSource.BARE : WorldCoverSource.BUILT_UP;
+            };
+            try (SyntheticWorld world = world((x, z) -> z < x ? -3 : 1.5, town, true)) {
+                Square s = square(world, -256, -128, 512, level);
+                int sand = 0, all = 0, houses = 0;
+                for (int k = 0; k < s.n * s.n; k++) {
+                    int dz = s.z(k) - world.homeZ;
+                    double in = (dz - (s.x(k) - world.homeX)) * Math.sqrt(0.5);
+                    if (s.wet(k) || in < 0 || in > 120 || Math.abs(dz) > 120) continue;
+                    if (in > 6 && in < 16) { all++; if (s.sand(k)) sand++; }
+                    if (in > 44) { houses++; assertTrue(!s.sand(k), "sand among houses " + in + " blocks in, level " + level); }
+                }
+                assertTrue(all > 1000 >> 2 * level && houses > all, all + " " + houses);
+                if (basin) assertEquals(0, sand, "sand on a quay, level " + level);
+                else assertTrue(sand > 0.9 * all, "level " + level + ": " + sand + " of " + all);
+            }
+        }
+    }
+
+    /** Reynisfjara is black down to the water: a strip of pale sand ran along it. */
+    @Test
+    void lavaCoastHasNoPaleSand() throws Exception {
+        for (int level : new int[] {0, 2}) try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, 63.404, -19.045, EarthShoreV2Test::stepped, EarthShoreV2Test::sandy)) {
+            pin(world.generator, true);
+            Square s = square(world, -256, -128, 512, level);
+            int dry = 0;
+            for (int k = 0; k < s.n * s.n; k++) {
+                if (s.wet(k)) continue;
+                dry++;
+                assertTrue(!s.sand(k), "pale sand at " + (s.x(k) - world.homeX) + " " + (s.z(k) - world.homeZ) + ", level " + level);
+            }
+            assertTrue(dry > 5000 >> 2 * level, "" + dry);
+        }
+    }
+
     /** Counts dry columns the tide never comes to: none raised to the sea's level, and none beach sand where v1 has other ground. */
     private static int low(DoubleBinaryOperator metres, IntBinaryOperator cover, int dx, int dz, int size, int level, DoubleBinaryOperator dry, int depth) throws Exception {
         try (SyntheticWorld v1 = world(metres, cover, false); SyntheticWorld v2 = world(metres, cover, true)) {

@@ -378,7 +378,7 @@ class CityStyleFixtureTest {
                 String v1 = city.farFingerprint();
                 city.enableShoreV2();
                 assertTrue(v1.contains("shore=v1"), v1);
-                assertEquals(v1.replace("shore=v1", "shore=v2.6"), city.farFingerprint());
+                assertEquals(v1.replace("shore=v1", "shore=v2.7"), city.farFingerprint());
             }
         }
     }
