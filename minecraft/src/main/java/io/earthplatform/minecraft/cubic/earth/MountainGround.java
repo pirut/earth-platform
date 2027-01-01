@@ -24,7 +24,7 @@ final class MountainGround {
             BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), COARSE_DIRT = Blocks.COARSE_DIRT.defaultBlockState(),
             GRASS = Blocks.GRASS_BLOCK.defaultBlockState(), STONE = Blocks.STONE.defaultBlockState(),
             MOSS = Blocks.MOSS_BLOCK.defaultBlockState(), PODZOL = Blocks.PODZOL.defaultBlockState(),
-            DRIPSTONE = Blocks.DRIPSTONE_BLOCK.defaultBlockState();
+            DRIPSTONE = Blocks.DRIPSTONE_BLOCK.defaultBlockState(), DEEPSLATE = Blocks.DEEPSLATE.defaultBlockState();
 
     /** Directions, over half a turn, in which streaks are drawn; ground between two of them blends both. */
     private static final int DIRECTIONS = 16;
@@ -174,6 +174,40 @@ final class MountainGround {
         return kept > 0 ? kept * noise.at(x, z) : 0;
     }
 
+    /** Water runs down granite in long dark curtains as well as in single streaks. */
+    private static final double CURTAIN = 34, CURTAIN_LONG = 420, BLOCK = 85;
+
+    /**
+     * Whether ground is so steep that massive rock stands bare and whole: from 35 to 45 degrees, in patches between. It goes by the
+     * survey's slope, as {@link #steepBasalt} does.
+     */
+    static boolean slab(Noise noise, int x, int z, double slope, int voxel) {
+        double share = (slope - 0.7) / 0.3, wide = Math.max(STEEP_PATCH, 3.0 * voxel);
+        return share >= 1 || share > 0 && 0.5 + 0.5 * noise.at(x / wide - 34.7, z / wide + 58.3) < share;
+    }
+
+    /**
+     * A steep face of granite, or of the gneiss of old mountains: pale massive rock with no beds. Dark streaks stand where water runs down it, gathered below
+     * some stretches of the rim into broad curtains, with bare pale rock between them; a few lines of ledges cross it, and it is palest where slabs broke away.
+     *
+     * @param fallX  the way the ground falls or rises, with {@code fallZ}
+     * @param damp   0 in dry country to 1 where it rains so much that much of a face is stained
+     * @param gneiss whether the rock is banded and greyer, as in Norway's fjords, rather than granite
+     */
+    static BlockState graniteWall(Noise noise, int x, int z, double fallX, double fallZ, double damp, boolean gneiss, int voxel) {
+        double gather = noise.at(x / CLUMP + 55.3, z / CLUMP - 17.6), stained = 0.16 * damp + (gneiss ? 0.06 : 0);
+        double thin = wallStreak(noise, x - 431.7, z + 268.9, fallX, fallZ, voxel), fade = fade(CURTAIN, voxel);
+        double broad = fade == Double.POSITIVE_INFINITY ? Double.NEGATIVE_INFINITY : streak(noise, x + 1291.4, z - 733.8, fallX, fallZ, CURTAIN, CURTAIN_LONG, 1) - fade;
+        // The middle of a streak, where the water runs longest, is all but black.
+        double over = Math.max(thin - 0.78 + 0.55 * gather, broad - 0.86 + 0.25 * gather) + stained;
+        if (over > 0) return over > 0.3 ? DEEPSLATE : STONE;
+        // Ledges and joints run along the face, a few blocks high, over some stretches of it only.
+        if (voxel <= 2 && gather < 0.35 && streak(noise, x - 877.2, z + 1519.6, -fallZ, fallX, 7, 170, 1) > 0.88) return STONE;
+        double wide = mark(BLOCK, voxel), kind = 0.8 * noise.at(x / wide + 17.9, z / wide - 82.4) + 0.25 * frayed(noise, x / 24.0 - 6.7, z / 24.0 + 91.3, 24, voxel);
+        if (gneiss) return kind < -0.12 ? ANDESITE : GREY_ICE;
+        return kind > 0.36 ? PALE_ICE : kind < -0.62 ? ANDESITE : GREY_ICE;
+    }
+
     /** A wall of basalt: dark, with a few grey streaks. */
     static BlockState basaltWall(Noise noise, int x, int z, double streaks, int voxel) {
         return streaks + 0.25 * noise.at(x / CLUMP - 23.1, z / CLUMP + 64.8) > 0.92 ? STONE : BASALT;
@@ -192,7 +226,7 @@ final class MountainGround {
     }
 
     /** How much of a mark so many blocks wide a voxel still shows: all of it at five voxels, nothing at two. */
-    private static double kept(double wide, int voxel) { return Mth.clamp((wide / voxel - 2) / 3, 0, 1); }
+    static double kept(double wide, int voxel) { return Mth.clamp((wide / voxel - 2) / 3, 0, 1); }
 
     /**
      * Bare lava country: long streams down the slope, black where they are young and grey where they have weathered, on smooth dark
@@ -214,6 +248,31 @@ final class MountainGround {
         double broad = runs * kept(80, voxel), side = noise.at(x / mark(640, voxel) + 52.8, z / mark(640, voxel) - 9.3);
         double grey = (broad > 0 ? broad * streak(noise, x - 2291.3, z + 877.6, fallX, fallZ, 80, 1100, 1) : 0) + Math.sqrt(1.44 - 1.08 * broad * broad) * side + ragged;
         return grey > (old ? 0.3 : 0.8) ? TUFF : BASALT;
+    }
+
+    /**
+     * The rock of a lava flow: black while it is young, then dark grey, then dull grey, and in the end under moss where it is warm and wet enough.
+     * A flow is one shade, so that it reads as one lobe and not as a patch of blots.
+     *
+     * @param old    whether most lava has weathered here, as on Etna and in Iceland, rather than lying fresh and black as on Hawaii
+     * @param green  how much of the oldest flows is overgrown, 0 to 1
+     */
+    static BlockState flow(Noise noise, int x, int z, LavaFlows.Over over, boolean old, double green, int voxel) {
+        double age = over.age();
+        if (green > 0 && age > 0.45) {
+            double tuft = mark(17, voxel);
+            if (0.5 + 0.5 * noise.at(x / tuft - 58.8, z / tuft + 40.1) < green * Math.min(1, (age - 0.45) / 0.35)) return MOSS;
+        }
+        return age < (old ? 0.25 : 0.6) ? BLACKSTONE : age < (old ? 0.42 : 0.8) ? BASALT : TUFF;
+    }
+
+    /**
+     * The older ground between flows: dark grey ash and rubble on a slope, where only the flows are to be seen, and on nearly level ground, which has
+     * none, the broad fields of {@link #lava}.
+     */
+    static BlockState between(Noise noise, int x, int z, double slope, boolean old, int voxel) {
+        double share = (slope - 0.03) / 0.05, wide = mark(160, voxel);
+        return share >= 1 || share > 0 && 0.5 + 0.5 * noise.at(x / wide + 33.8, z / wide - 71.4) < share ? BASALT : lava(noise, x, z, 0, 0, 0, old, voxel);
     }
 
     /** Rise per run from which bare rock is steep enough for a footpath to be laid in rock. */
@@ -279,6 +338,15 @@ final class MountainGround {
         double kind = 0.5 + 0.42 * noise.at(x / clump + 63.7, z / clump - 12.1) + (voxel >= 8 ? 0 : (grain * 7919 % 1 - 0.5) * 0.3);
         if (granite) return kind < (cool ? 0.45 : 0.3) ? GRAVEL : kind < (cool ? 0.62 : 0.4) ? ANDESITE : COARSE_DIRT;
         return kind < (cool ? 0.45 : 0.3) ? GRAVEL : kind < (cool ? 0.6 : 0.5) ? TUFF : COARSE_DIRT;
+    }
+
+    /**
+     * The floor of open conifer woods in summer-dry mountains, such as the Sierra Nevada's, where podzol lay in brown sheets of 30 blocks and more
+     * that showed between the trees: needles lie in small patches under them, with grass between.
+     */
+    static BlockState duff(Noise noise, int x, int z, int voxel) {
+        double clump = mark(7, voxel), wide = mark(45, voxel);
+        return noise.at(x / clump - 44.1, z / clump + 72.9) + 0.35 * noise.at(x / wide + 8.6, z / wide - 95.3) > 0.42 ? PODZOL : GRASS;
     }
 
     /**

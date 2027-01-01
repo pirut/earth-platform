@@ -220,9 +220,16 @@ class MountainGroundTest {
         try (var world = bareFace(37.7459, -119.5332)) {
             int y = EarthGenerator.SEA + 2500;
             for (int voxel : new int[] {1, 2, 4, 8}) {
-                var sheer = tops(world, y, 12, voxel);
-                for (Block pale : Set.of(Blocks.DIORITE, Blocks.TUFF)) assertFalse(sheer.containsKey(pale), "sheer at voxel " + voxel + ": " + sheer);
-                assertTrue(sheer.getOrDefault(Blocks.STONE, 0) > 1000, "sheer at voxel " + voxel + ": " + sheer);
+                // A top of any other rock than what the face shows under it is a cap. Granite's pale walls are one rock all the way down.
+                var sheer = new java.util.HashMap<Block, Integer>();
+                for (int dz = 0; dz < 60; dz++) for (int dx = 0; dx < 60; dx++) {
+                    Surface s = world.generator.surface(world.homeX + dx * 3 * voxel, world.homeZ + dz * 3 * voxel, y, EarthGenerator.DRY, 12, voxel, null);
+                    sheer.merge(s.top().getBlock(), 1, Integer::sum);
+                    assertSame(s.top(), s.under(), "a cap at voxel " + voxel);
+                    assertTrue(s.top().is(Blocks.STONE) || world.generator.cliffRock(s.under()) || s.top().is(Blocks.ANDESITE), s.top() + " shows down a face");
+                }
+                assertFalse(sheer.containsKey(Blocks.TUFF), "sheer at voxel " + voxel + ": " + sheer);
+                assertTrue(sheer.getOrDefault(Blocks.DIORITE, 0) + sheer.getOrDefault(Blocks.CALCITE, 0) > 1000, "sheer at voxel " + voxel + ": " + sheer);
                 var slab = tops(world, y, 3, voxel);
                 assertTrue(slab.getOrDefault(Blocks.DIORITE, 0) > 300, "a granite slab stays pale: " + slab);
             }
@@ -815,7 +822,7 @@ class MountainGroundTest {
             EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(46, 8), world.tiles, world.cover, null, null);
             for (int relief = 0; relief <= 3; relief++) {
                 if (relief == 1) earth.enableReliefV1(); else if (relief == 2) earth.enableReliefV2(); else if (relief == 3) earth.enableReliefV3();
-                for (Block rock : List.of(Blocks.DIORITE, Blocks.SMOOTH_BASALT, Blocks.CALCITE)) assertEquals(relief == 3, earth.cliffRock(rock.defaultBlockState()), rock + " in relief v" + relief);
+                for (Block rock : List.of(Blocks.DIORITE, Blocks.SMOOTH_BASALT, Blocks.CALCITE, Blocks.DEEPSLATE, Blocks.ANDESITE)) assertEquals(relief == 3, earth.cliffRock(rock.defaultBlockState()), rock + " in relief v" + relief);
                 assertTrue(earth.cliffRock(Blocks.SANDSTONE.defaultBlockState()));
                 assertFalse(earth.cliffRock(Blocks.STONE.defaultBlockState()) || earth.cliffRock(Blocks.DIRT.defaultBlockState()));
             }

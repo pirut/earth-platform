@@ -128,7 +128,7 @@ public class EarthGenerator extends SurfaceGenerator {
             TERRACOTTA = Blocks.TERRACOTTA.defaultBlockState(), RED_SANDSTONE = Blocks.RED_SANDSTONE.defaultBlockState(),
             CALCITE = Blocks.CALCITE.defaultBlockState(), POWDER_SNOW = Blocks.POWDER_SNOW.defaultBlockState(),
             ORANGE_TERRACOTTA = Blocks.ORANGE_TERRACOTTA.defaultBlockState(), DIORITE = Blocks.DIORITE.defaultBlockState(),
-            POOL = Blocks.WATER.defaultBlockState(), BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), BLACKSTONE = Blocks.BLACKSTONE.defaultBlockState(), TUFF = Blocks.TUFF.defaultBlockState(),
+            POOL = Blocks.WATER.defaultBlockState(), BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), DEEPSLATE = Blocks.DEEPSLATE.defaultBlockState(), BLACKSTONE = Blocks.BLACKSTONE.defaultBlockState(), TUFF = Blocks.TUFF.defaultBlockState(),
             RED_TERRACOTTA = Blocks.RED_TERRACOTTA.defaultBlockState(), LIGHT_GRAY_TERRACOTTA = Blocks.LIGHT_GRAY_TERRACOTTA.defaultBlockState();
     /** Badlands rock colors, plain and orange the most common. */
     private static final BlockState[] BANDS = {TERRACOTTA, Blocks.ORANGE_TERRACOTTA.defaultBlockState(), Blocks.YELLOW_TERRACOTTA.defaultBlockState(),
@@ -639,6 +639,8 @@ public class EarthGenerator extends SurfaceGenerator {
         if (seaFloor != null) seaFloor.shed();
         wideCaps.shed();
         cones.shed();
+        lavaFlows.shed();
+        highCells.shed();
         canopyColumns.shed();
         giantCells.shed();
         groveColumns.shed();
@@ -812,6 +814,7 @@ public class EarthGenerator extends SurfaceGenerator {
             }
         }, badlands);
         canyonBeds = new CanyonBeds(new SimplexNoise(new LegacyRandomSource(seed ^ 0x43414E594F4EL))::getValue);
+        lavaFlows = new LavaFlows(seed);
         towers = new Towers(seed, new Towers.Globe() {
             @Override public double metres(double x, double z) { return towerGround.metres(x, z); }
             @Override public double metresPerBlock(double z) { return grid.groundMetresPerBlock(0, z); }
@@ -823,10 +826,10 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * In relief v3 limestone and basalt walls and the pale and grey ice of glacier fronts, calcite and diorite, are one rock from
+     * In relief v3 granite, limestone and basalt walls and the pale and grey ice of glacier fronts, calcite and diorite, are one rock from
      * top to foot. Older worlds have diorite and basalt under some tops too, and keep the stone below them.
      */
-    @Override protected boolean cliffRock(BlockState under) { return reliefV3 && (under == DIORITE || under == BASALT || under == CALCITE) || super.cliffRock(under); }
+    @Override protected boolean cliffRock(BlockState under) { return reliefV3 && (under == DIORITE || under == BASALT || under == CALCITE || under == DEEPSLATE || under == ANDESITE) || super.cliffRock(under); }
     @Override protected Strata.Layers layers(int x, int z) { return beds(x, z); }
 
     @Override public String id() { return ID; }
@@ -7924,7 +7927,10 @@ public class EarthGenerator extends SurfaceGenerator {
                     : imageryGround.apply(covered, code, x, z, local.zone(), steep, voxel, (mix(x, 0x494D47L, z) >>> 11) * 0x1.0p-53);
             if (reliefV3 && !(highland && code != WorldCoverSource.BARE) && rock == null && ground != null) ground = summerDrySoil(ground, code, local, x, z, voxel);
             if (reliefV3 && rock == null && ground != null && !built) {
+                if (code == WorldCoverSource.TREE_COVER && ground.top() == PODZOL && ground.broadleaf() != Tree.SEQUOIA && local.zone() == ClimateZone.MEDITERRANEAN)
+                    ground = new Surface(ground.biome(), MountainGround.duff(patches::getValue, x, z, voxel), ground.under(), ground.trees(), ground.spruce(), ground.birch(), ground.grass(), ground.flowers(), ground.ferns(), ground.broadleaf(), ground.scrub());
                 ground = alpineTurf(ground, code, local, x, z, y, steep, roll, slope, voxel, modded);
+                ground = seaCliff(ground, code, local, x, z, y, voxel);
                 ground = faces(ground, code, local, x, z, steps, voxel);
             }
             Surface dressed = lone && ground.under() != modded.driedSalt && standsOut(x, z, y) ? wall(ground, rock.at(y), badlands)
@@ -8769,6 +8775,8 @@ public class EarthGenerator extends SurfaceGenerator {
                     // has, mixed grain by grain where they meet so there are no hard edges.
                     double ochre = patches.getValue(x / 160.0 + 57.1, z / 160.0 - 23.9);
                     double share = redShare(x, z), red = Mth.clamp(share + ochre * Math.min(1.4, share * 2.8), 0, 1);
+                    // Relief v3: a few grains in a hundred, laid one by one, are no colour but single wrong blocks. Few enough are none.
+                    if (reliefV3) red = Mth.clamp((red - 0.12) / 0.76, 0, 1);
                     BlockState sand, under;
                     if (roll < red * 100) {
                         if (modded.hasOrangeSand() && roll >= red * 50) { sand = modded.orangeSand; under = modded.orangeSandstone; }
@@ -9124,12 +9132,31 @@ public class EarthGenerator extends SurfaceGenerator {
             }
         }
         if (streams) {
-            // Lava's rock lay in clumps of four kinds a few blocks across, which far terrain evens out into blots like camouflage.
+            boolean old = weathered(x, z, local.temperature());
+            // Lava's rock lay in clumps of four kinds a few blocks across, which far terrain evens out into blots like camouflage. A quick
+            // stand-in reads no heights kilometres off, so it follows no flow and draws streaks instead.
+            if (quick()) {
+                if (fall == null) fall = fall(x, z, voxel);
+                return new Surface(s.biome(), MountainGround.lava(patches::getValue, x, z, fall.dx(), fall.dz(), fall.slope(), old, voxel), BASALT, 0, 0, 0, 0, 0, false);
+            }
             if (fall == null) fall = fall(x, z, voxel);
-            return new Surface(s.biome(), MountainGround.lava(patches::getValue, x, z, fall.dx(), fall.dz(), fall.slope(), weathered(x, z, local.temperature()), voxel), BASALT, 0, 0, 0, 0, 0, false);
+            LavaFlows.Over over = lavaFlows.over(plain[FAR_ZOOM]::metres, (bx, bz) -> grid.groundMetresPerBlock(bx, bz), patches::getValue, x, z, voxel);
+            // Between flows lies older ground. Moss takes the oldest flows first, lower down where it is warm and not dry.
+            double green = Mth.clamp((local.temperature() - 5) / 11, 0, 0.75) * Mth.clamp((local.rain() - 250) / 600, 0, 1);
+            BlockState laid = over == null ? MountainGround.between(patches::getValue, x, z, fall.slope(), old, voxel)
+                    : MountainGround.flow(patches::getValue, x, z, over, old, green, voxel);
+            return new Surface(s.biome(), laid, BASALT, 0, 0, 0, 0, 0, false);
         }
         if (sheer && (top == SANDSTONE || top == TERRACOTTA)) return wall(s, top);
         if (lava || !rock && top != GRAVEL) return s;
+        int country = wallRock(x, z);
+        boolean granite = EarthMaps.granitic(country);
+        if ((granite || country == EarthMaps.METAMORPHIC) && (rock || sheer) && !(asked ? onCone : cone(x, z)) && highCountry(x, z)) {
+            if (fall == null) fall = fall(x, z, voxel);
+            // The map has one class for gneiss, schist and slate. Of these only massive gneiss stands in walls this steep.
+            if (granite ? sheer || MountainGround.slab(patches::getValue, x, z, fall.slope(), voxel) : MountainGround.slab(patches::getValue, x, z, fall.slope() - 0.35, voxel))
+                return wall(s, MountainGround.graniteWall(patches::getValue, x, z, fall.dx(), fall.dz(), Mth.clamp((local.rain() - 700) / 1800, 0, 1), !granite, voxel));
+        }
         if (coolLimestone(local, x, z, voxel) && !(asked ? onCone : cone(x, z))) {
             if (fall == null) fall = fall(x, z, voxel);
             if (MountainGround.mountainside(patches::getValue, x, z, fall.slope(), voxel)) {
@@ -9239,6 +9266,81 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean wildTurf(int x, int z, int y) {
             return reliefV3 && cover != null && y > SEA + 900 && thinTurf(local(x, z, y), y) > 0.25 && !inTown(x, z, 1) && !inTown(x, z, 64);
         }
+
+    /** Metres that the ground round a place must span for its steep rock to be granite or gneiss by the map, how far round, metres between the heights read, and blocks across a place. */
+    private static final double HIGH = 215, HIGH_ROUND = 1400, HIGH_STEP = 350;
+    private static final int HIGH_CELL = 256;
+    private final HydroCache<Boolean> highCells = new HydroCache<>(1 << 10);
+
+    /**
+     * Whether a face stands in country high enough for a wall of granite or gneiss. The map's class is a whole river basin's, and by the sea it runs on
+     * from the next coast: the shale of the Cliffs of Moher, under 200 m high in the survey, is Galway's granite there. Walls and domes known for
+     * their granite are higher. A whole place has one answer, with a wandering edge: one from column to column changed the rock in the middle of a face.
+     */
+    private boolean highCountry(int x, int z) {
+        int cx = Mth.floor((x + 90 * patches.getValue(x / 210.0 + 14.9, z / 210.0 - 52.7)) / HIGH_CELL), cz = Mth.floor((z + 90 * patches.getValue(x / 210.0 - 38.1, z / 210.0 + 7.3)) / HIGH_CELL);
+        long key = HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
+        Boolean known = highCells.get(key);
+        if (known != null) return known;
+        double atX = (cx + 0.5) * HIGH_CELL, atZ = (cz + 0.5) * HIGH_CELL, mpb = grid.groundMetresPerBlock(atX, atZ), low = Double.MAX_VALUE, high = 0;
+        boolean made = false;
+        if (mpb > 0) {
+            GlobalElevation dem = plain[FAR_ZOOM];
+            for (double east = -HIGH_ROUND; east <= HIGH_ROUND && !made; east += HIGH_STEP) for (double south = -HIGH_ROUND; south <= HIGH_ROUND && !made; south += HIGH_STEP) {
+                double m = Math.max(0, dem.metres(atX + east / mpb, atZ + south / mpb));
+                low = Math.min(low, m);
+                high = Math.max(high, m);
+                made = high - low >= HIGH;
+            }
+        }
+        highCells.put(key, made);
+        return made;
+    }
+
+    /** Metres down to the sea over which a cliff is followed, and up to its rim, a step at a time; the rise per run a cliff has somewhere, and what the rest of it has at least. */
+    private static final double CLIFF_DOWN = 192, CLIFF_UP = 72, CLIFF_STEP = 24, CLIFF_STEEP = 1.05, CLIFF_REST = 0.42;
+
+    /**
+     * Relief v3's cliffs over a cool sea, bare from the rim to the foot. A survey of 30 m a point draws an upright cliff as a slope a hundred and
+     * more metres deep, gentle at its foot and its rim, where grass broke up the Cliffs of Moher. Where it falls that steeply to the sea, all of
+     * the slope is the cliff. Warm coasts, as Kauai's, are green down to the water, and woods stay.
+     */
+    private Surface seaCliff(Surface s, int code, Local local, int x, int z, int y, int voxel) {
+        if (code != WorldCoverSource.GRASSLAND && code != WorldCoverSource.SHRUBLAND && code != WorldCoverSource.MOSS_AND_LICHEN && code != WorldCoverSource.BARE) return s;
+        if (s.under() != DIRT || y <= SEA + 4 || y > SEA + 400 || local.warmest() >= 17) return s;
+        Fall fall = fall(x, z, voxel);
+        if (fall.slope() < CLIFF_REST) return s;
+        double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5), run = Math.hypot(fall.dx(), fall.dz());
+        if (!(mpb > 0) || !(run > 0)) return s;
+        GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM);
+        double upX = fall.dx() / run / mpb, upZ = fall.dz() / run / mpb, last = dem.metres(x + 0.5 + upX * CLIFF_UP, z + 0.5 + upZ * CLIFF_UP), steepest = 0;
+        for (double at = CLIFF_UP - CLIFF_STEP; at >= -CLIFF_DOWN; at -= CLIFF_STEP) {
+            double m = dem.metres(x + 0.5 + upX * at, z + 0.5 + upZ * at);
+            steepest = Math.max(steepest, (last - m) / CLIFF_STEP);
+            if (at <= 0 && m < 1.5) return steepest >= CLIFF_STEEP ? wall(s, STONE) : s;
+            last = m;
+        }
+        return s;
+    }
+
+    /**
+     * The kind of rock a steep face is made of. Where the map has loose sediment or water, as round Rio's Sugarloaf beside its bay, a face that
+     * stands this steep is the solid rock mapped nearest to it, within some 30 km.
+     */
+    private int wallRock(int x, int z) {
+        if (maps == null) return EarthMaps.NO_ROCK;
+        int kind = rock(x, z);
+        if (kind != EarthMaps.SEDIMENT && kind != EarthMaps.WATER && kind != EarthMaps.NO_ROCK) return kind;
+        GeoPoint at = grid.tryGeographic(x, z);
+        if (at == null) return kind;
+        // The map has 20 cells to a degree.
+        double east = 0.05 / Math.max(0.1, Math.cos(Math.toRadians(at.latitude())));
+        for (int k = 0; k < 48; k++) {
+            int out = k / 8 + 1, found = maps.rock(at.latitude() - RING_Z[k & 7] * 0.05 * out, at.longitude() + RING_X[k & 7] * east * out);
+            if (found != EarthMaps.SEDIMENT && found != EarthMaps.WATER && found != EarthMaps.NO_ROCK && found < EarthMaps.EVAPORITE) return found;
+        }
+        return kind;
+    }
 
     private static Surface wall(Surface s, BlockState rock) { return wall(s, rock, s.biome()); }
     private static Surface wall(Surface s, BlockState rock, Holder<Biome> biome) { return new Surface(biome, rock, rock, 0, 0, 0, 0, 0, false); }
@@ -9888,6 +9990,7 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Summits of volcanic cones, by 1024-block cell: x, z and the mean height of the ring round them, or none. */
     private final HydroCache<double[]> cones = new HydroCache<>(1 << 16);
     private static final double[] NO_CONE = {};
+    private final LavaFlows lavaFlows;
 
     /**
      * Whether a column is on the upper slopes of a volcanic cone, such as Fuji, Kilimanjaro, Rainier, Etna, Ararat or
