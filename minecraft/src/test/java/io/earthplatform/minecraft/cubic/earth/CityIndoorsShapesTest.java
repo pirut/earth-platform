@@ -208,6 +208,9 @@ class CityIndoorsShapesTest {
     @Test void churchesOfAnyShape() { tour(CityUse.WORSHIP); }
     @Test void warehousesOfAnyShape() { tour(CityUse.INDUSTRIAL); }
     @Test void museumsOfAnyShape() { tour(CityUse.CULTURE); }
+    @Test void hotelsOfAnyShape() { tour(CityUse.LODGING); }
+    @Test void schoolsOfAnyShape() { tour(CityUse.EDUCATION); }
+    @Test void hospitalsOfAnyShape() { tour(CityUse.HEALTH); }
 
     /** A lower building with towers on it, all mapped as buildings of their own, the lower one first. */
     private static List<CityBuilding> towers(CityUse use, int height, double[] podium, double[]... rings) { return towers(use, height, 0, podium, rings); }
