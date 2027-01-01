@@ -23,7 +23,10 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CropBlock;
+import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.DoublePlantBlock;
+import net.minecraft.world.level.block.FenceBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
@@ -66,9 +69,9 @@ final class FieldRules {
      * nothing of it: a ledge on a steep face is level, and a gentle slope steps two blocks here and there.
      */
     static final int STEEPEST = 2;
-    /** How far into a field its grass strip and its hedge reach, in blocks. */
-    private static final double STRIP = 1.5, HEDGE = 0.9;
-    /** A voxel this many blocks across or wider draws no strips or hedges. */
+    /** How far into a field its grass strip reaches, and the edge lines with it, in blocks. */
+    private static final double STRIP = 1.5, NEAR_EDGE = 3.5;
+    /** A voxel this many blocks across or wider draws no strips and nothing between fields. */
     private static final int NO_EDGES = 4;
     /** How far into a field the machines turn, in blocks, and the blocks across a patch of another tone. */
     private static final double HEADLAND = 3, PATCH = 28;
@@ -270,6 +273,13 @@ final class FieldRules {
 
         /** The same, looking for the field's edge no further than this. */
         default FieldShapes.Hit at(double latitude, double longitude, double reachMetres) { return at(latitude, longitude); }
+
+        /** As {@link FieldShapes.Area#border}; without the outlines, the one field the column is in. */
+        default FieldShapes.Border border(double latitude, double longitude, double reachMetres) {
+            FieldShapes.Hit hit = at(latitude, longitude, reachMetres);
+            return hit.inField() ? new FieldShapes.Border(hit.id(), hit.name(), -hit.edgeMetres(), 0, null, FieldShapes.Border.FAR, hit.eastWest())
+                    : FieldShapes.Border.NONE;
+        }
     }
 
     private static final Lookup NOTHING = (latitude, longitude) -> FieldShapes.Hit.NONE;
@@ -568,9 +578,11 @@ final class FieldRules {
     @Nullable Surface cropland(int x, int z, double temperature, double rain, int slope, boolean rocky, int voxel, boolean sketch,
                                Holder<Biome> plains, DoubleSupplier hillside) {
         Work now = work.get();
-        if (!now.reading || !grows(temperature, rain)) return null;
+        // Rice country keeps its green paddies, and gets only the banks between them.
+        boolean crops = grows(temperature, rain), paddy = !crops && !(temperature < -3);
+        if (!now.reading || !crops && !paddy) return null;
         // Patches read no fields: their voxels are wide, and their own steps are the hillside's slope.
-        if (sketch || voxel > 1 << LAST_FIELD_LEVEL) return rocky || slope > STEEPEST ? null : patches(x, z, plains);
+        if (sketch || voxel > 1 << LAST_FIELD_LEVEL) return !crops || rocky || slope > STEEPEST ? null : patches(x, z, plains);
         FieldShapes.Hit hit;
         try {
             hit = at(x, z, voxel < NO_EDGES);
@@ -580,24 +592,22 @@ final class FieldRules {
             // Green, as the near ground is made without them.
             return null;
         }
-        if (!hit.inField() || hillside.getAsDouble() > STEEPEST) return null;
-        now.inField = packed(x, z);
+        double blocks = hit.inField() ? hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5) : 0;
+        GeoPoint point = voxel < NO_EDGES && (!hit.inField() || blocks < NEAR_EDGE) ? grid.tryGeographic(x + 0.5, z + 0.5) : null;
+        Stand stand = point == null ? null : standing(x, z, point, paddy, false);
+        if (stand == null && (!crops || !hit.inField())) return null;
+        if (hillside.getAsDouble() > STEEPEST) return null;
         now.meadow = null;
         now.crop = null;
+        if (stand != null) {
+            if (hit.inField()) now.inField = packed(x, z);
+            return standing(stand, x, z, plains, dirt(), voxel);
+        }
+        now.inField = packed(x, z);
         Region region = region(hit.name());
-        if (voxel < NO_EDGES) {
-            double blocks = hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5);
-            if (blocks < STRIP) {
-                // Trees root only in the strip, where the field has a row of them; a hedge stands on bare grass.
-                Bound bound = region.bound(hit.id());
-                if (bound == Bound.HEDGE && blocks < HEDGE) {
-                    // The nearest far level past blocks draws no plants, so there the hedge is its leaves lying as ground.
-                    if (voxel == 2) return new Surface(plains, leaves(), dirt(), 0, 0, 0, 0, 0, false);
-                    now.decide(x, z, hedge(x, z));
-                }
-                // Mown short, so that the strip shows between two fields of grass.
-                return new Surface(plains, grass(), dirt(), bound == Bound.TREES ? 180 : 0, 0, 0, 0, 0, false);
-            }
+        // Mown short, so that the strip shows between two fields of grass. Open fields have none: one crop meets the next.
+        if (point != null && blocks < STRIP && FieldEdges.kind(point.latitude(), point.longitude(), false) != FieldEdges.Kind.OPEN) {
+            return new Surface(plains, grass(), dirt(), 0, 0, 0, 0, 0, false);
         }
         Crop crop = region.crop(hit.id());
         now.crop = crop;
@@ -634,14 +644,18 @@ final class FieldRules {
     }
 
     /**
-     * The ground of a grassland column: in hedge country a mapped field gets its strip and hedge, and everything inside
-     * it, and every other column, stays as it was made. No fields are read outside hedge country.
+     * The ground of a grassland column: where the country has something between its fields, a mapped field gets its
+     * edge and its mown strip, and everything inside it, and every other column, stays as it was made. No fields are
+     * read where nothing stands between them.
      */
     Surface pasture(Surface made, int x, int z, double temperature, double rain, int voxel, boolean sketch, DoubleSupplier hillside) {
         Work now = work.get();
         if (!now.reading || sketch || voxel >= NO_EDGES || !grows(temperature, rain) || !made.top().is(Blocks.GRASS_BLOCK)) return made;
         GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
-        if (point == null || Region.at(point.latitude(), point.longitude()).bound != Bound.HEDGE) return made;
+        if (point == null) return made;
+        FieldEdges.Kind kind = FieldEdges.kind(point.latitude(), point.longitude(), false);
+        // Banks are round the crops that hold water, and open country has nothing.
+        if (kind == FieldEdges.Kind.NONE || kind == FieldEdges.Kind.OPEN || kind == FieldEdges.Kind.BUND) return made;
         FieldShapes.Hit hit;
         try {
             hit = at(x, z, point, true);
@@ -650,20 +664,108 @@ final class FieldRules {
             if (!now.far) throw missing;
             return made;
         }
-        if (!hit.inField()) return made;
-        Region region = region(hit.name());
-        if (region.bound != Bound.HEDGE) return made;
-        now.inField = packed(x, z);
-        now.meadow = hillside;
-        now.crop = null;
-        double blocks = hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5);
+        double blocks = hit.inField() ? hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5) : 0;
+        Stand stand = !hit.inField() || blocks < NEAR_EDGE ? standing(x, z, point, false, true) : null;
+        if (hit.inField()) {
+            now.inField = packed(x, z);
+            now.meadow = hillside;
+            now.crop = null;
+        } else if (stand == null) return made;
         // Deep in the field nothing changes but a step, so the hillside is not asked for here.
-        if (blocks >= STRIP || hillside.getAsDouble() > STEEPEST) return made;
-        if (region.bound(hit.id()) == Bound.HEDGE && blocks < HEDGE) {
-            if (voxel == 2) return new Surface(made.biome(), leaves(), made.under(), 0, 0, 0, 0, 0, false);
-            now.decide(x, z, hedge(x, z));
-        }
+        if (stand == null && blocks >= STRIP || hillside.getAsDouble() > STEEPEST) return made;
+        if (stand != null) return standing(stand, x, z, made.biome(), made.under(), voxel);
         return new Surface(made.biome(), made.top(), made.under(), 0, 0, 0, 0, 0, false);
+    }
+
+    // Between the fields ------------------------------------------------------------------------
+
+    /** What stands on a column that is on an edge's line. */
+    private enum Stand { HEDGE, WALL, DITCH, TRACK, ROW, BELT, BUND, FENCE, GATE }
+
+    /**
+     * What stands on a column for the edge it is on, or null off every line and in a line's openings. The same from
+     * either of the edge's two fields, and whoever asks.
+     *
+     * @param grazed whether the column's own ground is grassland
+     */
+    @Nullable private Stand standing(int x, int z, GeoPoint point, boolean paddy, boolean grazed) {
+        FieldEdges.Kind kind = FieldEdges.kind(point.latitude(), point.longitude(), paddy);
+        if (kind == FieldEdges.Kind.NONE || kind == FieldEdges.Kind.OPEN) return null;
+        double block = grid.groundMetresPerBlock(x + 0.5, z + 0.5), width = kind == FieldEdges.Kind.BELT ? FieldEdges.BELT_WIDTH : FieldEdges.WIDTH;
+        FieldShapes.Border border = border(x, z, point, width * block);
+        if (border.metres() == FieldShapes.Border.FAR || !FieldEdges.on(border, block, width)) return null;
+        long pair = FieldEdges.pair(border);
+        boolean own = FieldEdges.has(point.latitude(), point.longitude(), paddy, pair);
+        // A row of trees takes the place of a ditch or a margin where the region has such rows.
+        if ((kind == FieldEdges.Kind.DITCH || kind == FieldEdges.Kind.MARGIN) && region(border.name()).bound(pair) == Bound.TREES) return Stand.ROW;
+        // Openings, at even steps along the line.
+        int phase = Math.floorMod((alongX(x, z, border.eastWest()) ? x : z) + (int) (pair >>> 44), FieldEdges.GATES);
+        return switch (kind) {
+            case HEDGE -> own && phase >= 2 ? Stand.HEDGE : null;
+            case WALL -> own && phase >= 2 ? Stand.WALL : null;
+            case DITCH -> own && phase >= 2 ? Stand.DITCH : null;
+            case BUND -> own ? Stand.BUND : null;
+            case MARGIN, BELT -> {
+                if (own) yield kind == FieldEdges.Kind.BELT ? Stand.BELT : Stand.TRACK;
+                boolean pasture = grazed || grassField(border.name(), border.id()) || FieldEdges.shared(border) && grassField(border.otherName(), border.otherId());
+                yield !pasture ? null : phase == 0 ? Stand.GATE : Stand.FENCE;
+            }
+            case NONE, OPEN -> null;
+        };
+    }
+
+    private static boolean grassField(String name, long id) { return region(name).crop(id) == Crop.GRASS; }
+
+    /** The surface of a column something stands on; plants and blocks over it are left to the dressing. */
+    private Surface standing(Stand stand, int x, int z, Holder<Biome> biome, BlockState under, int voxel) {
+        Work now = work.get();
+        BlockState top = grass();
+        switch (stand) {
+            case HEDGE -> {
+                // The nearest far level past blocks draws no plants, so there the hedge is its leaves lying as ground.
+                if (voxel == 2) top = leaves();
+                else now.decide(x, z, hedge(x, z));
+            }
+            case WALL, BUND -> {
+                boolean wall = stand == Stand.WALL;
+                BlockState block = !wall ? Blocks.MUD_BRICK_SLAB.defaultBlockState()
+                        : (Math.floorMod(x * 31 + z * 17, 5) == 0 ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE).defaultBlockState();
+                BlockState seen = wall ? block : Blocks.PACKED_MUD.defaultBlockState();
+                if (voxel == 2) top = seen;
+                else now.decide(x, z, new Plot(Blocks.GRASS_BLOCK, block, null, seen));
+            }
+            case DITCH -> {
+                top = Blocks.WATER.defaultBlockState();
+                if (voxel == 1) now.inField = packed(x, z);
+            }
+            case TRACK -> {
+                top = Blocks.DIRT_PATH.defaultBlockState();
+                if (voxel == 1) now.decide(x, z, new Plot(Blocks.DIRT_PATH, null, null, top));
+            }
+            case ROW -> { return new Surface(biome, top, under, 180, 0, 0, 0, 0, false); }
+            case BELT -> { return new Surface(biome, top, under, 350, 0, 0, 0, 0, false); }
+            // Rails are too thin to show from far off.
+            case FENCE, GATE -> { if (voxel == 1) now.decide(x, z, new Plot(Blocks.GRASS_BLOCK, rails(stand, x, z), null, null)); }
+        }
+        return new Surface(biome, top, under, 0, 0, 0, 0, 0, false);
+    }
+
+    /** A fence joined to the columns of its line beside it, or a gate across its line. */
+    private BlockState rails(Stand stand, int x, int z) {
+        GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
+        double block = grid.groundMetresPerBlock(x + 0.5, z + 0.5);
+        if (stand == Stand.GATE) {
+            boolean alongX = point == null || alongX(x, z, border(x, z, point, FieldEdges.WIDTH * block).eastWest());
+            return Blocks.OAK_FENCE_GATE.defaultBlockState().setValue(FenceGateBlock.FACING, alongX ? Direction.NORTH : Direction.EAST);
+        }
+        return Blocks.OAK_FENCE.defaultBlockState()
+                .setValue(FenceBlock.NORTH, onLine(x, z - 1, block)).setValue(FenceBlock.SOUTH, onLine(x, z + 1, block))
+                .setValue(FenceBlock.WEST, onLine(x - 1, z, block)).setValue(FenceBlock.EAST, onLine(x + 1, z, block));
+    }
+
+    private boolean onLine(int x, int z, double block) {
+        GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
+        return point != null && FieldEdges.on(border(x, z, point, FieldEdges.WIDTH * block), block, FieldEdges.WIDTH);
     }
 
     /**
@@ -709,7 +811,15 @@ final class FieldRules {
      */
     Surface edged(Surface made, int x, int z, IntBinaryOperator ground) {
         Work now = work.get();
-        if (!now.reading || now.inField != packed(x, z)) return made;
+        if (!now.reading) return made;
+        // Water stays in its trench only where the ground stands at least as high all round it.
+        if (made.top().is(Blocks.WATER)) {
+            int level = ground.applyAsInt(x, z);
+            boolean banked = ground.applyAsInt(x - 1, z) >= level && ground.applyAsInt(x + 1, z) >= level
+                    && ground.applyAsInt(x, z - 1) >= level && ground.applyAsInt(x, z + 1) >= level;
+            return banked ? made : topped(made, grass());
+        }
+        if (now.inField != packed(x, z)) return made;
         BlockState top = made.top();
         boolean farmland = top.is(Blocks.FARMLAND), path = top.is(Blocks.DIRT_PATH);
         if (!farmland && !path && !top.is(Blocks.GRASS_BLOCK)) return made;
@@ -744,11 +854,14 @@ final class FieldRules {
         Work now = work.get();
         try {
             FieldShapes.Hit hit = at(x, z, true);
-            if (!hit.inField()) return false;
+            double blocks = hit.inField() ? hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5) : 0;
+            if (!hit.inField() || blocks < NEAR_EDGE) {
+                GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
+                Stand stand = point == null ? null : standing(x, z, point, false, meadow);
+                if (stand != null) return stand == Stand.HEDGE || stand == Stand.WALL;
+            }
+            if (!hit.inField() || blocks < STRIP || meadow) return false;
             Region region = region(hit.name());
-            double blocks = hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5);
-            if (blocks < STRIP) return blocks < HEDGE && region.bound(hit.id()) == Bound.HEDGE;
-            if (meadow) return false;
             Crop crop = region.crop(hit.id());
             if (crop != Crop.RIPE && crop != Crop.MAIZE && crop != Crop.RAPESEED) return false;
             return line(crop, hit.id(), x, z, blocks, alongX(x, z, hit)) == null;
@@ -761,9 +874,13 @@ final class FieldRules {
 
     /** Whether the line direction of a column's field ({@link FieldShapes.Hit#eastWest}) runs along the blocks' x axis. */
     private boolean alongX(int x, int z, FieldShapes.Hit hit) {
+        return alongX(x, z, hit.eastWest());
+    }
+
+    private boolean alongX(int x, int z, boolean eastWest) {
         // On a turned cube face east lies nearer the z axis than the x axis.
         double[] east = grid.eastUnit(x + 0.5, z + 0.5);
-        return hit.eastWest() == Math.abs(east[0]) >= Math.abs(east[1]);
+        return eastWest == Math.abs(east[0]) >= Math.abs(east[1]);
     }
 
     private static Plot hedge(int x, int z) {
@@ -999,13 +1116,34 @@ final class FieldRules {
         if (known != null && now.columns[slot] == packed && (now.edged[slot] || !edged)) return known;
         if (point == null) point = grid.tryGeographic(x + 0.5, z + 0.5);
         if (point == null) return FieldShapes.Hit.NONE;
+        Lookup lookup = square(point);
+        if (lookup == null) return FieldShapes.Hit.NONE;
         double latitude = point.latitude(), longitude = point.longitude();
-        int row = (int) Math.floor(latitude / CELL), column = (int) Math.floor(longitude / CELL);
+        double reach = edged ? Math.min(FieldShapes.REACH, EDGE_BLOCKS * grid.groundMetresPerBlock(x + 0.5, z + 0.5)) : 0;
+        FieldShapes.Hit hit = lookup.at(latitude, longitude, reach);
+        now.columns[slot] = packed;
+        now.hits[slot] = hit;
+        now.edged[slot] = edged;
+        return hit;
+    }
+
+    /** The outlines near a column, no further than this or than two fields sharing a line may lie. */
+    private FieldShapes.Border border(int x, int z, GeoPoint point, double width) {
+        Lookup lookup = square(point);
+        return lookup == null ? FieldShapes.Border.NONE
+                : lookup.border(point.latitude(), point.longitude(), Math.max(FieldEdges.SHARED_METRES, width) + 1);
+    }
+
+    /** The loaded square a place is in, or null where ground is made without it for now. */
+    @Nullable private Lookup square(GeoPoint point) {
+        Work now = work.get();
+        int row = (int) Math.floor(point.latitude() / CELL), column = (int) Math.floor(point.longitude() / CELL);
         long key = key(row, column);
         Recent last = recent.get();
+        if (last != null && last.key == key) return last.lookup;
         Lookup lookup;
         try {
-            lookup = last != null && last.key == key ? last.lookup : cell(key, row, column, true);
+            lookup = cell(key, row, column, true);
         } catch (MissingTerrainException missing) {
             // Near ground waits and tries again, unless the host is away. What a far column makes for near ground is not
             // to be kept without fields: it goes on without them itself.
@@ -1013,15 +1151,10 @@ final class FieldRules {
             // No field for now, and nothing kept, so that the answer comes when the square does.
             now.missed = true;
             noted.lacks(unheard());
-            return FieldShapes.Hit.NONE;
+            return null;
         }
-        if (last == null || last.lookup != lookup) recent.set(new Recent(key, lookup));
-        double reach = edged ? Math.min(FieldShapes.REACH, EDGE_BLOCKS * grid.groundMetresPerBlock(x + 0.5, z + 0.5)) : 0;
-        FieldShapes.Hit hit = lookup.at(latitude, longitude, reach);
-        now.columns[slot] = packed;
-        now.hits[slot] = hit;
-        now.edged[slot] = edged;
-        return hit;
+        recent.set(new Recent(key, lookup));
+        return lookup;
     }
 
     private static long key(int row, int column) { return (long) row << 32 | column & 0xFFFFFFFFL; }

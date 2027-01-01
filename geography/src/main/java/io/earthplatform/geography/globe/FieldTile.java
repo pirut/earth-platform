@@ -106,6 +106,20 @@ final class FieldTile {
 
         private static int cell(double at) { return Math.clamp((int) (at * CELLS / EXTENT), 0, CELLS - 1); }
 
+        /**
+         * Keeps in {@code nearest} the squared distance to the closest of the field's own edges found so far, and
+         * whether that one runs more east and west than north and south, as 1 or 0.
+         */
+        void direction(double x, double y, double[] nearest) {
+            for (int i = 0; i < edges.length; i += 4) {
+                double distance = segment(i, x, y, nearest[0]);
+                if (distance < nearest[0]) {
+                    nearest[0] = distance;
+                    nearest[1] = Math.abs(edges[i + 2] - edges[i]) >= Math.abs(edges[i + 3] - edges[i + 1]) ? 1 : 0;
+                }
+            }
+        }
+
         boolean contains(double x, double y) {
             if (x < minX || x > maxX || y < minY || y > maxY) return false;
             boolean inside = false;

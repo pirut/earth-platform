@@ -83,3 +83,34 @@ The picture is computed from the textures, not taken in the game.
 Without a shader, near Caen (December 2026), ripe wheat measured RGB 165,146,75 up close, as computed, and 160,129,79 far off, which is oak planks' own colour: ΔE about 12, a visible curve where real blocks end. No ordinary block matches. The nearest vanilla top texture is stripped bamboo block (ΔE 8.4 to the measured near colour), and the far renderer counts it as a log, so it would draw wheat fields as trees. A match needs the far renderer to colour a voxel apart from its block (a per-look tint), which is an engine change.
 
 A field follows the slope of its hillside: none where the ground rises more than one block per block, along x and z summed, over 12 blocks each way.
+
+## Between the fields
+
+Where a country has something between its fields, it stands on the mapped outlines (`FieldEdges`). The boxes and shares are our own rough reading of the pages named, not a dataset, and nothing more is downloaded. The first box that holds a place decides.
+
+| Where (as a box of latitude and longitude) | Between fields | Edges that have it | Read in |
+| --- | --- | --- | --- |
+| Beauce; Ukraine; the Cerrado | nothing: one crop meets the next | | [Beauce](https://en.wikipedia.org/wiki/Beauce), [Field system](https://en.wikipedia.org/wiki/Field_system) |
+| Ireland's west (Connemara, the Burren), Yorkshire Dales | dry stone wall | 9 in 10 | [Burren](https://en.wikipedia.org/wiki/Burren), [Yorkshire Dales](https://en.wikipedia.org/wiki/Yorkshire_Dales), [Dry stone](https://en.wikipedia.org/wiki/Dry_stone) |
+| Scotland | dry stone wall | 7 in 10 | same |
+| Rest of Ireland; England and Wales; Brittany and Normandy | hedge | 85, 80, 75 in 100 | [Bocage](https://en.wikipedia.org/wiki/Bocage) |
+| Flevoland, the Dutch and Belgian low country | water ditch | 85 to 90 in 100 | [Flevoland](https://en.wikipedia.org/wiki/Flevoland), [Polder](https://en.wikipedia.org/wiki/Polder) |
+| US Great Plains | shelter belt of trees | 14 in 100, 5 in 100 east of 96° W | [Great Plains Shelterbelt](https://en.wikipedia.org/wiki/Great_Plains_Shelterbelt) |
+| Punjab; rice country in Asia | low earth bank (mud brick slab) | all | [Levee](https://en.wikipedia.org/wiki/Levee) |
+| Rest of Europe | grass margin, some with a farm track | 1 in 5 has a track | |
+| Anywhere else | the mown strip alone, as before | | |
+
+- Two outlines that both lie within 12 m of a column are one edge: one line, midway, which both fields share. Further apart, each field has its own line just inside its outline.
+- A hedge, wall or ditch is open for 2 blocks in every 40. A road or street cuts any line, as its blocks replace it.
+- Posts and rails stand only round pasture (a grass field, or mapped grassland beside a field) on margins and on the plains, with a gate every 40 blocks.
+- A ditch holds water only where the ground stands at least as high on all four sides; elsewhere it is grass.
+- Near blocks draw everything. The first far level draws a hedge, wall, bank, ditch or track as a dark or bright line one voxel wide; fences are not drawn there. At 4 blocks to a voxel and wider, the crops meet.
+- Where the region's mix already has a row of trees on an edge, the trees stand in place of the ditch or margin.
+- A city's plan reads none of this, so that no column waits for the plan that waits for it.
+
+Not right yet:
+
+- Openings are at even steps. They are not placed where a track or farm road reaches the field.
+- The boxes are coarse: a country's border or a soil's edge does not end a hedge, and most regions outside Europe, the Plains, Punjab and paddy Asia have only the strip.
+- The outlines are predicted. Where two fields' outlines miss each other by more than 12 m, there are two lines with a gap between, and a missed field has no edge.
+- Walls are one block, so a player or mob can jump them; they do not keep animals in.

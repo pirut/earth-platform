@@ -489,18 +489,25 @@ class FieldRulesTest {
         while (FieldRules.Region.BOCAGE.crop(hedged) != FieldRules.Crop.RIPE) hedged++;
         assertEquals(FieldRules.Bound.HEDGE, FieldRules.Region.BOCAGE.bound(hedged));
         FieldRules rules = everywhere(NORMANDY, hedged, 0.3);
-        assertEquals(Blocks.GRASS_BLOCK, plot(rules, 1).top().getBlock());
-        assertTrue(plot(rules, 2).top().is(Blocks.OAK_LEAVES), "far off the hedge is its leaves");
+        // What stands between fields goes by where the column is, so these are columns in Normandy.
+        var home = new io.earthplatform.geography.GeoPoint(49.1, -0.25);
+        int x0 = (int) GRID.blockX(home) & ~15, z0 = (int) GRID.blockZ(home) & ~15;
+        assertEquals(Blocks.GRASS_BLOCK, crops(rules, x0, z0, 11, 700, 0, 1).top().getBlock());
+        int leafy = 0;
+        for (int i = 0; i < 40; i++) if (crops(rules, x0 + i, z0, 11, 700, 0, 2).top().is(Blocks.OAK_LEAVES)) leafy++;
+        assertTrue(leafy >= 36 && leafy < 40, "far off the hedge is its leaves, with its openings: " + leafy);
         LevelChunkSection low = section(), high = section();
         for (int i = 0; i < 256; i++) low.setBlockState(i & 15, 14, i >> 4, Blocks.GRASS_BLOCK.defaultBlockState(), false);
-        FieldRules.Plots plots = (i, y) -> decided(rules, i & 15, i >> 4);
+        FieldRules.Plots plots = (i, y) -> decided(rules, x0 + (i & 15), z0 + (i >> 4));
         rules.plant(low, 0, 0, 0, (x, z) -> 14, plots);
         rules.plant(high, 0, 1, 0, (x, z) -> 14, plots);
+        int hedgeColumns = 0;
         for (int i = 0; i < 256; i++) {
-            assertTrue(low.getBlockState(i & 15, 15, i >> 4).is(Blocks.OAK_LEAVES));
+            if (low.getBlockState(i & 15, 15, i >> 4).is(Blocks.OAK_LEAVES)) hedgeColumns++;
             // The lower half cannot be seen from the cube above, so no upper half floats there.
             assertTrue(high.getBlockState(i & 15, 0, i >> 4).isAir());
         }
+        assertTrue(hedgeColumns > 200, "a hedge but for its openings: " + hedgeColumns);
         LevelChunkSection whole = section();
         for (int i = 0; i < 256; i++) whole.setBlockState(i & 15, 4, i >> 4, Blocks.GRASS_BLOCK.defaultBlockState(), false);
         rules.plant(whole, 0, 0, 0, (x, z) -> 4, plots);
@@ -539,10 +546,10 @@ class FieldRulesTest {
         FieldRules.Plot plot = edge.decided((int) GRID.blockX(normandy), (int) GRID.blockZ(normandy),
                 () -> edge.pasture(meadow, (int) GRID.blockX(normandy), (int) GRID.blockZ(normandy), 11, 700, 1, false, () -> 0)).plot();
         assertTrue(plot.plant().is(Blocks.OAK_LEAVES));
-        // Outside hedge country nothing is read for grassland.
-        var iowa = new io.earthplatform.geography.GeoPoint(42.1, -93.8);
+        // Where nothing stands between fields, as in the open Beauce, nothing is read for grassland.
+        var beauce = new io.earthplatform.geography.GeoPoint(48.2, 1.6);
         FieldRules elsewhere = new FieldRules((south, west, north, east) -> { throw new AssertionError("read"); }, true, GRID);
-        assertEquals(meadow, pasture(elsewhere, meadow, (int) GRID.blockX(iowa), (int) GRID.blockZ(iowa)));
+        assertEquals(meadow, pasture(elsewhere, meadow, (int) GRID.blockX(beauce), (int) GRID.blockZ(beauce)));
     }
 
     /** A column higher than its neighbours, or level ground. */
@@ -1908,7 +1915,7 @@ class FieldRulesTest {
         fields.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.RIPE), NORMANDY, 40), true);
         empty.enableFields((south, west, north, east) -> (lat, lon) -> FieldShapes.Hit.NONE, true);
         assertFalse(green.fields());
-        assertEquals("farmland=" + EarthGenerator.FARMLAND_FIELDS, fields.farFingerprint());
+        assertEquals("farmland=" + EarthGenerator.FARMLAND_FIELDS + ",fieldEdges=v1", fields.farFingerprint());
         assertFalse(green.farFingerprint().contains("farmland"));
         assertFalse(green.credits().contains("Fields of The World"));
         assertTrue(fields.credits().contains(FieldShapes.ATTRIBUTION));

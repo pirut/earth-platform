@@ -7796,6 +7796,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 return new FieldRules.Lookup() {
                     @Override public FieldShapes.Hit at(double latitude, double longitude) { return area.at(latitude, longitude); }
                     @Override public FieldShapes.Hit at(double latitude, double longitude, double reach) { return area.at(latitude, longitude, reach); }
+                    @Override public FieldShapes.Border border(double latitude, double longitude, double reach) { return area.border(latitude, longitude, reach); }
                 };
             }
 
@@ -11492,7 +11493,8 @@ public class EarthGenerator extends SurfaceGenerator {
         if (lakeLevels != null) appendStamp(stamp, "hydrology=" + HYDROLOGY_V4);
         if (seaFloor != null) appendStamp(stamp, "seaFloor=" + SEA_FLOOR_V1 + ".3");
         if (roads != null) appendStamp(stamp, "roads=" + RoadlessGround.ID);
-        if (fields != null) appendStamp(stamp, "farmland=" + FieldRules.PIN);
+        // What stands between the fields has its own number, which goes up with every change to how it looks from far off.
+        if (fields != null) appendStamp(stamp, "farmland=" + FieldRules.PIN + ",fieldEdges=v1");
         return stamp.toString();
     }
 

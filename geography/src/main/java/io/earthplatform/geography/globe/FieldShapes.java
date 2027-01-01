@@ -48,6 +48,17 @@ public final class FieldShapes implements AutoCloseable {
         public boolean inField() { return name != null; }
     }
 
+    /**
+     * The two field outlines nearest to a point, for what stands between fields. Distances are in metres and negative
+     * inside the field; {@link #FAR} where there is no such field within the reach asked for.
+     *
+     * @param eastWest whether the nearest stretch of the first field's outline runs east and west
+     */
+    public record Border(long id, String name, double metres, long otherId, String otherName, double otherMetres, boolean eastWest) {
+        public static final double FAR = Double.MAX_VALUE;
+        public static final Border NONE = new Border(0, null, FAR, 0, null, FAR, true);
+    }
+
     private final FieldArchive archive;
     private final int zoom;
 
@@ -223,6 +234,72 @@ public final class FieldShapes implements AutoCloseable {
                         eastWest(piece));
             }
             return Hit.NONE;
+        }
+
+        /**
+         * The two nearest outlines to a point inside the box this area was asked for, looked for no further than
+         * {@code reachMetres}, which is at most {@link #REACH}. Like {@link #at}, the same whatever box was asked for.
+         */
+        public Border border(double latitude, double longitude, double reachMetres) {
+            if (!(latitude >= south && latitude <= north && longitude >= west && longitude <= east))
+                throw new IllegalArgumentException("Point outside the field area");
+            if (index.length == 0 || Math.abs(latitude) > LIMIT) return Border.NONE;
+            double turned = longitude >= 180 ? longitude - 360 : longitude < -180 ? longitude + 360 : longitude;
+            double u = column(turned, world), v = row(latitude, world);
+            int column = tile(u), row = tile(v);
+            double x = u - (double) column * FieldTile.EXTENT, y = v - (double) row * FieldTile.EXTENT;
+            int across = (int) (world / FieldTile.EXTENT);
+            int tx = Math.floorMod(column - x0, across), ty = row - y0;
+            if (tx >= wide || ty < 0 || ty >= high) return Border.NONE;
+            double reach = Math.min(reachMetres, REACH), units = reach / metresPerUnit(latitude, world);
+            // Every field with a part near enough, once; a neighbour may lie wholly in the next tile.
+            List<Shape> near = new ArrayList<>(4);
+            for (int dy = (int) Math.floor((y - units) / FieldTile.EXTENT); dy <= (int) Math.floor((y + units) / FieldTile.EXTENT); dy++) {
+                for (int dx = (int) Math.floor((x - units) / FieldTile.EXTENT); dx <= (int) Math.floor((x + units) / FieldTile.EXTENT); dx++) {
+                    if (tx + dx < 0 || tx + dx >= wide || ty + dy < 0 || ty + dy >= high) continue;
+                    double px = x - (double) dx * FieldTile.EXTENT, py = y - (double) dy * FieldTile.EXTENT;
+                    Piece[][] cells = index[(ty + dy) * wide + tx + dx];
+                    for (int cy = cell(py - units); cy <= cell(py + units); cy++) {
+                        for (int cx = cell(px - units); cx <= cell(px + units); cx++) {
+                            if (cells[cy * CELLS + cx] == null) continue;
+                            for (Piece piece : cells[cy * CELLS + cx]) {
+                                FieldTile.Field field = piece.field;
+                                if (px + units >= field.minX && px - units <= field.maxX && py + units >= field.minY && py - units <= field.maxY
+                                        && !near.contains(piece.shape)) near.add(piece.shape);
+                            }
+                        }
+                    }
+                }
+            }
+            Shape first = null, second = null;
+            double best = Border.FAR, next = Border.FAR;
+            for (Shape shape : near) {
+                double metres = edge(shape, tx, ty, x, y, latitude, reach);
+                boolean inside = false;
+                for (Part part : shape.parts) inside |= part.tx == tx && part.ty == ty && part.field.contains(x, y);
+                if (inside) metres = -metres;
+                else if (metres >= reach) continue;
+                if (first == null || metres < best || metres == best && shape.name.compareTo(first.name) < 0) {
+                    second = first;
+                    next = best;
+                    first = shape;
+                    best = metres;
+                } else if (second == null || metres < next || metres == next && shape.name.compareTo(second.name) < 0) {
+                    second = shape;
+                    next = metres;
+                }
+            }
+            if (first == null) return Border.NONE;
+            return new Border(first.id, first.name, best, second == null ? 0 : second.id, second == null ? null : second.name, next,
+                    runsEastWest(first, tx, ty, x, y, units));
+        }
+
+        private boolean runsEastWest(Shape shape, int tx, int ty, double x, double y, double units) {
+            double[] nearest = {units * units * 4, 1};
+            for (Part part : shape.parts) {
+                part.field.direction(x - (double) (part.tx - tx) * FieldTile.EXTENT, y - (double) (part.ty - ty) * FieldTile.EXTENT, nearest);
+            }
+            return nearest[1] > 0;
         }
 
         /**
