@@ -32,6 +32,8 @@ final class StoreyMaker {
     private final List<Shaft> shafts = new ArrayList<>();
     private int[] ways = {};
     private int access = -1, flats;
+    /** The walls of flats with their doors in them, where a torch could get in the way. */
+    private boolean[] hung = {};
 
     StoreyMaker(Premises premises, int floor, int plan) {
         p = premises;
@@ -63,11 +65,9 @@ final class StoreyMaker {
         if (p.uses()[floor] == Premises.Use.FLATS) divide();
         raise();
         List<Integer> shared = flats == 0 ? List.of() : share();
-        for (int k = 0; k < ways.length; k++) {
-            Premises.Way way = p.ways().get(k);
-            if (way.up() && label[ways[k]] == OPEN) cells[size + ways[k]] = HomeCell.stair(way.out().opposite());
-        }
         clearing();
+        // Whoever opens the door of a flat has to get out of it.
+        if (flats > 0) for (int i = 0; i < size; i++) if (free[i] && doors(i)) keep[i] = true;
         switch (p.uses()[floor]) {
             case FLATS -> {
                 for (int i : shared) for (int k = 0; k < 2; k++) near(i, 0, 5, 3, 3, false, StoreyMaker::seats);
@@ -81,8 +81,18 @@ final class StoreyMaker {
             case CHURCH -> church();
             case COMMON -> common();
         }
+        long seed = p.seed() ^ Dice.mix(plan + 1);
+        if (flats > 0 && height <= 3) {
+            Storey low = new Storey(p, floor, layers, cells, label, flats, seed);
+            hung = new boolean[size];
+            for (int flat = 1; flat <= flats; flat++) if (low.has(flat)) {
+                HomePlan door = HomePlanner.door(low.shape(flat));
+                int i = door.out() == null ? -1 : p.index(door.outX() - door.out().dx, door.outZ() - door.out().dz);
+                if (i >= 0) hung[i] = true;
+            }
+        }
         lamps();
-        return new Storey(p, floor, layers, cells, label, flats, p.seed() ^ CitySeed.mix(plan + 1));
+        return new Storey(p, floor, layers, cells, label, flats, seed);
     }
 
     /** Puts up the walls. Lift doors are there already. */
@@ -93,6 +103,10 @@ final class StoreyMaker {
             for (int h = 1; h < layers; h++) if (HomeCell.element(cells[h * size + i]) != Element.FURNITURE) cells[h * size + i] = wall ? HomeCell.WALL : HomeCell.AIR;
             free[i] = label[i] == OPEN;
         }
+        for (int k = 0; k < ways.length; k++) {
+            Premises.Way way = p.ways().get(k);
+            if (way.up() && label[ways[k]] == OPEN) cells[size + ways[k]] = HomeCell.stair(way.out().opposite());
+        }
     }
 
     /** Turns flats that nobody could live in, for want of a place for their door or a decent room, into a hall for all. Gives a block of each. */
@@ -101,10 +115,11 @@ final class StoreyMaker {
         boolean[] known = new boolean[flats + 1];
         for (int round = 0; round < 4; round++) {
             Storey trial = new Storey(p, floor, layers, cells, label, flats, 0);
-            List<Integer> bad = new ArrayList<>();
-            for (int flat = 1; flat <= flats; flat++) if (!known[flat] && !HomePlanner.suits(trial.shape(flat))) bad.add(flat);
-            if (bad.isEmpty()) break;
-            for (int i = 0; i < size; i++) if (label[i] > FLATS && bad.contains(label[i] - FLATS)) {
+            boolean[] bad = new boolean[flats + 1];
+            boolean any = false;
+            for (int flat = 1; flat <= flats; flat++) if (!known[flat] && !HomePlanner.suits(trial.shape(flat))) any = bad[flat] = true;
+            if (!any) break;
+            for (int i = 0; i < size; i++) if (label[i] > FLATS && bad[label[i] - FLATS]) {
                 if (!known[label[i] - FLATS]) shared.add(i);
                 known[label[i] - FLATS] = true;
                 label[i] = OPEN;
@@ -112,11 +127,6 @@ final class StoreyMaker {
             raise();
         }
         return shared;
-    }
-
-    /** Spreads a small number over all bits. */
-    private static final class CitySeed {
-        static long mix(long v) { v *= 0x9e3779b97f4a7c15L; return v ^ v >>> 32; }
     }
 
     // Walls and ways ------------------------------------------------------------------------------------------------------------------------
@@ -136,13 +146,16 @@ final class StoreyMaker {
         }
     }
 
-    /** Lift doors beside the stairs, with nothing behind them. */
+    /** Lift doors beside the stairs, with nothing behind them, but not in front of a door or of other stairs. */
     private void lift(Shaft shaft) {
+        boolean[] needed = new boolean[size];
+        for (int way : ways) around(way, 1, needed);
+        for (int k = 1; k < shafts.size(); k++) for (int front = 0; front < 2; front++) around(front(shafts.get(k), front), 1, needed);
         for (int first = 3; first >= -3; first -= 6) {
             int outer = first > 0 ? first + 2 : first - 1;
             boolean fits = true;
             for (int across = Math.min(first, outer); across <= Math.max(first + 1, outer) && fits; across++) for (int along = -1; along <= 2 && fits; along++)
-                fits = label[at(shaft, along, across)] == OPEN;
+                fits = label[at(shaft, along, across)] == OPEN && !(along >= 0 && needed[at(shaft, along, across)]);
             if (!fits || !whole(shaft, Math.min(first, outer), Math.max(first + 1, outer))) continue;
             for (int across = Math.min(first, outer); across <= Math.max(first + 1, outer); across++) for (int along = 0; along <= 2; along++) label[at(shaft, along, across)] = WALLS;
             Side out = shaft.into().opposite();
@@ -446,10 +459,12 @@ final class StoreyMaker {
         for (Shaft shaft : shafts) for (int k = 0; k < 2; k++) clear(front(shaft, k), 1);
     }
 
-    private void clear(int i, int around) {
-        for (int dz = -around; dz <= around; dz++) for (int dx = -around; dx <= around; dx++) {
+    private void clear(int i, int around) { around(i, around, keep); }
+
+    private void around(int i, int far, boolean[] marked) {
+        for (int dz = -far; dz <= far; dz++) for (int dx = -far; dx <= far; dx++) {
             int next = i + dz * width + dx;
-            if (next >= 0 && next < size) keep[next] = true;
+            if (next >= 0 && next < size) marked[next] = true;
         }
     }
 
@@ -867,7 +882,7 @@ final class StoreyMaker {
             int x = i % width, z = i / width;
             if (label[i] == OPEN && z % 6 == 3 && (x + (z / 6 % 2) * 4) % 8 == 3) lamp(i, lit, far);
         }
-        for (int i = 0; i < size; i++) if (!lit[i] && label[i] == OPEN && cells[size + i] != HomeCell.WALL && cells[size + i] != HomeCell.GLASS) {
+        for (int i = 0; i < size; i++) if (!lit[i] && label[i] == OPEN && !dim(i) && cells[size + i] != HomeCell.GLASS) {
             // A few blocks on, so that it reaches further.
             int at = i;
             for (int s : new int[]{width, 1, width, 1, width}) if (label[at + s] == OPEN && !lit[at + s] && hangs(at + s)) at += s;
@@ -903,7 +918,7 @@ final class StoreyMaker {
             if (far[queue[head]] > SHINES) continue;
             for (int s : step) {
                 int next = queue[head] + s;
-                if (label[next] != OPEN || far[next] != 0 || cells[size + next] == HomeCell.WALL) continue;
+                if (label[next] != OPEN || far[next] != 0 || dim(next)) continue;
                 far[next] = (byte) (far[queue[head]] + 1);
                 queue[count++] = next;
             }
@@ -912,9 +927,16 @@ final class StoreyMaker {
         return true;
     }
 
+    /** Whether no light gets through a block: a wall, or a full shelf. */
+    private boolean dim(int i) {
+        short cell = cells[size + i];
+        return cell == HomeCell.WALL || HomeCell.element(cell) == Element.FURNITURE && (HomeCell.furniture(cell) == Furniture.GOODS || HomeCell.furniture(cell) == Furniture.RACK);
+    }
+
     private int torch(int i) {
         for (int s = 0; s < 4; s++) {
             int wall = i + step[s];
+            if (hung.length > 0 && hung[wall]) continue;
             if (in[wall] == HomeShape.OUTER_WALL ? (p.glass()[wall] & (1 << p.tier()[floor])) == 0 && !(floor == 0 && i == access) : cells[2 * size + wall] == HomeCell.WALL) return s;
         }
         return -1;

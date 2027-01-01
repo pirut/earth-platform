@@ -1,5 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth.rooms;
 
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
@@ -14,11 +16,13 @@ public final class Storeys {
     private static final int VARIANTS = 4;
 
     final Premises premises;
-    private final int[] base, plan;
+    /** The first storey of those that share each plan, so that it does not matter which one is asked for. */
+    private final int[] base, plan, first;
     private final AtomicReferenceArray<Storey> made;
     /** The first stairwell each column is a part of, from 1, or 0. */
     private final byte[] well;
-    private final int bytes;
+    /** About how much heap it holds so far. */
+    private final AtomicLong bytes;
 
     public Storeys(Premises premises) {
         this.premises = premises;
@@ -26,7 +30,7 @@ public final class Storeys {
         base = new int[floors + 1];
         plan = new int[floors];
         int[] first = new int[floors];
-        int count = 0, size = 0, area = premises.width() * premises.depth();
+        int count = 0, area = premises.width() * premises.depth();
         for (int f = 0; f < floors; f++) {
             base[f + 1] = base[f] + premises.heights()[f];
             plan[f] = -1;
@@ -34,24 +38,52 @@ public final class Storeys {
             if (plan[f] >= 0) continue;
             first[count] = f;
             plan[f] = count++;
-            size += area * (2 * Math.min(premises.heights()[f], StoreyMaker.LAYERS) + 2) + (premises.uses()[f] == Premises.Use.FLATS ? area * 10 : 0);
         }
+        this.first = Arrays.copyOf(first, count);
         made = new AtomicReferenceArray<>(count);
         well = new byte[area];
         for (int k = premises.shafts().size() - 1; k >= 0; k--) for (int c = 0; c < Shaft.CELLS; c++) {
             int i = premises.index(premises.shafts().get(k).cellX(c), premises.shafts().get(k).cellZ(c));
             if (i >= 0) well[i] = (byte)(k + 1);
         }
-        bytes = 400 + area * (premises.tiers().length + 2) + size;
+        // The tiers, which columns are glass, and the stairwells.
+        bytes = new AtomicLong(400 + area * (premises.tiers().length + 4L + 1) + 16L * floors);
     }
 
     private boolean alike(int f, int g) {
-        for (int k = 0; k < premises.shafts().size(); k++) if (premises.last(k) < f) return false;
+        for (int k = 0; k < premises.shafts().size(); k++) if (premises.last(k) >= f != premises.last(k) >= g) return false;
         return g > 0 && premises.heights()[f] == premises.heights()[g] && premises.tier()[f] == premises.tier()[g] && premises.uses()[f] == premises.uses()[g];
     }
 
-    /** At most how much heap it holds once everything is planned. */
-    public int bytes() { return bytes; }
+    /** About how much heap it holds. That grows as more of it is planned. */
+    public long bytes() { return bytes.get(); }
+
+    /**
+     * Plans all that the blocks of a box need, which may take a while, so that reading them afterwards takes next to none.
+     *
+     * @param low  over the lowest floor, as is {@code high}, both included
+     * @param make whether to plan what is missing. If not, nothing is done
+     * @return whether all of it is there now
+     */
+    public boolean plan(int x0, int z0, int x1, int z1, int low, int high, boolean make) {
+        x0 = Math.max(x0 - premises.minX(), 0);
+        z0 = Math.max(z0 - premises.minZ(), 0);
+        x1 = Math.min(x1 - premises.minX(), premises.width() - 1);
+        z1 = Math.min(z1 - premises.minZ(), premises.depth() - 1);
+        if (x0 > x1 || z0 > z1 || high < 0) return true;
+        for (int f = floor(Math.max(low, 0)); f < plan.length && base[f] <= high; f++) {
+            if (made.get(plan[f]) == null) {
+                if (!make) return false;
+                // A large storey takes long enough that the workers of the cubes beside this one come for it too.
+                synchronized (made) { storey(f); }
+            }
+            long more = storey(f).plan(x0, z0, x1, z1, make);
+            if (more < 0) return false;
+            bytes.addAndGet(more);
+        }
+        return true;
+    }
+
     public int floors() { return plan.length; }
     /** Blocks from the lowest floor to another one, or for {@link #floors} to the lid over the highest rooms. */
     public int base(int floor) { return base[floor]; }
@@ -102,10 +134,9 @@ public final class Storeys {
         int k = plan[floor];
         Storey found = made.get(k);
         if (found != null) return found;
-        // The first of those that share it, so that it does not matter which one is asked for.
-        int first = 0;
-        while (plan[first] != k) first++;
-        found = new StoreyMaker(premises, first, k).make();
-        return made.compareAndSet(k, null, found) ? found : made.get(k);
+        found = new StoreyMaker(premises, first[k], k).make();
+        if (!made.compareAndSet(k, null, found)) return made.get(k);
+        bytes.addAndGet(found.bytes());
+        return found;
     }
 }

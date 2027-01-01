@@ -130,7 +130,7 @@ final class CityPlan {
         for (Cell cell : cells) if (cell != null && cell.parts != null) for (CityBuilding.Slice part : cell.parts) {
             CityBuilding building = part.building();
             if (part.bottom() > y1 || part.roof() < y0 || !asked.add(building)) continue;
-            try { held.add(building.takeRooms()); }
+            try { held.add(building.takeRooms(new CityBuilding.Cube(part.x() & ~15, part.z() & ~15, y0, y1))); }
             catch (MissingTerrainException pending) { missing = pending; }
         }
         if (missing == null) return held;

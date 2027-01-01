@@ -37,12 +37,12 @@ class CityIndoorsTest {
     @BeforeAll static void bootstrap() throws Exception { CityStyleFixtureTest.bootstrap(); }
 
     /** Flat land with a fixed set of buildings and one street. */
-    private static final class Town implements CityPlan.Terrain {
+    static final class Town implements CityPlan.Terrain {
         final List<Building> buildings = new ArrayList<>();
         final Map<Long, List<Building>> parts = new HashMap<>();
         private final Map<Building, CityBuilding> made = Collections.synchronizedMap(new HashMap<>());
         boolean streets = true;
-        final List<Road> roads = List.of(new Road(-200, -12, 300, -12, "residential", false, false, false, 0, 0, 0));
+        List<Road> roads = List.of(new Road(-200, -12, 300, -12, "residential", false, false, false, 0, 0, 0));
         @Override public int land(int x, int z) { return 64; }
         @Override public int water(int x, int z) { return -100; }
         @Override public double latitude(int x, int z) { return 52; }
@@ -59,9 +59,9 @@ class CityIndoorsTest {
         }
     }
 
-    private static double[] box(double x, double z, double w, double d) { return new double[]{x, z, x + w, z, x + w, z + d, x, z + d}; }
+    static double[] box(double x, double z, double w, double d) { return new double[]{x, z, x + w, z, x + w, z + d, x, z + d}; }
 
-    private static double[] turned(double[] ring, int degrees) {
+    static double[] turned(double[] ring, int degrees) {
         double cos = Math.cos(Math.toRadians(degrees)), sin = Math.sin(Math.toRadians(degrees));
         double[] out = new double[ring.length];
         for (int i = 0; i < ring.length; i += 2) {
@@ -79,7 +79,7 @@ class CityIndoorsTest {
     }
 
     /** The blocks of some buildings, and where a player gets to on foot from the street. */
-    private static final class Walk {
+    static final class Walk {
         final int x0, y0, z0, w, h, d;
         final BlockState[] blocks;
         /** Within the walls of a building, in one of its columns, and reached. */

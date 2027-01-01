@@ -39,6 +39,16 @@ public record Shaft(int x, int z, Side into, boolean mirror) {
         return along >= -1 && along <= 5 && across >= -2 && across <= 3;
     }
 
+    /** Whether two stairwells can stand side by side: neither has a wall or its way in where the other has anything. */
+    public boolean apart(Shaft other) {
+        for (int along = -1; along <= 4; along++) for (int across = -1; across <= 2; across++) {
+            int px = x + along * into.dx + across * side().dx, pz = z + along * into.dz + across * side().dz;
+            int a = (px - other.x) * other.into.dx + (pz - other.z) * other.into.dz, c = (px - other.x) * other.side().dx + (pz - other.z) * other.side().dz;
+            if (a >= -1 && a <= 4 && c >= -1 && c <= 2) return false;
+        }
+        return true;
+    }
+
     /** Whether a block belongs to the stairwell or its walls. */
     boolean walled(int px, int pz) {
         int along = (px - x) * into.dx + (pz - z) * into.dz, across = (px - x) * side().dx + (pz - z) * side().dz;
@@ -68,8 +78,9 @@ public record Shaft(int x, int z, Side into, boolean mirror) {
         if (height == 0) {
             if (below == 0) return HomeCell.EMPTY;
             if (STEP_FROM[k] <= below && level(k, below) == below) return HomeCell.stair(way(k));
-            // The other landing lies as high as the floor even where the last step comes before it.
-            return k == LANDING || k == OTHER_LANDING ? HomeCell.EMPTY : HomeCell.OPENING;
+            // The other landing lies as high as the floor even where the last step comes before it. Only after the longest climb is it a step
+            // itself, right under this floor, and then there has to be room over it.
+            return k == LANDING || k == OTHER_LANDING && below < HIGH ? HomeCell.EMPTY : HomeCell.OPENING;
         }
         if (rise == 0) {
             // Nobody should fall down the way they came up.

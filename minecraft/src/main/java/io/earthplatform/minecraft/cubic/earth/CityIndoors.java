@@ -12,7 +12,9 @@ import io.earthplatform.minecraft.cubic.earth.rooms.Shaft;
 import io.earthplatform.minecraft.cubic.earth.rooms.Side;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import javax.annotation.Nullable;
 
 /**
@@ -28,6 +30,8 @@ final class CityIndoors {
     private static final int WINDOW = 20;
     /** Larger ones would take too much room to plan. */
     private static final int LONGEST = 640;
+    /** So many shapes of a storey at most. */
+    private static final int MOST_TIERS = 31;
     /** The most stairwells one building has, its own or those of towers on it. */
     private static final int MOST_SHAFTS = 4;
     /** Through how many other parts at most people walk to one that has no wall on the street. */
@@ -47,6 +51,8 @@ final class CityIndoors {
     private List<CityBuilding> over;
     @Nullable private Shaft spot;
     private boolean placed;
+    @Nullable private Stairs stairs;
+    @Nullable private List<Premises.Way> ways;
     private boolean[] reach;
     /** The front door, and how many other parts lie between it and the street, or how far that was looked for in vain. */
     @Nullable private CityHome.Front entry;
@@ -60,7 +66,11 @@ final class CityIndoors {
         deep = (int) Math.floor(b.maxZ) + 3 - z0;
         around = b.nearby(CityHome.STREET);
         lots = new ArrayList<>(around.buildings().size());
-        for (CitySource.Building other : around.buildings()) lots.add(new CityHome.Lot(other));
+        // A surveyed tower stands there in its parts, and not as the outline it is mapped with.
+        for (CitySource.Building other : around.buildings()) {
+            List<CitySource.Building> parts = other.base() != 0 || other.height() < CityMassing.MIN_HEIGHT ? List.of() : b.terrain().parts(other);
+            for (CitySource.Building part : parts.isEmpty() ? List.of(other) : parts) lots.add(new CityHome.Lot(part));
+        }
         for (CitySource.Building part : b.siblings()) lots.add(new CityHome.Lot(part));
         plain = wide > LONGEST || deep > LONGEST;
         wall = new double[plain ? 0 : wide * deep];
@@ -92,7 +102,14 @@ final class CityIndoors {
     private int[] heights() {
         if (heights != null) return heights;
         int room = b.room();
-        return heights = hall() && over().isEmpty() ? new int[]{room} : storeys(room);
+        if (over().isEmpty()) return heights = hall() ? new int[]{room} : storeys(room);
+        // No low storey at the top under a tower: its stairs climb from a full one.
+        int[] full = room < 2 * CityHome.STOREY ? new int[]{room} : storeys(room);
+        if (full.length > 1 && full[full.length - 1] < CityHome.STOREY) {
+            full = Arrays.copyOf(full, full.length - 1);
+            full[full.length - 1] = room - (full.length - 1) * CityHome.STOREY;
+        }
+        return heights = full;
     }
 
     /** Whether it is one high room: a church, a warehouse or a supermarket. */
@@ -180,10 +197,14 @@ final class CityIndoors {
             double margin = Math.max(b.margin(y, y + heights[f] - 1), 1.05);
             List<Integer> there = new ArrayList<>();
             for (int w = 0; w < winners.size(); w++) if (winners.get(w).bottom() < y + heights[f] && winners.get(w).top >= y) there.add(w);
-            // The ground floor is one of its own, as its windows may differ. An int has a bit for each of the first 31.
-            Object key = keys.size() == 31 ? keys.getLast() : List.of(f == 0, margin, there);
+            // The ground floor is one of its own, as its windows may differ.
+            Object key = List.of(f == 0, margin, there);
             int k = keys.indexOf(key);
-            if (k < 0) {
+            if (k < 0 && keys.size() >= MOST_TIERS) {
+                // An int has a bit for each of the others. Any more stay without rooms.
+                k = MOST_TIERS;
+                if (found.size() == k) found.add(new byte[in.length]);
+            } else if (k < 0) {
                 k = keys.size();
                 keys.add(key);
                 byte[] cells = new byte[in.length];
@@ -283,10 +304,9 @@ final class CityIndoors {
         if (placed) return spot;
         byte[][] rooms = tiers();
         if (rooms != null) {
-            byte[] top = rooms[tier[tier.length - 1]];
             for (CityBuilding part : over()) {
                 Shaft above = of(part).spot();
-                if (spot == null && above != null && last(part) == heights.length - 1 && Premises.fits(top, x0, z0, wide, deep, above) && rises(part)) spot = above;
+                if (spot == null && above != null && last(part) == heights.length - 1 && carries(part, above) && (b.base != b.ground || joined(0, List.of(above)) > 0)) spot = above;
             }
             // A slim tower that steps back may have no room for stairs at the very top. Then they end below.
             for (int f = heights.length - 1; f >= 0 && spot == null && (f > 0 || b.base != b.ground); f--)
@@ -335,13 +355,111 @@ final class CityIndoors {
             // The one it stands on, not one further down.
             if (part == null || !part.entered || part.base >= b.base || part.top < b.base - 1 || best != null && part.base <= best.base) continue;
             CityIndoors below = of(part);
-            if (below.tiers() != null && below.over().stream().anyMatch(other -> other.id == b.id) && below.carries(b, spot) && below.reached()) best = part;
+            if (below.reached() && below.stairs().parts().contains(b.id)) best = part;
         }
         return best;
     }
 
     /** Whether one can walk in from the street, or up from below. */
     private boolean reached() { return b.base == b.ground ? b.door().out() != null : under() != null; }
+
+    /**
+     * The stairwells a part has, its own first.
+     *
+     * @param tops   for each the height it goes up to, where another part goes on, or 0
+     * @param parts  the parts they lead on to
+     * @param floors how many storeys they lead to
+     */
+    private record Stairs(List<Shaft> shafts, List<Integer> tops, Set<Long> parts, int floors) { }
+
+    /**
+     * The one list of stairs that both this part and those on top of it go by. If it has none to a part, that one has no hole in its floor and no
+     * rooms either.
+     */
+    private Stairs stairs() {
+        if (stairs != null) return stairs;
+        List<Shaft> shafts = new ArrayList<>();
+        List<Integer> tops = new ArrayList<>();
+        Set<Long> parts = new HashSet<>();
+        int floors = 1, got = 0;
+        boolean grounded = b.base == b.ground;
+        if (tiers() != null && (!grounded || reach() != null)) {
+            Shaft own = spot();
+            if (own != null && carried(own) > 0 && (got = joined(0, List.of(own))) >= 0 && (!grounded || got > 0)) {
+                floors = carried(own);
+                shafts.add(own);
+                tops.add(0);
+            }
+            boolean owned = !shafts.isEmpty();
+            for (CityBuilding part : over()) {
+                CityIndoors upper = of(part);
+                Shaft above = upper.spot();
+                if (above == null || part.room() < 3 || upper.carried(above) == 0 || !carries(part, above) || owned && last(part) >= floors) continue;
+                int top = part.base - b.bottom(), k = shafts.indexOf(above);
+                if (k >= 0) {
+                    // It goes on where these stairs end, or they would no longer lead to the storeys over that.
+                    if (tops.get(k) != 0 && tops.get(k) != top || k == 0 && owned && last(part) != floors - 1) continue;
+                    tops.set(k, top);
+                } else {
+                    if (shafts.size() == MOST_SHAFTS || !shafts.stream().allMatch(above::apart)) continue;
+                    List<Shaft> more = new ArrayList<>(shafts);
+                    List<Integer> higher = new ArrayList<>(tops);
+                    more.add(above);
+                    higher.add(top);
+                    int found = joined(more, higher, Math.max(floors, last(part) + 1));
+                    // No door to another part may be lost to them either.
+                    if (found < got || grounded && found < 1) continue;
+                    got = found;
+                    shafts = more;
+                    tops = higher;
+                }
+                floors = Math.max(floors, last(part) + 1);
+                parts.add(part.id);
+            }
+        }
+        return stairs = new Stairs(List.copyOf(shafts), List.copyOf(tops), parts, floors);
+    }
+
+    /** How many doors of the ground floor one can walk to on all storeys with these stairs, or -1 if one of them is cut off on some storey. */
+    private int joined(List<Shaft> shafts, List<Integer> tops, int floors) {
+        int got = 0;
+        Set<Object> known = new HashSet<>();
+        for (int f = 0; f < floors; f++) {
+            List<Shaft> here = new ArrayList<>();
+            for (int k = 0; k < shafts.size(); k++) if (tops.get(k) == 0 || tops.get(k) / CityHome.STOREY - 1 >= f) here.add(shafts.get(k));
+            if (here.isEmpty() || !known.add(List.of(f == 0, tier[f], here))) continue;
+            int found = joined(f, here);
+            if (found < 0) return -1;
+            if (f == 0) got = found;
+        }
+        return got;
+    }
+
+    private int joined(int floor, List<Shaft> shafts) {
+        int[] doors = floor > 0 || b.base != b.ground ? new int[0] : ways().stream().mapToInt(way -> index(way.x(), way.z())).toArray();
+        return Premises.joined(tiers[tier[floor]], x0, z0, wide, deep, shafts, doors.length == 0 ? -1 : doors[0], doors);
+    }
+
+    /** The blocks inside the front door and before the doors to other parts, which have no wall on the street. Empty if nobody gets in from there. */
+    private List<Premises.Way> ways() {
+        if (ways != null) return ways;
+        List<Premises.Way> found = new ArrayList<>();
+        if (b.base == b.ground && reach() != null) {
+            HomePlan door = b.door();
+            int inner = inner(door);
+            found.add(new Premises.Way(x0 + inner % wide, z0 + inner / wide, door.out(), 0, false));
+            for (int k = 0; k < lots.size(); k++) {
+                CityBuilding part = neighbor(k);
+                if (part == null || !part.front().inner()) continue;
+                Side out = part.door().out();
+                int from = index(part.door().outX(), part.door().outZ()), at = landing(of(part), part.door().outX(), part.door().outZ(), out);
+                if (at < 0) continue;
+                int through = Math.abs(at % wide - from % wide) + Math.abs(at / wide - from / wide);
+                found.add(new Premises.Way(x0 + at % wide, z0 + at / wide, out, through, part.bottom() > b.bottom()));
+            }
+        }
+        return ways = List.copyOf(found);
+    }
 
     // The whole -----------------------------------------------------------------------------------------------------------------------------
 
@@ -351,46 +469,10 @@ final class CityIndoors {
         CityBuilding under = b.base == b.ground ? null : under();
         HomePlan door = b.base == b.ground ? b.door() : null;
         if (under == null && (door == null || door.out() == null) || tiers() == null) return null;
-        boolean[] seen = door == null ? null : reach();
-        if (door != null && seen == null) return null;
-        List<Premises.Way> ways = new ArrayList<>();
-        if (door != null) {
-            int inner = inner(door);
-            ways.add(new Premises.Way(x0 + inner % wide, z0 + inner / wide, door.out(), 0, false));
-            // Doors to parts of the building that have no wall on the street.
-            for (int k = 0; k < lots.size(); k++) {
-                CityBuilding part = neighbor(k);
-                if (part == null || !part.front().inner()) continue;
-                Side out = part.door().out();
-                int from = index(part.door().outX(), part.door().outZ()), at = landing(of(part), part.door().outX(), part.door().outZ(), out);
-                if (at < 0) continue;
-                int through = Math.abs(at % wide - from % wide) + Math.abs(at / wide - from / wide);
-                ways.add(new Premises.Way(x0 + at % wide, z0 + at / wide, out, through, part.bottom() > b.bottom()));
-            }
-        }
-        List<Shaft> shafts = new ArrayList<>();
-        List<Integer> tops = new ArrayList<>();
-        Shaft own = spot();
-        int floors = 1;
-        if (own != null && reaches(seen, own) && carried(own) > 0) {
-            floors = carried(own);
-            shafts.add(own);
-            tops.add(0);
-        }
-        for (CityBuilding part : over()) {
-            Shaft above = of(part).spot();
-            if (above == null || !carries(part, above) || !reaches(seen, above) || own != null && last(part) >= floors) continue;
-            floors = Math.max(floors, last(part) + 1);
-            int k = shafts.indexOf(above);
-            if (k < 0 && (shafts.size() == MOST_SHAFTS || shafts.stream().anyMatch(s -> near(s, above)))) continue;
-            if (k < 0) {
-                shafts.add(above);
-                tops.add(0);
-                k = shafts.size() - 1;
-            }
-            tops.set(k, part.base - b.bottom());
-        }
-        int[] all = Arrays.copyOf(heights(), floors);
+        if (door != null && reach() == null) return null;
+        Stairs stairs = stairs();
+        List<Shaft> shafts = stairs.shafts();
+        int[] all = Arrays.copyOf(heights(), stairs.floors());
         // With no way up, what is over the ground floor is no storey. In a shed it can be one room.
         if (shafts.isEmpty() && b.room() < 8) all[0] = b.room();
         // What stands before the rooms is a wall as well for the planner.
@@ -398,7 +480,7 @@ final class CityIndoors {
         for (int k = 0; k < walls.length; k++) walls[k] = tiers[k].clone();
         int[] glass = glass(walls);
         return new Premises(x0, z0, wide, deep, CityBuilding.mix(b.id ^ b.seed ^ (long) b.base << 40 ^ 0x496e646f6f7273L), walls, Arrays.copyOf(tier, all.length), glass, all, uses(all.length),
-                frame(), List.copyOf(shafts), tops.stream().mapToInt(Integer::intValue).toArray(), under == null ? 0 : of(under).rise(b), List.copyOf(ways),
+                frame(), shafts, stairs.tops().stream().mapToInt(Integer::intValue).toArray(), under == null ? 0 : of(under).rise(b), ways(),
                 all.length > 5 || under != null);
     }
 
@@ -423,8 +505,6 @@ final class CityIndoors {
 
     private boolean inBox(int x, int z) { return x >= x0 && z >= z0 && x < x0 + wide && z < z0 + deep; }
     private int index(int x, int z) { return (z - z0) * wide + x - x0; }
-    private boolean reaches(@Nullable boolean[] seen, Shaft shaft) { return seen == null || seen[index(shaft.frontX(0), shaft.frontZ(0))]; }
-    private static boolean near(Shaft a, Shaft c) { return Math.abs(a.x() - c.x()) < 12 && Math.abs(a.z() - c.z()) < 12; }
 
     private void flood(byte[] cells, int from, boolean[] seen) {
         int[] queue = new int[cells.length];
@@ -462,7 +542,8 @@ final class CityIndoors {
     /** Whether a building the map says nothing of stands among offices rather than homes. */
     private boolean businesslike() {
         int offices = 0, homes = 0;
-        for (CityHome.Lot lot : lots) switch (lot.building.use()) {
+        // As mapped: a tower counts once, however many parts it stands in.
+        for (CitySource.Building other : around.buildings()) switch (other.use()) {
             case OFFICE, CIVIC -> offices += 2;
             case HOME -> homes += 2;
             case LODGING -> homes++;

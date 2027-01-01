@@ -147,6 +147,40 @@ public record Premises(int minX, int minZ, int width, int depth, long seed, byte
         return count;
     }
 
+    /**
+     * How many of some places can be walked to once the walls of some stairwells stand, or -1 if that cuts off a stairwell itself.
+     *
+     * @param from   a block to start from as an index, or -1 for the way in to the first stairwell
+     * @param places more such blocks
+     */
+    public static int joined(byte[] cells, int minX, int minZ, int width, int depth, List<Shaft> shafts, int from, int... places) {
+        boolean[] seen = new boolean[cells.length];
+        for (int i = 0; i < cells.length; i++) seen[i] = cells[i] != HomeShape.INSIDE;
+        for (Shaft shaft : shafts) for (int along = 0; along <= 4; along++) for (int across = -1; across <= 2; across++) {
+            int px = shaft.x() + along * shaft.into().dx + across * shaft.side().dx - minX, pz = shaft.z() + along * shaft.into().dz + across * shaft.side().dz - minZ;
+            if (px >= 0 && pz >= 0 && px < width && pz < depth) seen[pz * width + px] = true;
+        }
+        boolean[] shut = seen.clone();
+        if (from < 0) from = (shafts.getFirst().frontZ(0) - minZ) * width + shafts.getFirst().frontX(0) - minX;
+        if (shut[from]) return -1;
+        int[] queue = new int[cells.length];
+        int count = 0, got = 0;
+        queue[count++] = from;
+        seen[from] = true;
+        for (int head = 0; head < count; head++) for (int step : new int[]{-width, 1, width, -1}) {
+            int next = queue[head] + step;
+            if (next < 0 || next >= cells.length || seen[next]) continue;
+            seen[next] = true;
+            queue[count++] = next;
+        }
+        for (Shaft shaft : shafts) for (int k = 0; k < 2; k++) {
+            int front = (shaft.frontZ(k) - minZ) * width + shaft.frontX(k) - minX;
+            if (shut[front] || !seen[front]) return -1;
+        }
+        for (int place : places) if (!shut[place] && seen[place]) got++;
+        return got;
+    }
+
     /** How many blocks of a storey can be walked to from a stairwell on it, or 0 if a door is not among them. */
     private static int reached(byte[] cells, int minX, int minZ, int width, Shaft shaft, int door) {
         boolean[] seen = new boolean[cells.length];

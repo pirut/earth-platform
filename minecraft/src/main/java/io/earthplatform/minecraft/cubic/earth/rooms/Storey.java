@@ -12,6 +12,8 @@ final class Storey {
     private final short[] label;
     private final long seed;
     private final AtomicReferenceArray<HomePlan> flats;
+    /** The first and last column and row of each flat. */
+    private final short[] bounds;
 
     Storey(Premises premises, int floor, int layers, short[] cells, short[] label, int flats, long seed) {
         this.premises = premises;
@@ -23,6 +25,18 @@ final class Storey {
         this.cells = new short[plane * layers];
         for (int h = 0, from = 0; h < layers; h++) for (int i = 0; i < plane; i++) this.cells[i * layers + h] = cells[from++];
         this.flats = flats == 0 ? null : new AtomicReferenceArray<>(flats);
+        bounds = new short[4 * flats];
+        for (int k = 0; k < bounds.length; k += 2) {
+            bounds[k] = Short.MAX_VALUE;
+            bounds[k + 1] = -1;
+        }
+        if (flats > 0) for (int i = 0; i < plane; i++) if (label[i] > StoreyMaker.FLATS) {
+            int k = 4 * (label[i] - StoreyMaker.FLATS - 1), x = i % premises.width(), z = i / premises.width();
+            bounds[k] = (short) Math.min(bounds[k], x);
+            bounds[k + 1] = (short) Math.max(bounds[k + 1], x);
+            bounds[k + 2] = (short) Math.min(bounds[k + 2], z);
+            bounds[k + 3] = (short) Math.max(bounds[k + 3], z);
+        }
     }
 
     int at(int i, int height) {
@@ -41,6 +55,23 @@ final class Storey {
 
     Room room(int i, int x, int z) { return flat(i) == 0 ? null : plan(flat(i)).room(x, 0, z); }
 
+    /** About how much heap it holds without its flats. */
+    int bytes() { return 120 + 2 * (cells.length + label.length + bounds.length) + (flats == null ? 0 : 16 + 4 * flats.length()); }
+
+    /** Plans the flats in some columns, or if it may not, tells whether that is done. Gives the heap the new ones take, or -1. */
+    long plan(int x0, int z0, int x1, int z1, boolean make) {
+        long bytes = 0;
+        if (flats != null) for (int z = z0; z <= z1; z++) for (int x = x0, last = 0; x <= x1; x++) {
+            int flat = flat(z * premises.width() + x);
+            if (flat == 0 || flat == last || flats.get((last = flat) - 1) != null) continue;
+            if (!make) return -1;
+            HomePlan made = HomePlanner.plan(shape(flat));
+            if (flats.compareAndSet(flat - 1, null, made)) bytes += made.bytes();
+        }
+        return bytes;
+    }
+
+    /** What is planned in time by {@link Storeys#plan}, and here only if nobody asked for that. */
     private HomePlan plan(int flat) {
         HomePlan found = flats.get(flat - 1);
         if (found != null) return found;
@@ -48,19 +79,13 @@ final class Storey {
         return flats.compareAndSet(flat - 1, null, found) ? found : flats.get(flat - 1);
     }
 
+    /** Whether there is such a flat. Some have become a hall. */
+    boolean has(int flat) { return bounds[4 * flat - 3] >= 0; }
+
     /** A flat as the planner of homes sees one: its front door is in a wall to the corridor. */
     HomeShape shape(int flat) {
-        int width = premises.width(), own = StoreyMaker.FLATS + flat, x0 = width, x1 = 0, z0 = premises.depth(), z1 = 0;
-        for (int i = 0; i < plane; i++) if (label[i] == own) {
-            x0 = Math.min(x0, i % width);
-            x1 = Math.max(x1, i % width);
-            z0 = Math.min(z0, i / width);
-            z1 = Math.max(z1, i / width);
-        }
-        x0 = Math.max(0, x0 - 2);
-        z0 = Math.max(0, z0 - 2);
-        x1 = Math.min(width - 1, x1 + 2);
-        z1 = Math.min(premises.depth() - 1, z1 + 2);
+        int width = premises.width(), own = StoreyMaker.FLATS + flat, k = 4 * flat - 4;
+        int x0 = Math.max(0, bounds[k] - 2), x1 = Math.min(width - 1, bounds[k + 1] + 2), z0 = Math.max(0, bounds[k + 2] - 2), z1 = Math.min(premises.depth() - 1, bounds[k + 3] + 2);
         byte[] in = premises.cells(floor);
         int glass = 1 << premises.tier()[floor];
         var shape = new HomeShape.Builder(premises.minX() + x0, premises.minZ() + z0, x1 - x0 + 1, z1 - z0 + 1).seed(seed + flat * 0x9e3779b97f4a7c15L).use(HomeUse.TERRACED)
@@ -83,7 +108,7 @@ final class Storey {
 
     /** Whether a door of a flat can lead out to a block: into a corridor, and through no wall but its own. */
     private boolean doorway(int x, int z, Side out, int own) {
-        if (!corridor(x, z)) return false;
+        if (!corridor(x, z) || !HomeCell.passable(cells[(z * premises.width() + x) * layers + 1])) return false;
         for (int k = 1; k < 6; k++) {
             int i = (z - k * out.dz) * premises.width() + x - k * out.dx;
             if (label[i] != own) return false;

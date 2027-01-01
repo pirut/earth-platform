@@ -218,10 +218,57 @@ class CityRoomsPlanningTest {
         assertEquals(1, town.plans.get());
     }
 
+    /** The storeys of a large building are made by workers too, those a cube reads before it is filled. */
+    @Test void theServerThreadNeverPlansAStorey() {
+        for (io.earthplatform.geography.globe.CityUse use : new io.earthplatform.geography.globe.CityUse[]{io.earthplatform.geography.globe.CityUse.HOME, io.earthplatform.geography.globe.CityUse.OFFICE}) {
+            Town town = new Town();
+            town.arrived.countDown();
+            town.kept = new RoomPlans(RoomPlans.LIMIT);
+            CityBuilding tower = new CityBuilding(new Building(302, List.of(new double[]{0,0, 90,0, 90,60, 0,60}), 60, 0, "", null, use), 1234, town);
+            CityPlan plan = CompletableFuture.supplyAsync(() -> CityPlan.build(32, 16, 1, town, new CitySource.Features(List.of(tower.feature()), List.of()), b -> tower)).join();
+            for (int y = 64; y < 128; y += 16) {
+                int from = y;
+                assertThrowsExactly(MissingTerrainException.class, () -> plan.rooms(from, from + 15), "nobody has planned these storeys");
+                town.work();
+                CityRooms rooms = plan.rooms(from, from + 15).getFirst();
+                long before = rooms.storeys.bytes();
+                for (CityPlan.Cell cell : plan.cells) for (int k = 0; k < 16; k++) cell.state(from + k, 1, CitySampling.NEAR);
+                assertEquals(before, rooms.storeys.bytes(), "filling a cube plans nothing more");
+                assertTrue(town.jobs.isEmpty());
+                assertEquals(rooms.bytes(), town.kept.awaitedBytes(), "what came later is counted too");
+            }
+            assertDoesNotThrow(() -> plan.rooms(64, 127), "all of them stay");
+            assertEquals(1, town.plans.get());
+        }
+    }
+
+    @Test void roomsThatGrowAreCountedAsTheyAre() {
+        Town town = new Town();
+        RoomPlans plans = new RoomPlans(5000, 5000);
+        long[] size = {1000};
+        CityRooms rooms = new CityRooms(town.building(1), null) {
+            @Override long bytes() { return size[0]; }
+        };
+        plans.use(rooms);
+        size[0] = 3_000;
+        assertEquals(1000, plans.bytes());
+        plans.use(rooms);
+        assertEquals(3000, plans.bytes());
+        plans.await(rooms);
+        size[0] = 4000;
+        plans.use(rooms);
+        assertEquals(4000, plans.awaitedBytes());
+        size[0] = 9000;
+        plans.release(List.of(rooms));
+        assertEquals(0, plans.awaitedBytes());
+        plans.shed();
+        assertEquals(0, plans.bytes());
+    }
+
     /** Rooms of a given size without a plan. */
     private static CityRooms sized(Town town, int id, int bytes) {
         return new CityRooms(town.building(id), null) {
-            @Override int bytes() { return bytes; }
+            @Override long bytes() { return bytes; }
         };
     }
 
@@ -354,11 +401,11 @@ class CityRoomsPlanningTest {
         RoomPlans plans = new RoomPlans(1, Long.MAX_VALUE);
         int[] asked = new int[1];
         for (int i = 0; i < 4000; i++) plans.await(new CityRooms(home, null) {
-            @Override int bytes() { asked[0]++; return 100; }
+            @Override long bytes() { asked[0]++; return 100; }
         });
         asked[0] = 0;
         for (int i = 0; i < 1000; i++) plans.use(new CityRooms(home, null) {
-            @Override int bytes() { return 100; }
+            @Override long bytes() { return 100; }
         });
         assertEquals(4001, plans.size());
         assertEquals(0, asked[0]);

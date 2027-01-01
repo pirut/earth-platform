@@ -244,21 +244,28 @@ final class CityBuilding {
      * <p>Workers that ask at once share one plan, or its one failure, and a later request tries a failed plan again. The
      * server thread never plans or waits: without a plan it asks a worker for one and throws at once.
      */
-    @Nullable CityRooms rooms() {
+    @Nullable CityRooms rooms() { return rooms(null); }
+
+    /** What a cube reads of a building: its first column, and its heights with both ends. */
+    record Cube(int x0, int z0, int y0, int y1) { }
+
+    /** The same with all planned that one cube reads, as only some of the storeys of a large building are at first. */
+    @Nullable private CityRooms rooms(@Nullable Cube cube) {
         if (!streets) return null;
         CityRooms plan = own;
-        if (plan != null) return plan;
-        WeakReference<CityRooms> kept = rooms;
-        plan = kept == null ? null : kept.get();
-        if (plan != null) return plan;
+        if (plan == null) {
+            WeakReference<CityRooms> kept = rooms;
+            plan = kept == null ? null : kept.get();
+        }
+        if (plan != null && (cube == null || plan.ready(cube.x0, cube.z0, cube.y0, cube.y1))) return plan;
         // Nothing to plan, and nothing worth a worker.
         if (!home && !entered) return own = new CityRooms(this, null);
         Executor workers = terrain.roomWorkers();
-        if (workers == null) return planRooms();
+        if (workers == null) return prepared(planRooms(), cube);
         if (REQUESTED.size() < MAX_REQUESTED && REQUESTED.add(this)) {
             try {
                 workers.execute(() -> {
-                    try { keepAwaited(planRooms()); }
+                    try { keepAwaited(prepared(planRooms(), cube)); }
                     catch (MissingTerrainException pending) { /* A later request can retry. */ }
                     finally { REQUESTED.remove(this); }
                 });
@@ -270,9 +277,16 @@ final class CityBuilding {
         throw new MissingTerrainException("Awaiting the rooms of building " + id);
     }
 
+    private static CityRooms prepared(CityRooms plan, @Nullable Cube cube) {
+        if (cube != null) plan.prepare(cube.x0, cube.z0, cube.y0, cube.y1);
+        return plan;
+    }
+
+    CityRooms takeRooms() { return takeRooms(null); }
+
     /** {@link #rooms()} for a cube that is about to be made and holds on to them until it is. */
-    CityRooms takeRooms() {
-        CityRooms plan = rooms();
+    CityRooms takeRooms(@Nullable Cube cube) {
+        CityRooms plan = rooms(cube);
         RoomPlans plans = terrain.roomPlans();
         if (plans != null && (home || entered)) plans.use(plan);
         return plan;
@@ -367,7 +381,7 @@ final class CityBuilding {
         return start != null ? start : new CityHome.Start(this);
     }
 
-    private void logOnce(RuntimeException bug) {
+    void logOnce(RuntimeException bug) {
         if (LOGGED.size() < MOST_LOGGED && LOGGED.add(id)) LOG.error("Could not plan the home in building {}; it stays a plain building", id, bug);
     }
 

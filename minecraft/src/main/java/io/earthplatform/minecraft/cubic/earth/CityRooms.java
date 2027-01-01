@@ -30,9 +30,9 @@ import static net.minecraft.world.level.block.Blocks.*;
  * get the rooms and furniture of the home planner. Flats, offices, shops and the like get the {@link Storeys} that {@link CityIndoors} finds room for.
  *
  * <p>{@link CityBuilding#rooms()} makes one the first time a near cube asks, and {@link RoomPlans} keeps it for the next, so
- * plan the whole building in the constructor and keep {@link #state} to a lookup. Only the storeys of a building that is no home are planned when a
- * cube first looks into them, as a tower has fifty and few people see them all. Zoomed and far views never get
- * here. Several workers can ask at once: a plan must not change after construction, and may depend only on the
+ * plan the whole building in the constructor and keep {@link #state} to a lookup. Only the storeys of a building that is no home are planned when
+ * {@link #prepare a cube} first needs them, as a tower has fifty and few people see them all. That too is done by a worker before the cube is
+ * filled. Zoomed and far views never get here. Several workers can ask at once: a plan must not change after construction, and may depend only on the
  * building and its mapped surroundings, never on which cube asked first.
  *
  * <p>The constructor always runs on a worker, once however many ask, with no lock held, so it may wait for the map. If it
@@ -59,8 +59,11 @@ class CityRooms {
     private final CityDecor[] flats;
     private final CityDecor decor;
     private final Block steps;
-    /** For {@link RoomPlans}, which guards it. */
+    /** For {@link RoomPlans}, which guards both: whether it is kept, and what it counted as when last looked at. */
     boolean kept;
+    long counted;
+    /** Set if the planner failed on a storey. Then it stays an empty shell. */
+    private volatile boolean failed;
 
     CityRooms(CityBuilding building) { this(building, building.home ? building.takeStart().plan() : null); }
 
@@ -80,7 +83,22 @@ class CityRooms {
     }
 
     /** About how much heap this holds. */
-    int bytes() { return 96 + (plan == null ? 0 : plan.bytes()) + (storeys == null ? 0 : storeys.bytes()); }
+    long bytes() { return 96L + (plan == null ? 0 : plan.bytes()) + (storeys == null ? 0 : storeys.bytes()); }
+
+    /** Whether all is planned that a cube reads, given by its first column and its heights. */
+    boolean ready(int x0, int z0, int y0, int y1) {
+        return storeys == null || failed || storeys.plan(x0, z0, x0 + 15, z0 + 15, y0 - building.bottom(), y1 - building.bottom(), false);
+    }
+
+    /** Plans what a cube reads and nobody has planned yet. That can take a while, so never on the server thread. */
+    void prepare(int x0, int z0, int y0, int y1) {
+        if (storeys == null || failed) return;
+        try { storeys.plan(x0, z0, x0 + 15, z0 + 15, y0 - building.bottom(), y1 - building.bottom(), true); }
+        catch (RuntimeException bug) {
+            failed = true;
+            building.logOnce(bug);
+        }
+    }
 
     /**
      * The block at a height of one of the building's columns, facing included.
@@ -110,7 +128,7 @@ class CityRooms {
 
     /** The same in a building that is no home. */
     private BlockState entered(CityBuilding.Slice s, int y) {
-        int above = y - building.bottom(), cell = storeys == null || s.door() != 0 && above < 3 ? Storeys.NOT_INSIDE : storeys.at(s.x(), above, s.z());
+        int above = y - building.bottom(), cell = storeys == null || failed || s.door() != 0 && above < 3 ? Storeys.NOT_INSIDE : storeys.at(s.x(), above, s.z());
         if (cell == Storeys.NOT_INSIDE) {
             BlockState shell = s.shell(y);
             // Where nobody can go no dark space stays behind either: over the rooms, or in all of a building without a way in.
