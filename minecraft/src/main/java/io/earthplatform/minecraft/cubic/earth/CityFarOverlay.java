@@ -177,7 +177,7 @@ final class CityFarOverlay {
                     depths[cell] = (byte) Math.clamp(depth + poured, 0, 255);
                 } else if (!city.overWater()) depths[cell] = 0;
                 if (poured > 0 && out.poured == null) out.poured = new int[256];
-                if (out.poured != null && depths[cell] == 0 | water != Integer.MIN_VALUE) out.poured[cell] = poured;
+                if (out.poured != null && (depths[cell] == 0 || water != Integer.MIN_VALUE)) out.poured[cell] = poured;
             }
             any |= depths[cell] != 0;
         }

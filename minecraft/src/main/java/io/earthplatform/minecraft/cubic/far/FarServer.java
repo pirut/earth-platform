@@ -1634,8 +1634,6 @@ public final class FarServer {
      */
     private void foldSavedCubes(int level, int columnX, int columnZ, FarColumn column, LongList edits) throws IOException {
         if (edits.isEmpty()) return;
-        // From above, as the depth of water is measured.
-        edits.sort((it.unimi.dsi.fastutil.longs.LongComparator) (a, b) -> Integer.compare(CubeKey.y(b), CubeKey.y(a)));
         int perCube = 16 >> level, cubes = 1 << level;
         boolean blocks = level == Far.FINEST_LEVEL;
         FarBeds beds = FarBeds.of(level, columnX, columnZ, column);
@@ -1670,7 +1668,6 @@ public final class FarServer {
             }
         }
         if (touched == 0) return;
-        if (beds != null) beds.finish();
         for (; touched != 0; touched &= touched - 1) {
             int i = Long.numberOfTrailingZeros(touched);
             LevelChunkSection section = column.sections.get(i);

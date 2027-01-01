@@ -256,15 +256,15 @@ class FarServerEditsTest {
         return cube;
     }
 
-    /** The depth a far column says its water has (see {@link FarColumn#depths}) follows a pool filled in, dug deeper or built over. */
-    @Test void theDepthOfWaterFollowsWhatWasFilledInAndDugOut(@TempDir Path world) throws Exception {
+    /** The depth a far column says its water has (see {@link FarColumn#depths}) is taken back where a pool was filled in, dug deeper or built over. */
+    @Test void theDepthOfWaterIsTakenBackWhereItWasFilledInOrDugOut(@TempDir Path world) throws Exception {
         CubeCodec codec = new CubeCodec(biomes);
         CubeStorage storage = new CubeStorage(world.resolve("cubes"));
         FarServer server = new FarServer(new Pool(), storage, codec, biomes);
         try {
             server.settle();
-            // The lower four blocks filled in; dug into the cube below, which is saved too; filled to the top; and saved with no change but a lamp under water.
-            save(storage, codec, CubeKey.pack(0, 3, 0), pool(3, BED + 4, POOL));
+            // The lower five blocks filled in; dug into the cube below, which is saved too; filled to the top; and saved with no change but a lamp under water, which the coarsest level does not see.
+            save(storage, codec, CubeKey.pack(0, 3, 0), pool(3, BED + 5, POOL));
             save(storage, codec, CubeKey.pack(1, 3, 0), pool(3, 0, POOL));
             save(storage, codec, CubeKey.pack(1, 2, 0), pool(2, 40, POOL));
             save(storage, codec, CubeKey.pack(0, 3, 1), pool(3, POOL, POOL));
@@ -275,7 +275,8 @@ class FarServerEditsTest {
                 byte[] depths = generate(server, Far.key(level, 0, 0)).depths();
                 int cube = 16 >> level;
                 for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-                    int expected = x < cube && z < cube ? 4 : x < 2 * cube && z < cube ? POOL - 40 : x < cube && z < 2 * cube ? 0 : 8;
+                    boolean lamp = level < 4 && x == 16 + 5 >> level && z == 16 + 5 >> level;
+                    int expected = lamp || x < 2 * cube && z < cube || x < cube && z < 2 * cube ? 0 : 8;
                     assertEquals(expected, depths[z << 4 | x], "level " + level + ", voxel column " + x + ", " + z);
                 }
             }
@@ -345,20 +346,68 @@ class FarServerEditsTest {
 
     private static Block sea(int y, int bed, int water) { return y <= bed ? Blocks.SAND : y <= water ? Blocks.WATER : Blocks.AIR; }
 
-    @Test void whatFloatsOnTheWaterIsNotItsBed(@TempDir Path world) throws Exception {
-        // A dock at the waterline, a pier over it, and ice on a lagoon two blocks deep and on one of a single block.
-        everywhere(14, world.resolve("dock"), new Pool(POOL - 14, POOL), 2, 3, (x, y, z) -> y == POOL ? Blocks.OAK_PLANKS : sea(y, POOL - 14, POOL));
-        everywhere(14, world.resolve("pier"), new Pool(POOL - 14, POOL), 2, 4, (x, y, z) -> y == POOL + 3 ? Blocks.STONE : sea(y, POOL - 14, POOL));
-        for (int deep = 1; deep <= 2; deep++) {
-            int bed = POOL - deep;
-            everywhere(deep, world.resolve("ice" + deep), new Pool(bed, POOL), 3, 3, (x, y, z) -> y == POOL ? Blocks.ICE : sea(y, bed, POOL));
-        }
-        // A ship ten blocks deep in the water over half the cube.
-        everywhere(14, world.resolve("hull"), new Pool(POOL - 14, POOL), 2, 4, (x, y, z) -> x < 8 && y > POOL - 10 && y <= POOL + 4 ? Blocks.OAK_PLANKS : null);
+    /** Water changed in any way in saved cubes has no depth any more, and the client goes by its voxels there; all round it nothing changes. */
+    @Test void waterAPlayerChangedHasNoDepth(@TempDir Path world) throws Exception {
+        everywhere(0, world.resolve("lowered"), new Pool(), 3, 3, (x, y, z) -> sea(y, BED, POOL - 4));
+        everywhere(0, world.resolve("drained"), new Pool(), 3, 3, (x, y, z) -> sea(y, BED, BED));
+        everywhere(0, world.resolve("drained in part"), new Pool(), 3, 3, (x, y, z) -> x % 4 < 3 ? sea(y, BED, BED) : null);
+        // By one block, in the cube the water is in and into the next one up.
+        everywhere(0, world.resolve("raised"), new Pool(), 3, 3, (x, y, z) -> sea(y, BED, POOL + 1));
+        everywhere(0, world.resolve("raised far"), new Pool(), 3, 4, (x, y, z) -> sea(y, BED, POOL + 5));
+        everywhere(0, world.resolve("raised over the cube's border"), new Pool(POOL - 7, POOL + 1), 3, 4, (x, y, z) -> sea(y, POOL - 7, POOL + 2));
+        everywhere(0, world.resolve("bed raised"), new Pool(POOL - 30, POOL), 1, 3, (x, y, z) -> sea(y, POOL - 2, POOL));
+        everywhere(0, world.resolve("bed raised under a bridge"), new Pool(POOL - 30, POOL), 1, 4, (x, y, z) -> y == POOL + 3 ? Blocks.STONE_BRICKS : sea(y, POOL - 2, POOL));
+        everywhere(0, world.resolve("filled"), new Pool(), 3, 3, (x, y, z) -> sea(y, POOL, POOL));
+        everywhere(0, world.resolve("dug"), new Pool(), 2, 3, (x, y, z) -> sea(y, 40, POOL));
+        // Dug down to the cube's border, with the cube below as it was made.
+        everywhere(0, world.resolve("dug to the border"), new Pool(56, POOL), 3, 3, (x, y, z) -> sea(y, 47, POOL));
+        for (int deep : new int[] {255, 400}) everywhere(0, world.resolve("reef" + deep), new Pool(POOL - deep, POOL), 3, 3, (x, y, z) -> y <= POOL - 4 ? Blocks.SAND : null);
     }
 
-    /** Water pouring in from beside stands over a column's own and is counted in its depth; a cube saved there as it was made does not take it out. */
-    @Test void waterPouredOverAStepKeepsItsDepthUnderAPier(@TempDir Path world) throws Exception {
+    @Test void waterBuiltInHasNoDepth(@TempDir Path world) throws Exception {
+        Pool deep = new Pool(POOL - 14, POOL);
+        everywhere(0, world.resolve("dock"), deep, 2, 3, (x, y, z) -> y == POOL ? Blocks.OAK_PLANKS : null);
+        // A ship ten blocks deep in the water, the piles of a bridge, and two layers of ice.
+        everywhere(0, world.resolve("hull"), deep, 2, 4, (x, y, z) -> y > POOL - 10 && y <= POOL + 4 ? Blocks.OAK_PLANKS : null);
+        everywhere(0, world.resolve("piles"), deep, 2, 4, (x, y, z) -> y == POOL + 3 || y <= POOL + 3 && (x % 4 == 1 || x % 4 == 2) ? Blocks.STONE_BRICKS : null);
+        everywhere(0, world.resolve("ice"), deep, 2, 3, (x, y, z) -> y == POOL || y == POOL - 1 ? Blocks.ICE : null);
+        // What stands clear of the water changes nothing about it.
+        everywhere(14, world.resolve("bridge"), deep, 2, 4, (x, y, z) -> y == POOL + 3 ? Blocks.STONE : null);
+    }
+
+    /** One changed place among a voxel column's sixteen is enough. */
+    @Test void aShaftInPartOfAVoxelColumnTakesItsDepthBack(@TempDir Path world) throws Exception {
+        byte[][] depths = depths(world, new Pool(), -14, 3, (x, y, z) -> x >= 4 && x < 8 && z >= 4 && z < 8 ? sea(y, -200, POOL) : sea(y, BED, POOL));
+        for (int level = 1; level <= 4; level++) for (int cell = 0; cell < 256; cell++) {
+            int step = 1 << level, x = (cell & 15) * step, z = (cell >> 4) * step;
+            boolean shaft = x < 8 && x + step > 4 && z < 8 && z + step > 4;
+            assertEquals(shaft ? 0 : 8, depths[level][cell] & 0xFF, "level " + level + ", voxel column " + cell);
+        }
+    }
+
+    /** Where the generator has dry land, or ice, or does not say, no depth is made up: none is sent at all. */
+    @Test void depthsTheGeneratorDoesNotSayStayUnsaid(@TempDir Path world) throws Exception {
+        int dry = Pool.dry();
+        Pool silent = new Pool() {
+            @Override public void farColumn(int level, int x, int z, FarColumn out) { super.farColumn(level, x, z, out); out.depths = null; }
+            @Override public void farColumnCompact(int level, int x, int z, FarColumn out) { super.farColumnCompact(level, x, z, out); out.depths = null; }
+        };
+        Pool frozen = new Pool() {
+            @Override protected Surface surface(int x, int z, int h, int w, int slope) {
+                return new Surface(SurfacePacketFixtures.biomes().getHolderOrThrow(Biomes.SNOWY_PLAINS), Pool.SAND, Pool.SAND, 0, 0, 0, 0, 0, false);
+            }
+        };
+        none(depths(world.resolve("silent"), silent, 3, 3, (x, y, z) -> y == BED + 1 ? Blocks.SAND : null));
+        none(depths(world.resolve("pool"), new Pool(POOL, dry), 3, 3, (x, y, z) -> sea(y, POOL - 4, POOL)));
+        none(depths(world.resolve("edge"), new Pool(64, dry), 3, 4, (x, y, z) -> sea(y, 58, 62)));
+        none(depths(world.resolve("frozen"), frozen, 3, 3, (x, y, z) -> null));
+        none(depths(world.resolve("opened"), frozen, 3, 3, (x, y, z) -> y == POOL ? Blocks.WATER : null));
+    }
+
+    private static void none(byte[][] depths) { for (byte[] none : depths) org.junit.jupiter.api.Assertions.assertNull(none); }
+
+    /** Water pouring in from beside stands over a column's own and is counted in its depth; a cube saved there as it was made does not take it back. */
+    @Test void waterPouredOverAStepKeepsItsDepth(@TempDir Path world) throws Exception {
         Pool steps = new Pool() { @Override protected void ground(int x, int z, int[] out) { out[0] = BED; out[1] = x < 8 ? POOL : POOL + 20; } };
         FarColumn column = new FarColumn();
         steps.farColumn(2, 0, 0, column);
@@ -366,59 +415,17 @@ class FarServerEditsTest {
         assertEquals(28, column.depths[1]);
         byte[][] as = made(steps), saved = depths(world, steps, 2, 6, (x, y, z) -> y == POOL + 24 ? Blocks.STONE : null);
         for (int level = 1; level <= 3; level++) org.junit.jupiter.api.Assertions.assertArrayEquals(as[level], saved[level], "level " + level);
-        // The one voxel column of the cube now has both heights of water in it: half 8 deep and half 28.
-        assertEquals(18, saved[4][0], 3);
     }
 
-    @Test void theDepthIsThatOfTheWaterThatIsThere(@TempDir Path world) throws Exception {
-        everywhere(4, world.resolve("lowered"), new Pool(), 3, 3, (x, y, z) -> sea(y, BED, POOL - 4));
-        everywhere(0, world.resolve("drained"), new Pool(), 3, 3, (x, y, z) -> sea(y, BED, BED));
-        // A bed raised to two blocks under the water, in cubes where the water below was deep.
-        everywhere(2, world.resolve("raised"), new Pool(POOL - 30, POOL), 1, 3, (x, y, z) -> sea(y, POOL - 2, POOL));
-        // Deeper than a byte holds, and raised there to a reef, of sand or of coral.
-        for (Block reef : new Block[] {Blocks.SAND, Blocks.TUBE_CORAL_BLOCK})
-            for (int deep : new int[] {255, 400}) {
-                Pool sea = new Pool(POOL - deep, POOL);
-                everywhere(4, world.resolve(reef.getDescriptionId() + deep), sea, 3, 3, (x, y, z) -> y <= POOL - 4 ? reef : null);
-            }
-    }
-
-    @Test void waterDugIntoDryLandHasADepth(@TempDir Path world) throws Exception {
-        int dry = Pool.dry();
-        everywhere(4, world.resolve("pool"), new Pool(POOL, dry), 3, 3, (x, y, z) -> sea(y, POOL - 4, POOL));
-        // Under a bridge, and next to a cube boundary: the ground was up in the cube above, where nothing was dug.
-        everywhere(4, world.resolve("canal"), new Pool(POOL, dry), 3, 4, (x, y, z) -> y == POOL + 4 ? Blocks.STONE_BRICKS : sea(y, POOL - 4, POOL));
-        everywhere(4, world.resolve("edge"), new Pool(64, dry), 3, 4, (x, y, z) -> sea(y, 58, 62));
-        // Dry land saved with no more than a house on it, and with a flooded cave under it, has none; no bytes are sent for it.
-        for (byte[] none : depths(world.resolve("house"), new Pool(POOL, dry), 2, 4, (x, y, z) -> y > POOL && y < POOL + 6 ? Blocks.BRICKS : y < 40 && y > 36 ? Blocks.WATER : sea(y, POOL, POOL)))
-            org.junit.jupiter.api.Assertions.assertNull(none);
-    }
-
-    /** From a generator that does not say how deep its water is, all of it goes by its voxels, in saved cubes as round them. */
-    @Test void depthsTheGeneratorDoesNotSayStayUnsaid(@TempDir Path world) throws Exception {
-        Pool silent = new Pool() {
-            @Override public void farColumn(int level, int x, int z, FarColumn out) { super.farColumn(level, x, z, out); out.depths = null; }
-            @Override public void farColumnCompact(int level, int x, int z, FarColumn out) { super.farColumnCompact(level, x, z, out); out.depths = null; }
-        };
-        for (byte[] none : depths(world, silent, 3, 3, (x, y, z) -> y == BED + 1 ? Blocks.SAND : null)) org.junit.jupiter.api.Assertions.assertNull(none);
-    }
-
-    /** One shaft sixty blocks and more down into a bed eight deep. */
-    @Test void aNarrowShaftDoesNotDarkenTheWaterRoundIt(@TempDir Path world) throws Exception {
-        byte[][] depths = depths(world, new Pool(), -14, 3, (x, y, z) -> x >= 4 && x < 8 && z >= 4 && z < 8 ? sea(y, -200, POOL) : sea(y, BED, POOL));
-        assertEquals(8, depths[4][0]);
-        for (int level = 1; level <= 3; level++) for (int cell = 0; cell < 256; cell++) {
-            int step = 1 << level, x = (cell & 15) * step, z = (cell >> 4) * step;
-            // At level 3 the shaft is a quarter of a voxel column.
-            int most = level == 3 && x == 0 && z == 0 ? 14 : x >= 4 && x < 8 && z >= 4 && z < 8 ? 255 : 8;
-            assertTrue((depths[level][cell] & 0xFF) >= 8 && (depths[level][cell] & 0xFF) <= most, "level " + level + ", voxel column " + cell + ": " + (depths[level][cell] & 0xFF));
-        }
+    /** Ice that came on open water since is no change to its depth. */
+    @Test void newIceKeepsTheDepth(@TempDir Path world) throws Exception {
+        for (int deep : new int[] {1, 3, 9, 25}) everywhere(deep, world.resolve("ice" + deep), new Pool(POOL - deep, POOL), 1, 3, (x, y, z) -> y == POOL ? Blocks.ICE : null);
     }
 
     /** A cube of ordinary sea saved as it was made, with what grows on its floor, changes nothing. */
     @Test void anUntouchedCubeOfSeaDoesNotStandOut(@TempDir Path world) throws Exception {
-        for (int round = 0; round < 3; round++) {
-            int deep = new int[] {3, 9, 25}[round], salt = round;
+        for (int round = 0; round < 12; round++) {
+            int deep = new int[] {3, 9, 25}[round % 3], salt = round;
             Pool sea = new Pool() {
                 @Override protected void ground(int x, int z, int[] out) {
                     out[0] = POOL - deep + (int) Math.round(Math.sin((x + salt) * 0.3) + Math.cos(z * 0.23));

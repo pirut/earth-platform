@@ -1750,8 +1750,7 @@ final class FarColumnMesh {
 
     /**
      * How deep a voxel column's water is under a face at {@code faceHeight}: as its column says, or as its voxels do
-     * where that is not known or is deeper than they can be wrong by, as where the ground was built on. Shallower it may
-     * be by any much: voxels of water stay water where ground was raised to less than three quarters of them.
+     * where that is not known or is further from the voxels than they can be wrong, as where the ground was built on.
      */
     private float waterDepth(int cell, int faceHeight) {
         int bedRow = scratch.waterBed[cell];
@@ -1759,7 +1758,7 @@ final class FarColumnMesh {
                 : Math.max(0.0F, (faceHeight - ((bedRow + 1) * voxel - job.drops()[cell])) * (1.0F / UNIT));
         byte[] depths = job.depths();
         int depth = depths == null ? 0 : depths[cell] & 0xFF;
-        return depth != 0 && depth - byVoxels <= v + 1 ? depth : byVoxels;
+        return depth != 0 && Math.abs(depth - byVoxels) <= v + 1 ? depth : byVoxels;
     }
 
     /** Vertex ARGB for merged water quads at any level, encoding water-column depth in alpha for plain mode. */

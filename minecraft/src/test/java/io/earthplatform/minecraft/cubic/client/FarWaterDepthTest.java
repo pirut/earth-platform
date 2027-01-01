@@ -365,18 +365,6 @@ class FarWaterDepthTest {
             assertNotEquals(voxels[0], floors(right, bottom, level)[0]);
             assertEquals(FarColumnMesh.waterDepthAlpha(2), shades(drawn, level)[0], "the shade still goes by the true depth");
         } finally { right.free(); far.free(); without.free(); drawn.free(); }
-        // A bed raised to two blocks under deep water leaves the voxels water, and its depth is known to the server alone.
-        for (int coarse = 1; coarse <= 4; coarse++) {
-            FarColumn deep = new Sea((x, z) -> 30).column(coarse, 0, 0), raised = new Sea((x, z) -> 30).column(coarse, 0, 0);
-            Arrays.fill(raised.depths, (byte) 2);
-            var cubes = new LongOpenHashSet(new long[] {CubeKey.pack(0, 200, 0)});
-            var before = FarMesher.build(job(coarse, 0, 0, deep, null, cubes, Integer.MAX_VALUE));
-            var after = FarMesher.build(job(coarse, 0, 0, raised, null, cubes, Integer.MAX_VALUE));
-            try {
-                assertEquals(FarColumnMesh.waterDepthAlpha(2), shades(after, coarse)[0], "level " + coarse);
-                assertArrayEquals(floors(before, deep.packet.bottom(), coarse), floors(after, deep.packet.bottom(), coarse), "the floor stays where its voxels are, and closed");
-            } finally { before.free(); after.free(); }
-        }
     }
 
     /** One blue for the whole of a flat sea costs one face, and shades run in whole blocks that only grow with depth. */
