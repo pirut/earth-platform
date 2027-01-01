@@ -8,6 +8,35 @@ Fields are loaded in the background, and ground waits two seconds for them at mo
 
 Cubes saved during a long outage, or over a square that kept failing, stay green.
 
+## Lines, patches and steps
+
+Near ground draws each field's lines along its long side, as drivers do: east to west or north to south, whichever the box round the whole field is longer in, never on a diagonal. A field that a field tile cuts is the exception: its direction comes from its number alone, whatever its shape. Every tile it is in, every session and every level then draws the same lines, and no tile beyond a column's own is ever read for them. The price is that some long cut fields have their rows across the short side, as some real farmers' fields do. Measured on 8 by 8 tiles (December 2026 data):
+
+| Where | Fields cut by a tile | All fields: longer than 2 to 1 and rows across |
+| --- | --- | --- |
+| Beauce | 21.6 % | 1.9 % |
+| Caen | 13.8 % | 0.7 % |
+| Flevoland | 18.1 % | 1.6 % |
+| Iowa | 16.1 % | 2.1 % |
+| Punjab | 2.8 % | 0.4 % |
+
+| Field | Lines |
+| --- | --- |
+| Wheat, rape, flax, beet, potatoes | pairs of wheel tracks (dirt path) every 20 blocks, and a ring of track 3 blocks in from the edge |
+| Stubble | a swath of straw (stripped oak wood) every 7 blocks, and the same ring |
+| Ploughed | furrows of terracotta, 2 blocks in 6 |
+| Grass, fallow | mown stripes of moss, 3 blocks in 10 |
+| Maize | none |
+
+Ploughed fields also have broad patches of another tone (terracotta), the same at every level. Coarse dirt is not used, because with `earth.coarseDirt=false` it becomes grass. The lines are only one block wide, so only near ground and the first far level draw them: a wider voxel would sample them into dashes. Ripe wheat has no patches: a younger crop would go on growing.
+
+Where a field's column stands above a neighbour, the dirt side of farmland, paths and grass shows under its top. Near ground handles it by what stands on that lower neighbour. Only the field data is asked: a step down to a road or a building keeps the field's own ground and shows its dirt side. On grassland steeper than a field's look allows (the limit at the end of this page), a step is left as it is.
+
+- **Something tall** (ripe wheat, maize, rape, a hedge): it stands before the side, so the column keeps its own ground and plant, and no line of another colour follows the step.
+- **Nothing tall** (a track or ring of track, the field's edge, stubble, root crops, flax, grass): the column's ground is a block whose sides match its top: stripped oak wood for wheat (wheat stands on farmland only, so the step is a row without it), oak planks for stubble and tracks, moss for everything else, with short grass on the root crops.
+
+From far off, the first far level keeps the field's own far block on every column, steps included, and so do saved and edited cubes. That level draws a block's real side, so on stubble, grass and fallow, whose far blocks are dirt path and grass, a step still shows that block's own dirt side. Wheat (oak planks), maize, rape, flax, beet and potatoes have blocks that look alike on all sides. The sides are shaded as any block's are.
+
 ## Which crops
 
 The shares for four regions come from public crop areas. The other regions are estimates.
@@ -52,7 +81,5 @@ The picture is computed from the textures, not taken in the game.
 ## Seen in the game
 
 Without a shader, near Caen (December 2026), ripe wheat measured RGB 165,146,75 up close, as computed, and 160,129,79 far off, which is oak planks' own colour: ΔE about 12, a visible curve where real blocks end. No ordinary block matches. The nearest vanilla top texture is stripped bamboo block (ΔE 8.4 to the measured near colour), and the far renderer counts it as a log, so it would draw wheat fields as trees. A match needs the far renderer to colour a voxel apart from its block (a per-look tint), which is an engine change.
-
-A one-block step inside a field shows as a brown line: it is the side of the higher row's farmland. Crops stand only on farmland, so covering the side would leave a row without crops.
 
 A field follows the slope of its hillside: none where the ground rises more than one block per block, along x and z summed, over 12 blocks each way.

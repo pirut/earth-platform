@@ -33,7 +33,7 @@ final class AhuTongarikiModel {
     static LandmarkModel whole() {
         Builder b = new Builder(-86, 86, 0, 15, -8, 20);
         int wall = b.matter(Matter.of(Blocks.POLISHED_BASALT, Blocks.POLISHED_DEEPSLATE, 1)), top = b.matter(Blocks.COBBLESTONE), ramp = b.matter(Matter.of(Blocks.ANDESITE, Blocks.POLISHED_ANDESITE, 1));
-        int tuff = b.matter(Matter.thin(Blocks.TUFF, Blocks.POLISHED_TUFF, 8, THICK)), shade = b.matter(Matter.thin(Blocks.DEEPSLATE, Blocks.POLISHED_TUFF, 14, THICK)), still = b.matter(Matter.thin(Blocks.TUFF, Blocks.POLISHED_TUFF, 1, THICK).from(1.5)), scoria = b.matter(Matter.thin(Blocks.RED_TERRACOTTA, Blocks.BRICKS, 40, THICK));
+        int tuff = b.matter(Matter.thin(Blocks.TUFF, Blocks.POLISHED_TUFF, 8, THICK)), shade = b.matter(Matter.thin(Blocks.COBBLESTONE, Blocks.POLISHED_TUFF, 14, THICK)), still = b.matter(Matter.thin(Blocks.TUFF, Blocks.POLISHED_TUFF, 1, THICK).from(1.5)), scoria = b.matter(Matter.thin(Blocks.RED_TERRACOTTA, Blocks.BRICKS, 40, THICK));
         // The wings, lower, then the platform and its cobbled ramp down towards the land.
         b.add(-86, 86, 0, 2, -4, 20, (x, y, z) -> y < Math.min(2, (17-z)*.22), (x, y, z) -> z < -2.5 ? wall : ramp);
         b.box(-49, 49, 0, TOP, -4.5, 4, top).box(-49, 49, 0, TOP, -4.5, -3, wall);
@@ -89,9 +89,9 @@ final class AhuTongarikiModel {
                 SCORIA = Matter.carved(Blocks.RED_TERRACOTTA.defaultBlockState(), Blocks.RED_TERRACOTTA);
         /** What stands out from the face, high side to the face: with its foot cut back, or its top. */
         private static final Matter JUTS = Matter.carved(stair(Blocks.TUFF_STAIRS, Half.TOP), Blocks.TUFF), SLOPES = Matter.carved(stair(Blocks.TUFF_STAIRS, Half.BOTTOM), Blocks.TUFF);
-        private static final Matter EYE = Matter.carved(stair(Blocks.COBBLED_DEEPSLATE_STAIRS, Half.TOP), Blocks.DEEPSLATE);
+        private static final Matter EYE = Matter.carved(stair(Blocks.TUFF_BRICK_STAIRS, Half.TOP), Blocks.TUFF_BRICKS);
         private static final Matter BROW = Matter.carved(slab(Blocks.TUFF_SLAB, SlabType.TOP), Blocks.TUFF), HANDS = Matter.carved(slab(Blocks.TUFF_SLAB, SlabType.BOTTOM), Blocks.TUFF),
-                LIPS = Matter.carved(slab(Blocks.COBBLED_DEEPSLATE_SLAB, SlabType.BOTTOM), Blocks.DEEPSLATE);
+                LIPS = Matter.carved(slab(Blocks.TUFF_BRICK_SLAB, SlabType.BOTTOM), Blocks.TUFF_BRICKS);
         private static final Matter[] ARMS = {arm(WallBlock.WEST_WALL), arm(WallBlock.EAST_WALL)};
 
         private static BlockState stair(Block block, Half half) { return block.defaultBlockState().setValue(StairBlock.FACING, Direction.NORTH).setValue(StairBlock.HALF, half); }

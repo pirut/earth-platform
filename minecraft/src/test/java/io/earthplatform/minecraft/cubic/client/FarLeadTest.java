@@ -76,14 +76,14 @@ class FarLeadTest {
         assertFalse(ahead.isEmpty());
         long key = ahead.iterator().nextLong();
         var constructor = Class.forName(FarRenderer.class.getName() + "$Column").getDeclaredConstructor(
-                long.class, int.class, LevelChunkSection[].class, char[].class, FarSurfacePacket.class, boolean.class);
+                long.class, int.class, LevelChunkSection[].class, char[].class, byte[].class, FarSurfacePacket.class, boolean.class);
         constructor.setAccessible(true);
         for (boolean previews : new boolean[]{false, true}) {
             var empty = plan(bx, bz, lead, key, null, previews);
             for (int state = 0; state < 3; state++) {
                 // Absent, real, and preview columns at the same lead-only key.
                 Object column = state == 0 ? null : constructor.newInstance(
-                        key, 0, new LevelChunkSection[0], new char[256], null, state == 2);
+                        key, 0, new LevelChunkSection[0], new char[256], null, null, state == 2);
                 var flying = plan(bx, bz, lead, key, column, previews);
                 var still = plan(bx, bz, null, key, column, previews);
                 String context = "state=" + state + ", previews=" + previews;

@@ -82,19 +82,24 @@ final class FarSmoothGround {
         FarSurfacePacket packet;
         int bottom;
         char[] drops;
+        byte[] depths;
+        boolean floors;
         boolean insideX = cx >= 0 && cx < 16, insideZ = cz >= 0 && cz < 16;
-        if (insideX && insideZ) { packet = job.packet(); sections = job.sections(); bottom = job.bottom(); drops = job.drops(); }
+        if (insideX && insideZ) { packet = job.packet(); sections = job.sections(); bottom = job.bottom(); drops = job.drops(); depths = job.depths(); floors = FarMesher.trueFloors(packet, sections, job.drawn(), depths); }
         else {
             Side side = insideX || insideZ ? (job.sides() == null ? null : job.sides()[side(cx, cz)])
                     : job.diagonals() == null ? null : job.diagonals()[(cz < 0 ? 0 : 2) + (cx < 0 ? 0 : 1)];
             if (side == null || side.sections() == null && side.packet() == null) return false;
             packet = side.packet(); sections = side.sections(); bottom = side.bottom(); drops = side.drops();
+            depths = side.depths(); floors = FarMesher.trueFloors(packet, sections, side.drawn(), depths);
         }
         // Trees are part of the surface, the textured levels' too.
         int x = cx & 15, z = cz & 15;
         int row = packet == null ? top(sections, x, z, true) : FarRunCandidates.top(packet, z * 16 + x, true);
         int at = cell(cx, cz);
         height[at] = (row + 1 + (bottom - job.bottom()) * 16) * voxel - drops[z * 16 + x];
+        int floor = floors ? FarMesher.floor(packet, drops, depths, z * 16 + x, row, voxel) : FarMesher.NO_FLOOR;
+        if (floor != FarMesher.NO_FLOOR) height[at] = floor + (bottom - job.bottom()) * 16 * voxel;
         BlockState top = row < 0 ? GROUND : packet != null ? packet.block(x, row, z) : sections[row >> 4].getBlockState(x, row & 15, z);
         Holder<Biome> holder = row < 0 ? null : packet != null ? packet.biome(x, z) : sections[row >> 4].getBiomes().get(x >> 2, (row & 15) >> 2, z >> 2);
         FarFaces.Face face = job.faces().face(top, Direction.UP);
@@ -217,7 +222,7 @@ final class FarSmoothGround {
         }
         int cx = best % CELLS - 1, cz = best / CELLS - 1, own = cz * 16 + cx;
         float surface = builder.surface[own];
-        int sky = Mth.clamp(15 - (int) (surface - height[best] / (float) UNIT), 0, 15);
+        int sky = Mth.clamp(15 - Math.round(surface - height[best] / (float) UNIT), 0, 15);
         Holder<Biome> holder = biome[best];
         int id = job.looks().id(job.faces(), state[best], Direction.UP, holder, job.textured());
         return (long) id << 8 | sky;

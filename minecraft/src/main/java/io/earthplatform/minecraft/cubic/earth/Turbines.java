@@ -72,7 +72,7 @@ final class Turbines {
         if (model == null) models.put(t.height()*POSES + pose, model = model(t.height(), pose));
         LandmarkModel whole = model;
         Landmarks made = new Landmarks(grid, sea, List.of(new Landmark("turbine", t.latitude(), t.longitude(), FACING, Landmark.Footing.MAST,
-                Math.hypot(whole.maxX(), Math.max(whole.maxZ(), -whole.minZ)) + 1, 0, 0, 0, () -> whole, (x, z) -> Math.hypot(x, z) < 3)));
+                Math.hypot(whole.maxX(), Math.max(whole.maxZ(), -whole.minZ)) + 1, 0, 0, 0, 0, () -> whole, (x, z) -> Math.hypot(x, z) < 3)));
         Landmarks raced = standing.putIfAbsent(t.id(), made);
         return raced == null ? made : raced;
     }
