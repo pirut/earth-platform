@@ -25,6 +25,12 @@ class FarWaterShaderTest {
         assertEquals(names(Pattern.compile("uniform \\w+ (\\w+);"), shaders), names(Pattern.compile("\"name\": \"(\\w+)\""), json));
     }
 
+    /** From low over the water all that sets far water off from the game's, the haze too, is held down by the rows of pixels there are for it ({@code FarWaterHorizonGlTest} draws it). */
+    @Test void fromLowDownTheWholeFarLookIsHeldDown() throws IOException {
+        String fsh = read("earthplatform_water.fsh");
+        for (String held : new String[] {"float farWater = mix(ramp * ramp * (3.0 - 2.0 * ramp) * hold, 1.0, overBlocks);", "* startMask * lowAir;", "* 0.65 * lowAir);"}) assertTrue(fsh.contains(held), held);
+    }
+
     /** Apart from the curve and the depth bias, it is the game's translucent shader, whose uniforms the game sets. */
     @Test void itTakesTheTranslucentShadersVertexFormat() throws IOException {
         String vertex = read("earthplatform_water.vsh");

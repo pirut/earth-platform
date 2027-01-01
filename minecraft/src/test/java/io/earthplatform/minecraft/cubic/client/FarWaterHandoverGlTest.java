@@ -41,6 +41,7 @@ class FarWaterHandoverGlTest {
     private static long window;
 
     @BeforeAll static void open() {
+        far = near = 0;
         assertTrue(GLFW.glfwInit());
         GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);
         GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR, 3);
@@ -60,7 +61,7 @@ class FarWaterHandoverGlTest {
         GLFW.glfwTerminate();
     }
 
-    private static String source(String name) throws IOException {
+    static String source(String name) throws IOException {
         try (InputStream in = FarWaterHandoverGlTest.class.getResourceAsStream("/assets/earthplatform/shaders/core/" + name)) {
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
@@ -166,7 +167,7 @@ class FarWaterHandoverGlTest {
         return step;
     }
 
-    /** At the edge the water matches near water; well beyond it, unless {@code beyond} is null, it has taken on the sky. */
+    /** At the edge the water matches near water; well beyond it, unless seen from so low that it is all in a few rows of pixels, it has taken on the sky. */
     private static void edge(float up, int alpha, String name) throws IOException { edge(up, 128, alpha, 4, name); }
 
     private static void edge(float up, float reach, int alpha, int most, String name) throws IOException {
@@ -189,7 +190,7 @@ class FarWaterHandoverGlTest {
                     + "%d/255 in %d pixels at the edge, %d/255 in %d pixels well beyond%n", NAMES[b], up, alpha, worst, edge, farthest, outer);
             assertTrue(edge > 500 && outer > 500, "both distances show");
             assertTrue(worst <= most, NAMES[b] + " water steps by " + worst + " at the edge");
-            assertTrue(farthest > 20, "far out the water still takes on the sky");
+            if (up >= 40) assertTrue(farthest > 20, "far out the water still takes on the sky");
         }
     }
 
@@ -220,6 +221,22 @@ class FarWaterHandoverGlTest {
         System.out.printf("FAR_WATER_HANDOVER %.0f up: under the camera %.0f,%.0f,%.0f, at %.0f blocks %.0f,%.0f,%.0f%n",
                 up, middle[0], middle[1], middle[2], 2 * reach, rim[0], rim[1], rim[2]);
         for (int c = 0; c < 3; c++) assertEquals(rim[c], middle[c], 8, "a patch of other water follows the camera");
+    }
+
+    /** Over a bright bank from a height no blocks' water reaches up to: a gray-green disc of near water's look lay under the camera in turquoise. */
+    @Test void noDiscLiesUnderTheCameraOverABank() throws IOException {
+        float reach = 192;
+        Matrix4f view = view(90);
+        for (float up : new float[] {150, 200, 288}) {
+            float[] across = across(view, up);
+            ByteBuffer pixels = frame(view, up, reach, false, BEDS[1], ALPHA);
+            float edge = 0;
+            for (float a : across) edge = Math.max(edge, a);
+            double[] middle = mean(pixels, across, 0, 40), rim = mean(pixels, across, edge - 30, edge);
+            System.out.printf("FAR_WATER_HANDOVER %.0f up over a bank: under the camera %.0f,%.0f,%.0f, at %.0f blocks %.0f,%.0f,%.0f%n",
+                    up, middle[0], middle[1], middle[2], edge, rim[0], rim[1], rim[2]);
+            for (int c = 0; c < 3; c++) assertEquals(rim[c], middle[c], 10, "a disc follows the camera");
+        }
     }
 
     private static double[] mean(ByteBuffer pixels, float[] across, float from, float to) {
@@ -292,7 +309,7 @@ class FarWaterHandoverGlTest {
         if (at >= 0) GL20C.glVertexAttrib3f(at, 0, 1, 0);
     }
 
-    private static void set(int program, String name, float... v) {
+    static void set(int program, String name, float... v) {
         int at = GL20C.glGetUniformLocation(program, name);
         if (at < 0) return;
         if (v.length == 1) GL20C.glUniform1f(at, v[0]);
@@ -300,12 +317,12 @@ class FarWaterHandoverGlTest {
         else GL20C.glUniform4f(at, v[0], v[1], v[2], v[3]);
     }
 
-    private static void matrix(int program, String name, Matrix4f m) {
+    static void matrix(int program, String name, Matrix4f m) {
         GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(program, name), false, m.get(BufferUtils.createFloatBuffer(16)));
     }
 
     /** Triangles on the water's plane, {@code up} below the camera, between two circles round its foot. */
-    private static float[] ring(float inner, float outer, float up) {
+    static float[] ring(float inner, float outer, float up) {
         int sides = 360;
         float[] out = new float[sides * 18];
         for (int i = 0, at = 0; i < sides; i++) {
@@ -320,20 +337,20 @@ class FarWaterHandoverGlTest {
         return out;
     }
 
-    private static int buffer(float[] data) {
+    static int buffer(float[] data) {
         int buffer = GL15C.glGenBuffers();
         GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, buffer);
         GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, data, GL15C.GL_STATIC_DRAW);
         return buffer;
     }
 
-    private static void attribute(int at, int buffer) {
+    static void attribute(int at, int buffer) {
         GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, buffer);
         GL20C.glEnableVertexAttribArray(at);
         GL20C.glVertexAttribPointer(at, 3, GL11C.GL_FLOAT, false, 0, 0);
     }
 
-    private static int texture(int width, int height, int[] texel) {
+    static int texture(int width, int height, int[] texel) {
         int texture = GL11C.glGenTextures();
         GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, texture);
         ByteBuffer data = null;
