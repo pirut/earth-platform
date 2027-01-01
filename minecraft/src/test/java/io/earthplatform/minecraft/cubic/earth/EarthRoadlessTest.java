@@ -294,15 +294,19 @@ class EarthRoadlessTest {
 
     /** Worlds older than the lakes' levels have none to read, with shore v2 and the roads off as without. */
     @Test void docksAskNoLakeLevelsOfAnOlderHydrology() throws Exception {
-        try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> x > 0 ? -3 : Math.abs(z) < 14 ? 4 : 6,
-                (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > 0 || Math.abs(z) < 14 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP)) {
+        // Between the samples the sea is told on, so that the canal is asked for its level.
+        int[] row = {0};
+        try (var world = new EarthShorelineTest.SyntheticWorld((x, z) -> x > 0 ? -3 : Math.abs(z - row[0]) < 14 && x > -900 ? 4 : 6,
+                (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > 0 || Math.abs(z - row[0]) < 14 && x > -900 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP)) {
+            row[0] = -Math.floorMod(world.homeZ, EarthDocks.SAMPLE);
             EarthGenerator roadless = earth(world, RoadFixture.map(folder, piece(world, "bridge", "motorway", -2000, -1900, 0)));
-            roadless.enableHydrologyV2();
+            roadless.enableHydrologyV3();
             roadless.enableShoreV2();
+            assertTrue(roadless.dockWorld().level(world.homeX - 600, world.homeZ + row[0]) < EarthDocks.HELD / 2, "no lake has a level of its own");
             int[] at = new int[2];
-            for (int level = 0; level <= 3; level++) for (int x = -600; x < 0; x += 20) {
-                roadless.farGround(level, world.homeX + x, world.homeZ, at);
-                assertTrue(at[1] >= EarthGenerator.SEA && at[0] < at[1], "water at " + x + ", level " + level);
+            for (int level = 0; level <= 3; level++) for (int x = -600; x < -20; x += 20) {
+                roadless.farGround(level, world.homeX + x, world.homeZ + row[0], at);
+                assertEquals(EarthGenerator.SEA, at[1], "the harbour's water at " + x + ", level " + level);
             }
         }
     }

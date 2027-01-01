@@ -320,6 +320,23 @@ class EarthDocksTest {
         }
     }
 
+    /** The bridge may lie farther out on the way to the lake. Over another canal, or over one that is only a way round, it parted nothing. */
+    @Test
+    void aBridgeFartherOutOpensALakeOnlyOnItsWay() {
+        for (int row : new int[] {0, 500, 1000, 1030}) {
+            EarthDocks past = new EarthDocks(world((x, z) -> x >= 0 || x >= -800 && z >= row && z < row + 40 ? WET : TOWN,
+                    (x, z) -> x < -400 ? EarthDocks.HELD + 2 : 2, (x, z) -> 6, (x, z) -> x < -100 && x >= -120));
+            // Another canal from the sea, 50 blocks beside the first; in the second world it meets the first before the lake.
+            for (int x = -401; x > -620; x -= 3) assertEquals(0, past.opened(x, row + 20), "at " + x + ", row " + row);
+            for (boolean meets : new boolean[] {false, true}) {
+                EarthDocks beside = new EarthDocks(world((x, z) -> x >= 0 || x >= -800 && z >= row && z < row + 40 || x >= -300 && z >= row + 90 && z < row + 130
+                        || meets && x >= -300 && x < -260 && z >= row && z < row + 130 ? WET : TOWN,
+                        (x, z) -> x < -400 ? EarthDocks.HELD + 2 : 2, (x, z) -> 6, (x, z) -> z >= row + 90 && x < -100 && x >= -120));
+                for (int x = -401; x > -620; x -= 3) assertEquals(FREE, beside.opened(x, row + 20), "meets " + meets + ", at " + x + ", row " + row);
+            }
+        }
+    }
+
     /** More than the tide's height over the sea, or under it, a lake is a river's or a polder's and no bridge parted it. */
     @Test
     void aBridgeOpensNoHighLakeAndNoPolder() {
