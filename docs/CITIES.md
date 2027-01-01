@@ -44,7 +44,7 @@ Its distant skyline (far levels 4–8 and quick previews) uses measured building
 
 `CitySkylineBench` in the tests draws these pictures and compares the skyline with the mapped buildings of eleven cities.
 
-Its streets are level across, climb in half blocks and are as wide as their class and the houses beside them allow. Paving meets the doorsteps and the ends of bridges, which are those of `horizon-v3`. Town centres are paved from front to front: dark setts with lighter pavements in the old towns of continental Europe, brick carriageways in the Netherlands, Belgium and northern Germany, asphalt with pavements elsewhere. Mapped parks and lawns stay green, and so do the gardens of suburbs. [The rules](ROAD-DESIGN.md#streets-v4) are in the road design notes. In these drawings, cut off a storey above the street, `horizon-v3` is on the left and `streets-v4` on the right.
+Its streets are level across, climb in half blocks and are as wide as their class and the houses beside them allow. Paving meets the doorsteps and the ends of bridges, which are those of `horizon-v3`. Town centres are paved from front to front: dark setts with lighter pavements in the old towns of continental Europe, brick carriageways in the Netherlands, Belgium and northern Germany, asphalt with pavements elsewhere. Pavements are of one stone from the kerb to the fronts, with a street tree in its pit now and then. Mapped parks and lawns stay green. Ports, rail yards and car parks are paved, and the tracks of a yard are laid where the map has them. In suburbs each house has its own yard, a lawn or, in a dry climate, mostly bare warm ground with a few desert plants, with a drive, a path to the door and a band of stone along the walls. [The rules](ROAD-DESIGN.md#streets-v4) are in the road design notes. In these drawings, cut off a storey above the street, `horizon-v3` is on the left and `streets-v4` on the right.
 
 ![The centre of Sydney with the old and the new streets](images/streets-sydney.jpg)
 
@@ -52,7 +52,11 @@ Its streets are level across, climb in half blocks and are as wide as their clas
 
 ![Edam with the old and the new streets](images/streets-edam.jpg)
 
-`CityStreetsBench` in the tests draws these and measures the streets.
+`CityStreetsBench` in the tests draws these and measures the streets. `CityGroundBench` does the same for what lies between the houses. Here the ground is as it was above, and with plots below:
+
+![Lower Manhattan, its pavements unbroken and with street trees](images/plots-lower-manhattan.jpg)
+
+![Levittown, with a lawn, a drive and a path for each house](images/plots-levittown.jpg)
 
 ### Roofs
 
