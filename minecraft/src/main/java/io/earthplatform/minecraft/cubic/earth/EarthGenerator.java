@@ -1137,9 +1137,12 @@ public class EarthGenerator extends SurfaceGenerator {
     private static int pixelY(double latitude, int zoom) { return Mth.floor(MercatorGrid.UNIT.pixelY(MercatorGrid.UNIT.blockZ(new GeoPoint(latitude, 0)), zoom)); }
 
     /** Whether the land cover has no data at a point only because its server refused the file. */
-    private boolean refused(double latitude, double longitude) {
+    private boolean refused(double latitude, double longitude) { return refused(latitude, longitude, WATER_OVERVIEW); }
+
+    /** The same, asked of the overview that was read, so that nothing more is fetched for it. */
+    private boolean refused(double latitude, double longitude, int overview) {
         try {
-            cover.certainCode(latitude, longitude, WATER_OVERVIEW);
+            cover.certainCode(latitude, longitude, overview);
             return false;
         } catch (RefusedDataException refused) {
             if (Thread.currentThread().isInterrupted()) throw refused;
@@ -1148,7 +1151,8 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** The file of the land cover a point lies in. */
-    private static long coverFile(GeoPoint point) { return Math.floorDiv((long) Math.floor(point.latitude()), WorldCoverSource.SQUARE) * 1000L + Math.floorDiv((long) Math.floor(point.longitude()), WorldCoverSource.SQUARE); }
+    private static long coverFile(GeoPoint point) { return coverFile(point.latitude(), point.longitude()); }
+    private static long coverFile(double latitude, double longitude) { return Math.floorDiv((long) Math.floor(latitude), WorldCoverSource.SQUARE) * 1000L + Math.floorDiv((long) Math.floor(longitude), WorldCoverSource.SQUARE); }
 
     /** {@link #mapArrivals} in worlds pinned to the sea's floor, whose surveys of water cells are made anew once a refused file has come. Always 0 in others: they keep what a refusal made. */
     int floorArrivals() { return seaFloor == null ? 0 : mapArrivals.getAsInt(); }
@@ -4366,10 +4370,10 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final int FLOOD_PLAIN_RAIN = 300, BARE_TROPICS_RAIN = 700;
 
     /**
-     * A cell's wild cover with a vote for open bare ground and with none; how many points are green lowland, which scrub is not,
+     * A cell's wild cover with a vote for open bare ground and with none, and with one but none for fields; how many points are green lowland, which scrub is not,
      * and how high the middle one of them lies, and the same of the fields; and how high the cell itself lies, without roofs.
      */
-    private record WildCell(int open, int green, int greens, float greenHeight, int fields, float fieldHeight, float ground) {}
+    private record WildCell(int open, int green, int unfarmed, int greens, float greenHeight, int fields, float fieldHeight, float ground) {}
     private final HydroCache<Shared<WildCell>> wildCells = new HydroCache<>(1 << 16, age);
     private final ConcurrentHashMap<Long, CompletableFuture<Shared<WildCell>>> wildCellsInFlight = new ConcurrentHashMap<>();
 
@@ -4391,7 +4395,7 @@ public class EarthGenerator extends SurfaceGenerator {
         int size = Math.max(WILD_CELL, voxel);
         double fx = townCellX(x, z, size), fz = townCellZ(x, z, size);
         int ix = Mth.floor(fx), iz = Mth.floor(fz);
-        double tx = fx - ix, tz = fz - iz, most = -1;
+        double tx = fx - ix, tz = fz - iz;
         ClimateZone zone = local.zone();
         boolean hot = zone == ClimateZone.HOT_DESERT || zone == ClimateZone.HOT_STEPPE
                 || zone == ClimateZone.TROPICAL_DRY && local.rain() < BARE_TROPICS_RAIN;
@@ -4399,15 +4403,14 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean arid = hot || zone == ClimateZone.COLD_DESERT || zone == ClimateZone.COLD_STEPPE;
         int eco = ecoregion(x, z), biome = eco == 0 ? Ecoregions.NONE : Ecoregions.get().biome(eco);
         boolean parched = hot && local.rain() < FLOOD_PLAIN_RAIN;
-        int[] codes = new int[4];
-        double[] shares = new double[4];
+        int[] codes = new int[4], unfarmed = new int[4];
         double valley = 0, rise = 0;
         for (int k = 0; k < 4; k++) {
-            WildCell cell = wildCell(ix + (k & 1), iz + (k >> 1), size, voxel);
+            WildCell cell = wildCell(ix + (k & 1), iz + (k >> 1), size, voxel, chunkOf(x, z, voxel));
             codes[k] = arid ? cell.open : cell.green;
-            double share = ((k & 1) == 0 ? 1 - tx : tx) * (k < 2 ? 1 - tz : tz);
-            for (int j = 0; j <= k; j++) if (codes[j] == codes[k]) { shares[j] += share; break; }
+            unfarmed[k] = cell.unfarmed;
             if (!parched) continue;
+            double share = share(k, tx, tz);
             boolean marshland = biome == Ecoregions.FLOODED_GRASSLAND && cell.greens >= VALLEY_POINTS;
             if (!marshland && cell.fields < FIELD_POINTS) continue;
             valley += share;
@@ -4422,10 +4425,10 @@ public class EarthGenerator extends SurfaceGenerator {
             if (rise > DESERT_RISE) return WorldCoverSource.BARE;
             farmed = rise >= -DESERT_RISE;
         }
-        int code = WorldCoverSource.NO_DATA;
-        for (int k = 0; k < 4; k++) if (shares[k] > most) { most = shares[k]; code = codes[k]; }
-        // A farm or two far out in the desert, the only land mapped round a town, do not make it one: fields go by the same points and heights.
-        if (code == WorldCoverSource.CROPLAND && parched && !farmed) return WorldCoverSource.BARE;
+        int code = most(codes, tx, tz, -1);
+        // A farm or two far out in the desert do not make a town one: fields go by the same points and heights. Then it is
+        // what else lies round it, and sand where nothing does.
+        if (code == WorldCoverSource.CROPLAND && parched && !farmed && (code = most(unfarmed, tx, tz, WorldCoverSource.NO_DATA)) == WorldCoverSource.NO_DATA) return WorldCoverSource.BARE;
         if (code == WorldCoverSource.BARE || code == WorldCoverSource.CROPLAND) return code;
         // Mangroves stand at the water and sawgrass at the marsh, not wherever a town among them lies low: nor where nothing
         // but them is mapped round it, and the climate would fill it in.
@@ -4435,16 +4438,28 @@ public class EarthGenerator extends SurfaceGenerator {
         return code;
     }
 
+    /** How much the k-th of the four cells round a column counts, by how far into them it lies. */
+    private static double share(int k, double tx, double tz) { return ((k & 1) == 0 ? 1 - tx : tx) * (k < 2 ? 1 - tz : tz); }
+
+    /** Of four cells' codes the one that counts for most at a column; one code has no vote unless there is no other. */
+    private static int most(int[] codes, double tx, double tz, int voteless) {
+        double[] shares = new double[4];
+        int most = 0;
+        for (int k = 0; k < 4; k++) for (int j = 0; j <= k; j++) if (codes[j] == codes[k]) { shares[j] += share(k, tx, tz); break; }
+        for (int k = 1; k < 4; k++) if (codes[k] != voteless && (codes[most] == voteless || shares[k] > shares[most])) most = k;
+        return codes[most];
+    }
+
     /** The most trees any cover {@link #wildTown} may give a column can roll, as {@link #treeRolls}: it asks no climate. */
     private int wildTownRolls(int x, int z, int ground) {
         int ix = Mth.floor(townCellX(x, z, WILD_CELL)), iz = Mth.floor(townCellZ(x, z, WILD_CELL));
         int most = Math.max(treeRolls(PARKLAND, ground, x, z), treeRolls(FLOOD_PLAIN, ground, x, z));
         for (int k = 0; k < 4; k++) {
-            WildCell cell = wildCell(ix + (k & 1), iz + (k >> 1), WILD_CELL, 1);
+            WildCell cell = wildCell(ix + (k & 1), iz + (k >> 1), WILD_CELL, 1, chunkOf(x, z, 1));
             int open = treeRolls(cell.open, ground, x, z), green = treeRolls(cell.green, ground, x, z);
             // Where no point has a vote the climate fills the town in, with anything.
             if (open < 0 || green < 0) return -1;
-            most = Math.max(most, Math.max(open, green));
+            most = Math.max(most, Math.max(Math.max(open, green), treeRolls(cell.unfarmed, ground, x, z)));
         }
         return most;
     }
@@ -4462,13 +4477,13 @@ public class EarthGenerator extends SurfaceGenerator {
         int ix = Mth.floor(fx), iz = Mth.floor(fz);
         double tx = fx - ix, tz = fz - iz, share = 0;
         for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++)
-            if (marshCell(ix + i, iz + j, size, voxel, orWater)) share += (i == 0 ? 1 - tx : tx) * (j == 0 ? 1 - tz : tz);
+            if (marshCell(ix + i, iz + j, size, voxel, orWater, chunkOf(x, z, voxel))) share += (i == 0 ? 1 - tx : tx) * (j == 0 ? 1 - tz : tz);
         return share > 0.5;
     }
 
-    private boolean marshCell(int cx, int cz, int size, int voxel, boolean orWater) {
+    private boolean marshCell(int cx, int cz, int size, int voxel, boolean orWater, long chunk) {
         long key = townKey(cx, cz, voxel) ^ (orWater ? 1L << 61 : 0);
-        return townCell(marshCells, marshCellsInFlight, key, () -> {
+        return townCell(marshCells, marshCellsInFlight, key, chunk, () -> {
             int x = Mth.floor((cx + 0.5) * size), z = Mth.floor((cz + 0.5) * size);
             TownCover land = new TownCover();
             for (int reach = 0; reach <= 108; reach += 36) for (int k = 0; k < (reach == 0 ? 1 : 8); k++) {
@@ -4490,11 +4505,16 @@ public class EarthGenerator extends SurfaceGenerator {
      * thread never waits for one, not even for one that another thread is making: its cover and heights reach kilometres past
      * the column, so it is told to ask again while another thread makes it.
      */
-    private <V> V townCell(HydroCache<Shared<V>> cells, ConcurrentHashMap<Long, CompletableFuture<Shared<V>>> flights, long key, Supplier<V> make) {
+    private <V> V townCell(HydroCache<Shared<V>> cells, ConcurrentHashMap<Long, CompletableFuture<Shared<V>>> flights, long key, long chunk, Supplier<V> make) {
         Shared<V> known = cells.get(key);
         if (usable(known)) return known.value;
         int made = age();
-        if (!"Server thread".equals(Thread.currentThread().getName())) return shared(cells, flights, key, made, make).value;
+        if (!"Server thread".equals(Thread.currentThread().getName())) {
+            if (chunk == FAR) return shared(cells, flights, key, made, make).value;
+            townsHeld.compute(chunk, (at, held) -> held == null ? new Held(1, System.nanoTime()) : new Held(held.threads + 1, held.since));
+            try { return shared(cells, flights, key, made, make).value; }
+            finally { townsHeld.compute(chunk, (at, held) -> held == null || held.threads == 1 ? null : new Held(held.threads - 1, held.since)); }
+        }
         int level = previewing.get()[0];
         if (!flights.containsKey(flight(key, made))) Thread.ofVirtual().start(() -> {
             previewing(level);
@@ -4504,23 +4524,46 @@ public class EarthGenerator extends SurfaceGenerator {
         throw new MissingTerrainException("The wild land round a town is not loaded yet");
     }
 
-    /** The land cover as a town's cell reads it, which notes where it has no data only because a file was refused: asked once for each file. */
+    /** The threads making or awaiting town cells for a chunk column, and since when, by {@link System#nanoTime}. */
+    private record Held(int threads, long since) {}
+    private final ConcurrentHashMap<Long, Held> townsHeld = new ConcurrentHashMap<>();
+    /** How long the server thread bears with a town cell of a column it waits for: most are made in far less. */
+    private static final long TOWN_PATIENCE = 5_000_000;
+    /** No chunk column: that of a voxel wider than a block, which nothing near waits for. */
+    private static final long FAR = Long.MIN_VALUE;
+    private static long chunkOf(int x, int z, int voxel) { return voxel > 1 ? FAR : (long) (x >> 4) << 32 | (z >> 4) & 0xFFFFFFFFL; }
+
+    /**
+     * The land cover as a town's cell reads it, which notes where it has no data only because a file was refused, or where the
+     * waterline may run otherwise for want of the next file, whose pixels shore v2 blurs with it. Asked once for each file.
+     */
     private final class TownCover {
         private final int asOf = cover.arrivalCounter().getAsInt();
-        private long asked = Long.MIN_VALUE;
+        private final it.unimi.dsi.fastutil.longs.LongArraySet asked = new it.unimi.dsi.fastutil.longs.LongArraySet(4);
 
         int at(double x, double z, int voxel) {
             int code = cover(x, z, voxel);
-            if (code != WorldCoverSource.NO_DATA) return code;
             // This thread may remember it from before the file came.
-            code = water(coverAt(x, z, voxel));
-            if (code != WorldCoverSource.NO_DATA) return code;
-            // The pixel it was read from, which may lie in the next file.
-            GeoPoint point = warpedCoverPoint(x, z, voxel);
-            if (point == null || asked == (asked = coverFile(point))) return code;
-            // It may have come since it was read.
-            if (refused(point.latitude(), point.longitude()) || cover.arrivalCounter().getAsInt() != asOf) lacksCover(asOf);
+            if (code == WorldCoverSource.NO_DATA) code = water(coverAt(x, z, voxel));
+            int overview;
+            if (code == WorldCoverSource.NO_DATA && warpedCoverPoint(x, z, voxel) instanceof GeoPoint read)
+                ask(read.latitude(), read.longitude(), coverOverview(x, z, voxel));
+            if (shoreV2(voxel) == null || (overview = coverOverview(x, z, voxel)) > EarthShoreV2.WET_OVERVIEW || whole(x, z, voxel)) return code;
+            if (!(grid.tryGeographic(x + 0.5, z + 0.5) instanceof GeoPoint point)) return code;
+            double reach = (double) (EarthShoreV2.EVEN << overview) / WorldCoverSource.PIXELS_PER_DEGREE;
+            for (int k = 0; k < 4; k++) ask(Mth.clamp(point.latitude() + ((k & 1) == 0 ? -reach : reach), -90, 90), point.longitude() + (k < 2 ? -reach : reach), overview);
             return code;
+        }
+
+        /** Whether the cover was told from one kind of land all round, and no waterline was looked for. */
+        private boolean whole(double x, double z, int voxel) {
+            int ix = (int) x, iz = (int) z;
+            return ix == x && iz == z && cellCover(coverMemo(), ix, iz, voxel) >= 0;
+        }
+
+        private void ask(double latitude, double longitude, int overview) {
+            // It may have come since it was read.
+            if (asked.add(coverFile(latitude, longitude)) && (refused(latitude, longitude, overview) || cover.arrivalCounter().getAsInt() != asOf)) lacksCover(asOf);
         }
     }
 
@@ -4529,15 +4572,15 @@ public class EarthGenerator extends SurfaceGenerator {
      * for more, so that no single park or lawn decides. Marsh has no vote: it lies where it is mapped. Two answers, as the
      * cell knows no climate: with a vote for bare ground that lies open, not among buildings, and without.
      */
-    private WildCell wildCell(int cx, int cz, int size, int voxel) {
+    private WildCell wildCell(int cx, int cz, int size, int voxel, long chunk) {
         int read = Math.max(16, voxel);
-        return townCell(wildCells, wildCellsInFlight, townKey(cx, cz, read), () -> {
+        return townCell(wildCells, wildCellsInFlight, townKey(cx, cz, read), chunk, () -> {
             double x = (cx + 0.5) * size, z = (cz + 0.5) * size;
             TownCover land = new TownCover();
             int[] with = new int[256], without = new int[256];
             double[] lowland = new double[WILD_RINGS.length * 16], field = new double[WILD_RINGS.length * 8];
             int lows = 0, fields = 0;
-            int open = WorldCoverSource.NO_DATA, green = WorldCoverSource.NO_DATA;
+            int open = WorldCoverSource.NO_DATA, unfarmed = WorldCoverSource.NO_DATA, green = WorldCoverSource.NO_DATA;
             // The tiles as they are: no roofs stand where the map shows green land, and working out the ground under a town
             // for every cell the far terrain reaches would cost more than all else here.
             GlobalElevation dem = survey(FAR_ZOOM);
@@ -4557,6 +4600,7 @@ public class EarthGenerator extends SurfaceGenerator {
                     // A town in the woods becomes open parkland, as in wild().
                     if (code == WorldCoverSource.TREE_COVER) code = PARKLAND;
                     if ((with[code] += WILD_WEIGHTS[ring]) > with[open]) open = code;
+                    if (code != WorldCoverSource.CROPLAND && with[code] > with[unfarmed]) unfarmed = code;
                     if (bare) continue;
                     if ((without[code] += WILD_WEIGHTS[ring]) > without[green]) green = code;
                     if (code == WorldCoverSource.SHRUBLAND) continue;
@@ -4578,7 +4622,7 @@ public class EarthGenerator extends SurfaceGenerator {
                         lowland[lows++] = (ring < VALLEY_RINGS ? dem : survey(WIDE_ZOOM)).metres(px, pz);
                 }
             }
-            return new WildCell(open, green, lows, middle(lowland, lows), fields, middle(field, fields), (float) lowGround(dem, x, z));
+            return new WildCell(open, green, unfarmed, lows, middle(lowland, lows), fields, middle(field, fields), (float) lowGround(dem, x, z));
         });
     }
 
@@ -8074,17 +8118,18 @@ public class EarthGenerator extends SurfaceGenerator {
     /**
      * With fields, what another thread is making for a column may wait up to {@link FieldRules#PATIENCE} for each square
      * it loads, and the server thread must not wait with it: it is told to ask again, unless every square under the column
-     * and the columns beside it that it reads is in memory. Those that are not are set loading. Nor may it wait where the
-     * other may be making the land round a town ({@link #townCell}), which can read kilometres of cover and heights.
+     * and the columns beside it that it reads is in memory. Those that are not are set loading. Nor does it wait on while
+     * the other is held up by a cell of the land round a town ({@link #townCell}), which may read kilometres of cover and
+     * heights: this is asked again every few milliseconds of the wait, so also where the other comes to such a cell later.
      */
     @Override protected void joining(int chunkX, int chunkZ) {
+        if (!"Server thread".equals(Thread.currentThread().getName())) return;
         FieldRules rules = fields;
-        boolean towns = cover != null && (roads != null || reliefV3);
-        if (rules == null && !towns || !"Server thread".equals(Thread.currentThread().getName())) return;
         if (rules != null && !rules.ready((chunkX << 4) - 1, (chunkZ << 4) - 1, 18)) {
             throw new MissingTerrainException("Field shapes here are not loaded yet");
         }
-        if (towns) throw new MissingTerrainException("The ground here is still being made");
+        Held held = townsHeld.get((long) chunkX << 32 | chunkZ & 0xFFFFFFFFL);
+        if (held != null && System.nanoTime() - held.since > TOWN_PATIENCE) throw new MissingTerrainException("The wild land round a town is not loaded yet");
     }
 
     @Override protected boolean farWithout(RuntimeException failure) {

@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -268,6 +269,17 @@ class WildTownTest {
         });
     }
 
+    /** Each cell has one point on fields and one on scrub: too few fields for a farm, and the scrub is what is left. */
+    @Test void whereFieldsAreTooFewATownIsWhatElseLiesRoundIt() throws Exception {
+        List<List<BlockState>> made = new ArrayList<>();
+        for (boolean fields : new boolean[] {true, false})
+            worlds(RIYADH, ClimateSource.BWH, 26, 35, 90, (x, z) -> 600, (x, z) -> x > 7000 && fields ? CROP : x < -7000 ? SHRUB : TOWN, (old, wild, v3, x, z) -> {
+                assertTrue(mostOver(wild, x, z, 200, 10) <= 0, "the bound the trees are planted by");
+                made.add(tops(wild, x, z));
+            });
+        assertEquals(made.get(1), made.get(0), "as without the fields");
+    }
+
     @Test void aTownALittleOverItsFieldsKeepsThem() throws Exception {
         worlds(RIYADH, ClimateSource.BWH, 26, 35, 90, (x, z) -> x < -700 ? 600 : 615, (x, z) -> x < -700 ? CROP : TOWN,
                 (old, wild, v3, x, z) -> assertEquals(0, share(wild, 0, x, z, 300, Blocks.SAND, Blocks.RED_SAND)));
@@ -280,20 +292,32 @@ class WildTownTest {
      * that one until told to give it.
      */
     private void besideARefusedFile(boolean sea, Late use) throws Exception {
-        double lat = 24.68, lon = 47.98, next = 48.02;
-        DoubleBinaryOperator flat = (x, z) -> 600;
+        besideARefusedFile(24.68, 48, 600, (x, z) -> x < 0 ? TOWN : CROP, sea, use);
+    }
+
+    /** How many requests for land cover the last such world sent. */
+    private final AtomicInteger coverAsked = new AtomicInteger();
+
+    /** @param edge the meridian the refused file begins at; the map is by blocks east of it, and the world's home lies two hundredths of a degree west */
+    private void besideARefusedFile(double lat, int edge, double height, IntBinaryOperator map, boolean sea, Late use) throws Exception {
+        double lon = edge - 0.02, next = edge + 0.02;
+        DoubleBinaryOperator flat = (x, z) -> height;
+        var grid = io.earthplatform.geography.globe.GlobeProjection.of(EarthSettings.at(lat, lon).projection(), EarthSettings.at(lat, lon).metresPerBlock());
+        int home = (int) Math.floor(grid.toBlock(lat, lon)[0]), border = (int) Math.round(grid.toBlock(lat, edge)[0]), other = (int) Math.floor(grid.toBlock(lat, next)[0]);
+        String file = String.format("%c%03d", edge < 0 ? 'W' : 'E', Math.abs(edge));
         HttpServer chelsa = EarthForestPlacementTest.chelsa((int) Math.round((273.15 + 26) * 10), (int) Math.round((273.15 + 35) * 10), 900, ClimateSource.BWH);
         var roads = RoadFixture.map(folder, new Object[] {"", "motorway", lat + 0.03, lon, lat + 0.03, lon + 0.001});
         var refused = new AtomicBoolean(true);
         var gate = LocalServers.create();
-        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, lat, lon, flat, (x, z) -> TOWN);
-             var fields = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, lat, next, flat, (x, z) -> CROP);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, lat, lon, flat, (x, z) -> map.applyAsInt(x + home - border, z));
+             var fields = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, lat, next, flat, (x, z) -> map.applyAsInt(x + other - border, z));
              var client = java.net.http.HttpClient.newHttpClient();
              var climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10))) {
             gate.createContext("/", exchange -> {
                 try (exchange) {
                     String path = exchange.getRequestURI().getPath();
-                    boolean open = path.startsWith("/open/"), beyond = path.contains("E048");
+                    boolean open = path.startsWith("/open/"), beyond = path.contains(file);
+                    coverAsked.incrementAndGet();
                     if (beyond && !open && refused.get()) { exchange.sendResponseHeaders(403, -1); return; }
                     var ask = java.net.http.HttpRequest.newBuilder((beyond ? fields : world).coverBase.resolve(path.substring(path.indexOf('/', 1) + 1)));
                     String range = exchange.getRequestHeaders().getFirst("Range");
@@ -398,7 +422,7 @@ class WildTownTest {
     private static Object cell(EarthGenerator earth, long key, java.util.function.Supplier<Object> make) throws Exception {
         var method = java.util.Arrays.stream(EarthGenerator.class.getDeclaredMethods()).filter(m -> m.getName().equals("townCell")).findFirst().orElseThrow();
         method.setAccessible(true);
-        try { return method.invoke(earth, field(earth, "marshCells"), field(earth, "marshCellsInFlight"), key, make); }
+        try { return method.invoke(earth, field(earth, "marshCells"), field(earth, "marshCellsInFlight"), key, 5L, make); }
         catch (java.lang.reflect.InvocationTargetException failed) {
             if (failed.getCause() instanceof RuntimeException cause) throw cause;
             throw failed;
@@ -489,6 +513,131 @@ class WildTownTest {
             } finally { go.countDown(); }
             assertEquals(worker.get(60, TimeUnit.SECONDS), onServerThread(() -> chunk(earth, cx, cz)));
         } finally { chelsa.stop(0); }
+    }
+
+    /** A desert world with cities, or without, whose elevation tiles the server holds back until told to send those of a zoom's name. */
+    private void slowly(boolean cities, IntBinaryOperator cover, java.util.function.Predicate<String> gate, Use use) throws Exception {
+        HttpServer chelsa = EarthForestPlacementTest.chelsa((int) Math.round((273.15 + 26) * 10), (int) Math.round((273.15 + 35) * 10), 900, ClimateSource.BWH);
+        var roads = RoadFixture.map(folder, new Object[] {"", "motorway", RIYADH[0] + 0.03, RIYADH[1], RIYADH[0] + 0.03, RIYADH[1] + 0.001});
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, RIYADH[0], RIYADH[1], (x, z) -> 600, cover);
+             var climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10))) {
+            var earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(RIYADH[0], RIYADH[1]), world.tiles, world.cover, climate, null, null,
+                    new BareEarth(world.tiles, world.cover, null), cities ? null : roads);
+            earth.enableForestV2();
+            earth.enableReliefV3();
+            world.terrariumGate = gate;
+            use.run(null, earth, null, world.homeX, world.homeZ);
+        } finally { chelsa.stop(0); }
+    }
+
+    private static boolean await(CountDownLatch latch) {
+        try { return latch.await(40, TimeUnit.SECONDS); } catch (InterruptedException stopped) { return false; }
+    }
+
+    /** Starts a server thread that asks once for a cube, and returns once it waits for the column another makes. */
+    private static FutureTask<Object> joinOnce(EarthGenerator earth, int cx, int cy, int cz) throws Exception {
+        var asked = new FutureTask<Object>(() -> {
+            try { return earth.generate(cx, cy, cz); } catch (MissingTerrainException later) { return later.getMessage(); }
+        });
+        Thread server = new Thread(asked, "Server thread");
+        server.setDaemon(true);
+        server.start();
+        for (int k = 0; k < 2000 && !asked.isDone(); k++) {
+            var stack = List.of(server.getStackTrace());
+            int join = -1;
+            for (int f = 0; f < stack.size(); f++) if (stack.get(f).getClassName().endsWith("RotatingCache") && stack.get(f).getMethodName().equals("join")) join = f;
+            if (join >= 0 && stack.subList(join, Math.min(stack.size(), join + 5)).stream().anyMatch(f -> f.getClassName().endsWith("SurfaceGenerator") && f.getMethodName().equals("column"))) break;
+            Thread.sleep(5);
+        }
+        return asked;
+    }
+
+    /** Blocks are put into a cube that is asked for once: where another thread is just making a plain column, it is waited for. */
+    @Test void theServerThreadWaitsForAPlainColumnInTheMaking() throws Exception {
+        for (boolean cities : new boolean[] {true, false}) {
+            CountDownLatch begun = new CountDownLatch(1), go = new CountDownLatch(1);
+            slowly(cities, (x, z) -> BARE, tile -> { begun.countDown(); return await(go); }, (old, earth, v3, x, z) -> {
+                int cx = x >> 4, cz = z >> 4, cy = EarthGenerator.SEA + 600 >> 4;
+                var worker = new FutureTask<>(() -> earth.generate(cx, cy, cz));
+                new Thread(worker).start();
+                FutureTask<Object> server;
+                try {
+                    assertTrue(await(begun));
+                    server = joinOnce(earth, cx, cy, cz);
+                    Thread.sleep(100);
+                    assertTrue(!server.isDone(), "it waits");
+                } finally { go.countDown(); }
+                assertTrue(server.get(60, TimeUnit.SECONDS) instanceof net.minecraft.world.level.chunk.LevelChunkSection, "and is not told to ask again: " + server.get());
+                worker.get(60, TimeUnit.SECONDS);
+            });
+        }
+    }
+
+    /** The worker comes to the cell only after the server thread has begun to wait for its column. */
+    @Test void theServerThreadStopsWaitingWhereAColumnComesToATownsCell() throws Exception {
+        CountDownLatch begun = new CountDownLatch(1), near = new CountDownLatch(1), go = new CountDownLatch(1);
+        slowly(false, (x, z) -> Math.hypot(x, z) < 1500 ? TOWN : CROP, tile -> { begun.countDown(); return await(tile.startsWith("9/") ? go : near); }, (old, earth, v3, x, z) -> {
+            int cx = x >> 4, cz = z >> 4, cy = EarthGenerator.SEA + 600 >> 4;
+            var worker = new FutureTask<>(() -> earth.generate(cx, cy, cz));
+            new Thread(worker).start();
+            try {
+                assertTrue(await(begun));
+                var server = joinOnce(earth, cx, cy, cz);
+                assertTrue(!server.isDone(), "it waits");
+                near.countDown();
+                assertTrue(server.get(20, TimeUnit.SECONDS) instanceof String, "told to ask again");
+                assertTrue(!worker.isDone());
+            } finally { near.countDown(); go.countDown(); }
+            worker.get(60, TimeUnit.SECONDS);
+            assertTrue(((Map<?, ?>) field(earth, "townsHeld")).isEmpty());
+        });
+    }
+
+    /** Marsh in single pixels along a file's edge: with the next file refused, its land reads as water and the waterline takes them away. */
+    @Test void marshAtTheEdgeOfARefusedFileIsThereOnceTheFileComes() throws Exception {
+        double lat = 25.6;
+        int meridian = -81;
+        besideARefusedFile(lat, meridian, 12, (x, z) -> x < -60 || x >= 0 ? GRASS : x >= -10 && Math.floorMod(z, 30) < 10 ? WorldCoverSource.WETLAND : WorldCoverSource.WATER, true, (start, late, arrive, x, z) -> {
+            EarthGenerator earth = late.get();
+            int edge = (int) Math.round(start.grid().toBlock(lat, meridian)[0]);
+            var there = onTop(start, edge, z);
+            var without = onTop(earth, edge, z);
+            assertTrue(!there.equals(without), "the next file tells");
+            arrive.call();
+            assertEquals(there, onTop(earth, edge, z), "as from the start");
+        });
+    }
+
+    /** What lies on top of some chunks a hundred blocks west of a file's edge, and how often, for each chunk. */
+    private static List<Map<String, Long>> onTop(EarthGenerator earth, int edge, int z) {
+        List<Map<String, Long>> found = new ArrayList<>();
+        for (int cz = (z >> 4) - 6; cz < (z >> 4) + 6; cz += 2) for (int cx = (edge - 130) >> 4; cx <= (edge - 90) >> 4; cx++) {
+            Map<String, Long> tops = new java.util.TreeMap<>();
+            var chunk = chunk(earth, cx, cz);
+            for (int k = 0; k < 256; k++) {
+                int at = chunk.size() - 256 + k;
+                while (at >= 256 && chunk.get(at).isAir()) at -= 256;
+                tops.merge(at + " " + chunk.get(at), 1L, Long::sum);
+            }
+            found.add(tops);
+        }
+        return found;
+    }
+
+    /** Where the map truly has nothing, a town's cell fetches no more than the pixel it read. */
+    @Test void askingWhetherAFileWasRefusedFetchesNothing() throws Exception {
+        besideARefusedFile(24.68, 48, 600, (x, z) -> x < -1000 ? TOWN : WorldCoverSource.NO_DATA, false, (start, late, arrive, x, z) -> {
+            var type = Class.forName(EarthGenerator.class.getName() + "$TownCover").getDeclaredConstructor(EarthGenerator.class);
+            type.setAccessible(true);
+            var at = type.getDeclaringClass().getDeclaredMethod("at", double.class, double.class, int.class);
+            at.setAccessible(true);
+            for (int voxel : new int[] {1, 16, 64}) {
+                assertEquals(WorldCoverSource.NO_DATA, start.cover(x + 1500, z, voxel));
+                int before = coverAsked.get();
+                assertEquals(WorldCoverSource.NO_DATA, at.invoke(type.newInstance(start), x + 1500.0, (double) z, voxel));
+                assertEquals(before, coverAsked.get(), "at " + voxel + " blocks a voxel");
+            }
+        });
     }
 
     /** The filled-in classes meet along one line, and the plain is calm: no column stands alone among four others of another ground. */
