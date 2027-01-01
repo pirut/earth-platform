@@ -4,6 +4,7 @@ import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.globe.GlobalElevation;
 import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -437,10 +438,15 @@ final class EarthShoreV2 {
                 && !earth.inTown(x, z, voxel) && tide(x, z) + 0.3 * wander(x, z) + 0.15 * fine(x, z) + 0.2 * (earth.shoreGrain(x, z) - 0.5) > 0.5;
     }
 
+    /** Whether a column so many metres from the sea is past the coast's own beaches, by an edge that wanders. */
+    private static boolean beyond(double d, double wander, double fine, double grain, double metresPerBlock) {
+        return d + 25 * wander + 8 * fine + 6 * grain > widest(metresPerBlock) - 37;
+    }
+
     private Kind kind(int x, int z, int y, int voxel, double steep, double[] f) {
         double metres = earth.metresPerBlock(x + 0.5, z + 0.5), d = f[D] * metres;
         double wander = wander(x, z), fine = fine(x, z), grain = earth.shoreGrain(x, z) - 0.5;
-        if (d + 25 * wander + 8 * fine + 6 * grain > widest(metres) - 37) return wide(x, z, y, voxel, steep) ? Kind.DUNE : Kind.NONE;
+        if (beyond(d, wander, fine, grain, metres)) return wide(x, z, y, voxel, steep) ? Kind.DUNE : Kind.NONE;
         boolean mapped = f[BARE] + 0.08 * wander + 0.06 * fine + 0.14 * grain > 0.5;
         if (!mapped && d > 14) return Kind.NONE;
         // The first dunes are mapped as sand too. The beach ends at their foot, and grass takes over up their face,
@@ -479,26 +485,40 @@ final class EarthShoreV2 {
         if (earth.cover(x, z, voxel) != WorldCoverSource.BARE || earth.inTown(x, z, voxel)) return false;
         double fine = fine(x, z), grain = earth.shoreGrain(x, z) - 0.5, off = 14 * fine + 8 * grain;
         if (!wideWater(Mth.floor(x + off), Mth.floor(z - off)) || !runsToALake(x, z, y, voxel, LAKE_BEACH + 16 * fine + 8 * grain)) return false;
-        // By the sea the coast's own rules have said what is beach. Asked last, as it reads a whole tile of the coast.
+        // By the sea the coast's own rules have said what is beach, as far as they go. Asked last, as it reads a whole tile of the coast.
         double[] f = last.get().planes;
-        return !(at(x, z, voxel, f) && f[D] < LOOK);
+        if (!at(x, z, voxel, f)) return true;
+        double metres = earth.metresPerBlock(x + 0.5, z + 0.5);
+        return beyond(f[D] * metres, wander(x, z), fine, grain, metres);
     }
 
-    /** Whether bare ground alone leads from a column to mapped water near by that it lies no more than a beach's rise over. */
+    /** Whether bare ground alone leads from a column to a wide lake's own water near by that it lies no more than a beach's rise over. */
     private boolean runsToALake(int x, int z, int y, int voxel, double most) {
-        int step = Math.max(8, voxel);
+        int step = Math.max(8, voxel), asOf = earth.mapsAsOf();
+        double[] sample = new double[3];
         for (int k = 0; k < 16; k++) {
             double dx = Math.cos(Math.PI * k / 8), dz = Math.sin(Math.PI * k / 8);
             for (int r = step; r < most + step; r += step) {
-                int code = earth.cover(Mth.floor(x + dx * r), Mth.floor(z + dz * r), voxel);
+                int px = Mth.floor(x + dx * r), pz = Mth.floor(z + dz * r), code = earth.cover(px, pz, voxel);
                 if (code == WorldCoverSource.BARE) continue;
-                // By the shore the survey of the water still has some of the bank in it.
-                if (code == WorldCoverSource.WATER && y <= EarthGenerator.BEACH_RISE
-                        + Math.min(earth.mappedLevel(x + dx * r, z + dz * r), earth.mappedLevel(x + dx * (r + 64), z + dz * (r + 64)))) return true;
+                if (code == WorldCoverSource.NO_DATA) earth.lacksCoverAt(px, pz, asOf);
+                if (code == WorldCoverSource.WATER && y <= EarthGenerator.BEACH_RISE + lakeLevel(px, pz, Mth.floor(x + dx * (r + 64)), Mth.floor(z + dz * (r + 64)), voxel)
+                        && !earth.sea(earth.shoreElevation(voxel), px + 0.5, pz + 0.5, voxel, sample, false) && earth.inWideWater(px, pz, voxel, asOf)) return true;
                 break;
             }
         }
         return false;
+    }
+
+    /**
+     * The surface of the water at a place as the world has it, which over a valley that a reservoir drowned is far above the survey's, or of
+     * that a little farther out if lower: by the shore the survey still has some of the bank in it. Far under everything where it is land.
+     */
+    private int lakeLevel(int x, int z, int outX, int outZ, int voxel) {
+        int level = Integer.numberOfTrailingZeros(voxel), surface = earth.waterLevelAt(level, x, z);
+        if (surface == SurfaceGenerator.DRY) return -EarthGenerator.BEACH_RISE - 4096;
+        int out = earth.cover(outX, outZ, voxel) == WorldCoverSource.WATER ? earth.waterLevelAt(level, outX, outZ) : SurfaceGenerator.DRY;
+        return out == SurfaceGenerator.DRY ? surface : Math.min(surface, out);
     }
 
     /** Whether a town stands close behind a beach, where dunes would be. */

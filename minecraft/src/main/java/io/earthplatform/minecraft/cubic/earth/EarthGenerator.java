@@ -6438,7 +6438,9 @@ public class EarthGenerator extends SurfaceGenerator {
      * open sea), as {@link #survey} reads it: {@link #NO_SEA}'s length of words each.
      */
     private long[] coverWater(int cx, int cz) {
-        long key = arrivalKey(cx, cz, floorArrivals());
+        // Worlds with docks alone drop what is kept once a column is asked for again ({@link #freshCover}): until then what a refused
+        // file left out was found here, and passed for the answer of after it came.
+        long key = arrivalKey(cx, cz, docks == null ? floorArrivals() : mapArrivals.getAsInt());
         long[] known = coverWater.get(key);
         if (known != null) return known;
         // Worlds with docks alone hear of a file by this count, as the other is always 0 there.
@@ -8505,17 +8507,51 @@ public class EarthGenerator extends SurfaceGenerator {
             int shore = 0;
             while (shore <= 224 && !water.wet(x + dx * shore, z + dz * shore)) shore += 32;
             if (shore > 224) continue;
-            int middle = shore + WIDE_WATER;
-            for (int r = shore + 32; r <= middle; r += 32) if (!water.wet(x + dx * r, z + dz * r)) continue next;
-            for (int ring : WIDE_RINGS) for (int a = 0; a < 16; a++)
-                if (!water.wet(x + dx * middle + Math.cos(a * Math.PI / 8) * ring, z + dz * middle + Math.sin(a * Math.PI / 8) * ring)) continue next;
+            if (opensWide(water, x, z, dx, dz, shore + 32, shore + WIDE_WATER)) return true;
+        }
+        return false;
+    }
+
+    /** Whether water alone leads from {@code from} blocks off to the middle of a round of it, {@code middle} blocks off. */
+    private static boolean opensWide(WaterSamples water, double x, double z, double dx, double dz, int from, int middle) {
+        for (int r = from; r <= middle; r += 32) if (!water.wet(x + dx * r, z + dz * r)) return false;
+        for (int ring : WIDE_RINGS) for (int a = 0; a < 16; a++)
+            if (!water.wet(x + dx * middle + Math.cos(a * Math.PI / 8) * ring, z + dz * middle + Math.sin(a * Math.PI / 8) * ring)) return false;
+        return true;
+    }
+
+    /**
+     * Whether the very water at a place is that wide, not some other water near by, as a big lake beside a pond: the first 224
+     * blocks of the line are water to the land cover itself, which sees the land between the two that the samples miss.
+     *
+     * @param asOf {@link #mapsAsOf} from before the place was read
+     */
+    boolean inWideWater(int x, int z, int voxel, int asOf) {
+        WaterSamples water = new WaterSamples();
+        int step = Math.max(8, voxel);
+        next: for (int k = 0; k < 16; k++) {
+            double dx = Math.cos(k * Math.PI / 8), dz = Math.sin(k * Math.PI / 8);
+            // A narrow arm of the lake, as behind a dam, puts its open water farther off.
+            if (!opensWide(water, x, z, dx, dz, 224, WIDE_WATER) && !opensWide(water, x, z, dx, dz, 224, WIDE_WATER + 224)) continue;
+            for (int r = step; r < 224; r += step) {
+                int px = Mth.floor(x + dx * r), pz = Mth.floor(z + dz * r), code = cover(px, pz, voxel);
+                if (code == WorldCoverSource.NO_DATA) lacksCoverAt(px, pz, asOf);
+                else if (code != WorldCoverSource.WATER) continue next;
+            }
             return true;
         }
         return false;
     }
 
-    /** Height of the water at a place on it, from the tiles every voxel reads for water. */
-    int mappedLevel(double x, double z) { return Mth.floor(SEA + 0.5 + levels.metres(x, z)); }
+    /** How many refused files of the maps have come so far: to be taken before they are read. */
+    int mapsAsOf() { return mapArrivals.getAsInt(); }
+
+    /** Notes the lack where the land cover had no data at a place for want of a refused file, or had none when it was read. */
+    void lacksCoverAt(int x, int z, int asOf) {
+        if (seaFloor == null && docks == null) return;
+        GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
+        if (point != null && (refused(point.latitude(), point.longitude()) || mapArrivals.getAsInt() != asOf)) lacksMap(asOf);
+    }
 
     @Nullable WorldCoverSource landCover() { return cover; }
     /** The survey the tide is held out by: one zoom for every voxel, so all see the same ground. */
