@@ -96,6 +96,54 @@ class ReefWatersTest {
     /** The coast of {@link #shelf}, moved to the deep's edge, with a harbour behind it, two miles wide and open to the sea by a narrow mouth. */
     private static double harbour(double x, double z) { return x > 0 || x > -400 && Math.abs(z) < (x < -130 ? 160 : 64) ? 1 : -1; }
 
+    /**
+     * What is on the sea's floor at real places, by the shares round them as measured in a world.
+     *
+     * @param way   share of the ways over the water that are free: {@link ReefWaters#unenclosed}
+     * @param clean whether the floor is clean sand and seagrass, or mud
+     * @param kelp  whether kelp grows there
+     */
+    private record Floor(String name, double way, double open, double shelf, double sea, double mean, double warmest, double rain, boolean clean, boolean kelp) {}
+
+    private static final Floor[] FLOORS = {
+            new Floor("New York, Upper Bay", 0.35, 0, 0.01, 0.25, 12.4, 23.4, 1186, false, false), new Floor("San Francisco Bay", 0.78, 0, 0.01, 0.52, 14.0, 17.2, 539, false, false),
+            new Floor("Chesapeake at Baltimore", 0.26, 0, 0, 0.27, 13.5, 24.3, 1182, false, false), new Floor("Thames at Southend", 0.63, 0, 0, 0.37, 10.9, 16.6, 616, false, false),
+            new Floor("Hamburg", 0.07, 0, 0, 0.13, 9.3, 17.0, 816, false, false), new Floor("Shanghai", 0.05, 0, 0, 0.01, 16.6, 26.8, 1408, false, false),
+            new Floor("Yangtze mouth", 0.48, 0, 0, 0.53, 16.4, 26.4, 1266, false, false), new Floor("Mumbai", 0.68, 0, 0, 0.57, 26.6, 28.1, 2622, false, false),
+            new Floor("Sydney, inner harbour", 0.12, 0.12, 0.14, 0.25, 18.0, 21.7, 1131, false, false), new Floor("Hong Kong", 0.18, 0, 0.01, 0.27, 23.2, 28.3, 2193, false, false),
+            new Floor("Lisbon, Tagus", 0.45, 0, 0, 0.25, 16.6, 21.2, 679, false, false), new Floor("Boston", 0.13, 0, 0.05, 0.32, 10.3, 20.9, 1230, false, false),
+            new Floor("Monterey", 0.50, 0.54, 0.57, 0.62, 12.9, 14.8, 518, true, true), new Floor("Cape Town", 0.68, 0.44, 0.51, 0.62, 16.3, 18.9, 910, true, true),
+            new Floor("Kommetjie", 0.76, 0.54, 0.61, 0.67, 16.4, 18.6, 797, true, true), new Floor("Orkney", 0.51, 0.41, 0.44, 0.50, 8.8, 12.3, 1141, true, true),
+            new Floor("Norway, Runde", 0.45, 0.01, 0.01, 0.02, 7.5, 12.6, 1642, true, true), new Floor("Mallorca", 0.41, 0.29, 0.33, 0.40, 18.3, 24.7, 424, true, false),
+            new Floor("Bay of Palma", 0.72, 0.17, 0.23, 0.42, 18.3, 25.0, 482, true, false), new Floor("Florida Bay", 0.90, 0, 0, 0.14, 24.6, 27.8, 1192, true, false),
+            new Floor("Shark Bay", 0.85, 0, 0, 0.64, 22.4, 26.8, 208, true, false), new Floor("Tampa Bay", 0.77, 0, 0, 0.58, 22.6, 27.5, 1383, true, false)};
+
+    @Test
+    void harboursAndRiverMouthsAreMudAndOpenCoastsHaveKelpOrSeagrass() {
+        for (Floor at : FLOORS) {
+            double clean = ReefWaters.clean(at.shelf, at.sea, at.mean, at.rain) * ReefWaters.unenclosed(at.way), kelp = clean * ReefWaters.kelp(at.open, at.sea, at.warmest);
+            if (at.clean) assertTrue(clean > 0.8, at.name + " is clean: " + clean); else assertTrue(clean < 0.05, at.name + " is mud: " + clean);
+            if (at.kelp) assertTrue(kelp > 0.8, at.name + " has kelp: " + kelp); else assertTrue(kelp < 0.01, at.name + " has no kelp: " + kelp);
+        }
+    }
+
+    /** A harbour behind a cool, steep coast: kelp off it, mud in it, and no edge between them. */
+    @Test
+    void theFloorTurnsToMudGraduallyOnTheWayIntoAHarbour() {
+        // Land from z 0 north but for a channel that widens to a basin; the sea falls away to the south.
+        DoubleBinaryOperator sea = (x, z) -> z > 0 ? Math.min(400, 8 + z / 4) : Math.abs(x) < (z > -1500 ? 150 : 500) && z > -2500 ? 9 : -5;
+        ReefWaters waters = waters(sea, sea, new AtomicLong(), new AtomicBoolean());
+        ReefWaters.Spot spot = new ReefWaters.Spot();
+        double last = waters.clean(0.5, 1200.5, 12, 900, spot);
+        assertTrue(last * ReefWaters.kelp(spot, 15) > 0.95, "off the coast " + last);
+        for (int z = 1200; z > -2300; z -= 4) {
+            double now = waters.clean(0.5, z + 0.5, 12, 900, spot);
+            assertTrue(Math.abs(now - last) < 0.05, "from " + last + " to " + now + " at " + z);
+            last = now;
+        }
+        assertTrue(last < 0.02, "in the basin " + last);
+    }
+
     @Test
     void aHarbourIsShutInAndTheWaterOffItsMouthIsNot() {
         ReefWaters waters = waters((x, z) -> x > -500 ? 400 : -5, ReefWatersTest::harbour, new AtomicLong(), new AtomicBoolean());

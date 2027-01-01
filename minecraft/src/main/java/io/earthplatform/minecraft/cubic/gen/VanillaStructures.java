@@ -122,6 +122,8 @@ final class VanillaStructures {
          * nothing but the place. While it cannot be had, a {@link MissingTerrainException}; on the server thread it never waits.
          */
         @Nullable default Predicate<List<BoundingBox>> sites() { return null; }
+        /** Whether a sunken wreck or an ocean ruin that would stand out of the water is left out. Vanilla's seas are deep enough for most. */
+        default boolean drowns() { return false; }
     }
 
     /** Structure sets placed at vanilla's fixed depths under the local floor. */
@@ -1189,6 +1191,7 @@ final class VanillaStructures {
             if (made.getStructure() instanceof OceanMonumentStructure) {
                 if (!monumentFloor(made.getBoundingBox())) return null;
             } else if (onSurface(kind, made, frame.shift) && !piecesFit(made.getPieces(), host::ground)) return null;
+            if (host.drowns() && lies(made.getStructure()) && !beached(made.getStructure()) && standsOut(made.getPieces())) return null;
             BoundingBox box = made.getBoundingBox().moved(0, frame.shift, 0);
             if (made.getStructure().terrainAdaptation() != TerrainAdjustment.NONE) box = box.inflatedBy(ADAPT, ADAPT_FILL + 4, ADAPT);
             else box = box.inflatedBy(4, 4, 4); // features in pieces (trees) reach a little past them
@@ -1257,11 +1260,29 @@ final class VanillaStructures {
     /** One that vanilla lays on the beach, where the rest of its kind lie in the sea. */
     private static boolean beached(Structure structure) { return structure instanceof ShipwreckStructure wreck && wreck.isBeached; }
 
+    /** One that vanilla sets on the sea's floor, or a beach, only as its blocks are placed, however deep the water is. */
+    private static boolean lies(Structure structure) { return structure instanceof ShipwreckStructure || structure instanceof OceanRuinStructure; }
+
+    /** Whether any part of a wreck or ruin reaches over the water it lies in, set on the highest floor under it. Vanilla sets wrecks on the mean and ruins on a corner's. */
+    private boolean standsOut(List<StructurePiece> pieces) {
+        for (StructurePiece piece : pieces) {
+            BoundingBox box = piece.getBoundingBox();
+            int ground = Integer.MIN_VALUE, water = host.water(box.getCenter().getX(), box.getCenter().getZ());
+            for (int x : new int[]{box.minX(), box.getCenter().getX(), box.maxX()})
+                for (int z : new int[]{box.minZ(), box.getCenter().getZ(), box.maxZ()}) ground = Math.max(ground, host.ground(x, z));
+            if (ground + box.getYSpan() > water) return true;
+        }
+        return false;
+    }
+
+    /** Water deeper than this, in blocks, has nobody's quays or bridges near what lies under it. */
+    private static final int HARBOUR = 30;
+
     /**
      * Whether a structure of a set can be seen from the surface at all, wherever it is. What vanilla lays at fixed depths
-     * or in the sea never counts, a chest under a beach least of all: a map that leads to one is drawn once.
+     * never counts, nor do monuments, and a chest under a beach least of all: a map that leads to one is drawn once.
      */
-    private static boolean canShow(Kind kind, Structure structure) { return !kind.deep && (!ofTheSea(structure) || beached(structure)); }
+    private static boolean canShow(Kind kind, Structure structure) { return !kind.deep && (!ofTheSea(structure) || lies(structure)); }
 
     /**
      * Whether a structure stands on the surface, by what it is and where it ended up, so another mod's counts too. One
@@ -1284,11 +1305,16 @@ final class VanillaStructures {
     /**
      * Whether a structure can be seen from the surface: one that stands there, or one laid under it whose top comes
      * through, as trail ruins can. Those at vanilla's fixed depths never count, whatever a cliff lays bare. A wreck on the
-     * beach counts here alone: {@link #onSurface} also decides about steep ground, which would move wrecks in saved worlds.
+     * beach, and wrecks and ruins in water as shallow as a harbour's, count here alone: {@link #onSurface} also decides about
+     * steep ground, which would move wrecks in saved worlds.
      */
     private boolean shows(Kind kind, StructureStart made, int shift) {
         if (!canShow(kind, made.getStructure())) return false;
         if (onSurface(kind, made, shift) || beached(made.getStructure())) return true;
+        if (lies(made.getStructure())) {
+            BlockPos middle = made.getBoundingBox().getCenter();
+            return host.water(middle.getX(), middle.getZ()) - (long) host.ground(middle.getX(), middle.getZ()) <= HARBOUR;
+        }
         if (!underground(made.getStructure())) return false;
         for (StructurePiece piece : made.getPieces()) {
             BoundingBox box = piece.getBoundingBox();

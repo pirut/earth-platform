@@ -48,6 +48,20 @@ class ShoreRulesTest {
         assertNotEquals(ShoreRules.Bed.REEF, ShoreRules.bed(true, 7, 26, 0.1, 0.48));
     }
 
+    @Test void aHarboursFloorIsMostlyMudInPatchesAndCleanSandStays() {
+        int[] found = new int[ShoreRules.Bed.values().length];
+        var random = new java.util.SplittableRandom(3);
+        for (int k = 0; k < 20_000; k++) {
+            double patch = random.nextDouble(-0.9, 0.9), grain = random.nextDouble(-0.9, 0.9);
+            assertEquals(ShoreRules.Bed.SAND, ShoreRules.silt(ShoreRules.Bed.SAND, 0, patch, grain));
+            found[ShoreRules.silt(ShoreRules.Bed.SAND, 1, patch, grain).ordinal()]++;
+            // The muddier the water, the more of it: what is mud stays mud.
+            if (ShoreRules.silt(ShoreRules.Bed.SAND, 0.4, patch, grain) != ShoreRules.Bed.SAND) assertNotEquals(ShoreRules.Bed.SAND, ShoreRules.silt(ShoreRules.Bed.SAND, 0.8, patch, grain));
+        }
+        assertTrue(found[ShoreRules.Bed.MUD.ordinal()] > 9_000, "mud: " + found[ShoreRules.Bed.MUD.ordinal()]);
+        for (ShoreRules.Bed bed : new ShoreRules.Bed[] {ShoreRules.Bed.SAND, ShoreRules.Bed.CLAY, ShoreRules.Bed.GRAVEL}) assertTrue(found[bed.ordinal()] > 400, bed + ": " + found[bed.ordinal()]);
+    }
+
     @Test void depthAndFlowSelectSedimentWithoutWarmSandOnPolarOrCliffBeds() {
         assertEquals(ShoreRules.Bed.SAND, ShoreRules.bed(true, 20, 15, 0.1, 0));
         assertEquals(ShoreRules.Bed.GRAVEL, ShoreRules.bed(true, 40, 15, 0.1, 0));

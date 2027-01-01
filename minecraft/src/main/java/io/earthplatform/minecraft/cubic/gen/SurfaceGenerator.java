@@ -1345,6 +1345,9 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     @Nullable protected java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> structureSites() { return null; }
 
+    /** Whether wrecks and ruins of the sea are left out where the water does not cover them: {@link VanillaStructures.Host#drowns}. */
+    protected boolean drownsStructures() { return false; }
+
     // Cubes --------------------------------------------------------------------------------------
 
     @Override public LevelChunkSection generate(int cx, int cy, int cz) { return generate(cx, cy, cz, new ArrayList<>(), new ArrayList<>()); }
@@ -1611,6 +1614,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         @Override public int floor(int x, int z) { return below.floor(x, z); }
         @Override public int seaLevel() { return SurfaceGenerator.this.seaLevel() + 1; }
         @Override public java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> sites() { return structureSites(); }
+        @Override public boolean drowns() { return drownsStructures(); }
         @Override public java.util.stream.Stream<Holder<Biome>> possibleBiomes() {
             return biomeRegistry.holders().filter(h -> h.is(BiomeTags.IS_OVERWORLD)).map(h -> (Holder<Biome>) h);
         }

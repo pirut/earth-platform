@@ -71,6 +71,8 @@ final class ReefWaters {
     static final class Spot {
         private int ix, iz;
         @Nullable private Round[] nine;
+        /** The round at the place asked for last, smooth between the squares. */
+        private double open, shelf, sea;
         private int wayX, wayZ;
         @Nullable private float[] ways;
         private int closeX, closeZ;
@@ -79,6 +81,51 @@ final class ReefWaters {
 
     /** How clear the water is at a point, 0 to 1, by the sea round it. @param warmest mean of the warmest quarter, in degrees */
     double clear(double x, double z, double warmest, Spot spot) {
+        round(x, z, spot);
+        double clear = clear(spot.open, spot.shelf, spot.sea, warmest);
+        return clear == 0 ? 0 : clear * outside(x, z, spot);
+    }
+
+    /**
+     * How little mud lies on the floor and hangs in the water, 0 to 1, in seas of any warmth. Harbours, estuaries and the bays that
+     * rivers fill are mud. What keeps a floor clean is deeper water near it, as for reefs, though less of it will do; or a
+     * warm climate without monsoon rains, where the shallowest banks, as Florida Bay's and Shark Bay's, are sand and seagrass.
+     */
+    double clean(double x, double z, double temperature, double rain, Spot spot) {
+        round(x, z, spot);
+        double clean = clean(spot.shelf, spot.sea, temperature, rain);
+        return clean == 0 ? 0 : clean * outside(x, z, spot);
+    }
+
+    static double clean(double shelf, double sea, double temperature, double rain) {
+        double banks = SeaFloor.ramp(temperature, 18.5, 21) * (1 - SeaFloor.ramp(rain, 1500, 2000));
+        return Math.max(Math.max(SeaFloor.ramp(shelf, 0.06, 0.25), banks), uncharted(sea));
+    }
+
+    /**
+     * How good a coast is for kelp, 0 to 1, where the water is {@link #clean}: it wants rock to hold on to, which a coast that falls away
+     * into the open sea has, and one that runs out flat under sand has not; and no hot summers. Goes by the place asked for last.
+     */
+    static double kelp(Spot spot, double warmest) { return kelp(spot.open, spot.sea, warmest); }
+
+    static double kelp(double open, double sea, double warmest) {
+        return Math.max(SeaFloor.ramp(open, 0.15, 0.35), uncharted(sea)) * (1 - SeaFloor.ramp(warmest, 20.5, 22.5));
+    }
+
+    /** 1 where the coarse chart has no sea at all, as in the fjords of Norway: only the ways over the water tell anything there. */
+    private static double uncharted(double sea) { return 1 - SeaFloor.ramp(sea, 0.02, 0.08); }
+
+    /** How little a place is shut in, 0 to 1. In the middle of an ocean nowhere counts as shut in. */
+    private double outside(double x, double z, Spot spot) {
+        double ocean = SeaFloor.ramp(spot.open, 0.6, 0.72);
+        if (ocean == 1) return 1;
+        double unenclosed = unenclosed(way(x, z, spot));
+        // However open it looks from the points wide apart: all of them can lie in the water, and a wall run between them.
+        if (unenclosed > 0) unenclosed = Math.min(unenclosed, unenclosed(close(x, z, spot)));
+        return ocean + (1 - ocean) * unenclosed;
+    }
+
+    private void round(double x, double z, Spot spot) {
         double fx = x / side, fz = z / side;
         int ix = Mth.floor(fx), iz = Mth.floor(fz);
         Round[] nine = spot.nine;
@@ -102,12 +149,9 @@ final class ReefWaters {
             shelf += part * nine[k].shelf;
             sea += part * nine[k].sea;
         }
-        double clear = clear(open, shelf, sea, warmest), ocean = SeaFloor.ramp(open, 0.6, 0.72);
-        if (clear == 0 || ocean == 1) return clear;
-        double unenclosed = unenclosed(way(x, z, spot));
-        // However open it looks from the points wide apart: all of them can lie in the water, and a wall run between them.
-        if (unenclosed > 0) unenclosed = Math.min(unenclosed, unenclosed(close(x, z, spot)));
-        return clear * (ocean + (1 - ocean) * unenclosed);
+        spot.open = open;
+        spot.shelf = shelf;
+        spot.sea = sea;
     }
 
     /** How little a place is shut in, 0 to 1, by its {@link #way}: none of a harbour's water, and all of a bay's as wide open as the Gulf of Aqaba's head. */

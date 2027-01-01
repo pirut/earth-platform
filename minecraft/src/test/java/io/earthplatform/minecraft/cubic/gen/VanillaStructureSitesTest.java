@@ -263,9 +263,7 @@ class VanillaStructureSitesTest {
     @Test void withoutASayTheServerThreadSearchesAsEver() {
         ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
         TestStructure hut = surface(), deep = new TestStructure(GenerationStep.Decoration.STRONGHOLDS, TerrainAdjustment.NONE, 12, 0, 8);
-        Structure sunken = new Wreck(false);
-        for (var world : List.of(Map.entry(hut, structures("minecraft:test", hut, null)), Map.entry(deep, structures("minecraft:ancient_cities", deep, ground -> false)),
-                Map.entry(sunken, structures("minecraft:shipwrecks", sunken, ground -> false)))) {
+        for (var world : List.of(Map.entry(hut, structures("minecraft:test", hut, null)), Map.entry(deep, structures("minecraft:ancient_cities", deep, ground -> false)))) {
             world.getValue().serverThread(() -> true);
             var found = world.getValue().search(s -> s == world.getKey(), at.getMiddleBlockX(), at.getMiddleBlockZ(), 100);
             assertEquals(at, chunkAt(found.at()));
@@ -300,14 +298,25 @@ class VanillaStructureSitesTest {
         assertEquals(new SurfaceGenerator.Located(null, null, false, false), closing.search(s -> s == hut, x, z, 100));
     }
 
-    /** A wreck on the beach lies among whoever lives there. One in the sea does not, and neither moves in a world without a say. */
-    @Test void aBeachedWreckIsAskedAboutAndASunkenOneIsNot() {
+    /** A wreck on the beach or in a harbour lies among whoever lives there. One in deeper water does not, and none moves in a world without a say. */
+    @Test void aWreckIsAskedAboutUnlessDeepWaterCoversIt() {
         ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
-        for (boolean beached : new boolean[]{true, false}) {
+        for (boolean beached : new boolean[]{true, false}) for (int floor : new int[]{32, 31}) {
             Structure wreck = new Wreck(beached);
-            assertEquals(beached, structures("minecraft:shipwrecks", wreck, ground -> false).startOf(wreck, at.x, at.z) == null);
+            assertEquals(beached || floor == 32, structures("minecraft:shipwrecks", wreck, ground -> false, () -> {}, (x, z) -> floor).startOf(wreck, at.x, at.z) == null);
             StructureStart with = structures("minecraft:shipwrecks", wreck, ground -> true).startOf(wreck, at.x, at.z), without = structures("minecraft:shipwrecks", wreck, null).startOf(wreck, at.x, at.z);
             assertEquals(without.getBoundingBox(), with.getBoundingBox());
+        }
+    }
+
+    /** A sea shallower than vanilla's leaves out what would stand out of it, where the world says so. A wreck on the beach may. */
+    @Test void aWreckTheWaterDoesNotCoverIsLeftOut() {
+        ChunkPos at = grid.getPotentialStructureChunk(SEED, 0, 0);
+        for (boolean beached : new boolean[]{true, false}) for (boolean drowns : new boolean[]{true, false}) for (int floor : new int[]{53, 54, 100}) {
+            Structure wreck = new Wreck(beached);
+            // Nine blocks high, from the one on the floor: on a floor at 53 its top is the water's own block.
+            var host = new Forwarding(host(null, () -> {}, (x, z) -> floor)) { @Override public boolean drowns() { return drowns; } };
+            assertEquals(beached || !drowns || floor == 53, over("minecraft:shipwrecks", wreck, host).startOf(wreck, at.x, at.z) != null, "floor at " + floor);
         }
     }
 
@@ -373,8 +382,8 @@ class VanillaStructureSitesTest {
             assertEquals(any, asks, set.getRegisteredName());
             (asks ? asking : quiet).add(set.getRegisteredName().replace("minecraft:", ""));
         }
-        assertTrue(quiet.containsAll(List.of("buried_treasures", "ocean_monuments", "ocean_ruins", "mineshafts", "strongholds", "ancient_cities", "trial_chambers")), quiet.toString());
-        assertTrue(asking.containsAll(List.of("villages", "woodland_mansions", "pillager_outposts", "shipwrecks", "ruined_portals", "trail_ruins")), asking.toString());
+        assertTrue(quiet.containsAll(List.of("buried_treasures", "ocean_monuments", "mineshafts", "strongholds", "ancient_cities", "trial_chambers")), quiet.toString());
+        assertTrue(asking.containsAll(List.of("villages", "woodland_mansions", "pillager_outposts", "shipwrecks", "ocean_ruins", "ruined_portals", "trail_ruins")), asking.toString());
         Set<Structure> overworld = new java.util.HashSet<>();
         data.registries.registryOrThrow(Registries.STRUCTURE_SET).forEach(s -> s.structures().forEach(e -> overworld.add(e.structure().value())));
         overworld.removeAll(seen);

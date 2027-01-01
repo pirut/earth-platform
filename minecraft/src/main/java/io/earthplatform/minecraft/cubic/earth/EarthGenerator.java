@@ -7589,8 +7589,8 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     @Override protected Surface farCover(Surface near, int x, int z) {
-        // A meadow's floor, on which no blades are drawn: as the levels farther out have it. No other floor of the sea is mud.
-        if (seaFloor != null && near.top().is(Blocks.MUD) && (near.biome() == warmOcean || near.biome() == lukewarmOcean || near.biome() == ocean || near.biome() == deepLukewarmOcean || near.biome() == deepOcean || near.biome() == coldOcean || near.biome() == deepColdOcean))
+        // A meadow's floor, on which no blades are drawn: as the levels farther out have it. The mud of a harbour lies on mud, and stays.
+        if (seaFloor != null && near.top().is(Blocks.MUD) && near.under().is(Blocks.SAND) && (near.biome() == warmOcean || near.biome() == lukewarmOcean || near.biome() == ocean || near.biome() == deepLukewarmOcean || near.biome() == deepOcean || near.biome() == coldOcean || near.biome() == deepColdOcean))
             return new Surface(near.biome(), Blocks.MOSS_BLOCK.defaultBlockState(), Blocks.MOSS_BLOCK.defaultBlockState(), 0, 0, 0, 0, 0, false);
         FieldRules rules = fields;
         if (rules == null || cover == null || !(near.top().is(Blocks.FARMLAND) || near.top().is(Blocks.GRASS_BLOCK) || near.top().is(Blocks.ROOTED_DIRT))) return near;
@@ -8402,20 +8402,39 @@ public class EarthGenerator extends SurfaceGenerator {
 
     private int coralKind(int x, int z) { return SeaLife.kind(patches::getValue, x, z, mix(x, 0x434F52L, z)); }
 
-    /** Seas warmer than this, in degrees, have no kelp. */
-    private static final double KELP_WARMTH = 19;
+    /** Kelp stands no deeper than this, in blocks: below it is too dark for its young. */
+    private static final int KELP_FOOT = 25;
+
+    /** {@link ReefWaters#clean} at a column of the sea. Its floor and what grows on it both ask here, and at every far level. */
+    double clean(int x, int z) {
+        Local local = local(x, z, SEA, false);
+        return reefWaters.clean(x + 0.5, z + 0.5, local.temperature(), local.rain(), reefAt.get());
+    }
+
+    /** Chance of seagrass in thousandths on mud: short tufts here and there, and only where the water is so shallow that light comes through it. */
+    private static int tufts(int depth, double meadow) { return depth == 2 ? (int) (10 + 60 * meadow) : 0; }
 
     @Override @Nullable protected SeaLife.Growth seaLife(Surface surface, int x, int z, int depth, int water) {
         Holder<Biome> biome = surface.biome();
-        if (seaFloor == null || !shoreV1 || biome == river || biome == glacialLake || biome == frozenRiver) return null;
+        if (seaFloor == null || !shoreV1 || biome == glacialLake) return null;
+        // A river at the sea's level is its mouth, with the tide and the mud in it.
+        if (biome == river || biome == frozenRiver)
+            return Math.abs(water - SEA) > 1 ? null : new SeaLife.Growth(-1, 0, tufts(depth, SeaLife.meadow(patches::getValue, x, z, depth, Double.NEGATIVE_INFINITY)), 0);
         double t = local(x, z, SEA, false).temperature();
         double reef = reef(x, z, depth, reefShare(x, z, depth, water, t), 1);
         // The floor says where: coral stands on coral.
         if (reef > 0 && surface.top().is(SeaLife.coralBlock(coralKind(x, z)).getBlock()))
             return new SeaLife.Growth(SeaLife.height(patches::getValue, x, z, depth, reef), coralKind(x, z), 0, 0);
-        double meadow = SeaLife.meadow(patches::getValue, x, z, depth, reef);
-        return new SeaLife.Growth(-1, 0, SeaLife.seagrass(depth, reef, meadow), t > KELP_WARMTH ? 0 : (int) (190 * SeaLife.kelp(patches::getValue, x, z, depth) * (1 - meadow)));
+        double meadow = SeaLife.meadow(patches::getValue, x, z, depth, reef), stand = depth > KELP_FOOT ? 0 : SeaLife.kelp(patches::getValue, x, z, depth);
+        if (meadow == 0 && stand == 0 && depth > 20) return BARE;
+        double clean = clean(x, z), mud = (1 - clean) * tufts(depth, meadow);
+        if (stand > 0) stand *= clean * ReefWaters.kelp(reefAt.get(), local(x, z, SEA, false).warmest());
+        return new SeaLife.Growth(-1, 0, (int) (clean * SeaLife.seagrass(depth, reef, meadow) + mud), (int) (KELP * stand * (1 - clean * meadow)));
     }
+
+    private static final SeaLife.Growth BARE = new SeaLife.Growth(-1, 0, 0, 0);
+    /** Chance of kelp in the middle of a stand, in thousandths. */
+    private static final int KELP = 400;
 
     /** Warm sea without reefs: in the warm ocean's biome corals are planted. */
     private Surface lukewarm(Surface sea) { return new Surface(lukewarmOcean, sea.top(), sea.under(), 0, 0, 0, 0, 0, false); }
@@ -8428,10 +8447,13 @@ public class EarthGenerator extends SurfaceGenerator {
             double reef = reef(x, z, depth, reefs, voxel);
             if (reef > 0) return new Surface(surface.biome(), SeaLife.coralBlock(coralKind(x, z)), SAND, 0, 0, 0, 0, 0, false);
             bed = ShoreRules.Bed.SAND;
-            if (SeaLife.meadow(patches::getValue, x, z, depth, reef) > 0.6) {
-                // Dense seagrass holds mud. Far columns draw no blades: moss has their colour there, so that a meadow is green from afar too.
-                BlockState floor = voxel == 1 ? MUD : Blocks.MOSS_BLOCK.defaultBlockState();
-                return new Surface(surface.biome(), floor, floor, 0, 0, 0, 0, 0, false);
+            double meadow = SeaLife.meadow(patches::getValue, x, z, depth, reef), clean = clean(x, z);
+            bed = ShoreRules.silt(bed, 1 - clean, patch, patches.getValue(x / 29.0 - 5.7, z / 29.0 + 11.9));
+            if (clean * meadow > 0.6) {
+                // Dense seagrass holds mud, on the sand below. Far columns draw no blades: moss has their colour there, so that a meadow is green from afar too.
+                if (voxel == 1) return new Surface(surface.biome(), MUD, SAND, 0, 0, 0, 0, 0, false);
+                BlockState moss = Blocks.MOSS_BLOCK.defaultBlockState();
+                return new Surface(surface.biome(), moss, moss, 0, 0, 0, 0, 0, false);
             }
         }
         BlockState floor = switch (bed) {
@@ -8456,6 +8478,9 @@ public class EarthGenerator extends SurfaceGenerator {
         // Coral is a living surface only; its supporting layer stays mineral.
         return new Surface(surface.biome(), floor, bed == ShoreRules.Bed.REEF ? SAND : floor, 0, 0, 0, 0, 0, false);
     }
+
+    /** Harbours and bays are often shallower than any sea of vanilla's. */
+    @Override protected boolean drownsStructures() { return seaFloor != null; }
 
     @Override protected boolean underwaterPlants(Surface surface, int x, int z) {
         if (!super.underwaterPlants(surface, x, z)) return false;
@@ -11216,7 +11241,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
         if (islandPlants) appendStamp(stamp, "islandPlants=" + ISLAND_PLANTS_V1);
         if (lakeLevels != null) appendStamp(stamp, "hydrology=" + HYDROLOGY_V4);
-        if (seaFloor != null) appendStamp(stamp, "seaFloor=" + SEA_FLOOR_V1 + ".3");
+        if (seaFloor != null) appendStamp(stamp, "seaFloor=" + SEA_FLOOR_V1 + ".4");
         if (roads != null) appendStamp(stamp, "roads=" + RoadlessGround.ID);
         if (fields != null) appendStamp(stamp, "farmland=" + FieldRules.PIN);
         return stamp.toString();
