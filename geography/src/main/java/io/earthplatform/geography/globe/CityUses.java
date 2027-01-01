@@ -12,7 +12,11 @@ import static io.earthplatform.geography.globe.CityTile.EXTENT;
 /** The points of interest and land use of one city tile, in its own integer grid, and the rule that reads a building's use from them. */
 final class CityUses {
     /** {@code whole} marks a use that names the whole building, see {@link CityUse#whole}. An unknown use only says that something stands, see {@link CityUse#stands}. */
-    record Poi(int x, int y, CityUse use, boolean whole) {}
+    record Poi(int x, int y, CityUse use, boolean whole, CityKind kind) {}
+    /** What a building is used for, and what exactly it is. */
+    record Found(CityUse use, CityKind kind) {
+        private Found(CityUse use) { this(use, CityKind.NONE); }
+    }
     record Zone(List<int[]> rings, CityUse use) {}
     /** A footprint as one tile maps it. A building on a tile edge has a piece in each tile it reaches. */
     record Piece(int tx, int ty, List<int[]> rings, CityUses uses) {
@@ -58,15 +62,18 @@ final class CityUses {
      * Points inside the footprint decide by count, then the land it stands on, then its size; ties take the
      * earlier {@link CityUse}. Points that name the whole building are counted alone if there are any, so a hotel stays a
      * hotel however many bars it holds. A point of ruins counts only if the building can be one ({@code fallen}), and
-     * nothing in it says that it stands.
+     * nothing in it says that it stands. What exactly the building is the points that decided its use say, again by count.
      */
-    static CityUse of(List<Piece> found, long squareMetres, int height, int base, boolean fallen) {
+    static Found of(List<Piece> found, long squareMetres, int height, int base, boolean fallen) {
         List<Piece> pieces = found.stream().filter(Piece::owns).toList();
         if (pieces.isEmpty()) pieces = found;
         record Seen(long x, long y, CityUse use, boolean whole) {}
         Set<Seen> seen = new HashSet<>();
+        // Apart from those, so that two shops in one place are still one vote for a shop.
+        Set<Poi> named = new HashSet<>();
         int[] votes = new int[CityUse.values().length], wholeVotes = votes.clone();
         boolean ruins = false, stands = false;
+        Piece first = pieces.getFirst();
         double west = Double.MAX_VALUE, north = west, east = -west, south = -west;
         for (Piece shape : pieces) {
             int[] b = {Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
@@ -80,7 +87,7 @@ final class CityUses {
                 int dx = (shape.tx - source.tx) * EXTENT, dy = (shape.ty - source.ty) * EXTENT;
                 for (int i = b[0] + dx >> BIN; i <= b[2] + dx >> BIN; i++) for (int j = b[1] + dy >> BIN; j <= b[3] + dy >> BIN; j++)
                     for (Poi p : source.uses.pois.getOrDefault(bin(i, j), List.of()))
-                        if (contains(shape.rings, p.x - dx, p.y - dy)
+                        if (contains(shape.rings, p.x - dx, p.y - dy) && named.add(new Poi(p.x + (source.tx - first.tx) * EXTENT, p.y + (source.ty - first.ty) * EXTENT, p.use, p.whole, p.kind))
                                 && seen.add(new Seen(world(source.tx, p.x), world(source.ty, p.y), p.use, p.whole))) {
                             if (p.use == CityUse.RUINS) ruins = true;
                             else if (p.use == CityUse.UNKNOWN) stands = true;
@@ -89,12 +96,23 @@ final class CityUses {
             }
         }
         CityUse best = most(wholeVotes);
-        if (best == CityUse.UNKNOWN) best = most(votes);
-        if (best != CityUse.UNKNOWN) return best;
-        if (ruins && fallen && !stands) return CityUse.RUINS;
+        boolean whole = best != CityUse.UNKNOWN;
+        if (!whole) best = most(votes);
+        if (best != CityUse.UNKNOWN) return new Found(best, kind(named, best, whole));
+        if (ruins && fallen && !stands) return new Found(CityUse.RUINS);
         double x = (west + east) / 2, y = (north + south) / 2;
         for (Piece source : pieces) best = source.uses.land(x - world(source.tx, 0), y - world(source.ty, 0), best);
-        return best != CityUse.UNKNOWN ? best : CityUse.fallback(squareMetres, height, base);
+        return new Found(best != CityUse.UNKNOWN ? best : CityUse.fallback(squareMetres, height, base));
+    }
+
+    /** The kind most of the points that decided a use have. One with rooms of its own goes before any number of others. */
+    private static CityKind kind(Set<Poi> points, CityUse use, boolean whole) {
+        int[] votes = new int[CityKind.values().length];
+        for (Poi p : points) if (p.use == use && p.whole == whole) votes[p.kind.ordinal()]++;
+        CityKind best = CityKind.OTHER;
+        int most = 0;
+        for (CityKind kind : CityKind.values()) if (kind.ordinal() < CityKind.OTHER.ordinal() && votes[kind.ordinal()] > most) most = votes[(best = kind).ordinal()];
+        return best;
     }
 
     private static CityUse most(int[] votes) {

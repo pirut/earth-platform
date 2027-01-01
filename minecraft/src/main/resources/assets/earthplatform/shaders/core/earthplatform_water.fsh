@@ -22,6 +22,11 @@ uniform isampler2D EarthPatchMask;
 
 out vec4 fragColor;
 
+// How far up and down the game's blocks reach (Cubic.VERTICAL_RADIUS).
+#ifndef EARTH_NEAR_HEIGHT
+#define EARTH_NEAR_HEIGHT 96.0
+#endif
+
 float earth_waterHash(vec2 p) {
     vec2 q = fract(p * vec2(0.1031, 0.1030));
     q += dot(q, q.yx + 33.33);
@@ -115,9 +120,11 @@ void main() {
 
     vec3 baseWater = baseSample.rgb * vertexColor.rgb * ColorModulator.rgb;
 
-    // Far water is vanilla water where the game's blocks end, a circle around the player, and only takes on depth, sky
-    // reflection and glint further out. Height counts too: from far above no blocks' water lies under the player.
-    float farWater = smoothstep(nearReach, max(384.0, nearReach * 2.0), dist);
+    // Far water is vanilla water where the game's blocks end, and only takes on depth, sky reflection and glint further
+    // out. They fill a circle around the player, so far up and down and no further: from above, the far look begins at
+    // that circle too, and from higher up, where no blocks' water lies under the player, over all of it.
+    vec2 beyond = max(vec2(length(earthFrom.xz) - nearReach, abs(earthFrom.y) - EARTH_NEAR_HEIGHT), 0.0);
+    float farWater = smoothstep(0.0, max(384.0 - nearReach, nearReach), length(beyond));
 
     // Beer-Lambert depth absorption decoded from the quantized vertex alpha (0..32 m water column depth).
     // Far out, shallow warm sandbars keep crisp turquoise contrast and >=0.72 opacity so 1-2 block shallows read as water.

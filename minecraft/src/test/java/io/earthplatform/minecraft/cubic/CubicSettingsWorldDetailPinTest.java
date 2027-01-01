@@ -330,10 +330,10 @@ class CubicSettingsWorldDetailPinTest {
         assertTrue(switched.farFingerprint().contains("shore=v1"));
         var tokens = java.util.List.of(city.farFingerprint().split(","));
         for (String token : new String[]{"cityStyle=streets-v4", "shore=v2.6", "cityHeights=city-heights-3dep-v1",
-                "roadRules=v1", "countries=EPC3", "homes=v2", "roofs=v1", "fronts=v1", "interiors=v1", "turbines=v1", "skyline=wsf3d-v02-1", "streets=v2"})
+                "roadRules=v1", "countries=EPC3", "homes=v2", "roofs=v1", "fronts=v1", "interiors=v1", "kinds=v1", "turbines=v1", "skyline=wsf3d-v02-1", "streets=v2"})
             assertEquals(1, java.util.Collections.frequency(tokens, token), token);
         assertEquals(open(plain).farFingerprint().replace("cityStyle=horizon-v3", "cityStyle=streets-v4")
-                .replace("shore=v1", "shore=v2.6").replace("skyline=v1", "homes=v2,roofs=v1,fronts=v1,interiors=v1,turbines=v1,skyline=wsf3d-v02-1") + ",streets=v2", city.farFingerprint());
+                .replace("shore=v1", "shore=v2.6").replace("skyline=v1", "homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,turbines=v1,skyline=wsf3d-v02-1") + ",streets=v2", city.farFingerprint());
         assertEquals(open(plain).credits() + ". Distant building heights: " + BuildingHeightSource.ATTRIBUTION + " (heights modified)", city.credits());
         assertArrayEquals(saved, Files.readAllBytes(streets.resolve("generator.properties")));
 
@@ -717,7 +717,7 @@ class CubicSettingsWorldDetailPinTest {
         if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + forest;
         if (earth.islandPlants()) stamp += (stamp.isEmpty() ? "" : ",") + "islandPlants=v1";
         if (earth.levelLakes()) stamp += (stamp.isEmpty() ? "" : ",") + "hydrology=v4";
-        if (earth.seaFloor()) stamp += (stamp.isEmpty() ? "" : ",") + "seaFloor=v1.3";
+        if (earth.seaFloor()) stamp += (stamp.isEmpty() ? "" : ",") + "seaFloor=v1.4";
         if (earth.roadless()) stamp += (stamp.isEmpty() ? "" : ",") + "roads=roadless-v1";
         earth.customTrees(true);
         assertEquals(stamp, earth.farFingerprint());

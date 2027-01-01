@@ -13,7 +13,7 @@ public enum Furniture {
     BED(1, 2, 1, true),
     /** A low cabinet beside a bed. */
     NIGHTSTAND(1, 1, 1),
-    /** Doors between two sides as high as they are. */
+    /** A smooth front between two sides. Of no door blocks, which people would try to walk through. */
     WARDROBE(3, 1, 2),
     WIDE_WARDROBE(4, 1, 2),
     BOOKSHELF(1, 1, 2),
@@ -68,12 +68,38 @@ public enum Furniture {
     GOODS(1, 1, 2),
     /** Boxes on a rack in a warehouse. */
     RACK(1, 1, 3),
-    /** The shut doors of a lift, which goes nowhere. */
-    LIFT(2, 1, 2),
+    /** The shut front of a lift, which goes nowhere. The upper two parts are a light over it. */
+    LIFT(2, 1, 3),
+    /** What a lift is called with, on the wall beside it. */
+    BUTTON(1, 1, 1),
     /** What a lamp hangs from in a high hall. */
     CHAIN(1, 1, 1),
     /** Three candles on a table. */
-    CANDLES(1, 1, 1);
+    CANDLES(1, 1, 1),
+    /** A board or a picture, flat on a wall. */
+    BOARD(1, 1, 1),
+    /** A bed on wheels in a hospital. Nobody sleeps in it, and it needs no block entity. */
+    COT(1, 2, 1),
+    /** Glass on a counter: a mirror, or what a teller sits behind. */
+    PANE(1, 1, 1),
+    /** A cold shelf with a glass door. */
+    CHILLER(1, 1, 2),
+    /** Folded clothes on a table. */
+    CLOTH(1, 1, 1),
+    /** Clothes that hang on a rail between two posts. */
+    RAIL(3, 1, 2),
+    DUMMY(1, 1, 2),
+    /** Something to look at on a stand, or under glass. */
+    DISPLAY(1, 1, 2),
+    /** A white wall between red curtains, for plays and films. */
+    STAGE(5, 1, 3),
+    /** A basket to throw balls at. */
+    HOOP(1, 1, 3),
+    /** Bars to climb, flat on a wall. */
+    LADDER(1, 1, 3),
+    CAKE(1, 1, 1),
+    /** Bottles behind a bar. */
+    BOTTLES(1, 1, 2);
 
     private static final Furniture[] ALL = values();
     public final int width, depth, height;
@@ -93,7 +119,14 @@ public enum Furniture {
     public int parts() { return width * depth * height; }
     public boolean walkable() { return this == RUG || this == BIG_RUG || this == LARGE_RUG; }
     /** True for a flat thing on a wall that leaves its block free to walk through. */
-    public boolean thin() { return this == TAP || this == CURTAIN || this == PICTURE; }
+    public boolean thin() { return this == TAP || this == CURTAIN || this == PICTURE || this == BOARD || this == LADDER || this == BUTTON; }
+    /** True for what stands on the floor and lets no light through. */
+    boolean dark() {
+        return switch (this) {
+            case GOODS, RACK, BOOKSHELF, CHILLER, STAGE, CABINET, WARDROBE, WIDE_WARDROBE, FRIDGE -> true;
+            default -> false;
+        };
+    }
     /** True if a lamp can stand on it. These must be placed as blocks with a flat top at full height. */
     public boolean flat() {
         return switch (this) {

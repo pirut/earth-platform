@@ -181,22 +181,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
     public void enableClearStructures() {
         if (horizonCities()) structureSites = new StructureSites(source, landmarks, grid(), this::onTick, streets != null);
     }
-    public boolean keepsStructuresClear() { return structureSites != null; }
-
-    /** How often a search found nothing while a place that the rule asks about was not known. */
-    private final java.util.concurrent.atomic.AtomicInteger unsureSearches = new java.util.concurrent.atomic.AtomicInteger();
-
-    /**
-     * Changes with every such search, so that who was told of none can know, and ask again for nothing. Not with a search for
-     * what the rule never asks about: that reads the ground on the server thread, as it always did, and once is enough.
-     */
-    int unsureSearches() { return unsureSearches.get(); }
-
-    @Override public net.minecraft.core.BlockPos locate(java.util.function.Predicate<net.minecraft.world.level.levelgen.structure.Structure> structure, int x, int z, int radius) {
-        Located found = search(structure, x, z, radius);
-        if (found.at() == null && found.waiting()) unsureSearches.incrementAndGet();
-        return found.at();
-    }
+    @Override public boolean keepsStructuresClear() { return structureSites != null; }
     @Override protected java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> structureSites() { return structureSites; }
 
     @Override protected boolean cities() { return true; }
@@ -213,7 +198,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v2";
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v2";
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
