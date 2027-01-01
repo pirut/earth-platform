@@ -223,19 +223,15 @@ class FarWaterHandoverGlTest {
         for (int c = 0; c < 3; c++) assertEquals(rim[c], middle[c], 8, "a patch of other water follows the camera");
     }
 
-    /** Over a bright bank from a height no blocks' water reaches up to: a gray-green disc of near water's look lay under the camera in turquoise. */
+    /** Over a bright bank from a height no blocks' water reaches up to: a gray-green disc in near water's colour lay under the camera, in turquoise. */
     @Test void noDiscLiesUnderTheCameraOverABank() throws IOException {
-        float reach = 192;
         Matrix4f view = view(90);
+        double[] higher = mean(frame(view, 400, 192, false, BEDS[1], ALPHA), across(view, 400), 0, 40);
         for (float up : new float[] {150, 200, 288}) {
-            float[] across = across(view, up);
-            ByteBuffer pixels = frame(view, up, reach, false, BEDS[1], ALPHA);
-            float edge = 0;
-            for (float a : across) edge = Math.max(edge, a);
-            double[] middle = mean(pixels, across, 0, 40), rim = mean(pixels, across, edge - 30, edge);
-            System.out.printf("FAR_WATER_HANDOVER %.0f up over a bank: under the camera %.0f,%.0f,%.0f, at %.0f blocks %.0f,%.0f,%.0f%n",
-                    up, middle[0], middle[1], middle[2], edge, rim[0], rim[1], rim[2]);
-            for (int c = 0; c < 3; c++) assertEquals(rim[c], middle[c], 10, "a disc follows the camera");
+            double[] middle = mean(frame(view, up, 192, false, BEDS[1], ALPHA), across(view, up), 0, 40);
+            System.out.printf("FAR_WATER_HANDOVER over a bank: under the camera %.0f,%.0f,%.0f from %.0f up, %.0f,%.0f,%.0f from 400%n",
+                    middle[0], middle[1], middle[2], up, higher[0], higher[1], higher[2]);
+            for (int c = 0; c < 3; c++) assertEquals(higher[c], middle[c], 8, "a disc follows the camera");
         }
     }
 
