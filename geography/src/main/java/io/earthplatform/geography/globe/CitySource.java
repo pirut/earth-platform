@@ -453,7 +453,10 @@ public final class CitySource {
         final List<Road> roads = new ArrayList<>();
     }
     /** {@code raw} is the footprint in its tile's grid, kept only when the source reads uses. */
-    private record Lot(Building building, Rectangle2D bounds, int edges, CityTile.Building raw) {}
+    /** {@code home} marks a house that no map has: a home whatever the map says of the place, for a clinic or a shop there is in some other house. */
+    private record Lot(Building building, Rectangle2D bounds, int edges, CityTile.Building raw, boolean home) {
+        Lot asHome() { return new Lot(building.with(new CityUses.Found(CityUse.HOME, CityKind.NONE)), bounds, edges, raw, true); }
+    }
     private static final double URBAN_RADIUS = 64;
     private static final int URBAN_BUILDINGS = 4;
     private record Piece(int x, int z, Lot lot) {}
@@ -530,8 +533,10 @@ public final class CitySource {
                 footprints = new ArrayList<>(footprints);
                 footprints.addAll(filled.houses());
             }
-            for (var b : footprints) {
-                Lot lot = lot(tx, ty, b);
+            int mapped = tile.buildings.size();
+            for (int i = 0; i < footprints.size(); i++) {
+                Lot lot = lot(tx, ty, footprints.get(i));
+                if (lot != null && i >= mapped) lot = lot.asHome();
                 if (lot != null) {
                     // A copy that lies wholly on a neighbour's ground can be a mere piece of the building, and any query that meets it
                     // reads that neighbour too.
@@ -694,6 +699,7 @@ public final class CitySource {
         // the same building share positive area, unlike adjoining houses along a party wall.
         Building join(Lot lot) {
             if (!uses) return joinAsAsked(lot);
+            if (lot.home) return lot.building;
             // The whole footprint is known only now, so this is where its use is decided, whether or not joining changed it.
             Copy own = new Copy(tx, ty, lot, evidence, edition);
             List<Copy> copies = own.whole() && lot.edges == 0 ? List.of(own) : copies(own);
@@ -1057,7 +1063,7 @@ public final class CitySource {
         }
         if (box == null || box.isEmpty() || box.getWidth() > 4096 || box.getHeight() > 4096) return null;
         Building house = new Building(identity(box, b.height(), b.base()), rings, b.height(), b.base(), b.colour());
-        return new Lot(house, box, edges, uses ? b : null);
+        return new Lot(house, box, edges, uses ? b : null, false);
     }
 
     private static long identity(Rectangle2D b, int h, int base) {

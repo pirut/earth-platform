@@ -631,4 +631,37 @@ class CityInfillTest {
         assertEquals(List.of(), new CitySource(save, grid, false, (latitude, longitude) -> "Egypt", true, true).query(x0, z0, 256).buildings());
         assertEquals(List.of(), new CitySource(save, grid, false, (latitude, longitude) -> "Egypt", false, false, infill(new Place(), "Egypt")).query(x0, z0, 256).buildings(), "older styles");
     }
+
+    /** What the map says of a place is for the buildings it maps. Of a house that it does not have, nobody knows more than that people live there. */
+    @Test void aHouseStaysAHomeWhateverTheMapHasThere() throws Exception {
+        List<byte[]> layers = streets(0, 4096);
+        layers.add(CityFixture.layer("landuse", 3, new String[] {"class", "commercial"}, new int[] {2000, 2000, 2600, 2000, 2600, 2240, 2000, 2240}));
+        // One mapped building right in the middle of it, and points everywhere: most of the houses have several.
+        layers.add(CityFixture.building(12, new int[] {2130, 2070, 2160, 2070, 2160, 2100, 2130, 2100}));
+        String[] kinds = {"hospital", "school", "shop", "clinic", "restaurant", "place_of_worship", "ruins"};
+        for (int k = 0; k < kinds.length; k++) {
+            List<int[]> points = new ArrayList<>();
+            for (int z = 2000; z < 2600; z += 12) for (int x = 2000 + 12 * ((z / 12 + k) % kinds.length); x < 2600; x += 12 * kinds.length)
+                if (x < 2120 || x > 2170 || z < 2060 || z > 2110) points.add(new int[] {x, z});
+            layers.add(CityFixture.layer("poi", 1, new String[] {"class", kinds[k], "subclass", kinds[k]}, points.toArray(int[][]::new)));
+        }
+        layers.add(CityFixture.layer("poi", 1, new String[] {"class", "clothing_store", "subclass", "clothes"}, new int[] {2145, 2085}));
+        CityFixture.write(save, TX, TY, CityFixture.join(layers.toArray(byte[][]::new)));
+        CityFixture.fillIn(save);
+        MercatorGrid grid = new MercatorGrid(1);
+        double units = grid.worldWidthBlocks() / CityTiles.SIDE, x = (TX + .5) * units - grid.worldWidthBlocks() / 2, z = (TY + .5) * units - grid.worldWidthBlocks() / 2;
+        // A second time from what the save has.
+        for (int i = 0; i < 2; i++) {
+            var all = new CitySource(save, grid, false, (latitude, longitude) -> "Egypt", true, true, infill(new Place(), "Egypt")).query((int) x & ~15, (int) z & ~15, 256).buildings();
+            var mapped = all.stream().filter(b -> b.height() == 12).toList();
+            assertEquals(1, mapped.size());
+            assertEquals(CityUse.RETAIL, mapped.getFirst().use());
+            assertEquals(CityKind.CLOTHES, mapped.getFirst().kind());
+            assertTrue(all.size() > 40, all.size() + "");
+            for (var b : all) if (b != mapped.getFirst()) {
+                assertEquals(CityUse.HOME, b.use());
+                assertEquals(CityKind.NONE, b.kind());
+            }
+        }
+    }
 }
