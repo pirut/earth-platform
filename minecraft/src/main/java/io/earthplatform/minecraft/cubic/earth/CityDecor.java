@@ -14,16 +14,16 @@ import static net.minecraft.world.level.block.Blocks.*;
 record CityDecor(Wood wood, Block wall, Block bed, Block rug, Block border, Block seat, Block counter, Block hood, Block curtain, Block picture,
                  Block plant, Block flowers, Block bush, Block tub, Block lamp, @Nullable Block hearth, Block tile, boolean modern) {
     /** One kind of wood for all the furniture of a home. */
-    record Wood(Block planks, Block slab, Block stairs, Block door, Block fence, Block trapdoor) {}
-    private static final Wood OAK = new Wood(OAK_PLANKS, OAK_SLAB, OAK_STAIRS, OAK_DOOR, OAK_FENCE, OAK_TRAPDOOR);
-    private static final Wood SPRUCE = new Wood(SPRUCE_PLANKS, SPRUCE_SLAB, SPRUCE_STAIRS, SPRUCE_DOOR, SPRUCE_FENCE, SPRUCE_TRAPDOOR);
-    private static final Wood BIRCH = new Wood(BIRCH_PLANKS, BIRCH_SLAB, BIRCH_STAIRS, BIRCH_DOOR, BIRCH_FENCE, BIRCH_TRAPDOOR);
-    private static final Wood DARK_OAK = new Wood(DARK_OAK_PLANKS, DARK_OAK_SLAB, DARK_OAK_STAIRS, DARK_OAK_DOOR, DARK_OAK_FENCE, DARK_OAK_TRAPDOOR);
-    private static final Wood JUNGLE = new Wood(JUNGLE_PLANKS, JUNGLE_SLAB, JUNGLE_STAIRS, JUNGLE_DOOR, JUNGLE_FENCE, JUNGLE_TRAPDOOR);
-    private static final Wood ACACIA = new Wood(ACACIA_PLANKS, ACACIA_SLAB, ACACIA_STAIRS, ACACIA_DOOR, ACACIA_FENCE, ACACIA_TRAPDOOR);
-    private static final Wood CHERRY = new Wood(CHERRY_PLANKS, CHERRY_SLAB, CHERRY_STAIRS, CHERRY_DOOR, CHERRY_FENCE, CHERRY_TRAPDOOR);
-    private static final Wood MANGROVE = new Wood(MANGROVE_PLANKS, MANGROVE_SLAB, MANGROVE_STAIRS, MANGROVE_DOOR, MANGROVE_FENCE, MANGROVE_TRAPDOOR);
-    private static final Wood BAMBOO = new Wood(BAMBOO_PLANKS, BAMBOO_SLAB, BAMBOO_STAIRS, BAMBOO_DOOR, BAMBOO_FENCE, BAMBOO_TRAPDOOR);
+    record Wood(Block planks, Block slab, Block stairs, Block door, Block fence, Block trapdoor, Block front) {}
+    private static final Wood OAK = new Wood(OAK_PLANKS, OAK_SLAB, OAK_STAIRS, OAK_DOOR, OAK_FENCE, OAK_TRAPDOOR, STRIPPED_OAK_LOG);
+    private static final Wood SPRUCE = new Wood(SPRUCE_PLANKS, SPRUCE_SLAB, SPRUCE_STAIRS, SPRUCE_DOOR, SPRUCE_FENCE, SPRUCE_TRAPDOOR, STRIPPED_SPRUCE_LOG);
+    private static final Wood BIRCH = new Wood(BIRCH_PLANKS, BIRCH_SLAB, BIRCH_STAIRS, BIRCH_DOOR, BIRCH_FENCE, BIRCH_TRAPDOOR, STRIPPED_BIRCH_LOG);
+    private static final Wood DARK_OAK = new Wood(DARK_OAK_PLANKS, DARK_OAK_SLAB, DARK_OAK_STAIRS, DARK_OAK_DOOR, DARK_OAK_FENCE, DARK_OAK_TRAPDOOR, STRIPPED_DARK_OAK_LOG);
+    private static final Wood JUNGLE = new Wood(JUNGLE_PLANKS, JUNGLE_SLAB, JUNGLE_STAIRS, JUNGLE_DOOR, JUNGLE_FENCE, JUNGLE_TRAPDOOR, STRIPPED_JUNGLE_LOG);
+    private static final Wood ACACIA = new Wood(ACACIA_PLANKS, ACACIA_SLAB, ACACIA_STAIRS, ACACIA_DOOR, ACACIA_FENCE, ACACIA_TRAPDOOR, STRIPPED_ACACIA_LOG);
+    private static final Wood CHERRY = new Wood(CHERRY_PLANKS, CHERRY_SLAB, CHERRY_STAIRS, CHERRY_DOOR, CHERRY_FENCE, CHERRY_TRAPDOOR, STRIPPED_CHERRY_LOG);
+    private static final Wood MANGROVE = new Wood(MANGROVE_PLANKS, MANGROVE_SLAB, MANGROVE_STAIRS, MANGROVE_DOOR, MANGROVE_FENCE, MANGROVE_TRAPDOOR, STRIPPED_MANGROVE_LOG);
+    private static final Wood BAMBOO = new Wood(BAMBOO_PLANKS, BAMBOO_SLAB, BAMBOO_STAIRS, BAMBOO_DOOR, BAMBOO_FENCE, BAMBOO_TRAPDOOR, STRIPPED_BAMBOO_BLOCK);
 
     /** A colour for the bed, the rug, its border and the picture. */
     private record Colour(Block bed, Block rug, Block border, Block picture) {}

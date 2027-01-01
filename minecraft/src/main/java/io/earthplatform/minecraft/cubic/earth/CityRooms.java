@@ -17,10 +17,9 @@ import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.LayeredCauldronBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.AttachFace;
 import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.level.block.state.properties.DoorHingeSide;
-import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.block.state.properties.SlabType;
 
@@ -239,9 +238,10 @@ class CityRooms {
         return switch (HomeCell.furniture(cell)) {
             case BED -> facing(decor.bed(), back).setValue(BedBlock.PART, part == 0 ? BedPart.HEAD : BedPart.FOOT);
             case NIGHTSTAND -> worktop(wood.stairs(), back);
-            case WARDROBE -> part % 3 == 1 ? closet(wood, out, part > 2, false) : wood.planks().defaultBlockState();
-            case WIDE_WARDROBE -> part % 4 == 1 || part % 4 == 2 ? closet(wood, out, part > 3, part % 4 == 1) : wood.planks().defaultBlockState();
-            case BOOKSHELF, WALL_SHELF -> BOOKSHELF.defaultBlockState();
+            case WARDROBE -> part % 3 == 1 ? wood.front().defaultBlockState() : wood.planks().defaultBlockState();
+            case WIDE_WARDROBE -> part % 4 == 1 || part % 4 == 2 ? wood.front().defaultBlockState() : wood.planks().defaultBlockState();
+            case BOOKSHELF -> BOOKSHELF.defaultBlockState();
+            case WALL_SHELF -> wood.slab().defaultBlockState();
             // Steps upside down: a flat top over a hollow front, so they look like furniture and not like crates.
             case DRESSER -> worktop(wood.stairs(), back);
             case CABINET -> part == 0 ? worktop(wood.stairs(), back) : BOOKSHELF.defaultBlockState();
@@ -276,8 +276,8 @@ class CityRooms {
                         .setValue(BlockStateProperties.NORTH, !across).setValue(BlockStateProperties.SOUTH, !across);
             }
             case SCREEN -> pane(BLACK_STAINED_GLASS_PANE, out);
-            case LIFT -> facing(IRON_DOOR, back).setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, part < 2 ? DoubleBlockHalf.LOWER : DoubleBlockHalf.UPPER)
-                    .setValue(BlockStateProperties.DOOR_HINGE, part % 2 == 0 ? DoorHingeSide.RIGHT : DoorHingeSide.LEFT);
+            case LIFT -> (part < 4 ? LIGHT_GRAY_CONCRETE : PEARLESCENT_FROGLIGHT).defaultBlockState();
+            case BUTTON -> facing(STONE_BUTTON, out).setValue(BlockStateProperties.ATTACH_FACE, AttachFace.WALL);
             case CHAIN -> CHAIN.defaultBlockState();
             case CANDLES -> CANDLE.defaultBlockState().setValue(BlockStateProperties.CANDLES, 3).setValue(BlockStateProperties.LIT, true);
             // All others are in no home, see fitting.
@@ -307,12 +307,6 @@ class CityRooms {
     }
 
     private static BlockState worktop(Block stairs, Direction high) { return facing(stairs, high).setValue(BlockStateProperties.HALF, Half.TOP); }
-
-    /** Half of a shut door of a wardrobe, in its front. */
-    private static BlockState closet(CityDecor.Wood wood, Direction out, boolean upper, boolean first) {
-        return facing(wood.door(), out.getOpposite()).setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, upper ? DoubleBlockHalf.UPPER : DoubleBlockHalf.LOWER)
-                .setValue(BlockStateProperties.DOOR_HINGE, first ? DoorHingeSide.RIGHT : DoorHingeSide.LEFT);
-    }
 
     /** A chimney breast with a fire in it, or where nobody has one a sideboard with a lamp between plants. */
     private static BlockState hearth(CityDecor decor, int part, Direction back) {

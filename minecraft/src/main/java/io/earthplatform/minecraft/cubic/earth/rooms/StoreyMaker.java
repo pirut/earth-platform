@@ -38,6 +38,9 @@ final class StoreyMaker {
     private final List<Shaft> shafts = new ArrayList<>();
     private int[] ways = {};
     int access = -1, flats;
+    /** Where the button of the lift can be, and the way the lift looks. */
+    private int[] calls = {};
+    private Side caller;
     /** How this storey is divided if its rooms are no flats, or null if they are, or if it is not divided. */
     @Nullable private Chambers.Sizes sizes;
     /** The walls of flats with their doors in them, and the blocks before those, where a torch would be in the way. */
@@ -106,6 +109,7 @@ final class StoreyMaker {
         raise();
         List<Integer> shared = flats == 0 || sizes != null ? List.of() : share();
         clearing();
+        for (int i : calls) keep[i] = true;
         // Whoever opens the door of a flat has to get out of it.
         if (flats > 0 && sizes == null) for (int i = 0; i < size; i++) if (free[i] && doors(i)) keep[i] = true;
         // In a shed there is no room for more than a cupboard, whatever it belongs to.
@@ -135,6 +139,7 @@ final class StoreyMaker {
                 if (i >= 0) hung[i] = hung[p.index(door.outX(), door.outZ())] = true;
             }
         }
+        button(seed);
         lamps();
         return new Storey(p, floor, layers, cells, label, flats, seed);
     }
@@ -220,12 +225,33 @@ final class StoreyMaker {
             Side out = shaft.into().opposite();
             // Pieces are counted to the right as they look out.
             boolean right = shaft.side() == out.right();
-            for (int part = 0; part < 4; part++) {
+            for (int part = 0; part < 2 * Math.min(3, layers - 1); part++) {
                 int across = right == (part % 2 == 0) ? first : first + 1;
                 cells[(1 + part / 2) * size + at(shaft, 0, across)] = HomeCell.piece(Furniture.LIFT, out, part);
             }
+            calls = new int[]{at(shaft, -1, outer), at(shaft, -1, first > 0 ? first - 1 : first + 2)};
+            caller = out;
             return;
         }
+    }
+
+    /** The button beside the lift, where there still is a wall when all rooms are laid out, and no door of a flat. */
+    private void button(long seed) {
+        for (int i : calls) if (free[i] && !doorstep(i, seed) && cells[2 * size + i] == HomeCell.AIR && cells[2 * size + i - caller.dz * width - caller.dx] == HomeCell.WALL) {
+            cells[2 * size + i] = HomeCell.piece(Furniture.BUTTON, caller, 0);
+            return;
+        }
+    }
+
+    /** Whether the door of a flat is beside a block of the corridor. */
+    private boolean doorstep(int i, long seed) {
+        if (sizes != null) return false;
+        Storey now = new Storey(p, floor, layers, cells, label, flats, seed);
+        for (int s : step) if (label[i + s] > FLATS && now.has(label[i + s] - FLATS)) {
+            HomePlan door = HomePlanner.door(now.shape(label[i + s] - FLATS));
+            if (door.out() != null && p.index(door.outX(), door.outZ()) == i) return true;
+        }
+        return false;
     }
 
     /** Whether the free blocks round the lifts and the stairs they stand beside are one piece. */

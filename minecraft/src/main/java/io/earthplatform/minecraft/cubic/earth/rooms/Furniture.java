@@ -13,7 +13,7 @@ public enum Furniture {
     BED(1, 2, 1, true),
     /** A low cabinet beside a bed. */
     NIGHTSTAND(1, 1, 1),
-    /** Doors between two sides as high as they are. */
+    /** A smooth front between two sides. Of no door blocks, which people would try to walk through. */
     WARDROBE(3, 1, 2),
     WIDE_WARDROBE(4, 1, 2),
     BOOKSHELF(1, 1, 2),
@@ -68,8 +68,10 @@ public enum Furniture {
     GOODS(1, 1, 2),
     /** Boxes on a rack in a warehouse. */
     RACK(1, 1, 3),
-    /** The shut doors of a lift, which goes nowhere. */
-    LIFT(2, 1, 2),
+    /** The shut front of a lift, which goes nowhere. The upper two parts are a light over it. */
+    LIFT(2, 1, 3),
+    /** What a lift is called with, on the wall beside it. */
+    BUTTON(1, 1, 1),
     /** What a lamp hangs from in a high hall. */
     CHAIN(1, 1, 1),
     /** Three candles on a table. */
@@ -117,7 +119,7 @@ public enum Furniture {
     public int parts() { return width * depth * height; }
     public boolean walkable() { return this == RUG || this == BIG_RUG || this == LARGE_RUG; }
     /** True for a flat thing on a wall that leaves its block free to walk through. */
-    public boolean thin() { return this == TAP || this == CURTAIN || this == PICTURE || this == BOARD || this == LADDER; }
+    public boolean thin() { return this == TAP || this == CURTAIN || this == PICTURE || this == BOARD || this == LADDER || this == BUTTON; }
     /** True for what stands on the floor and lets no light through. */
     boolean dark() {
         return switch (this) {
