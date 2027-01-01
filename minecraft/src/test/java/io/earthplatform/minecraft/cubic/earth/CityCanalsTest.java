@@ -39,7 +39,7 @@ class CityCanalsTest {
     // The level, on ground given by a function --------------------------------------------------------
 
     /** Water is where {@code mapped} has flags. The ground is {@code land}, or wet up to {@code water}. */
-    private static CityCanals canals(List<double[]> lines, IntBinaryOperator mapped, IntBinaryOperator land, IntBinaryOperator water, CitySource.Building... houses) {
+    static CityCanals canals(List<double[]> lines, IntBinaryOperator mapped, IntBinaryOperator land, IntBinaryOperator water, CitySource.Building... houses) {
         return new CityCanals((x, z, width, margin) -> {
             List<double[]> near = new ArrayList<>();
             for (double[] s : lines) if (Math.max(s[0], s[2]) >= x - margin && Math.min(s[0], s[2]) <= x + width + margin

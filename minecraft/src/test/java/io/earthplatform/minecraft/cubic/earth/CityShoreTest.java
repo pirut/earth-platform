@@ -152,6 +152,38 @@ class CityShoreTest {
         }
     }
 
+    /** A canal at the sea's level is joined to the harbour, and would get the harbour's deep bed and high quays. */
+    @Test void aCanalInAHarbourKeepsItsOwnBedAndBanks() {
+        IntBinaryOperator band = (x,z) -> z >= 2 && z < 12 ? LAKE : 0, dry = (x,z) -> SEA+1, none = (x,z) -> -100;
+        var canals = CityCanalsTest.canals(List.of(new double[] {-3000,7,3000,7}),band,dry,none);
+        IntBinaryOperator laid = (x,z) -> {
+            int[] out = {SEA+1,-100};
+            canals.lay(1,x,z,out);
+            return out[0] << 16 | out[1] & 0xffff;
+        };
+        for (boolean canal : new boolean[] {false, true}) {
+            var terrain = new Terrain() {
+                @Override public CityCanals canals() { return canal ? canals : null; }
+            };
+            terrain.harbours = true;
+            terrain.height = (x,z) -> laid.applyAsInt(x,z) >> 16;
+            terrain.water = (x,z) -> (short) laid.applyAsInt(x,z);
+            var features = new CitySource.Features(sheds(),List.of(STREET),map(band));
+            terrain.surroundings = features;
+            var plan = CityShore.plan(0,0,1,terrain,features);
+            int beds = 0, quays = 0, water = 0;
+            for (int i=0; i<256; i++) {
+                if (terrain.water.applyAsInt(i & 15,i >> 4) == SEA) water++;
+                if (plan == null || plan[i] == null) continue;
+                if (plan[i].overWater()) beds++;
+                if (plan[i].quayEdge()) quays++;
+            }
+            assertEquals(160,water,"a canal at the sea's level");
+            if (canal) assertEquals(0,beds+quays);
+            else assertTrue(beds == 160 && quays > 0,beds + " columns of bed, " + quays + " of quay");
+        }
+    }
+
     @Test void harbourBedNeedsATownAndMappedWaterNearAndKeepsBeaches() {
         var terrain = new Terrain();
         terrain.harbours = true;
