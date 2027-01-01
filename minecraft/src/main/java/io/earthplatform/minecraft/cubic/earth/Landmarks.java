@@ -111,6 +111,14 @@ final class Landmarks {
         return false;
     }
 
+    /** How far a rectangle is from the round ground of the nearest landmark, wherever on it that comes to stand, in blocks. 0 if on it. */
+    double distance(java.awt.geom.Rectangle2D box) {
+        double near = Double.POSITIVE_INFINITY;
+        for (Placed p : placed) near = Math.min(near, Math.hypot(Math.max(0, Math.max(box.getMinX() - p.x, p.x - box.getMaxX())),
+                Math.max(0, Math.max(box.getMinY() - p.z, p.z - box.getMaxY()))) - p.radius);
+        return Math.max(0, near);
+    }
+
     /** What stands in one column of cells, or null if no landmark is near it. */
     @Nullable Stamp stamp(int x0, int z0, int step, Ground ground) {
         Stamp out = null;
@@ -228,6 +236,8 @@ final class Landmarks {
         final boolean carved;
         final Rotation turned;
         final double minX, maxX, minZ, maxZ;
+        /** Of the ground it can have anything on, in blocks. */
+        final double radius;
         /** How far its clearing goes to either side, in blocks. Asked of every place that has trees. */
         private final double openWide, openDeep;
         private final ReentrantLock lock = new ReentrantLock();
@@ -267,6 +277,8 @@ final class Landmarks {
             openWide = mark.open()*(1 + WANDER)*Math.hypot(rx, fx);
             openDeep = mark.open()*(1 + WANDER)*Math.hypot(rz, fz);
             minX = x-wide; maxX = x+wide; minZ = z-deep; maxZ = z+deep;
+            // Without its clearing, which is only for the trees.
+            radius = (mark.reach() + (fixed() ? 0 : Landmark.SUMMIT_REACH))*Math.max(Math.hypot(rx, fx), Math.hypot(rz, fz)) + 1;
             if (mark.footing() == Landmark.Footing.SEA) seat = new Seat(x, z, sea+1);
         }
 
