@@ -501,8 +501,8 @@ final class EarthShoreV2 {
             for (int r = step; r < most + step; r += step) {
                 int px = Mth.floor(x + dx * r), pz = Mth.floor(z + dz * r), code = earth.cover(px, pz, voxel);
                 if (code == WorldCoverSource.BARE) continue;
-                if (code == WorldCoverSource.NO_DATA) earth.lacksCoverAt(px, pz, asOf);
-                if (code == WorldCoverSource.WATER && y <= EarthGenerator.BEACH_RISE + lakeLevel(px, pz, Mth.floor(x + dx * (r + 64)), Mth.floor(z + dz * (r + 64)), voxel)
+                if (code == WorldCoverSource.NO_DATA) earth.lacksCoverAt(px, pz, voxel, asOf);
+                if (code == WorldCoverSource.WATER && y <= EarthGenerator.BEACH_RISE + lakeLevel(x, z, dx, dz, r, voxel, asOf)
                         && !earth.sea(earth.shoreElevation(voxel), px + 0.5, pz + 0.5, voxel, sample, false) && earth.inWideWater(px, pz, voxel, asOf)) return true;
                 break;
             }
@@ -512,12 +512,21 @@ final class EarthShoreV2 {
 
     /**
      * The surface of the water at a place as the world has it, which over a valley that a reservoir drowned is far above the survey's, or of
-     * that a little farther out if lower: by the shore the survey still has some of the bank in it. Far under everything where it is land.
+     * the same water a little farther out if lower: by the shore the survey still has some of the bank in it. Far under everything where it is
+     * land. What lies farther out past land is other water, as the river below a dam.
+     *
+     * @param r blocks from the column at {@code x}, {@code z} to the water, along {@code dx}, {@code dz}
      */
-    private int lakeLevel(int x, int z, int outX, int outZ, int voxel) {
-        int level = Integer.numberOfTrailingZeros(voxel), surface = earth.waterLevelAt(level, x, z);
+    private int lakeLevel(int x, int z, double dx, double dz, int r, int voxel, int asOf) {
+        int level = Integer.numberOfTrailingZeros(voxel), surface = earth.waterLevelAt(level, Mth.floor(x + dx * r), Mth.floor(z + dz * r));
         if (surface == SurfaceGenerator.DRY) return -EarthGenerator.BEACH_RISE - 4096;
-        int out = earth.cover(outX, outZ, voxel) == WorldCoverSource.WATER ? earth.waterLevelAt(level, outX, outZ) : SurfaceGenerator.DRY;
+        int px = 0, pz = 0;
+        for (int step = Math.max(8, voxel), q = step; q <= 64; q += step) {
+            int code = earth.cover(px = Mth.floor(x + dx * (r + q)), pz = Mth.floor(z + dz * (r + q)), voxel);
+            if (code == WorldCoverSource.NO_DATA) earth.lacksCoverAt(px, pz, voxel, asOf);
+            if (code != WorldCoverSource.WATER) return surface;
+        }
+        int out = earth.waterLevelAt(level, px, pz);
         return out == SurfaceGenerator.DRY ? surface : Math.min(surface, out);
     }
 

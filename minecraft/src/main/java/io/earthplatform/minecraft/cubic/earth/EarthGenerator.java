@@ -1160,9 +1160,11 @@ public class EarthGenerator extends SurfaceGenerator {
     private static int pixelY(double latitude, int zoom) { return Mth.floor(MercatorGrid.UNIT.pixelY(MercatorGrid.UNIT.blockZ(new GeoPoint(latitude, 0)), zoom)); }
 
     /** Whether the land cover has no data at a point only because its server refused the file. */
-    private boolean refused(double latitude, double longitude) {
+    private boolean refused(double latitude, double longitude) { return refused(latitude, longitude, WATER_OVERVIEW); }
+
+    private boolean refused(double latitude, double longitude, int overview) {
         try {
-            cover.certainCode(latitude, longitude, WATER_OVERVIEW);
+            cover.certainCode(latitude, longitude, overview);
             return false;
         } catch (RefusedDataException refused) {
             if (Thread.currentThread().isInterrupted()) throw refused;
@@ -2797,9 +2799,14 @@ public class EarthGenerator extends SurfaceGenerator {
         return at != null && bridges.opens(at.latitude(), at.longitude(), overview);
     }
 
+    /** The place {@link #coverAt} reads for a point before it looks at the waterline, or null off the world. */
+    @Nullable private GeoPoint warpedPoint(double x, double z, int voxel, double metresPerBlock) {
+        return grid.tryGeographic(warpCoverX(x, z, voxel, metresPerBlock) + 0.5, warpCoverZ(x, z, voxel, metresPerBlock) + 0.5);
+    }
+
     /** A place in the very pixel {@link #coverAt} reads for a point, or null off the world. */
     @Nullable private GeoPoint coverPixel(double x, double z, int voxel, double metresPerBlock, int overview) {
-        GeoPoint at = grid.tryGeographic(warpCoverX(x, z, voxel, metresPerBlock) + 0.5, warpCoverZ(x, z, voxel, metresPerBlock) + 0.5);
+        GeoPoint at = warpedPoint(x, z, voxel, metresPerBlock);
         if (at == null) return null;
         EarthShoreV2 coast = shoreV2(voxel);
         if (coast != null && !coast.oneSided(cover, at.latitude(), at.longitude(), overview)) {
@@ -8547,8 +8554,8 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * Whether the very water at a place is that wide, not some other water near by, as a big lake beside a pond: the first 224
-     * blocks of the line are water to the land cover itself, which sees the land between the two that the samples miss.
+     * Whether the very water at a place is that wide, not some other water near by, as a big lake beside a pond: the line to the
+     * middle is water to the land cover itself, which sees the land between the two that the samples miss.
      *
      * @param asOf {@link #mapsAsOf} from before the place was read
      */
@@ -8558,10 +8565,11 @@ public class EarthGenerator extends SurfaceGenerator {
         next: for (int k = 0; k < 16; k++) {
             double dx = Math.cos(k * Math.PI / 8), dz = Math.sin(k * Math.PI / 8);
             // A narrow arm of the lake, as behind a dam, puts its open water farther off.
-            if (!opensWide(water, x, z, dx, dz, 224, WIDE_WATER) && !opensWide(water, x, z, dx, dz, 224, WIDE_WATER + 224)) continue;
-            for (int r = step; r < 224; r += step) {
+            int middle = opensWide(water, x, z, dx, dz, 224, WIDE_WATER) ? WIDE_WATER : WIDE_WATER + 224;
+            if (middle > WIDE_WATER && !opensWide(water, x, z, dx, dz, 224, middle)) continue;
+            for (int r = step; r < middle; r += step) {
                 int px = Mth.floor(x + dx * r), pz = Mth.floor(z + dz * r), code = cover(px, pz, voxel);
-                if (code == WorldCoverSource.NO_DATA) lacksCoverAt(px, pz, asOf);
+                if (code == WorldCoverSource.NO_DATA) lacksCoverAt(px, pz, voxel, asOf);
                 else if (code != WorldCoverSource.WATER) continue next;
             }
             return true;
@@ -8572,11 +8580,19 @@ public class EarthGenerator extends SurfaceGenerator {
     /** How many refused files of the maps have come so far: to be taken before they are read. */
     int mapsAsOf() { return mapArrivals.getAsInt(); }
 
-    /** Notes the lack where the land cover had no data at a place for want of a refused file, or had none when it was read. */
-    void lacksCoverAt(int x, int z, int asOf) {
+    /**
+     * Notes the lack where {@link #cover(double, double, int)} had no data for a column for want of a refused file, or had none when it
+     * was read. It reads a place some blocks from the column, or one by the waterline instead, and either may lie in another file.
+     */
+    void lacksCoverAt(int x, int z, int voxel, int asOf) {
         if (seaFloor == null && docks == null) return;
-        GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
-        if (point != null && (refused(point.latitude(), point.longitude()) || mapArrivals.getAsInt() != asOf)) lacksMap(asOf);
+        if (mapArrivals.getAsInt() != asOf) { lacksMap(asOf); return; }
+        double metresPerBlock = grid.groundMetresPerBlock(x, z);
+        int overview = overview(metresPerBlock, voxel);
+        GeoPoint warped = warpedPoint(x, z, voxel, metresPerBlock), read = coverPixel(x, z, voxel, metresPerBlock, overview);
+        if (warped == null) return;
+        if (refused(warped.latitude(), warped.longitude(), overview) || !read.equals(warped) && refused(read.latitude(), read.longitude(), overview)
+                || mapArrivals.getAsInt() != asOf) lacksMap(asOf);
     }
 
     @Nullable WorldCoverSource landCover() { return cover; }

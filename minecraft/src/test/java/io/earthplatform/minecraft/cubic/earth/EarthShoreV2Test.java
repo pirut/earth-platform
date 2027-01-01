@@ -581,6 +581,33 @@ class EarthShoreV2Test {
         }
     }
 
+    /** A strip of land narrower than the water's samples lie apart, farther off than the water's near edge, parts a pond from a wide lake: the pond is not wide. */
+    @Test
+    void narrowStripFarOutPartsAPondFromTheLake() throws Exception {
+        for (int pond = 240; pond < 272; pond += 8) {
+            int end = pond;
+            IntBinaryOperator cover = (x, z) -> x >= 0 && x < end && Math.abs(z) < 64 || x < -152 && x > -6000 || x >= end + 31 && x < 6000 ? WorldCoverSource.WATER
+                    : x < 0 && Math.abs(z) < 120 && x >= -60 ? WorldCoverSource.BARE : WorldCoverSource.TREE_COVER;
+            try (SyntheticWorld world = byLake((x, z) -> cover.applyAsInt((int) x, (int) z) == WorldCoverSource.WATER ? 176 : 178, cover)) {
+                for (int level = 0; level <= 3; level++)
+                    assertEquals(0, sandShare(world, level, -128, -128, 256, (x, z) -> x > -54 && x < -4 && Math.abs(z) < 50), "pond of " + end + ", level " + level);
+            }
+        }
+    }
+
+    /** Beyond an arm of a reservoir and its dry dam the river lies far lower. The level by the beach is the arm's. */
+    @Test
+    void riverBelowADamIsNotTheLakesLevel() throws Exception {
+        IntBinaryOperator arm = (x, z) -> x < 0 && x > -6000 || x < 190 && x >= 0 && (Math.abs(z) < 8 || z < -16 && x > 60) ? WorldCoverSource.WATER
+                : x >= 0 && x < 190 && z >= 8 && z < 50 ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND;
+        try (SyntheticWorld world = byLake((x, z) -> x > 60 && z < -16 ? 150 : arm.applyAsInt((int) x, (int) z) == WorldCoverSource.WATER ? 176 : 178, arm)) {
+            for (int level = 0; level <= 2; level++) {
+                double share = sandShare(world, level, 0, -128, 256, (x, z) -> x > 165 && x < 185 && z > 20 && z < 38);
+                assertTrue(share > 0.8, "by the dam, level " + level + ": " + share);
+            }
+        }
+    }
+
     /** The survey has the floor of a valley that a reservoir fills, and a dam's foot beside a narrow arm of it: the water stands by the beach all the same. */
     @Test
     void drownedValleyAndAnArmByADamHaveBeaches() throws Exception {
@@ -649,6 +676,44 @@ class EarthShoreV2Test {
                 int sand = sandyBank(late, world);
                 assertTrue(sand > 40, "a beach once the file is there: " + sand);
                 assertEquals(null, late.lackedSince(mark));
+            });
+        }
+    }
+
+    /** One bare way leads to the edge of a refused file. What is read for a column by it lies some blocks off: in that file, though the column does not. */
+    @Test
+    void bareWayIsNotedByThePixelsReadAndNotByTheColumns() throws Exception {
+        double away = 0.0004, lat = 43.05;
+        IntBinaryOperator cover = (x, z) -> x > 150 && x < 6000 ? WorldCoverSource.WATER : x < 60 && Math.abs(z) < 9 ? WorldCoverSource.BARE : WorldCoverSource.TREE_COVER;
+        DoubleBinaryOperator metres = (x, z) -> x > 150 ? 176 : 178;
+        try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, lat, -87 + away, metres, cover);
+             SyntheticWorld next = new SyntheticWorld(EarthShorelineTest.biomes, lat, -87 - away, metres, (x, z) -> WorldCoverSource.WATER)) {
+            refused(world, next, "W090", (source, arrive) -> {
+                EarthGenerator late = late(world, source, true);
+                var coast = EarthGenerator.class.getDeclaredField("shoreV2");
+                coast.setAccessible(true);
+                EarthShoreV2 shore = (EarthShoreV2) coast.get(late);
+                var way = EarthShoreV2.class.getDeclaredMethod("runsToALake", int.class, int.class, int.class, int.class, double.class);
+                way.setAccessible(true);
+                int edge = (int) Math.floor(late.grid().toBlock(new GeoPoint(lat, -87))[0]), near = 0;
+                for (int x = edge + 1; x < edge + 40; x++) for (int z = world.homeZ - 5; z <= world.homeZ + 5; z++) {
+                    boolean reached = false, within = true;
+                    for (int k = 0; k < 16; k++) for (int r = 8; r < 140; r += 8) {
+                        int px = (int) Math.floor(x + Math.cos(Math.PI * k / 8) * r), pz = (int) Math.floor(z + Math.sin(Math.PI * k / 8) * r), code = late.cover(px, pz, 1);
+                        if (code == WorldCoverSource.BARE) continue;
+                        if (code == WorldCoverSource.NO_DATA) {
+                            reached = true;
+                            within &= late.grid().tryGeographic(px + 0.5, pz + 0.5).longitude() > -87;
+                        }
+                        break;
+                    }
+                    if (!reached) continue;
+                    if (within) near++;
+                    long mark = late.lackMark();
+                    way.invoke(shore, x, z, SEA + 178, 1, 140.0);
+                    assertTrue(late.lackedSince(mark) != null, "from " + (x - edge) + " blocks off the edge, row " + (z - world.homeZ));
+                }
+                assertTrue(near >= 4, "columns on this side whose pixels lie on the other: " + near);
             });
         }
     }
