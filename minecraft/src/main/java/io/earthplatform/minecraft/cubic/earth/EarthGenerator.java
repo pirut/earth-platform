@@ -697,6 +697,7 @@ public class EarthGenerator extends SurfaceGenerator {
         groveColumns.shed();
         standColumns.shed();
         bridgeCells.shed();
+        wallCells.shed();
         if (shoreV2 != null) shoreV2.shed();
         if (docks != null) docks.shed();
         FaintRivers faint = faintRivers;
