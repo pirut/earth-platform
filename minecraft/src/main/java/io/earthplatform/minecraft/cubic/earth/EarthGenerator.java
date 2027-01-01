@@ -29,6 +29,7 @@ import io.earthplatform.geography.globe.UsgsElevation;
 import io.earthplatform.geography.globe.ImagerySource;
 import io.earthplatform.geography.globe.MemoryPressure;
 import io.earthplatform.geography.globe.GlobeProjection;
+import io.earthplatform.geography.globe.IcelandicRivers;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.RiverMap;
 import io.earthplatform.geography.globe.SurfaceWaterSource;
@@ -197,6 +198,8 @@ public class EarthGenerator extends SurfaceGenerator {
     @Nullable private volatile SlopeWater coverSlopes;
     /** Tells the river map's water that nothing speaks for among buildings, or null in worlds whose hydrology is older than v4. */
     @Nullable private FaintRivers faintRivers;
+    /** Tells the streams drained from the elevation that sink into lava, or null likewise. */
+    @Nullable private SunkStreams sunkStreams;
     /** Finds what of the water of either map is the same shadow as those mountainsides, or null likewise. */
     @Nullable private volatile SlopeWater bothSlopes;
     /** The surface water record {@link #coverSlopes} and {@link #bothSlopes} go by. */
@@ -698,6 +701,8 @@ public class EarthGenerator extends SurfaceGenerator {
         if (docks != null) docks.shed();
         FaintRivers faint = faintRivers;
         if (faint != null) faint.shed();
+        SunkStreams sunken = sunkStreams;
+        if (sunken != null) sunken.shed();
         LakeLevels lakes = lakeLevels;
         if (lakes != null) lakes.shed();
         SlopeWater slopes = coverSlopes;
@@ -926,7 +931,11 @@ public class EarthGenerator extends SurfaceGenerator {
         enableHydrologyV3();
         if (cover == null) return;
         waterRecord = record;
-        if (rivers != null && record != null) faintRivers = new FaintRivers(new RiverPixels());
+        if (rivers != null && record != null) {
+            RiverPixels pixels = new RiverPixels();
+            faintRivers = new FaintRivers(pixels);
+            sunkStreams = new SunkStreams(pixels);
+        }
         findLakes();
         java.util.function.IntSupplier land = cover.arrivalCounter(), seen = record == null ? () -> 0 : record.arrivalCounter(),
                 traced = rivers == null ? () -> 0 : rivers.source().arrivalCounter();
@@ -3600,7 +3609,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // the year, and the river map traced its sheet flood as a mesh of channels that joined the sea and drowned it.
         if (rivers != null && voxel <= RIVER_VOXEL && code != WorldCoverSource.NO_DATA && code != WorldCoverSource.SNOW_AND_ICE
                 && code != WorldCoverSource.WETLAND
-                && rivers.strength(lat, lon) >= RiverMap.EDGE && !faintRiver(lat, lon)) {
+                && rivers.strength(lat, lon) >= RiverMap.EDGE && !falseRiver(lat, lon)) {
             // Landsat optical water masks (JRC GSW) falsely classify pitch-black bare volcanic basalt and crater-wall
             // shadows as intermittent water even where 10 m ESA WorldCover sees bare rock and elevation drainage sees
             // no valley stream (e.g. Kilauea caldera). Keep real lakes/rivers mapped as WATER by WorldCover and
@@ -4558,7 +4567,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA || rivers == null) return false;
             long mark = lackMark();
             boolean river = coverAt(x, z, 1) == RIVER;
-            // What is a river only for now, as faintRiver may tell, is no answer to keep.
+            // What is a river only for now, as falseRiver may tell, is no answer to keep.
             if (lackMark() != mark) {
                 Lacks met = lacks.get();
                 throw new RefusedDataException("Data to judge a river by was refused", met.silentAt > mark ? met.silent : null);
@@ -4608,8 +4617,8 @@ public class EarthGenerator extends SurfaceGenerator {
         @Override public boolean reservoir(int x, int z) { return land.wet(x, z) && land.reservoir(x, z); }
     }
 
-    /** What {@link FaintRivers} reads. Its answers are kept, so each is certain or throws; the rivers of a refused file are missing from the ground for the whole session, and so here. */
-    private final class RiverPixels implements FaintRivers.Site {
+    /** What {@link FaintRivers} and {@link SunkStreams} read. Its answers are kept, so each is certain or throws; the rivers of a refused file are missing from the ground for the whole session, and so here. */
+    private final class RiverPixels implements SunkStreams.Site {
         private static final double SIDE = 1.0 / io.earthplatform.geography.globe.SurfaceWaterSource.PIXELS_PER_DEGREE;
 
         private static double latitude(double row) { return io.earthplatform.geography.globe.SurfaceWaterSource.NORTH - row * SIDE; }
@@ -4619,18 +4628,29 @@ public class EarthGenerator extends SurfaceGenerator {
         @Override public int seen(int column, int row) { return waterRecord.certainOccurrence(latitude(row + 0.5), longitude(column + 0.5)); }
         @Override public boolean drained(int column, int row) { return rivers.drained(latitude(row + 0.5), longitude(column + 0.5)); }
         @Override public int cover(int column, int row, int part) { return cover.certainCode(latitude(row + (part / 3 + 0.5) / 3), longitude(column + (part % 3 + 0.5) / 3), 0); }
+        @Override public boolean basalt(int column, int row) { return maps != null && climate != null && maps.rock(latitude(row + 0.5), longitude(column + 0.5)) == EarthMaps.BASIC_VOLCANIC; }
+        @Override public double warmth(int column, int row) {
+            ClimateSource.Climate here = climate.at(latitude(row + 0.5), longitude(column + 0.5), Math.max(0, metres(column, row)));
+            return here == null ? Double.NaN : here.meanTemperature();
+        }
+        @Override public double metres(int column, int row) {
+            double[] at = grid.toBlock(latitude(row + 0.5), longitude(Math.floorMod(column, io.earthplatform.geography.globe.SurfaceWaterSource.ACROSS) + 0.5));
+            return levels.metres(at[0], at[1]);
+        }
+        @Override public boolean surveyed(int column, int row) { return IcelandicRivers.covers(latitude(row + 0.5), longitude(column + 0.5)); }
+        @Override public boolean mapped(int column, int row, double metres) { return IcelandicRivers.near(latitude(row + 0.5), longitude(column + 0.5), metres); }
     }
 
     /**
-     * Whether the river map's water at a point is ground among buildings ({@link FaintRivers}). The cover asks, so that the
-     * banks, the far levels and all else that reads it hold it for ground alike. Where a server refused the data to tell by it
-     * stays water, for now, as in {@link #shadedSlope}. So it does without a network, where the river was drawn from a
-     * traced square on disk whose record is not there any more.
+     * Whether the river map's water at a point is ground: among buildings ({@link FaintRivers}), or where a stream sinks into lava
+     * ({@link SunkStreams}). The cover asks, so that the banks, the far levels and all else that reads it hold it for ground alike.
+     * Where a server refused the data to tell by it stays water, for now, as in {@link #shadedSlope}. So it does without a network,
+     * where the river was drawn from a traced square on disk whose record is not there any more.
      */
-    private boolean faintRiver(double latitude, double longitude) {
+    private boolean falseRiver(double latitude, double longitude) {
         if (faintRivers == null) return false;
         try {
-            Boolean ground = unlessRefused(() -> faintRivers.ground(latitude, longitude));
+            Boolean ground = unlessRefused(() -> faintRivers.ground(latitude, longitude) || sunkStreams.ground(latitude, longitude));
             return ground != null && ground;
         } catch (MissingTerrainException missing) {
             if (Thread.currentThread().isInterrupted()) throw missing;
@@ -11887,6 +11907,11 @@ public class EarthGenerator extends SurfaceGenerator {
                     catch (RuntimeException failure) { missed.accept("rivers", failure); }
                 });
                 // What a river among buildings is judged by: a traced square kept on disk reads none of it.
+                // Iceland's river map takes a moment to read, once.
+                if (sunkStreams != null && IcelandicRivers.covers((box.minLat() + box.maxLat()) / 2, (box.minLon() + box.maxLon()) / 2)) add.accept("mapped rivers", () -> {
+                    try { IcelandicRivers.preload(); }
+                    catch (RuntimeException failure) { missed.accept("mapped rivers", failure); }
+                });
                 if (faintRivers != null) add.accept("surface water", () -> {
                     try { waterRecord.prefetch(box.minLat(), box.minLon(), box.maxLat(), box.maxLon()); }
                     catch (RuntimeException failure) { missed.accept("surface water", failure); }

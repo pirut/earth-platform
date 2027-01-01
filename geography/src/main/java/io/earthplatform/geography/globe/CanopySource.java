@@ -143,12 +143,14 @@ public final class CanopySource implements AutoCloseable {
 
     /** Loads every block an area needs at an overview, several at a time, so later reads never wait. */
     public void prefetch(double south, double west, double north, double east, int overview) {
+        // Across the date line the east lies west of the west.
+        if (east < west) east += 360;
         // A block's width in degrees of longitude; rows are closer together in latitude away from the equator.
         double step = 360.0 * (BLOCK << overview) / (1L << WORLD_BITS);
         south = Math.max(-MAX_LATITUDE + 0.01, south);
         north = Math.min(MAX_LATITUDE - 0.01, north);
         List<double[]> points = new ArrayList<>();
-        for (double lat = south; lat <= north + step; lat += step * Math.max(0.05, Math.cos(Math.toRadians(lat))))
+        for (double lat = south; lat <= north + step; lat += step * Math.max(0.05, Math.cos(Math.toRadians(Math.abs(lat) + step))))
             for (double lon = west; lon <= east + step; lon += step) points.add(new double[]{Math.min(lat, north), Math.min(lon, east)});
         List<Runnable> loads = new ArrayList<>(points.size());
         for (double[] p : points) loads.add(() -> metres(p[0], p[1], overview));
