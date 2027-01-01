@@ -37,7 +37,7 @@ Its distant skyline (far levels 4–8 and quick previews) uses measured building
 
 `CitySkylineBench` in the tests draws these pictures and compares the skyline with the mapped buildings of eleven cities.
 
-Its streets are level across, climb in half blocks and are as wide as their class and the houses beside them allow. Paving meets the doorsteps and the ends of bridges, which are those of `horizon-v3`. Town centres are paved from front to front: dark setts with lighter pavements in the old towns of continental Europe, brick carriageways in the Netherlands, Belgium and northern Germany, asphalt with pavements elsewhere. Mapped parks and lawns stay green, and so do the gardens of suburbs. [The rules](ROAD-DESIGN.md#streets-v4) are in the road design notes. In these drawings, cut off a storey above the street, `horizon-v3` is on the left and `streets-v4` on the right.
+Its streets are level across, climb in half blocks and are as wide as their class and the houses beside them allow. Paving meets the doorsteps and the ends of bridges, which are those of `horizon-v3`. Town centres are paved from front to front: dark setts with lighter pavements in the old towns of continental Europe, brick carriageways in the Netherlands, Belgium and northern Germany, asphalt with pavements elsewhere. Pavements are of one stone from the kerb to the fronts, with a street tree in its pit now and then. Mapped parks and lawns stay green. Ports, rail yards and car parks are paved, and the tracks of a yard are laid where the map has them. In suburbs each house has its own yard, a lawn or, in a dry climate, mostly bare warm ground with a few desert plants, with a drive, a path to the door and a band of stone along the walls. [The rules](ROAD-DESIGN.md#streets-v4) are in the road design notes. In these drawings, cut off a storey above the street, `horizon-v3` is on the left and `streets-v4` on the right.
 
 ![The centre of Sydney with the old and the new streets](images/streets-sydney.jpg)
 
@@ -45,7 +45,11 @@ Its streets are level across, climb in half blocks and are as wide as their clas
 
 ![Edam with the old and the new streets](images/streets-edam.jpg)
 
-`CityStreetsBench` in the tests draws these and measures the streets.
+`CityStreetsBench` in the tests draws these and measures the streets. `CityGroundBench` does the same for what lies between the houses. Here the ground is as it was above, and with plots below:
+
+![Lower Manhattan, its pavements unbroken and with street trees](images/plots-lower-manhattan.jpg)
+
+![Levittown, with a lawn, a drive and a path for each house](images/plots-levittown.jpg)
 
 ### Roofs
 
@@ -250,13 +254,13 @@ Minecraft still builds its own villages, outposts and temples, as survival playe
 
 Five buildings are a hamlet, and fewer are most often one farm. One that a map tile cuts in two counts once. North and south of where the map ends (85°) nothing is mapped, so nothing is in the way. Distances are in metres, so they are the same at every world scale. A landmark that a coarse world leaves out keeps nothing away.
 
-The rule asks what a structure is, not its name: anything whose pieces show on the ground follows it, from other mods too. That is villages, pillager outposts, desert pyramids, jungle temples, igloos, swamp huts, woodland mansions, trail ruins with a top over the ground, shipwrecks on a beach, and ruined portals that are not buried. Mineshafts, strongholds, ancient cities, trial chambers, buried treasure, sunken wrecks and everything else in the sea, the Nether and the End stay as they were. So does what another mod makes in an underground step, wherever its top is.
+The rule asks what a structure is, not its name: anything whose pieces show on the ground follows it, from other mods too. That is villages, pillager outposts, desert pyramids, jungle temples, igloos, swamp huts, woodland mansions, trail ruins with a top over the ground, shipwrecks on a beach, shipwrecks and ocean ruins in water up to 30 blocks deep, and ruined portals that are not buried. Mineshafts, strongholds, ancient cities, trial chambers, buried treasure, ocean monuments, wrecks and ruins in deeper water, the Nether and the End stay as they were. So does what another mod makes in an underground step, wherever its top is.
 
 A place that is refused has nothing at all: no levelled ground, no cleared trees, no mobs, and `/locate` goes on to the next one.
 
 `/locate structure`, typed by a player or at a dedicated server's console, works beside the game there and answers in the chat, as it may have to fetch the map on the way. It has three answers: where the nearest one is (and whether a nearer one could not be checked), that there is none, or that it could not look everywhere because map data is missing. Each player has one search at a time. Whoever dies, leaves or goes to another dimension meanwhile is told nothing.
 
-Whatever needs its answer at once is told only what is already known, so the game never waits for the map: `/execute ... run locate`, functions, command blocks and cartographers. What is not known yet is worked out aside for the next time. Structures that the rule does not ask about, such as strongholds and ocean monuments, are found as before.
+Whatever needs its answer at once is told only what is already known, so the game never waits for the map: `/execute ... run locate`, functions, command blocks, cartographers and dolphins. What is not known yet is worked out aside for the next time. Structures that the rule does not ask about, such as strongholds and ocean monuments, are found as before. In worlds without Cities & Roads the same goes for shipwrecks and ocean ruins alone, which are left out where the water does not cover them (`earth.seaFloor` in [FLAGS.md](FLAGS.md)); everything else is found as before there.
 
 A cartographer picks the trades of a level once and keeps them. If it is not known yet where the nearest woodland mansion is, the place in the list stays open, and the map is there a few seconds later, or whenever the map data comes. If there truly is none, another trade takes the place, as in vanilla. The search starts when somebody first trades with that cartographer.
 

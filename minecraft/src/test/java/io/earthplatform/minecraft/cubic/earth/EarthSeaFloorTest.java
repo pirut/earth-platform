@@ -31,6 +31,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.DoubleBinaryOperator;
 import java.util.stream.IntStream;
 import java.util.zip.GZIPInputStream;
 import net.minecraft.world.level.block.Blocks;
@@ -137,7 +138,7 @@ class EarthSeaFloorTest {
     void onlyThePinnedWorldsStampNamesTheFloor() throws Exception {
         try (SyntheticWorld world = coast()) {
             String older = generator(world, world.tiles, false).farFingerprint(), now = generator(world, world.tiles, true).farFingerprint();
-            assertEquals(older + ",seaFloor=v1.3", now);
+            assertEquals(older + ",seaFloor=v1.4", now);
         }
     }
 
@@ -663,9 +664,10 @@ class EarthSeaFloorTest {
 
     @Test
     void theFloorIsReefWhereTheWaterIsGoodAndMeadowsAndSandWhereItIsNot() throws Exception {
-        try (var world = new SyntheticWorld((x, z) -> -8, (x, z) -> WorldCoverSource.WATER)) {
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 2, -81.4, (x, z) -> -8, (x, z) -> WorldCoverSource.WATER)) {
             EarthGenerator before = generator(world, world.tiles, false), pinned = generator(world, world.tiles, true);
             int size = 500, reef = 0, squares = 0, pairs = 0, old = 0, oldPairs = 0, meadow = 0, sand = 0;
+            assertEquals(1, pinned.clean(world.homeX, world.homeZ), "a warm sea without walls is clean");
             for (int j = 0; j < size; j++) for (int i = 0; i < size; i++) {
                 int x = world.homeX + i, z = world.homeZ + j;
                 var bay = pinned.seaSurface(x, z, 7, 25, 0, true, 0, 1);
@@ -767,7 +769,7 @@ class EarthSeaFloorTest {
 
     @Test
     void aMeadowIsGreenInTheNearestFarLevelToo() throws Exception {
-        try (var world = new SyntheticWorld((x, z) -> -8, (x, z) -> WorldCoverSource.WATER)) {
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 2, -81.4, (x, z) -> -8, (x, z) -> WorldCoverSource.WATER)) {
             EarthGenerator before = generator(world, world.tiles, false), pinned = generator(world, world.tiles, true);
             int meadow = 0;
             for (int k = 0; k < 40_000; k++) {
@@ -775,10 +777,183 @@ class EarthSeaFloorTest {
                 var near = pinned.seaSurface(x, z, 7, 25, 0, true, 0, 1);
                 var far = pinned.farCover(near, x, z);
                 assertEquals(pinned.seaSurface(x, z, 7, 25, 0, true, 0, 2).top(), far.top(), "level 0 as level 1");
-                if (near.top().is(Blocks.MUD)) { meadow++; assertEquals(near, before.farCover(near, x, z), "worlds made before have no such rule"); }
+                if (near.top().is(Blocks.MUD)) { meadow++; assertTrue(far.top().is(Blocks.MOSS_BLOCK)); assertEquals(near, before.farCover(near, x, z), "worlds made before have no such rule"); }
                 else assertEquals(near, far);
             }
             assertTrue(meadow > 1000, "meadows to look at: " + meadow);
+        }
+    }
+
+    /** A basin with a narrow way out. Its floor is mud, clay, gravel and sand, the same and as brown at every distance, and next to nothing grows on it. */
+    @Test
+    void aHarboursFloorIsBareMudAtEveryDistance() throws Exception {
+        for (int metres : new int[] {2, 8}) {
+            DoubleBinaryOperator deep = (x, z) -> Math.max(Math.abs(x), Math.abs(z)) < 300 || z > 0 && Math.abs(x) < 60 || z > 2500 ? -metres : 4;
+            try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 42, -60, deep, (x, z) -> deep.applyAsDouble(x, z) > 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+                EarthGenerator pinned = generator(world, world.tiles, true), before = generator(world, world.tiles, false);
+                int all = 0, mud = 0;
+                long grass = 0;
+                for (int dz = -220; dz < 220; dz += 3) for (int dx = -220; dx < 220; dx += 3) {
+                    int x = world.homeX + dx, z = world.homeZ + dz, depth = 7;
+                    assertEquals(0, pinned.clean(x, z), 1e-9);
+                    var near = pinned.seaSurface(x, z, depth, 12, 0, false, 0, 1);
+                    for (int voxel : new int[] {2, 8, 128}) assertEquals(near.top(), pinned.seaSurface(x, z, depth, 12, 0, false, 0, voxel).top(), "the same floor from afar");
+                    assertEquals(near.top(), pinned.farCover(near, x, z).top(), "and no moss in the nearest far level");
+                    all++;
+                    if (near.top().is(Blocks.MUD)) mud++;
+                    var life = pinned.seaLife(near, x, z, metres, SEA);
+                    assertEquals(0, life.kelp());
+                    grass += life.seagrass();
+                    assertNull(before.seaLife(near, x, z, metres, SEA));
+                }
+                assertTrue(mud > all / 2, "mostly mud: " + mud + " of " + all);
+                if (metres == 2) assertTrue(grass > 0 && grass < 60L * all, "a few tufts in the shallows: " + grass / all); else assertEquals(0, grass);
+            }
+        }
+    }
+
+    /** A straight coast that shelves gently, without deep water anywhere near: its floor is sand, near and far, and there is hardly anything for seagrass. */
+    @Test
+    void anOpenBeachThatShelvesGentlyHasASandyFloorAtEveryDistance() throws Exception {
+        DoubleBinaryOperator deep = (x, z) -> z < 0 ? 3 : -Math.min(9, 1 + z / 60);
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 43.5, -58.5, deep, (x, z) -> z < 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            int grass = 0, all = 0;
+            for (int dz = 20; dz < 700; dz += 7) for (int dx = -200; dx < 200; dx += 9) {
+                int x = world.homeX + dx, z = world.homeZ + dz, depth = (int) Math.min(9, 2 + dz / 60);
+                double clean = pinned.clean(x, z);
+                assertTrue(clean < 0.05, "no deep water and no warm banks: " + clean);
+                assertEquals(1, pinned.sand(x, z, depth, clean, 1), 1e-6);
+                for (int voxel : new int[] {1, 2, 8, 128}) assertTrue(pinned.seaSurface(x, z, depth, 12, 0, false, 0, voxel).top().is(Blocks.SAND), "sand at " + dz + " from the shore");
+                grass += pinned.seaLife(pinned.seaSurface(x, z, depth, 12, 0, false, 0, 1), x, z, depth, SEA).seagrass();
+                all++;
+            }
+            assertTrue(grass < 60 * all, "as little seagrass as in a harbour: " + grass / all);
+        }
+    }
+
+    /** A bay with a wide mouth, too shut in for a clean floor: mud, but for the strip along its beaches. */
+    @Test
+    void aBaysFloorIsMudButForTheStripAlongTheBeach() throws Exception {
+        // Of the half it opens to, a quarter is land.
+        DoubleBinaryOperator deep = (x, z) -> z > 0 && Math.abs(x) < 1000 + 2.5 * z ? -6 : 4;
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 43.5, -58.5, deep, (x, z) -> deep.applyAsDouble(x, z) > 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            int x = world.homeX;
+            double shore = pinned.sand(x, world.homeZ + 12, 3, pinned.clean(x, world.homeZ + 12), 1), last = shore;
+            for (int dz = 12; dz < 200; dz++) {
+                double now = pinned.sand(x, world.homeZ + dz, 3, pinned.clean(x, world.homeZ + dz), 1);
+                assertTrue(Math.abs(now - last) < 0.06, "no line where the sand ends, at " + dz);
+                last = now;
+            }
+            assertTrue(shore > last + 0.25, "sand at the shore: " + shore + ", and farther out: " + last);
+            assertEquals(last, pinned.sand(x, world.homeZ + 12, 12, pinned.clean(x, world.homeZ + 12), 1), 0.1, "no beach goes down so deep");
+            // Nor does it end at one depth, which would be a line along the floor.
+            double above = pinned.sand(x, world.homeZ + 12, 0, pinned.clean(x, world.homeZ + 12), 1), strip = above - last;
+            for (int depth = 1; depth <= 14; depth++) {
+                double now = pinned.sand(x, world.homeZ + 12, depth, pinned.clean(x, world.homeZ + 12), 1);
+                assertTrue(now <= above && above - now < 0.45 * strip, "from " + above + " to " + now + " at the depth of " + depth);
+                above = now;
+            }
+        }
+    }
+
+    /** The mud of a river's mouth is for where the sea is. A frozen river has no plants, and a lake or a river far from the sea keeps its own, at whatever height it stands. */
+    @Test
+    void onlyRiverMouthsByTheSeaHaveTheSeasMud() throws Exception {
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 43.5, -58.5, (x, z) -> x > 2000 ? -20 : x > 1700 ? 1 : 12,
+                (x, z) -> x > 2000 || Math.abs(z) < 200 && x > 1800 || Math.hypot(x, z) < 200 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            var mud = Blocks.MUD.defaultBlockState();
+            java.util.function.Function<net.minecraft.resources.ResourceKey<net.minecraft.world.level.biome.Biome>, io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface> bed =
+                    biome -> new io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface(EarthShorelineTest.biomes.getHolderOrThrow(biome), mud, mud, 0, 0, 0, 0, 0, false);
+            var river = bed.apply(net.minecraft.world.level.biome.Biomes.RIVER);
+            var frozen = bed.apply(net.minecraft.world.level.biome.Biomes.FROZEN_RIVER);
+            int mouth = world.homeX + 1950, z = world.homeZ;
+            for (int water : new int[] {SEA - 1, SEA + 1}) {
+                assertNotNull(pinned.seaLife(river, mouth, z, 2, water), "a river's mouth");
+                assertEquals(0, pinned.seaLife(river, mouth, z, 5, water).seagrass());
+                assertNull(pinned.seaLife(river, world.homeX, z, 2, water), "a lake two thousand blocks from the sea");
+                assertNull(pinned.seaLife(frozen, mouth, z, 2, water), "nothing under the ice");
+            }
+            assertNull(pinned.seaLife(river, mouth, z, 2, SEA + 2));
+        }
+    }
+
+    /** A search for a wreck or a ruin has to know the floor there, so the server thread reads none of it. Without cities nothing else is searched for like that. */
+    @Test
+    void withoutCitiesWrecksAndRuinsAloneAreSearchedForAside() throws Exception {
+        try (var world = coast()) {
+            EarthGenerator pinned = generator(world, world.tiles, true), before = generator(world, world.tiles, false);
+            var settings = new net.minecraft.world.level.levelgen.structure.Structure.StructureSettings(net.minecraft.core.HolderSet.direct(EarthShorelineTest.biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.OCEAN)));
+            for (var lies : List.of(new net.minecraft.world.level.levelgen.structure.structures.ShipwreckStructure(settings, false),
+                    new net.minecraft.world.level.levelgen.structure.structures.OceanRuinStructure(settings, net.minecraft.world.level.levelgen.structure.structures.OceanRuinStructure.Type.COLD, 0.3F, 0.9F))) {
+                assertTrue(pinned.searchesAside(lies));
+                assertFalse(before.searchesAside(lies), "older worlds search as ever");
+            }
+            for (var other : List.of(new net.minecraft.world.level.levelgen.structure.structures.BuriedTreasureStructure(settings), new net.minecraft.world.level.levelgen.structure.structures.OceanMonumentStructure(settings)))
+                assertFalse(pinned.searchesAside(other));
+        }
+    }
+
+    /** A lagoon that stands over the sea is no harbour, however shut in: sand and seagrass, as ever. */
+    @Test
+    void aLagoonOverTheSeaIsNoHarbour() throws Exception {
+        // A strip of land 300 blocks wide between it and the sea.
+        DoubleBinaryOperator deep = (x, z) -> Math.max(Math.abs(x), Math.abs(z)) < 600 ? 9 : Math.max(Math.abs(x), Math.abs(z)) < 900 ? 12 : -5;
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 2, -81.4, deep, (x, z) -> deep.applyAsDouble(x, z) == 12 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            int[] at = new int[2];
+            pinned.ground(world.homeX, world.homeZ, at);
+            int level = at[1];
+            assertTrue(level > SEA + 4, "stands over the sea: " + level);
+            int meadow = 0, bare = 0;
+            for (int k = 0; k < 10_000; k++) {
+                int x = world.homeX - 400 + k % 100 * 8, z = world.homeZ - 400 + k / 100 * 8;
+                assertEquals(0, pinned.clean(x, z), 1e-6, "a harbour, at the sea's level");
+                var floor = pinned.surface(x, z, level - 6, level, 0);
+                assertTrue(floor.biome().is(net.minecraft.world.level.biome.Biomes.LUKEWARM_OCEAN) || floor.biome().is(net.minecraft.world.level.biome.Biomes.WARM_OCEAN), "a lagoon: " + floor.biome());
+                assertTrue(floor.top().is(Blocks.SAND) || floor.top().is(Blocks.MUD), "sand, and the mud that seagrass holds: " + floor.top());
+                int life = pinned.seaLife(floor, x, z, 6, level).seagrass();
+                if (floor.top().is(Blocks.MUD)) {
+                    meadow++;
+                    assertTrue(life > 300, "a meadow on it: " + life);
+                } else bare++;
+            }
+            assertTrue(meadow > 50 && bare > 5000, meadow + " of meadow and " + bare + " of sand");
+            assertEquals(0, pinned.seaLife(pinned.surface(world.homeX, world.homeZ, level - 1, level, 0), world.homeX, world.homeZ, 1, level).seagrass(), "nothing in water one block deep");
+        }
+    }
+
+    /** Kelp goes by how steeply the coast falls round a place: in a lagoon too it is that place's, and not that of the column asked for before, or of none. */
+    @Test
+    void aLagoonsKelpDoesNotGoByTheColumnBefore() throws Exception {
+        // A lagoon four blocks over a cold sea, whose east lies near the deep.
+        DoubleBinaryOperator deep = (x, z) -> Math.max(Math.abs(x), Math.abs(z)) < 600 ? 9 : Math.max(Math.abs(x), Math.abs(z)) < 900 ? 12 : x > 0 ? -200 : -5;
+        try (var world = new SyntheticWorld(EarthShorelineTest.biomes, 43.5, -58.5, deep, (x, z) -> deep.applyAsDouble(x, z) == 12 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER)) {
+            EarthGenerator pinned = generator(world, world.tiles, true);
+            int level = SEA + 9, kelp = 0, x = 0, z = 0;
+            var floor = pinned.seaSurface(world.homeX, world.homeZ, 12, 10, 0, false, 0, 1);
+            // The first lagoon column of a thread with kelp, and what it grows right after its own place was looked at.
+            for (int k = 0; k < 4000 && kelp <= 20; k++) {
+                x = world.homeX - 500 + k % 50 * 20;
+                z = world.homeZ - 500 + k / 50 * 12;
+                pinned.clean(x, z);
+                kelp = pinned.seaLife(floor, x, z, 12, level).kelp();
+            }
+            assertTrue(kelp > 20, "a stand to look at: " + kelp);
+            int atX = x, atZ = z, west = world.homeX - 200_000;
+            int[] first = new int[1];
+            Thread fresh = new Thread(() -> first[0] = pinned.seaLife(floor, atX, atZ, 12, level).kelp());
+            fresh.start();
+            fresh.join();
+            assertEquals(kelp, first[0], "the first column a thread asks for");
+            pinned.clean(west, z);
+            pinned.seaLife(floor, west, z, 3, level);
+            assertEquals(kelp, pinned.seaLife(floor, x, z, 12, level).kelp(), "after a shallow one far off");
+            pinned.clean(west, z);
+            pinned.seaLife(floor, west, z, 24, level);
+            assertEquals(kelp, pinned.seaLife(floor, x, z, 12, level).kelp(), "after a deep one far off");
         }
     }
 
