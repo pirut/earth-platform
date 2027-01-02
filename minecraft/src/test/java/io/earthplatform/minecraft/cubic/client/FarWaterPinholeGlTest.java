@@ -211,13 +211,18 @@ class FarWaterPinholeGlTest {
         assertEquals(0, total, found.toString());
     }
 
-    /** A hair off due north, edges slope too little to see on screen and still have to be reached over. */
-    @Test void noPinholeAHairOffDueNorth() throws IOException {
-        Scene scene = new Scene(1.62F, 0.000075F).between(20, 6000);
-        scene.cameraZ = 11.231005F;
-        Seen seen = draw(scene);
-        assertTrue(seen.rows > 0);
-        assertEquals(0, seen.holes);
+    /**
+     * A hair off due north or south, edges slope too little to see on screen and still have to be reached over. Each view
+     * left holes with a level-edge limit of 1e-6: the first on an Apple M6, the second on an NVIDIA RTX 2080 Ti.
+     */
+    @Test void noPinholeAHairOffDueNorthOrSouth() throws IOException {
+        for (float[] at : new float[][] {{0.000075F, 11.231005F}, {3.1417627F, 11.77F}}) {
+            Scene scene = new Scene(1.62F, at[0]).between(20, 6000);
+            scene.cameraZ = at[1];
+            Seen seen = draw(scene);
+            assertTrue(seen.rows > 0);
+            assertEquals(0, seen.holes, "holes at yaw " + at[0]);
+        }
     }
 
     /** From 6,500 blocks up through a narrow view, level 6 water bent by the Earth's curve. */
