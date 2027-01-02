@@ -297,15 +297,21 @@ class CubicSettingsWorldDetailPinTest {
     }
 
     @Test
-    void experimentalCityStyleAndShoreNeedAnExplicitSettingAndStaySaved() throws Exception {
-        // Defaults: wilderness, and horizon-v3 with shore v1 when cities are chosen.
+    void experimentalCityStyleNeedsAnExplicitSettingAndShoresStaySaved() throws Exception {
+        // Defaults: wilderness, and horizon-v3 with shore v2 when cities are chosen.
+        Path today = tempDir.resolve("today-city");
+        CubicSettings.pinEarth(today, EarthSettings.defaults(), "", true);
+        assertEquals("horizon-v3", loadProps(today).getProperty("earth.cityStyle"));
+        assertEquals("v2", loadProps(today).getProperty("earth.shore"));
+        // A city from before shore v2 was the default.
+        System.setProperty(SYS_KEYS[1], "v1");
         Path plain = tempDir.resolve("plain-city");
         CubicSettings.pinEarth(plain, EarthSettings.defaults(), "", true);
         assertEquals("horizon-v3", loadProps(plain).getProperty("earth.cityStyle"));
         assertEquals("v1", loadProps(plain).getProperty("earth.shore"));
 
         System.setProperty(CITY_STYLE, "streets-v4");
-        System.setProperty(SYS_KEYS[1], "v2");
+        clearPinProperties();
         Path wild = tempDir.resolve("still-wild");
         CubicSettings.pinEarth(wild, EarthSettings.defaults(), "");
         assertNull(loadProps(wild).getProperty("earth.cities"), "the style setting doesn't turn cities on");
@@ -319,6 +325,7 @@ class CubicSettingsWorldDetailPinTest {
         // Neither an older city nor a wilderness save changes under the settings.
         assertFalse(((CityEarthGenerator) open(plain)).streetCities());
         assertFalse(open(plain).shoreV2());
+        assertEquals("v1", loadProps(plain).getProperty("earth.shore"));
 
         System.clearProperty(CITY_STYLE);
         clearPinProperties();
@@ -329,11 +336,11 @@ class CubicSettingsWorldDetailPinTest {
         assertFalse(switched.shoreV2(), "choosing v1 leaves v2, as it does for relief");
         assertTrue(switched.farFingerprint().contains("shore=v1"));
         var tokens = java.util.List.of(city.farFingerprint().split(","));
-        for (String token : new String[]{"cityStyle=streets-v4", "shore=v2.6", "cityHeights=city-heights-3dep-v1",
-                "roadRules=v1", "countries=EPC3", "homes=v2", "roofs=v1", "fronts=v1", "interiors=v1", "kinds=v1", "looks=v1", "turbines=v1", "skyline=wsf3d-v02-1", "streets=v2"})
+        for (String token : new String[]{"cityStyle=streets-v4", "shore=v2.7", "cityHeights=city-heights-3dep-v1",
+                "roadRules=v1", "countries=EPC3", "homes=v2", "roofs=v1", "fronts=v1", "interiors=v1", "kinds=v1", "looks=v1", "turbines=v1", "skyline=wsf3d-v02-1", "streets=v2", "infill=v1", "far=v1"})
             assertEquals(1, java.util.Collections.frequency(tokens, token), token);
         assertEquals(open(plain).farFingerprint().replace("cityStyle=horizon-v3", "cityStyle=streets-v4")
-                .replace("shore=v1", "shore=v2.6").replace("skyline=v1", "homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,looks=v1,turbines=v1,skyline=wsf3d-v02-1") + ",streets=v2", city.farFingerprint());
+                .replace("shore=v1", "shore=v2.7").replace("skyline=v1", "homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,looks=v1,turbines=v1,skyline=wsf3d-v02-1") + ",streets=v2,infill=v1,far=v1", city.farFingerprint());
         assertEquals(open(plain).credits() + ". Distant building heights: " + BuildingHeightSource.ATTRIBUTION + " (heights modified)", city.credits());
         assertArrayEquals(saved, Files.readAllBytes(streets.resolve("generator.properties")));
 
@@ -450,23 +457,23 @@ class CubicSettingsWorldDetailPinTest {
     void unreleasedForestNeedsAnExplicitSettingAndStaysSaved() throws Exception {
         Path plain = tempDir.resolve("plain-forest");
         CubicSettings.pinEarth(plain, EarthSettings.defaults(), "");
-        assertPins(loadProps(plain), "v3", "v1", "v1");
+        assertPins(loadProps(plain), "v3", "v2", "v1");
 
         System.setProperty(SYS_KEYS[2], "v2");
         for (boolean pinFirst : new boolean[]{true, false}) {
             System.setProperty(SYS_KEYS[2], "v2");
             Path world = tempDir.resolve("forest-v2-" + pinFirst);
             if (pinFirst) CubicSettings.pinEarth(world, EarthSettings.defaults(), "");
-            assertDetail(open(world), "v3", "v1", "v2");
-            assertPins(loadProps(world), "v3", "v1", "v2");
-            assertDetail(open(plain), "v3", "v1", "v1");
+            assertDetail(open(world), "v3", "v2", "v2");
+            assertPins(loadProps(world), "v3", "v2", "v2");
+            assertDetail(open(plain), "v3", "v2", "v1");
             byte[] saved = Files.readAllBytes(world.resolve("generator.properties"));
             clearPinProperties();
             EarthGenerator reopened = open(world);
-            assertDetail(reopened, "v3", "v1", "v2");
+            assertDetail(reopened, "v3", "v2", "v2");
             assertArrayEquals(saved, Files.readAllBytes(world.resolve("generator.properties")));
             reopened.enableForestV1();
-            assertDetail(reopened, "v3", "v1", "v1");
+            assertDetail(reopened, "v3", "v2", "v1");
         }
     }
 
@@ -525,15 +532,15 @@ class CubicSettingsWorldDetailPinTest {
         for (boolean pinFirst : new boolean[]{true, false}) {
             Path world = tempDir.resolve("default-" + pinFirst);
             if (pinFirst) CubicSettings.pinEarth(world, EarthSettings.defaults(), "Default");
-            assertDetail(open(world), "v3", "v1", "v1");
-            assertPins(loadProps(world), "v3", "v1", "v1");
-            assertDetail(open(world), "v3", "v1", "v1");
+            assertDetail(open(world), "v3", "v2", "v1");
+            assertPins(loadProps(world), "v3", "v2", "v1");
+            assertDetail(open(world), "v3", "v2", "v1");
             byte[] saved = Files.readAllBytes(world.resolve("generator.properties"));
 
             // Neither a later opt-out nor the home picker changes an already saved world.
             setPinProperties("false", "false", "false");
             CubicSettings.pinEarth(world, EarthSettings.at(40, -105), "Changed");
-            assertDetail(open(world), "v3", "v1", "v1");
+            assertDetail(open(world), "v3", "v2", "v1");
             assertArrayEquals(saved, Files.readAllBytes(world.resolve("generator.properties")));
             clearPinProperties();
         }
@@ -546,7 +553,7 @@ class CubicSettingsWorldDetailPinTest {
         Properties baselineOtherPins = withoutDetailPins(loadProps(baseline));
         for (int mask = 0; mask < 8; mask++) {
             clearPinProperties();
-            String[] expected = {"v3", "v1", "v1"};
+            String[] expected = {"v3", "v2", "v1"};
             for (int i = 0; i < SYS_KEYS.length; i++) {
                 if ((mask & (1 << i)) != 0) {
                     System.setProperty(SYS_KEYS[i], "false");
@@ -713,7 +720,7 @@ class CubicSettingsWorldDetailPinTest {
         assertEquals("v2".equals(forest), earth.forestV2());
         String stamp = "";
         if (!relief.isEmpty()) stamp = "relief=" + relief;
-        if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + (shore.equals("v2") ? "v2.6" : shore);
+        if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + (shore.equals("v2") ? "v2.7" : shore);
         if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + forest;
         if (earth.islandPlants()) stamp += (stamp.isEmpty() ? "" : ",") + "islandPlants=v1";
         if (earth.levelLakes()) stamp += (stamp.isEmpty() ? "" : ",") + "hydrology=v4";

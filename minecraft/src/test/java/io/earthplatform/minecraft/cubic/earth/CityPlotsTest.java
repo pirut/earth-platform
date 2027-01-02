@@ -8,6 +8,7 @@ import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CityWaterfront;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.LocalServers;
+import io.earthplatform.geography.globe.HeightMapFixture;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.CityPlots.Ground;
 import io.earthplatform.minecraft.cubic.earth.CityPlots.Tree;
@@ -92,6 +93,60 @@ class CityPlotsTest {
         Collections.reverse(odd);
         assertEquals(all(even, squares), all(new Town(FLAT, "Germany", new Features(odd, suburb("Germany").roads())), squares));
     }
+
+    /** Houses that are laid again, as where the map has none and their heights come late, have their plots made anew. */
+    @Test void plotsGoByTheHousesAsTheyWereLaidLast() {
+        List<int[]> squares = new ArrayList<>();
+        for (int z = -48; z < 80; z += 16) for (int x = -80; x < 144; x += 16) squares.add(new int[] {x, z});
+        Features before = suburb("Germany");
+        // The same houses further from the street, and one in five gone.
+        List<Building> moved = new ArrayList<>();
+        for (Building b : before.buildings()) if (b.id() % 5 != 0) {
+            double[] p = b.rings().getFirst();
+            int off = p[1] > 8 ? 5 : -5;
+            moved.add(new Building(b.id(), List.of(new double[] {p[0], p[1] + off, p[2], p[3] + off, p[4], p[5] + off, p[6], p[7] + off}), 9, 0, ""));
+        }
+        Features after = new Features(moved, before.roads());
+        var town = new Town(FLAT, "Germany", before);
+        var fresh = new Town(FLAT, "Germany", after);
+        town.homes = fresh.homes = true;
+        var old = all(town, squares);
+        List<String> ways = ways(town, before);
+        town.map = fresh::local;
+        town.laid++;
+        var anew = all(fresh, squares);
+        assertNotEquals(old, anew);
+        assertEquals(anew, all(town, squares));
+        assertNotEquals(ways, ways(fresh, after));
+        assertEquals(ways(fresh, after), ways(town, after));
+    }
+
+    private static List<String> ways(Town town, Features features) {
+        var plots = town.streets.plots;
+        return features.buildings().stream().map(b -> plots.yard(b) + java.util.Arrays.toString(plots.path(b, town.streets.building(b)))).toList();
+    }
+
+    /** Whoever is given something kept of a plot learns of all the houses that had a say in it. */
+    @Test void whatIsKeptOfAPlotSaysFromHowFarItsHousesCome() {
+        var features = suburb("Germany");
+        Building house = features.buildings().get(4 * 6);
+        for (String what : List.of("whose ground it is", "a yard", "the trees", "the way to a door")) {
+            var town = new Town(FLAT, "Germany", features);
+            town.homes = true;
+            keptSaysWhatItIsMadeOf(town, what, streets -> {
+                switch (what) {
+                    case "whose ground it is" -> assertTrue(streets.plots.any(0, 0, 16) && streets.plots.at(4, 20, 1) != Ground.WILD);
+                    case "a yard" -> assertTrue(streets.plots.yard(house).settled());
+                    case "the trees" -> assertFalse(streets.plots.trees(0, 0, 64).isEmpty());
+                    default -> assertTrue(streets.plots.path(house, home(town, house)).length > 0);
+                }
+            });
+        }
+    }
+
+    private final java.util.Map<Town, CityBuilding> homes = new java.util.HashMap<>();
+    /** Made once, as the game does. */
+    private CityBuilding home(Town town, Building house) { return homes.computeIfAbsent(town, t -> t.streets.building(house)); }
 
     @Test void stoneRunsRoundEveryHouse() {
         var farm = new Features(List.of(house(1, 20, 24, 14, 10, 7)), List.of(road(-160, 8.5, 360, 8.5, "minor", false, false, "Germany")));
@@ -561,11 +616,37 @@ class CityPlotsTest {
                     assertTrue(out.provisional, "level " + level + ", " + off);
                     assertFalse(late.farDataReady(level, (cx >> level) + off, cz >> level));
                 }
+                // Farther out a town is drawn by the land cover alone, and it is noted there as well.
+                for (int level = 4; level <= 6; level++) {
+                    mark = late.lackMark();
+                    assertEquals(0, districts(late, level, cx >> level, cz >> level, true).size());
+                    assertNotNull(late.lackedSince(mark), "level " + level);
+                    mark = late.lackMark();
+                    districts(late, level, cx >> level, cz >> level, false);
+                    assertNull(late.lackedSince(mark), "a quick stand-in waits for nothing");
+                    var out = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+                    late.farColumnCompact(level, cx >> level, cz >> level, out);
+                    assertTrue(out.provisional, "level " + level);
+                    assertFalse(late.farDataReady(level, cx >> level, cz >> level));
+                }
                 refused[0] = false;
                 var forget = WorldCoverSource.class.getDeclaredMethod("forgetRefusals");
                 forget.setAccessible(true);
                 forget.invoke(cover);
                 for (int wait = 0; wait < 1000 && Double.isNaN(late.leafy(x, z)); wait++) Thread.sleep(10);
+                for (int level = 4; level <= 6; level++) {
+                    mark = late.lackMark();
+                    var there = districts(late, level, cx >> level, cz >> level, true);
+                    for (int wait = 0; wait < 1000 && there.isEmpty(); wait++) {
+                        Thread.sleep(10);
+                        mark = late.lackMark();
+                        there = districts(late, level, cx >> level, cz >> level, true);
+                    }
+                    assertNull(late.lackedSince(mark), "level " + level);
+                    assertTrue(there.size() > 200, "level " + level + ": " + there.size());
+                    assertEquals(districts(whole, level, cx >> level, cz >> level, true), there);
+                    assertTrue(late.farDataReady(level, cx >> level, cz >> level));
+                }
                 mark = late.lackMark();
                 assertTrue(late.inBuiltUp(x, z, 1));
                 assertEquals(tops(whole, cx, cz + 40), tops(late, cx, cz + 40));
@@ -579,6 +660,58 @@ class CityPlotsTest {
                     late.farColumnCompact(level, (cx >> level) + off, cz >> level, out);
                     assertFalse(out.provisional, "level " + level + ", " + off);
                 }
+            }
+        } finally { server.stop(0); }
+    }
+
+    /** What a far column shows where it is town, by its cells. */
+    private static java.util.Map<Integer, BlockState> districts(CityEarthGenerator city, int level, int cx, int cz, boolean finished) {
+        var horizon = new CityHorizon(city, level, cx, cz).roofs(city, 1234);
+        if (finished) horizon.real();
+        var land = new io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface(EarthShorelineTest.biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS), PODZOL.defaultBlockState(), DIRT.defaultBlockState(), 0, 0, 0, 0, 0, false);
+        java.util.Map<Integer, BlockState> out = new java.util.HashMap<>();
+        for (int i = 0; i < 18 * 18; i++) {
+            int x = (cx * 16 + i % 18 - 1 << level) + (1 << level - 1), z = (cz * 16 + i / 18 - 1 << level) + (1 << level - 1);
+            int[] sample = {70, io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.DRY};
+            horizon.raise(x, z, sample);
+            BlockState top = horizon.surface(x, z, sample[0], sample[1], 0, land).top();
+            if (!top.is(PODZOL)) out.put(i, top);
+        }
+        return out;
+    }
+
+    /** A column that lacked its land cover alone is made again when that comes, whatever has become of the server of the heights. */
+    @Test void aColumnWithoutLandCoverWaitsForNoHeights(@TempDir Path save) throws Exception {
+        boolean[] refused = {true};
+        HttpServer server = LocalServers.create();
+        server.setExecutor(Executors.newFixedThreadPool(8, Thread.ofPlatform().daemon().factory()));
+        server.start();
+        // Open country in the west, and a town east of home, which lies at 22 km.
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -.2, .2, (x, z) -> 16, (x, z) -> x < 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.BUILT_UP);
+             var houses = HeightMapFixture.town((x, y) -> 80); var map = houses.map(save.resolve("heights"), true);
+             var cover = new WorldCoverSource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(5))) {
+            houses.down = true;
+            server.createContext("/", exchange -> answer(exchange, world.coverBase, refused[0]));
+            CityEarthGenerator city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(-.2, .2), world.tiles, cover, null, null, null, null, save, false, CityEarthGenerator.Style.STREETS_V4, map);
+            city.enableShoreV1();
+            for (int level = 4; level <= 8; level++) for (int x : new int[] {0, 40_000}) {
+                var out = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+                city.farColumnCompact(level, x >> level + 4, 0, out);
+                assertTrue(out.provisional, "level " + level + " at " + x);
+                assertFalse(city.farDataReady(level, x >> level + 4, 0), "level " + level + " at " + x);
+            }
+            refused[0] = false;
+            var forget = WorldCoverSource.class.getDeclaredMethod("forgetRefusals");
+            forget.setAccessible(true);
+            forget.invoke(cover);
+            for (int level = 4; level <= 8; level++) for (int x : new int[] {0, 40_000}) {
+                for (int wait = 0; wait < 1000 && !city.farDataReady(level, x >> level + 4, 0); wait++) Thread.sleep(10);
+                assertTrue(city.farDataReady(level, x >> level + 4, 0), "the land cover is there, level " + level + " at " + x);
+                var out = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+                city.farColumnCompact(level, x >> level + 4, 0, out);
+                // Only now does a town know that it lacks heights, and waits for them.
+                assertEquals(x > 0, out.provisional, "level " + level + " at " + x);
+                assertEquals(x == 0, city.farDataReady(level, x >> level + 4, 0), "level " + level + " at " + x);
             }
         } finally { server.stop(0); }
     }

@@ -45,7 +45,10 @@ class RoofBench {
     static final List<Place> PLACES = List.of(new Place("edam", 52.5128, 5.0500), new Place("rothenburg", 49.3775, 10.1790),
             new Place("copenhagen", 55.6795, 12.5725), new Place("caen-village", 49.2560, -0.3720), new Place("park-slope", 40.6705, -73.9780),
             new Place("tokyo", 35.6540, 139.7530), new Place("kyoto", 35.0030, 135.7780), new Place("marrakech", 31.6290, -7.9870),
-            new Place("sydney", -33.8975, 151.1790), new Place("cusco", -13.5170, -71.9760));
+            new Place("sydney", -33.8975, 151.1790), new Place("cusco", -13.5170, -71.9760),
+            // Streets that had no houses or few, and two towns that are mapped well.
+            new Place("giza", 30.0087, 31.1715), new Place("cairo", 30.0421, 31.2543), new Place("delhi", 28.6490, 77.2838), new Place("jakarta", -6.3079, 106.7410),
+            new Place("kinshasa", -4.3731, 15.3176), new Place("lagos", 6.5300, 3.3540), new Place("istanbul", 41.0160, 28.9440));
 
     @Test void draw() throws Exception {
         if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
@@ -384,7 +387,7 @@ class RoofBench {
         System.out.printf("COST %s: %.2f ms a cube, %.2f, %.2f and %.2f ms a far column of levels 1 to 3%n", place.id, cube, column[0], column[1], column[2]);
     }
 
-    private static <T> T patiently(java.util.concurrent.Callable<T> work) throws Exception {
+    static <T> T patiently(java.util.concurrent.Callable<T> work) throws Exception {
         for (long end = System.nanoTime() + 300_000_000_000L; ; Thread.sleep(50)) {
             try { return work.call(); }
             catch (MissingTerrainException missing) { if (System.nanoTime() > end) throw missing; }
@@ -415,7 +418,7 @@ class RoofBench {
         });
     }
 
-    private static LandmarkBench.Volume near(CityEarthGenerator city, int x0, int z0, int wide, int low, int high) throws Exception {
+    static LandmarkBench.Volume near(CityEarthGenerator city, int x0, int z0, int wide, int low, int high) throws Exception {
         int cx0 = x0 >> 4, cz0 = z0 >> 4, cy0 = low >> 4, n = (wide >> 4) + 1, h = (high >> 4) - cy0 + 1, w = n*32, rows = h*32;
         int[] colours = new int[w*w*rows];
         for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) for (int k = 0; k < h; k++) {
@@ -432,7 +435,7 @@ class RoofBench {
         return new LandmarkBench.Volume(cx0*32, cy0*32, cz0*32, 1, w, rows, colours, new double[w*w]);
     }
 
-    private static LandmarkBench.Volume far(CityEarthGenerator city, int level, int x0, int z0, int wide, int low, int high) throws Exception {
+    static LandmarkBench.Volume far(CityEarthGenerator city, int level, int x0, int z0, int wide, int low, int high) throws Exception {
         int step = 1 << level, width = 16*step, cx0 = Math.floorDiv(x0, width), cz0 = Math.floorDiv(z0, width), n = Math.floorDiv(x0+wide-1, width) - cx0 + 1;
         int bottom = Math.floorDiv(low, width), h = Math.floorDiv(high, width) - bottom + 1, w = n*16, rows = h*16;
         int[] colours = new int[w*w*rows], caps = new int[w*w], capRows = new int[w*w];
