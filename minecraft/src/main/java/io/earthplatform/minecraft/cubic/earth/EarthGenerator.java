@@ -4743,7 +4743,8 @@ public class EarthGenerator extends SurfaceGenerator {
             finally { townsHeld.compute(chunk, (at, held) -> held == null || held.threads == 1 ? null : new Held(held.threads - 1, held.since)); }
         }
         int level = previewing.get()[0];
-        if (!flights.containsKey(flight(key, made))) Thread.ofVirtual().start(() -> {
+        // With its source away, every load would start another that fails as well.
+        if (!AskedLater.failedLately(failedTowns.get(key)) && !flights.containsKey(flight(key, made))) Thread.ofVirtual().start(() -> {
             previewing(level);
             try { shared(cells, flights, key, made, make); }
             catch (RuntimeException later) { failedTowns.put(key, System.nanoTime()); }

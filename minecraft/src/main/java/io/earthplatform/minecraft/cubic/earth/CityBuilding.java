@@ -268,7 +268,8 @@ final class CityBuilding {
         if (!home && !entered) return own = new CityRooms(this, null);
         Executor workers = terrain.roomWorkers();
         if (workers == null) return prepared(planRooms(), cube);
-        if (REQUESTED.size() < MAX_REQUESTED && REQUESTED.add(this)) {
+        // With the map away, the next worker would only fail as well.
+        if (!AskedLater.failedLately(roomsFailed) && REQUESTED.size() < MAX_REQUESTED && REQUESTED.add(this)) {
             try {
                 workers.execute(() -> {
                     try {

@@ -26,8 +26,8 @@ import javax.annotation.Nullable;
  * <p>The server thread waits for this, so it is bounded: at most {@link #TRIES} tries of a cube, and {@link #LIMIT_NANOS}
  * for all tries and the pauses between them, after which no try starts. Loads that follow one another (a large edit),
  * in whichever of a server's worlds, share that second ({@link Allowance}), which fills up again at a tenth of the time
- * that passes, and a load nested in another's pause ends with the outer one. A cube that an outer load is trying is
- * given up, and told of, by that one alone. Nothing is tried again once the world closes. Owner thread only.
+ * that passes, and a load nested in another's pause ends with the outer one. A cube that an outer load is after, from its
+ * first wait on ({@link #own}), is given up, and told of, by that one alone. Nothing is tried again once the world closes. Owner thread only.
  */
 final class SyncRetries<R> {
     /** Most tries of one cube, the load's own first one included. */
@@ -94,9 +94,11 @@ final class SyncRetries<R> {
     private final Allowance time;
     private final LongSupplier clock;
     private final Host<R> host;
-    /** The cubes a load of this world is trying, with what their last try came to; the outermost load that does has them. */
+    /** The cubes a load of this world is after: the outermost load that wants one has it. */
+    private final Set<Long> owned = new HashSet<>();
+    /** What the last try of each came to, for those that are being tried again. */
     private final Map<Long, R> trying = new HashMap<>();
-    /** Those of them that a load nested in a pause got a last answer for. */
+    /** Those of them that a last answer was taken for, by their own load or one nested in its waits. */
     private final Set<Long> settled = new HashSet<>();
 
     SyncRetries(Allowance time, Host<R> host) {
@@ -108,6 +110,25 @@ final class SyncRetries<R> {
     /** What the last try of a cube came to that a load this one is nested in is trying; null for any other cube. */
     @Nullable R lastTry(long key) { return trying.get(key); }
 
+    /**
+     * Before a load waits for cubes the first time: those of them that are its own from now on, until it gives them back
+     * ({@link #release}). The others an outer load is after.
+     */
+    Set<Long> own(Iterable<Long> keys) {
+        Set<Long> own = new HashSet<>();
+        for (Long key : keys) if (owned.add(key)) own.add(key);
+        return own;
+    }
+
+    void release(Set<Long> own) {
+        owned.removeAll(own);
+        trying.keySet().removeAll(own);
+        settled.removeAll(own);
+    }
+
+    /** Whether the caller is the first to take a last answer for a cube that is owned: one is taken, and its failure counted, once. */
+    boolean settle(long key) { return settled.add(key); }
+
     /** The failure of a chain that {@code asks} claims, or null. */
     @Nullable static Throwable find(@Nullable Throwable failure, Predicate<Throwable> asks) {
         Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -115,8 +136,19 @@ final class SyncRetries<R> {
         return null;
     }
 
-    /** Tries cubes again, given with what their first try came to. Every one is adopted, given up, or dropped as the world closes. */
+    /** As {@link #run(Map, Set)}, for a load that did not wait for its first try and so owns nothing yet. */
     void run(Map<Long, R> asked) {
+        Set<Long> own = own(asked.keySet());
+        try { run(asked, own); }
+        finally { release(own); }
+    }
+
+    /**
+     * Tries cubes again, given with what their first try came to. Every one is adopted, given up, or dropped as the world closes.
+     *
+     * @param own those the calling load owns: the others are not its to give up
+     */
+    void run(Map<Long, R> asked, Set<Long> own) {
         Map<Long, R> left = new LinkedHashMap<>(asked);
         long began = clock.getAsLong();
         if (time.depth == 0) {
@@ -124,8 +156,7 @@ final class SyncRetries<R> {
             time.deadline = began + (time.left < LEAST_NANOS ? 0 : time.left);
         }
         time.depth++;
-        Set<Long> own = new HashSet<>();
-        left.forEach((key, last) -> { if (trying.putIfAbsent(key, last) == null) own.add(key); });
+        left.forEach(trying::putIfAbsent);
         int tries = 1;
         try {
             while (!left.isEmpty() && tries < TRIES && !time.over()) {
@@ -145,8 +176,6 @@ final class SyncRetries<R> {
             tell(left, tries, clock.getAsLong() - began);
             left.forEach(host::gaveUp);
         } finally {
-            trying.keySet().removeAll(own);
-            settled.removeAll(own);
             if (--time.depth == 0) {
                 time.filled = clock.getAsLong();
                 time.left = Math.max(0, time.left - (time.filled - began));

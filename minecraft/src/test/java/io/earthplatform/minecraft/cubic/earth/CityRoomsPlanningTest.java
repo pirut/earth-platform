@@ -83,6 +83,14 @@ class CityRoomsPlanningTest {
         assertThrowsExactly(MissingTerrainException.class, building::rooms);
     }
 
+    /** As if the time a failure counts for had passed since. */
+    private static void later(CityBuilding building) throws Exception {
+        var failed = CityBuilding.class.getDeclaredField("roomsFailed");
+        failed.setAccessible(true);
+        Long at = (Long) failed.get(building);
+        if (at != null) failed.set(building, at - AskedLater.PAUSE);
+    }
+
     @Test void theServerThreadNeverWaitsForAWorker() throws Exception {
         Town town = new Town();
         CityBuilding home = town.building(1);
@@ -129,36 +137,44 @@ class CityRoomsPlanningTest {
         }
     }
 
-    @Test void aFailedPlanCanBeTriedAgain() {
+    @Test void aFailedPlanCanBeTriedAgain() throws Exception {
         Town town = new Town();
         town.arrived.countDown();
         town.missing = true;
         CityBuilding home = town.building(3);
         for (int attempt = 1; attempt <= 2; attempt++) {
-            if (attempt == 1) awaits(home);
-            else lacks(home);
+            awaits(home);
             assertEquals(1, town.jobs.size());
             town.work();
             assertEquals(attempt, town.plans.get());
             assertTrue(town.jobs.isEmpty(), "a failure doesn't queue itself again");
+            for (int tick = 0; tick < 3; tick++) lacks(home);
+            assertTrue(town.jobs.isEmpty(), "and no worker is asked while it counts");
+            later(home);
         }
         town.missing = false;
-        lacks(home);
+        awaits(home);
         town.work();
         assertNotNull(home.rooms());
         assertEquals(3, town.plans.get());
     }
 
-    @Test void aCubeWithOneHomeNobodyCouldPlanIsNotWaitedFor() {
+    @Test void aCubeWithOneHomeNobodyCouldPlanIsNotWaitedFor() throws Exception {
         Town town = new Town();
         town.arrived.countDown();
-        CityPlan plan = row(town);
+        java.util.Map<Long, CityBuilding> homes = new java.util.concurrent.ConcurrentHashMap<>();
+        CityPlan plan = row(town, homes);
         assertThrowsExactly(TerrainNotYetException.class, () -> plan.rooms(64, 79));
         // One of the three fails, and the other two are still to come.
         town.missing = true;
         CompletableFuture.runAsync(town.jobs.poll()).join();
         assertThrowsExactly(MissingTerrainException.class, () -> plan.rooms(64, 79));
         town.missing = false;
+        town.work();
+        assertThrowsExactly(MissingTerrainException.class, () -> plan.rooms(64, 79), "the one that failed is not asked for yet");
+        assertTrue(town.jobs.isEmpty());
+        for (CityBuilding home : homes.values()) later(home);
+        assertThrowsExactly(TerrainNotYetException.class, () -> plan.rooms(64, 79));
         town.work();
         assertEquals(3, plan.rooms(64, 79).size());
     }
@@ -201,7 +217,7 @@ class CityRoomsPlanningTest {
         assertEquals(4, town.plans.get());
     }
 
-    @Test void aRefusedRequestCanBeMadeAgain() {
+    @Test void aRefusedRequestCanBeMadeAgain() throws Exception {
         Town town = new Town();
         town.arrived.countDown();
         town.refusing = true;
@@ -212,7 +228,8 @@ class CityRoomsPlanningTest {
         assertTrue(town.jobs.isEmpty());
         town.refusing = false;
         CityBuilding last = street.getLast();
-        lacks(last);
+        later(last);
+        awaits(last);
         assertEquals(1, town.jobs.size());
         town.work();
         assertNotNull(last.rooms());
@@ -350,10 +367,10 @@ class CityRoomsPlanningTest {
     }
 
     /** Three homes in one cube, on a worker's plan. */
-    private static CityPlan row(Town town) {
+    private static CityPlan row(Town town) { return row(town, new java.util.concurrent.ConcurrentHashMap<>()); }
+    private static CityPlan row(Town town, java.util.Map<Long, CityBuilding> made) {
         List<Building> street = new ArrayList<>();
         for (int i = 0; i < 3; i++) street.add(new Building(i + 1, List.of(new double[]{i*4,0, i*4+4,0, i*4+4,12, i*4,12}), 9, 0, ""));
-        java.util.Map<Long, CityBuilding> made = new java.util.concurrent.ConcurrentHashMap<>();
         return CompletableFuture.supplyAsync(() -> CityPlan.build(0, 0, 1, town, new CitySource.Features(street, List.of()),
                 b -> made.computeIfAbsent(b.id(), id -> new CityBuilding(b, 1234, town)))).join();
     }

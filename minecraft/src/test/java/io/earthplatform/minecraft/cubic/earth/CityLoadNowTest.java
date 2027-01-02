@@ -10,14 +10,30 @@ import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.TerrainNotYetException;
 import io.earthplatform.geography.globe.CityFixture;
 import io.earthplatform.geography.globe.FieldShapes;
+import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.TestTags;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import net.minecraft.core.Holder;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTestServer;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -27,10 +43,24 @@ class CityLoadNowTest {
     private static final double LATITUDE = 49.1, LONGITUDE = -0.25;
     @TempDir Path folder;
 
-    @BeforeAll static void boot() throws Exception { EarthShorelineTest.bootRegistries(); }
+    private static Map<TagKey<Block>, List<Holder<Block>>> previousTags;
 
-    private static EarthShorelineTest.SyntheticWorld map() throws Exception {
-        return new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, LATITUDE, LONGITUDE, (dx, dz) -> 40, (dx, dz) -> 40);
+    @BeforeAll static void boot() throws Exception {
+        EarthShorelineTest.bootRegistries();
+        // Unit tests load no data packs, and without the dirt tag no tree can root.
+        var blocks = BuiltInRegistries.BLOCK;
+        previousTags = TestTags.held(blocks);
+        var tags = new HashMap<>(previousTags);
+        tags.put(BlockTags.DIRT, Stream.of(Blocks.DIRT, Blocks.GRASS_BLOCK, Blocks.PODZOL, Blocks.COARSE_DIRT, Blocks.ROOTED_DIRT).<Holder<Block>>map(blocks::wrapAsHolder).toList());
+        tags.put(BlockTags.LEAVES, blocks.stream().filter(b -> b instanceof LeavesBlock).<Holder<Block>>map(blocks::wrapAsHolder).toList());
+        blocks.bindTags(tags);
+    }
+
+    @AfterAll static void restoreTags() { if (previousTags != null) TestTags.restore(BuiltInRegistries.BLOCK, previousTags); }
+
+    private static EarthShorelineTest.SyntheticWorld map() throws Exception { return map(WorldCoverSource.CROPLAND); }
+    private static EarthShorelineTest.SyntheticWorld map(int cover) throws Exception {
+        return new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, LATITUDE, LONGITUDE, (dx, dz) -> 40, (dx, dz) -> cover);
     }
 
     private static CityEarthGenerator city(EarthShorelineTest.SyntheticWorld map, Path save, CityEarthGenerator.Style style) {
@@ -88,6 +118,143 @@ class CityLoadNowTest {
                 for (int i = 0; i < 4096; i++) assertEquals(workers.getBlockState(i & 15, i >> 8, i >> 4 & 15), made.getBlockState(i & 15, i >> 8, i >> 4 & 15), style + ", block " + i);
             }
         }
+    }
+
+    private static final int SIDE = 4, GROUND = EarthGenerator.SEA + 40 >> 4;
+
+    private static LevelChunkSection cube(CityEarthGenerator city, int cx, int cy, int cz) {
+        return city.generate(cx, cy, cz, new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+    }
+
+    /** The cubes of a square of columns with the road through it, at the ground and over it; with {@code beside}, those round it. */
+    private static Map<String, LevelChunkSection> cubes(EarthShorelineTest.SyntheticWorld map, boolean beside, Cubes from) throws Exception {
+        Map<String, LevelChunkSection> made = new java.util.TreeMap<>();
+        int x0 = (map.homeX >> 4) - SIDE / 2, z0 = (map.homeZ >> 4) - SIDE / 2;
+        for (int cy = GROUND; cy <= GROUND + 1; cy++) for (int dz = -1; dz <= SIDE; dz++) for (int dx = -1; dx <= SIDE; dx++) {
+            boolean outside = dx < 0 || dz < 0 || dx == SIDE || dz == SIDE;
+            if (outside == beside) made.put(dx + " " + cy + " " + dz, from.at(x0 + dx, cy, z0 + dz));
+        }
+        return made;
+    }
+    private interface Cubes { LevelChunkSection at(int cx, int cy, int cz) throws Exception; }
+
+    private static int different(Map<String, LevelChunkSection> a, Map<String, LevelChunkSection> b) {
+        assertEquals(a.keySet(), b.keySet());
+        int count = 0;
+        for (var at : a.entrySet()) for (int i = 0; i < 4096; i++)
+            if (at.getValue().getBlockState(i & 15, i >> 8, i >> 4 & 15) != b.get(at.getKey()).getBlockState(i & 15, i >> 8, i >> 4 & 15)) count++;
+        return count;
+    }
+    private static long logs(Map<String, LevelChunkSection> made) {
+        return made.values().stream().mapToLong(cube -> java.util.stream.IntStream.range(0, 4096)
+                .filter(i -> cube.getBlockState(i & 15, i >> 8, i >> 4 & 15).getBlock() instanceof RotatedPillarBlock).count()).sum();
+    }
+
+    private static LevelChunkSection asking(CityEarthGenerator city, int cx, int cy, int cz) throws Exception { return asking(city, () -> cube(city, cx, cy, cz)); }
+    private static <T> T asking(CityEarthGenerator city, Callable<T> ask) throws Exception {
+        for (int k = 0; ; k++) try { return ask.call(); }
+        catch (MissingTerrainException later) {
+            assertTrue(k < 1500 && asksAgain(city, later), "try " + (k + 1) + ": " + later);
+            Thread.sleep(20);
+        }
+    }
+
+    /** No tree stands on a road, whoever makes the cube, and what the server thread leaves behind for the workers is right too. */
+    @Test void aWoodedRoadIsTheSameWhoeverMakesIt() throws Exception {
+        for (var style : new CityEarthGenerator.Style[] {CityEarthGenerator.Style.HORIZON_V3, CityEarthGenerator.Style.STREETS_V4}) {
+            Path save = folder.resolve("wood " + style.pin());
+            roads(save);
+            try (var map = map(WorldCoverSource.TREE_COVER)) {
+                CityEarthGenerator first = city(map, save, style), second = city(map, save, style);
+                var inside = cubes(map, false, (cx, cy, cz) -> cube(first, cx, cy, cz));
+                var beside = cubes(map, true, (cx, cy, cz) -> cube(first, cx, cy, cz));
+                assertTrue(logs(inside) > 100, "a wood: " + logs(inside));
+                assertEquals(0, different(inside, cubes(map, false, (cx, cy, cz) -> cube(second, cx, cy, cz))), style + ", two workers");
+
+                CityEarthGenerator cold = city(map, save, style);
+                var server = onServer(cold, () -> cubes(map, false, (cx, cy, cz) -> asking(cold, cx, cy, cz)));
+                assertEquals(0, different(inside, server), style + ", the server thread");
+                assertEquals(0, different(beside, cubes(map, true, (cx, cy, cz) -> cube(cold, cx, cy, cz))), style + ", a worker beside them");
+
+                // Here the server thread only asks how high the ground is, before anyone has a plan. It is told at once.
+                CityEarthGenerator asked = city(map, save, style);
+                onServer(asked, () -> cubes(map, false, (cx, cy, cz) -> { asking(asked, () -> asked.lowestGround(cx, cz)); return null; }));
+                assertTrue(((Set<?>) value(asked, "awaited")).isEmpty() && ((Set<?>) value(asked, "requested")).isEmpty(), "no plan is asked for");
+                // And makes a cube itself after that, which a worker then makes the others beside.
+                int hx = map.homeX >> 4, hz = map.homeZ >> 4;
+                var one = onServer(asked, () -> asking(asked, hx, GROUND, hz));
+                assertEquals(0, different(Map.of("one", cube(first, hx, GROUND, hz)), Map.of("one", one)), style + ", after its own question");
+                assertEquals(0, different(inside, cubes(map, false, (cx, cy, cz) -> cube(asked, cx, cy, cz))), style + ", a worker after its question");
+            }
+        }
+    }
+
+    /** One after another, the plans of the chunks that trees reach in from would use up the second a load has. */
+    @Test void thePlansRoundACubeAreAskedForTogether() throws Exception {
+        for (var style : new CityEarthGenerator.Style[] {CityEarthGenerator.Style.HORIZON_V3, CityEarthGenerator.Style.STREETS_V4}) {
+            Path save = folder.resolve("round " + style.pin());
+            roads(save);
+            try (var map = map(WorldCoverSource.TREE_COVER)) {
+                CityEarthGenerator city = city(map, save, style);
+                int cx = map.homeX >> 4, cz = map.homeZ >> 4;
+                onServer(city, () -> {
+                    assertThrowsExactly(TerrainNotYetException.class, () -> cube(city, cx, GROUND, cz));
+                    for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+                        for (int k = 0; k < 3000 && planned(city, cx + dx, cz + dz) == null; k++) Thread.sleep(20);
+                        assertNotNull(planned(city, cx + dx, cz + dz), style + ", beside " + dx + ", " + dz);
+                    }
+                    return cube(city, cx, GROUND, cz);
+                });
+            }
+        }
+    }
+
+    /** Sixteen landings that wait for a slow map must not keep a cube from being made, and nobody is told to wait for nothing. */
+    @Test void landingsAndCubesDoNotTakeEachOthersPlaces() throws Exception {
+        Path save = folder.resolve("places");
+        roads(save);
+        try (var map = map()) {
+            int cx = map.homeX >> 4, cz = map.homeZ >> 4;
+            long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+            CityEarthGenerator city = city(map, save, CityEarthGenerator.Style.HORIZON_V3);
+            Set<Long> landings = value(city, "requested");
+            for (long k = 1; k <= CityEarthGenerator.MAX_LANDINGS; k++) landings.add(key + 1000 * k);
+            onServer(city, () -> {
+                var asked = new ArrayList<Runnable>();
+                assertThrowsExactly(MissingTerrainException.class, () -> city.landingIfReady(map.homeX, map.homeZ, asked::add));
+                assertTrue(asked.isEmpty(), "no place for another landing");
+                return asking(city, cx, GROUND, cz);
+            });
+
+            CityEarthGenerator full = city(map, save, CityEarthGenerator.Style.HORIZON_V3);
+            Set<Long> others = value(full, "awaited");
+            for (long k = 1; k <= CityEarthGenerator.MAX_AWAITED; k++) others.add(key + 1000 * k);
+            onServer(full, () -> assertThrowsExactly(MissingTerrainException.class, () -> cube(full, cx, GROUND, cz), "nobody was asked"));
+
+            // A worker is making the plan already, for a cube of its own.
+            CityEarthGenerator busy = city(map, save, CityEarthGenerator.Style.HORIZON_V3);
+            Map<Long, Object> loading = value(busy, "loading");
+            Set<Long> places = value(busy, "awaited");
+            loading.put(key, new java.util.concurrent.CompletableFuture<>());
+            onServer(busy, () -> {
+                var asked = new ArrayList<Runnable>();
+                assertThrowsExactly(MissingTerrainException.class, () -> busy.landingIfReady(map.homeX, map.homeZ, asked::add));
+                assertThrowsExactly(TerrainNotYetException.class, () -> cube(busy, cx, GROUND, cz));
+                assertTrue(asked.isEmpty() && !places.contains(key), "a second task for the same plan");
+                return null;
+            });
+        }
+    }
+
+    @SuppressWarnings("unchecked") private static <T> T value(CityEarthGenerator city, String name) throws Exception {
+        var field = CityEarthGenerator.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return (T) field.get(city);
+    }
+    private static Object planned(CityEarthGenerator city, int cx, int cz) throws Exception {
+        var method = CityEarthGenerator.class.getDeclaredMethod("planned", long.class);
+        method.setAccessible(true);
+        return method.invoke(city, ((long) cx << 32) ^ (cz & 0xffffffffL));
     }
 
     /** With the map of a city away, an edit there fails at once, and does not use up the second all edits share. */

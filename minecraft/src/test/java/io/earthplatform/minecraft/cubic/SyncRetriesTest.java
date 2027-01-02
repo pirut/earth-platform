@@ -245,6 +245,27 @@ class SyncRetriesTest {
         assertEquals(List.of(KEY, OTHER), world.gaveUp);
     }
 
+    /** The same from a load's first wait on, which is before it tries anything again. */
+    @Test void aCubeALoadOnlyWaitsForYetIsThatOnesToGiveUp() {
+        World world = new World(Integer.MAX_VALUE, true);
+        var own = world.retries.own(List.of(KEY));
+        assertEquals(java.util.Set.of(KEY), own);
+        // A task in the wait loads the cube too, and uses up the time there is.
+        assertNull(world.load(KEY));
+        assertTrue(world.calls > 1, "it is tried again there");
+        assertTrue(world.gaveUp.isEmpty() && world.log.isEmpty());
+        int calls = world.calls;
+        long began = world.now;
+        world.retries.run(Map.of(KEY, new IllegalStateException("wrapped", new Again())), own);
+        world.retries.release(own);
+        assertEquals(List.of(KEY), world.gaveUp);
+        assertEquals(1, world.log.size());
+        assertTrue(world.now - began <= SyncRetries.LIMIT_NANOS / 2, world.now - began + " ns more");
+        assertTrue(world.calls >= calls);
+        assertNull(world.retries.lastTry(KEY));
+        assertEquals(java.util.Set.of(KEY), world.retries.own(List.of(KEY)), "given back");
+    }
+
     @Test void aFailureForGoodInANestedLoadIsTakenOnce() {
         World world = new World(1, true) {
             @Override Object generate(long key) { return super.generate(key) instanceof Throwable asked ? asked : new IllegalStateException("broken"); }

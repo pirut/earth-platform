@@ -433,6 +433,29 @@ class WildTownTest {
         }
     }
 
+    /** With what a cell is made of away, the loads of a second do not start a thread each that fails as well. */
+    @Test void aCellThatFailedIsNotAskedForAgainForAWhile() throws Exception {
+        cairo((old, wild, v3, x, z) -> {
+            var tried = new AtomicInteger();
+            java.util.function.Supplier<Object> make = () -> { tried.incrementAndGet(); throw new MissingTerrainException("away"); };
+            var told = new FutureTask<List<Class<?>>>(() -> {
+                List<Class<?>> answers = new ArrayList<>();
+                for (int k = 0; k < 40; k++) {
+                    try { cell(wild, 78, make); } catch (MissingTerrainException missing) { answers.add(missing.getClass()); }
+                    // Long enough for a thread to have tried and failed.
+                    Thread.sleep(25);
+                }
+                return answers;
+            });
+            new Thread(told, "Server thread").start();
+            var answers = told.get(30, TimeUnit.SECONDS);
+            assertEquals(40, answers.size());
+            assertEquals(io.earthplatform.geography.TerrainNotYetException.class, answers.getFirst());
+            assertEquals(MissingTerrainException.class, answers.getLast());
+            assertEquals(1, tried.get(), "threads started");
+        });
+    }
+
     private static long lacked(EarthGenerator earth) throws Exception {
         var method = EarthGenerator.class.getDeclaredMethod("lackMark");
         method.setAccessible(true);
