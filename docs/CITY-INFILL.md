@@ -78,9 +78,9 @@ Most places fall in two groups. Where people have mapped the houses, 71 to 96 of
 
 When the heights do not come within 20 seconds, the town is built for now with the usual height of the country. When land cover is refused, it has only its mapped houses for now. Neither is saved. What is made of such a tile is marked as lacking something, as ground without its trees or depth is, and whoever uses it has what lacks asked for again, at most once a second. Once it is there, far columns are made again.
 
-Chunks are not, today. The world saves every chunk from the ground to the roofs as it is made, also one made for now, and such a chunk keeps its houses for good. That holds for all ground made without its data, so it is changed in the engine (branch `earth-100x/lacking-cubes`), and the infill goes in after that: then a chunk that lacks something is not saved and comes right when it is next loaded. The generator says of every chunk of such a town that it lacks something. A chunk that somebody changed during the outage is saved in either case and stays. It can keep half a house beside the whole one of its neighbor; in one check its walls were 10 m high, and 37 m beside it.
+Chunks are not, today. The world saves every chunk from the ground to the roofs as it is made, also one made for now, and such a chunk keeps its houses for good. That holds for all ground made without its data, so it is changed in the engine (branch `earth-100x/lacking-cubes`). The infill goes in before that, and both have to be in before a release. After it a chunk that lacks something is not saved and comes right when it is next loaded. The generator says of every chunk of such a town that it lacks something. A chunk that somebody changed during the outage is saved in either case and stays. It can keep half a house beside the whole one of its neighbor; in one check its walls were 10 m high, and 37 m beside it.
 
-**Into the normal code.** The houses join the mapped footprints as they are read (`CitySource`), with outline and height and no other mark. Streets, pavements, roofs, fronts, doors, rooms, the far levels and the rule that keeps villages out of towns treat them like any other building.
+**Into the normal code.** The houses join the mapped footprints as they are read (`CitySource`), with outline and height, and marked as homes. A mapped building gets its use and its kind from the points and the land the map has there; a house of the rule does not, so it never becomes a shop, a school or a hospital. Streets, pavements, roofs, fronts, doors, rooms, the far levels and the rule that keeps villages out of towns treat them like any other building.
 
 ## What is not right
 
@@ -91,5 +91,4 @@ Chunks are not, today. The world saves every chunk from the ground to the roofs 
 - The second and third row stand in the block without a path to the street. Their doors open to a gap between houses.
 - Houses along trunk roads are no homes with a street door (`CityHome` leaves out trunk roads), as with mapped houses.
 - There is a gap of a few metres along the edges of map tiles, every 1.2 to 2.4 km.
-- One-storey houses, as in Kinshasa or the edge of Jakarta, have their own roofs up to 4 m voxels. In the ring of 8 m voxels they are lower than a voxel, and the far renderer evens their colour into the pavement round them (`FarMesher.evenCover`), as it does with mapped ones. From 16 m voxels on the horizon has the colours of a town again.
 - Steep ground is not asked about. Land cover says that houses are there, and the building code sets each on its own slope.
