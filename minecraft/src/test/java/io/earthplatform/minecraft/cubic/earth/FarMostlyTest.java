@@ -65,7 +65,10 @@ class FarMostlyTest {
         return 100.0 * alone / ((N - 2) * (N - 2));
     }
 
-    /** At least two thirds of the single voxels are gone, and the kinds keep about the shares they had. */
+    /**
+     * Most single voxels are gone: two thirds from 128 blocks on. In one of 64 the second place asked is 27 blocks off, so often
+     * in the same patch of 40, and more of them stay.
+     */
     @Test void aFewRocksDoNotSpeckleFarSnowNorFewSnowPatchesFarRock() throws Exception {
         StringBuilder seen = new StringBuilder();
         boolean held = true;
@@ -73,14 +76,14 @@ class FarMostlyTest {
             try (var world = world(patches(percent, WorldCoverSource.SNOW_AND_ICE, WorldCoverSource.BARE), true)) {
                 double before = alone(world, level, false), after = alone(world, level, true);
                 seen.append(String.format(java.util.Locale.ROOT, "level %d, %d %% snow: alone %.1f %%, were %.1f %%; ", level, percent, after, before));
-                held &= before > 4 && after < before / 3;
+                held &= before > 4 && after < before * (level == 6 ? 0.5 : 0.34);
             }
         }
         System.out.println(seen);
         assertTrue(held, seen.toString());
     }
 
-    /** A voxel changes only to what two or more of those beside it show. */
+    /** A voxel changes only where none beside it is of its kind, and only to the ground of one of them, whose kind two or more have. */
     @Test void onlyVoxelsAloneOfTheirKindChange() throws Exception {
         try (var world = world(patches(70, WorldCoverSource.SNOW_AND_ICE, WorldCoverSource.BARE), true)) {
             int changed = 0;
@@ -89,9 +92,15 @@ class FarMostlyTest {
                 Surface was = middle(world, 7, at), is = far(world, 7, at);
                 if (was.equals(is)) continue;
                 changed++;
-                boolean snow = was.top().is(Blocks.SNOW_BLOCK);
-                for (int beside : new int[] {at - 1, at + 1, at - N, at + N}) assertEquals(!snow, middle(world, 7, beside).top().is(Blocks.SNOW_BLOCK), "voxel " + at);
-                assertEquals(!snow, is.top().is(Blocks.SNOW_BLOCK), "voxel " + at);
+                int like = 0;
+                boolean one = false;
+                for (int beside : new int[] {at - 1, at + 1, at - N, at + N}) {
+                    Surface there = middle(world, 7, beside);
+                    assertTrue(there.top() != was.top(), "voxel " + at + " had its like beside it");
+                    if (there.top().is(Blocks.SNOW_BLOCK) == is.top().is(Blocks.SNOW_BLOCK)) like++;
+                    one |= there.equals(is);
+                }
+                assertTrue(one && like >= 2, "voxel " + at + " shows what too few beside it do");
             }
             assertTrue(changed > 10, "changed " + changed);
         }
