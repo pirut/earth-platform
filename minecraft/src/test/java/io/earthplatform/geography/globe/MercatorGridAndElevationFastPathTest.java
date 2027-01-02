@@ -220,4 +220,48 @@ class MercatorGridAndElevationFastPathTest {
         assertEquals(42, bResult.get());
         assertEquals(1, runs.get());
     }
+
+    /** Interrupted or not, the server thread asks every few milliseconds whether it may wait on, and gets the value or lets go. */
+    @Test void anInterruptedServerThreadGoesOnAskingWhileItWaits() throws Exception {
+        for (boolean letsGo : new boolean[] {false, true}) {
+            var inflight = new ConcurrentHashMap<Integer, CompletableFuture<Integer>>();
+            var held = new CompletableFuture<Integer>();
+            inflight.put(7, held);
+            var asks = new AtomicInteger();
+            var go = new java.util.concurrent.atomic.AtomicBoolean();
+            var flagged = new java.util.concurrent.atomic.AtomicBoolean();
+            var got = new CompletableFuture<Object>();
+            Thread server = new Thread(() -> {
+                Object end;
+                try {
+                    end = RotatingCache.singleFlight(inflight, 7, () -> 99, () -> {
+                        asks.incrementAndGet();
+                        if (go.get()) throw new IllegalStateException("let go");
+                    });
+                } catch (RuntimeException left) { end = left.getMessage(); }
+                flagged.set(Thread.currentThread().isInterrupted());
+                got.complete(end);
+            }, "Server thread");
+            server.setDaemon(true);
+            server.start();
+            try {
+                untilAsked(asks, 3);
+                server.interrupt();
+                long since = System.nanoTime();
+                int before = asks.get();
+                untilAsked(asks, before + 10);
+                long waits = (System.nanoTime() - since) / 5_000_000 + 2;
+                assertTrue(asks.get() - before <= waits, "it sleeps between two askings: " + (asks.get() - before) + " in " + waits);
+                assertFalse(got.isDone());
+                if (letsGo) go.set(true); else held.complete(42);
+                assertEquals(letsGo ? "let go" : (Object) 42, got.get(20, java.util.concurrent.TimeUnit.SECONDS));
+                assertTrue(flagged.get(), "whoever interrupted it is heard afterwards");
+            } finally { held.complete(42); }
+        }
+    }
+
+    private static void untilAsked(AtomicInteger asks, int times) throws InterruptedException {
+        for (int k = 0; k < 4000 && asks.get() < times; k++) Thread.sleep(5);
+        assertTrue(asks.get() >= times, "asked " + asks.get() + " times, not " + times);
+    }
 }

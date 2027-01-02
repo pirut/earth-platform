@@ -1356,6 +1356,12 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     @Nullable protected java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> structureSites() { return null; }
 
+    /** Whether wrecks and ruins of the sea are left out where the water does not cover them: {@link VanillaStructures.Host#drowns}. */
+    protected boolean drownsStructures() { return false; }
+
+    /** Whether a structure is a wreck or a ruin of the sea: what {@link #drownsStructures} is about. */
+    public static boolean liesInTheSea(net.minecraft.world.level.levelgen.structure.Structure structure) { return VanillaStructures.lies(structure); }
+
     // Cubes --------------------------------------------------------------------------------------
 
     @Override public LevelChunkSection generate(int cx, int cy, int cz) { return generate(cx, cy, cz, new ArrayList<>(), new ArrayList<>()); }
@@ -1622,6 +1628,10 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         @Override public int floor(int x, int z) { return below.floor(x, z); }
         @Override public int seaLevel() { return SurfaceGenerator.this.seaLevel() + 1; }
         @Override public java.util.function.Predicate<List<net.minecraft.world.level.levelgen.structure.BoundingBox>> sites() { return structureSites(); }
+        @Override public boolean drowns() { return drownsStructures(); }
+        // Elsewhere what is laid out stays as it is, as it always did.
+        @Override public long lackMark() { return drownsStructures() ? SurfaceGenerator.this.lackMark() : 0; }
+        @Override @Nullable public java.util.function.BooleanSupplier lackedSince(long mark) { return drownsStructures() ? SurfaceGenerator.this.lackedSince(mark) : null; }
         @Override public java.util.stream.Stream<Holder<Biome>> possibleBiomes() {
             return biomeRegistry.holders().filter(h -> h.is(BiomeTags.IS_OVERWORLD)).map(h -> (Holder<Biome>) h);
         }
@@ -1678,7 +1688,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         }
 
         @Nullable @Override public LevelChunkSection cube(int cx, int cy, int cz) {
-            long mark = lackMark();
+            // The generator's own marks: those of this host are for what is laid out, and off in most worlds.
+            long mark = SurfaceGenerator.this.lackMark();
             Column col = column(cx, cz);
             int y0 = cy << 4;
             if (y0 > Math.max(col.max + 16, col.maxWater) && !vegetation.hasTreesReaching(cx, cz, y0, col.max)) return null;
@@ -1687,7 +1698,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             if (cached != null) return cached;
             LevelChunkSection made = terrain(cx, cy, cz, new ArrayList<>(), new ArrayList<>());
             // One made while data was lacking is not kept: with the data there it is made again.
-            if (lackedSince(mark) != null) return made;
+            if (SurfaceGenerator.this.lackedSince(mark) != null) return made;
             if (bases.size() > MemoryPressure.scaled(4096)) bases.clear();
             bases.putIfAbsent(key, made);
             return made;

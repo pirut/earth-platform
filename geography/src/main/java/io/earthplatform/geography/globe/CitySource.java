@@ -36,16 +36,19 @@ public final class CitySource {
 
     /**
      * One outer ring and zero or more courtyards. Heights are metres above local ground. {@code use} is
-     * {@link CityUse#UNKNOWN} unless the source was asked for uses. A part split from a building keeps its parent's use.
+     * {@link CityUse#UNKNOWN} and {@code kind} {@link CityKind#NONE} unless the source was asked for uses. A part split from a building keeps both of its parent.
      */
-    public record Building(long id, List<double[]> rings, int height, int base, String colour, Building parent, CityUse use) {
+    public record Building(long id, List<double[]> rings, int height, int base, String colour, Building parent, CityUse use, CityKind kind) {
         public Building(long id, List<double[]> rings, int height, int base, String colour) {
             this(id, rings, height, base, colour, null);
         }
         public Building(long id, List<double[]> rings, int height, int base, String colour, Building parent) {
-            this(id, rings, height, base, colour, parent, parent == null ? CityUse.UNKNOWN : parent.use);
+            this(id, rings, height, base, colour, parent, parent == null ? CityUse.UNKNOWN : parent.use, parent == null ? CityKind.NONE : parent.kind);
         }
-        private Building withUse(CityUse value) { return new Building(id, rings, height, base, colour, parent, value); }
+        public Building(long id, List<double[]> rings, int height, int base, String colour, Building parent, CityUse use) {
+            this(id, rings, height, base, colour, parent, use, CityKind.NONE);
+        }
+        private Building with(CityUses.Found found) { return new Building(id, rings, height, base, colour, parent, found.use(), found.kind()); }
     }
     /**
      * Mapped road attributes. {@code direction} is -1, 0 or +1 along the segment from (x, z) to (endX, endZ).
@@ -167,6 +170,33 @@ public final class CitySource {
                 ? CityWaterfront.of(x, z, width, projection, waterfrontTiles)
                 : CityWaterfront.EMPTY;
         return new Features(List.copyOf(buildings.values()), List.copyOf(roads.values()), waterfront);
+    }
+
+    /**
+     * The railway tracks on the ground near an area, if building uses are read too: the two ends of each straight piece, x and z
+     * in turn. One near the edge of a tile can come twice.
+     */
+    public List<double[]> tracks(int x, int z, int width) {
+        if (!uses) return List.of();
+        // The tile next door can have a track as far as its overlap goes, and a little straighter. So every area has to see its copy.
+        int margin = 4, out = margin + overlap(x + width / 2, z + width / 2), span = width + 2 * out;
+        List<double[]> found = null;
+        Set<Long> seen = new HashSet<>();
+        for (int j = 0; j < span + 64; j += 64) for (int i = 0; i < span + 64; i += 64) {
+            long key = tileAt(x - out + Math.min(i, span - 1) + .5, z - out + Math.min(j, span - 1) + .5);
+            if (key == NOWHERE || !seen.add(key)) continue;
+            Map<Long, List<double[]>> tracks = index(key).tracks;
+            if (tracks.isEmpty()) continue;
+            Set<double[]> own = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            for (int a = cell(x - margin); a <= cell(x + width + margin); a++) for (int b = cell(z - margin); b <= cell(z + width + margin); b++)
+                for (double[] t : tracks.getOrDefault(key(a, b), List.of())) {
+                    if (Math.max(t[0], t[2]) < x - margin || Math.min(t[0], t[2]) > x + width + margin
+                            || Math.max(t[1], t[3]) < z - margin || Math.min(t[1], t[3]) > z + width + margin || !own.add(t)) continue;
+                    if (found == null) found = new ArrayList<>();
+                    found.add(t);
+                }
+        }
+        return found == null ? List.of() : found;
     }
 
     /** Reads what is asked for, roads and waterfront only if there is a place for them. True if there is any waterfront. */
@@ -456,6 +486,8 @@ public final class CitySource {
         final Map<Long, Bin> bins = new HashMap<>();
         // Building centres by 64-block cell, for a bounded 3×3 neighbourhood count per road segment.
         final Map<Long, double[]> centres = new HashMap<>();
+        /** Straight pieces of railway by the 64-block cells they may cross. */
+        final Map<Long, List<double[]>> tracks = new HashMap<>();
         final ConcurrentHashMap<Lot, Building> stitched = new ConcurrentHashMap<>();
         private CityTile rawTile;
         private volatile CityWaterfront.TileData waterfrontData;
@@ -476,6 +508,16 @@ public final class CitySource {
                     // reads that neighbour too.
                     if (!uses || onOwnGround(lot)) insert(lot.bounds, lot, null);
                     if (rich) centre(lot.bounds.getCenterX(), lot.bounds.getCenterY());
+                }
+            }
+            for (int[] line : tile.tracks) {
+                double[] p = project(tx, ty, line);
+                for (int i = 2; i < p.length; i += 2) {
+                    if (jump(p, i - 2, i, line)) continue;
+                    double[] piece = {p[i-2], p[i-1], p[i], p[i+1]};
+                    for (int a = cell(Math.min(piece[0], piece[2])); a <= cell(Math.max(piece[0], piece[2])); a++)
+                        for (int b = cell(Math.min(piece[1], piece[3])); b <= cell(Math.max(piece[1], piece[3])); b++)
+                            tracks.computeIfAbsent(key(a, b), k -> new ArrayList<>()).add(piece);
                 }
             }
             for (var r : tile.roads) {
@@ -646,10 +688,10 @@ public final class CitySource {
             double scale = projection.groundMetresPerBlock((west + east) / 2, (north + south) / 2);
             long squareMetres = Math.round(areaSize(outline) / 2 * scale * scale);
             var pieces = copies.stream().map(c -> new CityUses.Piece(c.tx, c.ty, c.lot.raw.rings(), c.uses)).toList();
-            CityUse use = CityUses.of(pieces, squareMetres, whole.height, whole.base, whole.base == 0 && whole.height <= CityUse.TALLEST_RUIN);
+            CityUses.Found found = CityUses.of(pieces, squareMetres, whole.height, whole.base, whole.base == 0 && whole.height <= CityUse.TALLEST_RUIN);
             // The roof of a temple, mapped as a part of its own, needs what is under it.
-            if (use == CityUse.RUINS && copies.stream().anyMatch(this::carries)) use = CityUses.of(pieces, squareMetres, whole.height, whole.base, false);
-            return whole.withUse(use);
+            if (found.use() == CityUse.RUINS && copies.stream().anyMatch(this::carries)) found = CityUses.of(pieces, squareMetres, whole.height, whole.base, false);
+            return whole.with(found);
         }
 
         /** Whether a raised part of a building is mapped over a copy. */
