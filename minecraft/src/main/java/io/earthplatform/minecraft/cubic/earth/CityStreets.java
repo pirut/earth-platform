@@ -911,9 +911,12 @@ final class CityStreets {
     /** Whether paved courts are possible in an area, even one without a building or street of its own. */
     boolean centre(int x0, int z0, int width) { return new Cover(x0, z0, width).most >= CENTRE; }
 
-    private static boolean bricks(String country, double latitude) {
+    static boolean bricks(String country, double latitude) {
         return country.equals("Netherlands") || country.equals("Belgium") || country.equals("Germany") && latitude > 52.9;
     }
+
+    /** Whether old towns of a country have streets of setts. */
+    static boolean setts(@Nullable String country) { return country != null && SETTS.contains(country); }
 
     /** A low town centre in a country that lays its old streets with setts, judged on the nine squares round a place. */
     private boolean old(int x, int z) {

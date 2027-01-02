@@ -31,8 +31,10 @@ import static net.minecraft.world.level.block.Blocks.*;
  * column samples the same silhouettes and street profiles at the centres of its voxels.
  */
 final class CityPlan {
-    /** What the buildings of a place are like. */
-    record Looks(CityRoofKit roofs, CityFront.Kit fronts) {}
+    /** What the buildings of a place are like, and its country as {@link CityRegions#at} names it. */
+    record Looks(CityRoofKit roofs, CityFront.Kit fronts, @Nullable String country) {
+        Looks(CityRoofKit roofs, CityFront.Kit fronts) { this(roofs, fronts, null); }
+    }
 
     interface Terrain {
         int land(int x, int z);
@@ -48,6 +50,10 @@ final class CityPlan {
         @Nullable default Looks looks(int x, int z) {
             CityRoofKit roofs = roofs(x, z);
             return roofs == null ? null : new Looks(roofs, fronts(x, z, roofs));
+        }
+        /** What far districts are like in the square of the world a place lies in, or null where there are no {@link #roofs}. The same whoever asks. */
+        @Nullable default CityGrain.District district(int x, int z) {
+            return CityGrain.District.at(this, CityGrain.District.middle(x), CityGrain.District.middle(z), true, false);
         }
         double scale(int x, int z);
         default CityBridges bridges() { return null; }
@@ -306,7 +312,7 @@ final class CityPlan {
             nodes = new HashMap<>();
             for (int i = 0; i < profiles.length; i++) {
                 Road r = roads.get(i);
-                if (streets != null && distant(rank(r.kind()), step) && !streets.pavable(r, rank(r.kind()))) continue;
+                if (streets != null && distant(r, rank(r.kind()), step, true) && !streets.pavable(r, rank(r.kind()))) continue;
                 CityRoads profile = streets == null || r.bridge() ? CityRoads.design(r, rank(r.kind()), scale) : streets.design(r, rank(r.kind()));
                 profiles[i] = profile;
                 if (step > 1 || !profile.crossings()) continue;
@@ -320,9 +326,9 @@ final class CityPlan {
             Road r = roads.get(index);
             int rank = rank(r.kind());
             CityRoads design = profiles != null ? profiles[index]
-                    : terrain.horizonCities() && !distant(rank, step) ? CityRoads.design(r, rank, scale) : null;
+                    : terrain.horizonCities() && !distant(r, rank, step, false) ? CityRoads.design(r, rank, scale) : null;
             // A town paved from front to front keeps its small streets to the last mapped level.
-            if (distant(rank, step) && (design == null || design.section == null || !design.section.paved())) {
+            if (distant(r, rank, step, streets != null) && (design == null || design.section == null || !design.section.paved())) {
                 if (profiles != null) profiles[index] = null;
                 continue;
             }
@@ -370,7 +376,7 @@ final class CityPlan {
         // An empty square can still be paved, as a court.
         if (streets != null && !(features.buildings().isEmpty() && features.roads().isEmpty() && spans.isEmpty() && shore == null
                 && !streets.centre(x0, z0, step*16) && !streets.plots.any(x0, z0, step*16) && (step > CityStreets.TRACKS || terrain.tracks(x0, z0, step*16).isEmpty()))) {
-            for (int i = 0; i < profiles.length; i++) if (profiles[i] != null && !roads.get(i).bridge()) bend(plan, field, roads.get(i), profiles[i], x0, z0, step, minX, maxX, minZ, maxZ);
+            for (int i = 0; i < profiles.length; i++) if (profiles[i] != null && !roads.get(i).bridge() && (step < 8 || rank(roads.get(i).kind()) >= 5)) bend(plan, field, roads.get(i), profiles[i], x0, z0, step, minX, maxX, minZ, maxZ);
             int[][] entrances = step == 1 ? streets.entrances(x0, z0, target) : null;
             List<Road> sorted = roads;
             CityRoads[] designs = profiles;
@@ -535,8 +541,10 @@ final class CityPlan {
         }
     }
 
-    /** Whether a road is too small for a distant level, unless a town is paved round it. */
-    private static boolean distant(int rank, int step) { return step >= 4 && rank < 3 || step >= 8 && rank < 5; }
+    /** Whether a road is too small for a distant level, unless a town is paved round it. Streets-v4 keeps the streets of a town, which part its blocks as far as houses are drawn. */
+    private static boolean distant(Road road, int rank, int step, boolean streets) {
+        return step >= 4 && rank < 3 || step >= 8 && rank < 5 && !(streets && rank >= 3 && road.info() != null && road.info().urban());
+    }
 
     /** Only the landmarks of a coarse column, where nothing else of the map is drawn. */
     static CityPlan landmarks(Landmarks.Stamp marks, int x0, int z0, int step, IntBinaryOperator land) {

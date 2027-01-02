@@ -45,7 +45,7 @@ class CityTownTest {
             List<CitySource.Building> houses = now.nearby(x - 128, z - 128, 256).buildings();
             assertTrue(houses.size() > 60, houses.size() + "");
             assertTrue(houses.stream().allMatch(b -> b.height() >= 4 && b.base() == 0));
-            assertTrue(now.farFingerprint().endsWith(",infill=" + CityInfill.ID), now.farFingerprint());
+            assertTrue(now.farFingerprint().endsWith(",infill=" + CityInfill.ID + ",far=" + CityGrain.STAMP), now.farFingerprint());
             assertFalse(before.farFingerprint().contains("infill"));
             // They stand in the chunks, and the far levels draw the same ones.
             var b = houses.stream().max(java.util.Comparator.comparingInt(CitySource.Building::height)).orElseThrow();

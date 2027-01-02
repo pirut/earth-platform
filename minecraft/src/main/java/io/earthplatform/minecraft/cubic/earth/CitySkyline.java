@@ -183,6 +183,9 @@ final class CitySkyline implements CityHeightSource {
         private final MercatorGrid mercator = grid instanceof MercatorGrid m ? m : null;
         private final double metresEast, metresSouth;
         private double longitude, latitude;
+        private boolean tower;
+        /** How many of the lots asked for since the last cell lie in their tower. */
+        private int towers;
         /** In Web Mercator, for each column and row of lots from the first: the map cell its middle lies in, and how far in, in metres. */
         private final int firstX, firstZ;
         private int[] columns = {}, rows = {};
@@ -222,6 +225,7 @@ final class CitySkyline implements CityHeightSource {
         @Override public int lift(int x, int z, int voxel, IntSupplier inferred) {
             int lots = Math.max(1, voxel >> LOT_SHIFT);
             double lift;
+            towers = 0;
             if (lots == 1) lift = lot(x >> LOT_SHIFT, z >> LOT_SHIFT, inferred);
             else {
                 int west = x - (voxel >> 1) >> LOT_SHIFT, north = z - (voxel >> 1) >> LOT_SHIFT;
@@ -235,8 +239,11 @@ final class CitySkyline implements CityHeightSource {
                 sum /= lots * lots;
                 lift = near ? Math.cbrt(sum) : Math.sqrt(Math.sqrt(sum));
             }
+            tower = towers > 0;
             return Math.max(LOWEST, (int) Math.round(lift));
         }
+
+        @Override public boolean tower() { return tower; }
 
         /** The roofs of one lot, in blocks over the ground. */
         private double lot(int gx, int gz, IntSupplier inferred) {
@@ -260,7 +267,10 @@ final class CitySkyline implements CityHeightSource {
             if (cell.measured) {
                 east = (east - cell.towerEast) * cell.cosine;
                 south -= cell.towerSouth;
-                if (east * east + south * south < cell.radius * cell.radius) return cell.tower;
+                if (east * east + south * south < cell.radius * cell.radius) {
+                    towers++;
+                    return cell.tower;
+                }
             }
             double roll = hash01(gx, gz, SALT_LOT);
             return cell.measured ? cell.others * (1 - SPREAD + 2 * SPREAD * roll) : SMALL_TOWN + SMALL_TOWN_SPREAD * roll;

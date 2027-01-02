@@ -6,6 +6,7 @@ import io.earthplatform.minecraft.cubic.CubeCodec;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import java.lang.ref.Reference;
 import java.nio.file.Path;
@@ -206,7 +207,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v2,infill=" + io.earthplatform.geography.globe.CityInfill.ID;
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v2,infill=" + io.earthplatform.geography.globe.CityInfill.ID + ",far=" + CityGrain.STAMP;
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -618,7 +619,44 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         if (p == null) return null;
         String country = CityRegions.at(p.latitude(), p.longitude());
         CityRoofKit roofs = CityRoofKit.of(country, p.latitude(), () -> realm(x, z), () -> dry(x, z));
-        return new CityPlan.Looks(roofs, onlyFronts != null ? onlyFronts : CityFront.kit(country, p.latitude(), roofs));
+        return new CityPlan.Looks(roofs, onlyFronts != null ? onlyFronts : CityFront.kit(country, p.latitude(), roofs), country);
+    }
+
+    /** By square of {@link CityGrain#DISTRICT} blocks. {@link #CUT} where the map ends or jumps within it. */
+    private final HydroCache<CityGrain.District> farDistricts = new HydroCache<>(4096);
+    private static final CityGrain.District CUT = new CityGrain.District(null, false, false, false, false);
+
+    @Override public CityGrain.District district(int x, int z) {
+        if (!regionalRoofs || !streetCities()) return null;
+        int mx = CityGrain.District.middle(x), mz = CityGrain.District.middle(z);
+        long key = (long) mx << 32 | mz & 0xffffffffL;
+        CityGrain.District known = farDistricts.get(key);
+        // A stand-in has only a rough idea of the rain, and nothing is kept of that.
+        boolean guessed = quick() && cityClimate != null;
+        if (known == null) {
+            known = inOnePiece(grid(), mx, mz, CityGrain.DISTRICT / 2) ? CityGrain.District.at(this, mx, mz, true, guessed) : CUT;
+            if (known == CUT || !guessed) farDistricts.put(key, known);
+        }
+        return known != CUT ? known : CityGrain.District.at(this, x, z, false, guessed);
+    }
+
+    /** Whether the map goes on without an edge or a cut from the middle of a square to its corners. */
+    static boolean inOnePiece(io.earthplatform.geography.globe.GlobeProjection grid, int x, int z, int reach) {
+        var middle = grid.tryGeographic(x, z);
+        if (middle == null) return false;
+        double most = 2 * Math.sqrt(2) * reach * grid.groundMetresPerBlock(x, z);
+        for (int i = 0; i < 4; i++) {
+            var corner = grid.tryGeographic(x + (i % 2 * 2 - 1) * reach, z + (i / 2 * 2 - 1) * reach);
+            if (corner == null || apart(middle, corner) > most) return false;
+        }
+        return true;
+    }
+
+    /** Metres between two places, straight through the ground, which is as good for short ways. */
+    private static double apart(io.earthplatform.geography.GeoPoint a, io.earthplatform.geography.GeoPoint b) {
+        double north = Math.toRadians(a.latitude()), other = Math.toRadians(b.latitude()), up = Math.sin(north) - Math.sin(other),
+                round = Math.toRadians(a.longitude() - b.longitude()), across = Math.cos(north) * Math.cos(other) * (2 - 2 * Math.cos(round)), out = Math.cos(north) - Math.cos(other);
+        return 6_371_000 * Math.sqrt(up * up + out * out + across);
     }
 
     /** A fixed neighbourhood around the lot, independent of the camera, zoom and request order. */
@@ -1053,7 +1091,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             job.sampling = false;
             overlay(level, cx, cz, out);
             noteCity(level, cx, cz, mark, out);
-            out.provisional |= job.horizon != null && job.horizon.provisional();
+            noteHeights(job, level, cx, cz, out);
         } finally { restoreFarJob(job.previous); }
     }
 
@@ -1070,7 +1108,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             job.sampling = false;
             overlay(level, cx, cz, out);
             noteCity(level, cx, cz, mark, out);
-            out.provisional |= job.horizon != null && job.horizon.provisional();
+            noteHeights(job, level, cx, cz, out);
         } finally { restoreFarJob(job.previous); }
     }
 
@@ -1084,14 +1122,35 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             super.farPreview(level, cx, cz, out);
             job.sampling = false;
             stampDistant(job, cx, cz, out);
+            out.provisional |= job.horizon.provisional();
         } finally { restoreFarJob(job.previous); }
+    }
+
+    /** The far columns last made without heights that were still to come. Any other waits for none, as for its land cover alone. */
+    private final LongLinkedOpenHashSet withoutHeights = new LongLinkedOpenHashSet();
+    private static final int MOST_WITHOUT_HEIGHTS = 1 << 17;
+
+    private boolean lackedHeights(int level, int cx, int cz) {
+        synchronized (withoutHeights) { return withoutHeights.contains(Far.key(level, cx, cz)); }
+    }
+
+    /** Notes whether a finished column had to do without its heights, and has it made again if so. */
+    private void noteHeights(FarJob job, int level, int cx, int cz, FarColumn out) {
+        if (job.horizon == null) return;
+        boolean lacked = job.horizon.provisional();
+        long key = Far.key(level, cx, cz);
+        synchronized (withoutHeights) {
+            if (!lacked) withoutHeights.remove(key);
+            else if (withoutHeights.addAndMoveToLast(key) && withoutHeights.size() > MOST_WITHOUT_HEIGHTS) withoutHeights.removeFirstLong();
+        }
+        out.provisional |= lacked;
     }
 
     /** The skyline's heights can be missing from a column that was made, besides what the terrain itself guessed. */
     @Override public boolean farDataReady(int level, int x, int z) {
         int width = 16 << level;
         if (infill != null) infill.ask();
-        return super.farDataReady(level, x, z) && (level <= LAST_CITY_LEVEL || heights.ready(level, x, z)
+        return super.farDataReady(level, x, z) && (level <= LAST_CITY_LEVEL || (!lackedHeights(level, x, z) || heights.ready(level, x, z))
                 && (landmarks == null || landmarks.ready(x*width, z*width, 1 << level, footings, net.minecraft.Util.ioPool())));
     }
 
@@ -1102,7 +1161,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
             // Helpers can probe terrain during setup too; those are not the output lattice.
             job.depth++;
             if (preview || level > LAST_CITY_LEVEL) job.horizon = new CityHorizon(this, level, cx, cz, heights);
-            if (job.horizon != null && streetCities()) job.horizon.roofs(this);
+            if (job.horizon != null && streetCities()) job.horizon.roofs(this, seed);
             if (!preview && job.horizon != null) job.horizon.real();
             job.clearings = landmarks != null && landmarks.nearOpen(job.x0, job.z0, 16*job.step);
             if (job.horizon != null && landmarks != null) {
