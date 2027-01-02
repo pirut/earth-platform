@@ -104,6 +104,25 @@ class BuildingHeightMapTest {
         }
     }
 
+    /** Houses near the player stand on theirs, and that ground is made while the far skyline is held back. */
+    @Test void whatIsUrgentIsDownloadedDuringAHoldAndNothingElse() throws Exception {
+        try (HeightMapFixture server = HeightMapFixture.town((x, y) -> 50); BuildingHeightMap map = server.map(cache, true)) {
+            double[] near = {49.9, 10.1}, far = {49.1, 10.9};
+            map.hold();
+            map.cells(List.of(far), 0, 1);
+            Thread.sleep(50);
+            assertEquals(0, server.requests.get());
+            for (long end = System.nanoTime() + 10_000_000_000L; !map.cells(List.of(near), 0, 50, true).whole(); Thread.sleep(5)) assertTrue(System.nanoTime() < end, "held back");
+            map.cells(List.of(far), 0, 1);
+            int asked = server.requests.get();
+            Thread.sleep(100);
+            assertEquals(asked, server.requests.get());
+            assertFalse(map.cells(List.of(far), 0, 0).whole());
+            map.release();
+            awaitReady(map, far);
+        }
+    }
+
     @Test void aFailureIsForgottenOnceTheHostAnswers() throws Exception {
         try (var server = town(); var map = server.map(cache, true)) {
             server.down = true;

@@ -29,6 +29,7 @@ public final class CitySource {
     private final GlobeProjection projection;
     private final boolean rich, uses;
     private final RegionLookup regions;
+    private final CityInfill infill;
     private final RotatingCache<Long, Index> indices = new RotatingCache<>(24);
     private final ConcurrentHashMap<Long, CompletableFuture<Index>> inflight = new ConcurrentHashMap<>();
     private final RotatingCache<Long, List<CityTurbines.Pole>> poles = new RotatingCache<>(256);
@@ -138,14 +139,20 @@ public final class CitySource {
 
     /** With {@code ruins} as well as {@code uses}, a building the map marks as one can have the use {@link CityUse#RUINS}. */
     public CitySource(Path world, GlobeProjection projection, boolean online, RegionLookup regions, boolean uses, boolean ruins) {
-        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online, uses, uses && ruins), projection, true, uses, regions);
+        this(world, projection, online, regions, uses, ruins, null);
+    }
+
+    /** With {@code infill}, houses stand also where the map has streets and no buildings. Only with {@code uses}. */
+    public CitySource(Path world, GlobeProjection projection, boolean online, RegionLookup regions, boolean uses, boolean ruins, CityInfill infill) {
+        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online, uses, uses && ruins), projection, true, uses, regions, uses ? infill : null);
     }
 
     CitySource(CityTiles tiles, GlobeProjection projection) {
-        this(tiles, projection, false, false, null);
+        this(tiles, projection, false, false, null, null);
     }
 
-    private CitySource(CityTiles tiles, GlobeProjection projection, boolean rich, boolean uses, RegionLookup regions) {
+    private CitySource(CityTiles tiles, GlobeProjection projection, boolean rich, boolean uses, RegionLookup regions, CityInfill infill) {
+        this.infill = infill;
         this.tiles = tiles;
         this.uses = uses;
         this.projection = projection;
@@ -254,16 +261,28 @@ public final class CitySource {
         return ty < 0 || ty >= SIDE ? NOWHERE : key(tx, ty);
     }
 
+    /**
+     * Whoever takes a tile whose houses were laid for now has it looked at, now and then, whether the rest has come. Nobody else
+     * may be asking: a tile can be all that is left of what was laid for now.
+     */
+    private void ask(Index index) { if (index != null && index.lack != null) infill.ask(); }
+
+    /** Waits for the tile. One whose houses were laid without all their data is made again once that has come, and told of until then. */
     private Index index(long key) {
-        Index index = indices.get(key);
-        return index != null ? index : RotatingCache.singleFlight(inflight, key, () -> {
-            Index result = indices.get(key);
-            if (result == null) {
-                result = new Index((int) (key >> 32), (int) key);
-                indices.put(key, result);
-            }
-            return result;
-        });
+        // Once, and only of one that was there: what was laid just now lacks what it lacks.
+        ask(indices.get(key));
+        while (true) {
+            Index index = indices.get(key);
+            if (index == null || !index.stands()) index = RotatingCache.singleFlight(inflight, key, () -> {
+                Index result = indices.get(key);
+                if (result == null || !result.stands()) {
+                    result = new Index((int) (key >> 32), (int) key);
+                    indices.put(key, result);
+                }
+                return result;
+            });
+            if (index.stands()) return index;
+        }
     }
 
     /**
@@ -328,7 +347,8 @@ public final class CitySource {
         List<Index> found = new ArrayList<>(seen.size());
         for (long key : seen) {
             Index index = waits ? index(key) : indices.get(key);
-            if (index == null) throw new MissingTerrainException("City tile " + (key >> 32) + "/" + (int) key + " is not in memory");
+            if (!waits) ask(index);
+            if (index == null || !index.stands()) throw new MissingTerrainException("City tile " + (key >> 32) + "/" + (int) key + " is not in memory");
             found.add(index);
         }
         return found;
@@ -433,7 +453,10 @@ public final class CitySource {
         final List<Road> roads = new ArrayList<>();
     }
     /** {@code raw} is the footprint in its tile's grid, kept only when the source reads uses. */
-    private record Lot(Building building, Rectangle2D bounds, int edges, CityTile.Building raw) {}
+    /** {@code home} marks a house that no map has: a home whatever the map says of the place, for a clinic or a shop there is in some other house. */
+    private record Lot(Building building, Rectangle2D bounds, int edges, CityTile.Building raw, boolean home) {
+        Lot asHome() { return new Lot(building.with(new CityUses.Found(CityUse.HOME, CityKind.NONE)), bounds, edges, raw, true); }
+    }
     private static final double URBAN_RADIUS = 64;
     private static final int URBAN_BUILDINGS = 4;
     private record Piece(int x, int z, Lot lot) {}
@@ -482,6 +505,8 @@ public final class CitySource {
     private final class Index {
         final int tx, ty;
         final String edition;
+        /** What its houses were laid without, or null. */
+        private CityInfill.Lack lack;
         final CityUses evidence;
         final Map<Long, Bin> bins = new HashMap<>();
         // Building centres by 64-block cell, for a bounded 3×3 neighbourhood count per road segment.
@@ -501,8 +526,17 @@ public final class CitySource {
             evidence = tile.uses;
             if (!tile.areas.isEmpty() || !tile.strokes.isEmpty()) rawTile = tile;
             else waterfrontData = CityWaterfront.TileData.EMPTY;
-            for (var b : tile.buildings) {
-                Lot lot = lot(tx, ty, b);
+            List<CityTile.Building> footprints = tile.buildings;
+            if (infill != null) {
+                CityInfill.Filled filled = infill.of(tx, ty, tile, () -> tiles.saved(tx, ty));
+                lack = filled.lack();
+                footprints = new ArrayList<>(footprints);
+                footprints.addAll(filled.houses());
+            }
+            int mapped = tile.buildings.size();
+            for (int i = 0; i < footprints.size(); i++) {
+                Lot lot = lot(tx, ty, footprints.get(i));
+                if (lot != null && i >= mapped) lot = lot.asHome();
                 if (lot != null) {
                     // A copy that lies wholly on a neighbour's ground can be a mere piece of the building, and any query that meets it
                     // reads that neighbour too.
@@ -549,6 +583,8 @@ public final class CitySource {
                 }
             }
         }
+
+        boolean stands() { return lack == null || infill.stands(lack); }
 
         private void centre(double x, double z) {
             long k = key(cell(x), cell(z));
@@ -663,6 +699,7 @@ public final class CitySource {
         // the same building share positive area, unlike adjoining houses along a party wall.
         Building join(Lot lot) {
             if (!uses) return joinAsAsked(lot);
+            if (lot.home) return lot.building;
             // The whole footprint is known only now, so this is where its use is decided, whether or not joining changed it.
             Copy own = new Copy(tx, ty, lot, evidence, edition);
             List<Copy> copies = own.whole() && lot.edges == 0 ? List.of(own) : copies(own);
@@ -1026,7 +1063,7 @@ public final class CitySource {
         }
         if (box == null || box.isEmpty() || box.getWidth() > 4096 || box.getHeight() > 4096) return null;
         Building house = new Building(identity(box, b.height(), b.base()), rings, b.height(), b.base(), b.colour());
-        return new Lot(house, box, edges, uses ? b : null);
+        return new Lot(house, box, edges, uses ? b : null, false);
     }
 
     private static long identity(Rectangle2D b, int h, int base) {
