@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.TerrainNotYetException;
 import io.earthplatform.geography.RefusedDataException;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.BareEarth;
@@ -4754,13 +4755,17 @@ public class EarthGenerator extends SurfaceGenerator {
             finally { townsHeld.compute(chunk, (at, held) -> held == null || held.threads == 1 ? null : new Held(held.threads - 1, held.since)); }
         }
         int level = previewing.get()[0];
-        if (!flights.containsKey(flight(key, made))) Thread.ofVirtual().start(() -> {
+        // With its source away, every load would start another that fails as well.
+        if (!AskedLater.failedLately(failedTowns.get(key)) && !flights.containsKey(flight(key, made))) Thread.ofVirtual().start(() -> {
             previewing(level);
             try { shared(cells, flights, key, made, make); }
-            catch (RuntimeException later) { /* Whoever asks next meets it. */ }
+            catch (RuntimeException later) { failedTowns.put(key, System.nanoTime()); }
         });
-        throw new MissingTerrainException("The wild land round a town is not loaded yet");
+        throw AskedLater.lacking(failedTowns.get(key), "The wild land round a town is not loaded yet");
     }
+
+    /** When a cell, of either kind, last could not be made for the server thread. */
+    private final RotatingCache<Long, Long> failedTowns = new RotatingCache<>(1024);
 
     /** The threads making or awaiting town cells for a chunk column, and since when, by {@link System#nanoTime}. */
     private record Held(int threads, long since) {}
@@ -8477,12 +8482,12 @@ public class EarthGenerator extends SurfaceGenerator {
     @Override protected void joining(int chunkX, int chunkZ) {
         if (!"Server thread".equals(Thread.currentThread().getName())) return;
         FieldRules rules = fields;
-        if (rules != null && !rules.ready((chunkX << 4) - 1, (chunkZ << 4) - 1, 18)) {
-            throw new MissingTerrainException("Field shapes here are not loaded yet");
-        }
+        if (rules != null) rules.demand((chunkX << 4) - 1, (chunkZ << 4) - 1, 18);
         Held held = townsHeld.get((long) chunkX << 32 | chunkZ & 0xFFFFFFFFL);
-        if (held != null && System.nanoTime() - held.since > TOWN_PATIENCE) throw new MissingTerrainException("The wild land round a town is not loaded yet");
+        if (held != null && System.nanoTime() - held.since > TOWN_PATIENCE) throw new TerrainNotYetException("The wild land round a town is not loaded yet");
     }
+
+    @Override public boolean askAgain(Throwable failure) { return failure instanceof TerrainNotYetException; }
 
     @Override protected boolean farWithout(RuntimeException failure) {
         FieldRules rules = fields;

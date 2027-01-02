@@ -171,6 +171,14 @@ public interface CubeGenerator {
     }
     /** Block X and Z around which new players arrive. */
     default int[] arrival() { return new int[]{0, 0}; }
+    /**
+     * Whether a failure while generating only asks to be asked again in a moment: what the cube needs is on its way, and
+     * was not waited for (a generator does not hold up the server thread). Asked of each failure in the cause chain. A
+     * load that must have the cube now ({@code ServerCubeWorld.loadNow}) then tries again up to 19 times, for a
+     * second at most; workers ask again later, as after any failure.
+     * Answer false for data that may not come.
+     */
+    default boolean askAgain(Throwable failure) { return false; }
     /** Where a block column is in the generator's own terms (such as latitude and longitude), or empty. */
     default String place(int x, int z) { return ""; }
     /** Credits for the data the world is made from, shown to players entering it, or empty. */

@@ -8,6 +8,9 @@
   A higher far terrain sharpness brings back about the old picture.
 - Landing with a farther distance set no longer waits for the Earth data of the whole distance first: the new edge
   loads its data as it is drawn.
+- An edit past the loaded cubes (WorldEdit, `/place`, a jigsaw block) is no longer lost when the land there is only a
+  moment away from being ready. The game tries again for up to a second, and one line in the log names what it still
+  could not load.
 
 ## 0.1.0 (unreleased, first public alpha)
 
