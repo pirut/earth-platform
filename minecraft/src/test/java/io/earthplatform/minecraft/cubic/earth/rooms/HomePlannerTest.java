@@ -156,6 +156,19 @@ class HomePlannerTest {
             for (var piece : parts.entrySet()) {
                 boolean door = piece.getKey().getFirst().equals("door");
                 if (door) doors++; else pieces++;
+                if (!door && ((Furniture) piece.getKey().getFirst()).walkable()) {
+                    // A low table and what stands round it stand on the rug, which is all there otherwise.
+                    Furniture rug = (Furniture) piece.getKey().getFirst();
+                    Side way = (Side) piece.getKey().get(1);
+                    int rx = (int) piece.getKey().get(2), rz = (int) piece.getKey().get(4), on = 0;
+                    while (base[on] + 1 != (int) piece.getKey().get(3)) on++;
+                    for (int part = 0; part < rug.parts(); part++) if (!piece.getValue().contains(part)) {
+                        int over = plan.at(rx + rug.partX(way, part), on, 1, rz + rug.partZ(way, part));
+                        assertTrue(HomeCell.element(over) == Element.FURNITURE && !HomeCell.furniture(over).walkable(), home.name() + " tore " + piece.getKey());
+                    }
+                    assertTrue(piece.getValue().size() * 3 >= rug.parts() * 2, home.name() + " hid " + piece.getKey());
+                    continue;
+                }
                 assertEquals(door ? 2 : ((Furniture) piece.getKey().getFirst()).parts(), piece.getValue().size(), home.name() + " split " + piece.getKey());
                 if (door && ground == 14 && (int) piece.getKey().get(5) == 15) across++;
             }
@@ -168,6 +181,46 @@ class HomePlannerTest {
     private static final Set<Furniture> FLAT_TOPS = EnumSet.of(Furniture.NIGHTSTAND, Furniture.DRESSER, Furniture.DESK, Furniture.SMALL_TABLE,
             Furniture.TABLE, Furniture.BIG_TABLE, Furniture.COUNTER);
     private static final Set<Furniture> TABLES = EnumSet.of(Furniture.SMALL_TABLE, Furniture.TABLE, Furniture.BIG_TABLE);
+
+    /** An upper floor as large as a flat has several bedrooms, and what is large all the same has things to do in every part of it. */
+    @Test
+    void largeBedroomsAndLandingsAreNoEmptyHalls() {
+        int rooms = 0, large = 0;
+        double sum = 0;
+        for (int seed = 0; seed < 160; seed++) {
+            double w = 11 + seed % 8, d = 10 + seed / 8 % 5;
+            HomeFixture home = HomeFixture.of("detached", HomeFixture.rectangle(w, d), seed % 3 == 0 ? 20 : 0, 1, false, 3, seed * 77L + 5, 4, 4);
+            HomePlan plan = HomePlanner.plan(home.shape());
+            if (!plan.furnished()) continue;
+            HomeShape s = home.shape();
+            for (int f = 1; f < plan.floors(); f++) {
+                java.util.Set<Long> known = new java.util.HashSet<>();
+                for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) {
+                    Room room = plan.room(x, f, z);
+                    if (room != Room.BEDROOM && room != Room.LANDING || !known.add(x * 10000L + z)) continue;
+                    java.util.ArrayDeque<int[]> queue = new java.util.ArrayDeque<>(List.of(new int[]{x, z}));
+                    int area = 0, used = 0;
+                    while (!queue.isEmpty()) {
+                        int[] at = queue.remove();
+                        area++;
+                        int cell = plan.at(at[0], f, 1, at[1]);
+                        if (HomeCell.element(cell) == Element.FURNITURE && !HomeCell.furniture(cell).walkable()) used++;
+                        for (Side side : Side.values()) if (plan.room(at[0] + side.dx, f, at[1] + side.dz) == room && HomeCell.element(plan.at(at[0] + side.dx, f, 1, at[1] + side.dz)) != Element.WALL
+                                && known.add((at[0] + side.dx) * 10000L + at[1] + side.dz)) queue.add(new int[]{at[0] + side.dx, at[1] + side.dz});
+                    }
+                    rooms++;
+                    if (area < 36) continue;
+                    large++;
+                    sum += used / (double) area;
+                    String where = room + " of " + area + " blocks in a house of " + w + " by " + d + ", " + used + " of them furniture";
+                    assertTrue(used * 6 > area, where);
+                    assertTrue(room != Room.BEDROOM || area < 60, where);
+                }
+            }
+        }
+        assertTrue(rooms > 400 && large > 9, rooms + " rooms, " + large + " large ones");
+        assertTrue(sum / large > .3, "furniture on " + sum / large);
+    }
 
     @Test
     void furnitureKeepsClearOfDoorsStairsAndWindows() {
@@ -226,6 +279,10 @@ class HomePlannerTest {
                         assertTrue(beside == null || beside == Room.LANDING || beside == Room.BEDROOM, where + " leaves the " + beside + " open to the stairs");
                     }
                 } else if (e == Element.FURNITURE && HomeCell.furniture(cell).tall()) {
+                    // Nor is a wardrobe, a fridge, a plant or a shelf in the way of somebody who comes in.
+                    if (h == 1)
+                        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
+                            assertFalse(HomeCell.element(plan.at(x + dx, f, 1, z + dz)) == Element.DOOR, where + " stands beside a door");
                     for (Side side : Side.values()) assertFalse(s.window(x + side.dx, f, z + side.dz), where + " covers a window");
                 } else if (e == Element.LIGHT && HomeCell.mount(cell) == Mount.TABLE) {
                     int below = plan.at(x, f, h - 1, z);
@@ -244,6 +301,67 @@ class HomePlannerTest {
             });
             assertEquals(1, fronts[0], name);
         }
+    }
+
+    /** What is beside a door, or how large a bedroom is, costs a home nothing else. */
+    @Test
+    void noHomeLosesItsTableKitchenOrBathroomToTheRulesForDoorsAndBedrooms() {
+        for (int i : new int[]{290, 410, 432}) assertTrue(kinds(ENTRY_HOMES.get(i), ENTRY_PLANS.get(i)).stream().anyMatch(k -> k == Furniture.TABLE || k == Furniture.BIG_TABLE || k == Furniture.SMALL_TABLE), i + " has no table");
+        assertTrue(kinds(ENTRY_HOMES.get(362), ENTRY_PLANS.get(362)).containsAll(Set.of(Furniture.SINK, Furniture.STOVE)), "362 has no kitchen");
+        Set<Room> rooms = EnumSet.noneOf(Room.class);
+        HomeShape s = HOMES.get(599).shape();
+        for (int f = 0; f < s.floors(); f++) for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) if (PLANS.get(599).room(x, f, z) != null) rooms.add(PLANS.get(599).room(x, f, z));
+        assertTrue(rooms.contains(Room.BATHROOM), "599 has " + rooms);
+        // The marks of this set as they are, so that the next rule does not take more unseen.
+        int table = 0, sink = 0, stove = 0;
+        for (int i = 0; i < ENTRY_HOMES.size(); i++) {
+            Set<Furniture> kinds = kinds(ENTRY_HOMES.get(i), ENTRY_PLANS.get(i));
+            if (!kinds.contains(Furniture.TABLE) && !kinds.contains(Furniture.BIG_TABLE) && !kinds.contains(Furniture.SMALL_TABLE)) table++;
+            if (!kinds.contains(Furniture.SINK)) sink++;
+            if (!kinds.contains(Furniture.STOVE)) stove++;
+        }
+        assertTrue(table == 0 && sink <= 2 && stove <= 5, table + " homes without a table, " + sink + " without a sink, " + stove + " without a stove");
+    }
+
+    /** A door beside the end of the kitchen's row moves the fridge further in, with worktop out to the door, and does not cost the kitchen its fridge. */
+    @Test
+    void aFridgeStandsFurtherInWhereADoorIsBesideTheEndOfTheRow() {
+        Set<Furniture> row = EnumSet.of(Furniture.COUNTER, Furniture.SINK, Furniture.STOVE);
+        Set<Integer> found = new java.util.TreeSet<>();
+        for (int i = 0; i < ENTRY_HOMES.size(); i++) {
+            HomePlan plan = ENTRY_PLANS.get(i);
+            int home = i;
+            each(ENTRY_HOMES.get(i).shape(), plan, (x, f, h, z, cell) -> {
+                if (h != 1 || HomeCell.element(cell) != Element.FURNITURE || HomeCell.furniture(cell) != Furniture.FRIDGE) return;
+                Side side = HomeCell.facing(cell), right = side.right();
+                for (int way : new int[]{-1, 1}) {
+                    int dx = right.dx * way, dz = right.dz * way, out = 1;
+                    // The row goes on behind the fridge, and ends in worktop on this side of it.
+                    if (!unit(plan.at(x - dx, f, 1, z - dz), side, row)) continue;
+                    while (unit(plan.at(x + out * dx, f, 1, z + out * dz), side, EnumSet.of(Furniture.COUNTER))) out++;
+                    if (out > 1 && besideADoor(plan, x + (out - 1) * dx, f, z + (out - 1) * dz)) {
+                        assertFalse(besideADoor(plan, x, f, z), home + " has its fridge beside a door");
+                        found.add(home);
+                    }
+                }
+            });
+        }
+        assertFalse(found.isEmpty(), "in none of the homes");
+    }
+
+    private static boolean unit(int cell, Side side, Set<Furniture> kinds) {
+        return HomeCell.element(cell) == Element.FURNITURE && kinds.contains(HomeCell.furniture(cell)) && HomeCell.facing(cell) == side;
+    }
+
+    private static boolean besideADoor(HomePlan plan, int x, int f, int z) {
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) if (HomeCell.element(plan.at(x + dx, f, 1, z + dz)) == Element.DOOR) return true;
+        return false;
+    }
+
+    private static Set<Furniture> kinds(HomeFixture home, HomePlan plan) {
+        Set<Furniture> kinds = EnumSet.noneOf(Furniture.class);
+        each(home.shape(), plan, (x, f, h, z, cell) -> { if (HomeCell.element(cell) == Element.FURNITURE) kinds.add(HomeCell.furniture(cell)); });
+        return kinds;
     }
 
     /** The highest storey under a pitched roof: low along the walls, and with the stairs, straight or winding, coming up where there is room. */

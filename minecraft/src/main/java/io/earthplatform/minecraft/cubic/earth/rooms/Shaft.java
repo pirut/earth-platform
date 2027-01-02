@@ -85,13 +85,13 @@ public record Shaft(int x, int z, Side into, boolean mirror) {
         if (rise == 0) {
             // Nobody should fall down the way they came up.
             if (height == 1 && k == 1 && below > 0) return HomeCell.piece(Furniture.RAILING, into.opposite(), 0);
-            return lamp(k, height);
+            return lamp(k, height, 0);
         }
         int level = k == LANDING ? STEP_FROM[k] <= rise ? rise : 0 : level(k, rise);
         if (level < rise && height == level) return STEP_FROM[k] <= rise ? HomeCell.stair(way(k)) : k == OTHER_LANDING || k == LANDING ? HomeCell.AIR : HomeCell.FLOOR;
         // Nothing leads under the lowest stairs.
         if (below == 0 && k > LANDING && k < OTHER_LANDING && height < level) return HomeCell.WALL;
-        return lamp(k, height);
+        return lamp(k, height, rise);
     }
 
     /** Whether there has to be a block in one place of the stairwell, see {@link #cell}, or people could not go on. */
@@ -100,5 +100,8 @@ public record Shaft(int x, int z, Side into, boolean mirror) {
         return there == Element.STAIR || there == Element.FLOOR;
     }
 
-    private short lamp(int k, int height) { return k == OTHER_LANDING && height == 3 ? HomeCell.light(Mount.WALL, side().opposite()) : HomeCell.AIR; }
+    /** In the ceiling over the other landing, if that is as low as most, or else on the wall, over people's heads. */
+    private short lamp(int k, int height, int rise) {
+        return k == OTHER_LANDING && height == 3 ? HomeCell.light(rise == LOW ? Mount.INSET : Mount.WALL, side().opposite()) : HomeCell.AIR;
+    }
 }

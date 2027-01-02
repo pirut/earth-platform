@@ -64,6 +64,8 @@ public final class Storeys {
 
     private boolean alike(int f, int g) {
         for (int k = 0; k < premises.shafts().size(); k++) if (premises.last(k) >= f != premises.last(k) >= g) return false;
+        // What is over a storey tells where its lamps are.
+        if (f + 1 == premises.tier().length || premises.tier()[f + 1] != premises.tier()[g + 1]) return false;
         return g > 0 && premises.heights()[f] == premises.heights()[g] && premises.tier()[f] == premises.tier()[g] && premises.uses()[f] == premises.uses()[g];
     }
 
@@ -83,7 +85,8 @@ public final class Storeys {
         x1 = Math.min(x1 - premises.minX(), premises.width() - 1);
         z1 = Math.min(z1 - premises.minZ(), premises.depth() - 1);
         if (x0 > x1 || z0 > z1 || high < 0) return true;
-        for (int f = floor(Math.max(low, 0)); f < plan.length && base[f] <= high; f++) {
+        // The lamps of a storey lie in the floor of the next one, under a mat.
+        for (int f = floor(Math.max(low - 2, 0)); f < plan.length && base[f] <= high; f++) {
             if (made.get(plan[f]) == null) {
                 if (!make || Thread.currentThread().isInterrupted()) return false;
                 // A large storey takes long enough that the workers of the cubes beside this one come for it too.
@@ -117,8 +120,12 @@ public final class Storeys {
         if (well[i] != 0) {
             int k = well[i] - 1, last = premises.last(k), floor = Math.min(floor(above), last), top = premises.tops()[k];
             Shaft shaft = premises.shafts().get(k);
-            if (above < (top == 0 ? base[last + 1] : top)) return shaft.cell(shaft.place(x, z), above - base[floor],
+            if (above < (top == 0 ? base[last + 1] : top)) {
+                short cell = shaft.cell(shaft.place(x, z), above - base[floor],
                     floor < last ? premises.heights()[floor] : top == 0 ? 0 : top - base[last], floor > 0 ? premises.heights()[floor - 1] : premises.below());
+                // The floor over the last storey belongs to another part of the building, which knows nothing of this lamp.
+                return floor == last && cell == HomeCell.light(Mount.INSET, HomeCell.facing(cell)) ? HomeCell.light(Mount.WALL, HomeCell.facing(cell)) : cell;
+            }
         }
         int floor = floor(above);
         if (floor == plan.length || premises.cells(floor)[i] != HomeShape.INSIDE) return above < 4 && premises.opened(x, above, z) ? HomeCell.PASSAGE : NOT_INSIDE;
@@ -136,6 +143,33 @@ public final class Storeys {
     public Room room(int x, int floor, int z) {
         int i = premises.index(x, z);
         return i < 0 || floor >= plan.length ? null : storey(floor).room(i, x, z);
+    }
+
+    /** Whether a lamp of the storey below lies in the floor. */
+    public boolean lampUnder(int x, int floor, int z) {
+        int i = premises.index(x, z);
+        if (i < 0 || floor < 1 || floor >= plan.length) return false;
+        int cell = at(x, base[floor] - 1, z);
+        if (cell == NOT_INSIDE) return false;
+        return HomeCell.element(cell) == Element.LIGHT && HomeCell.mount(cell) == Mount.INSET;
+    }
+
+    /** Whether a column is part of a stairwell on a storey. One of a lower part ends under the rooms over that. */
+    public boolean stairwell(int x, int floor, int z) {
+        int i = premises.index(x, z);
+        return i >= 0 && well[i] != 0 && floor <= premises.last(well[i] - 1);
+    }
+
+    /** Whether a block is a step up to the door of another part of the building, or the one people climb it from: the door looks into this part. */
+    public boolean step(int x, int z) {
+        for (Premises.Way way : premises.ways()) if (way.up() && (way.x() == x && way.z() == z || way.x() + way.out().dx == x && way.z() + way.out().dz == z)) return true;
+        return false;
+    }
+
+    /** Whether a storey has room in a column. */
+    public boolean inside(int x, int floor, int z) {
+        int i = premises.index(x, z);
+        return i >= 0 && floor >= 0 && floor < plan.length && premises.cells(floor)[i] == HomeShape.INSIDE;
     }
 
     public Premises.Use use(int floor) { return premises.uses()[floor]; }

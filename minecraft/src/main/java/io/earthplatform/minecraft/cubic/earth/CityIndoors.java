@@ -736,6 +736,8 @@ final class CityIndoors {
         for (int k = 0; k < lots.size(); k++) {
             CityBuilding part = lots.get(k).reaches(x0, z0, wide, deep) ? b.terrain().building(lots.get(k).building, b.seed) : null;
             if (part == null || !part.entered || part.base != part.ground || part.bottom() != b.bottom() && part.bottom() != b.bottom() - 1) continue;
+            // Over a step up to the door a room two blocks high leaves no space for a head.
+            if (part.bottom() < b.bottom() && part.room() < 4) continue;
             CityIndoors other = of(part);
             if (part.id != b.id && other.within(between) != null) found.add(other);
         }

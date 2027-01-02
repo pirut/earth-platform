@@ -52,7 +52,10 @@ public record Premises(int minX, int minZ, int width, int depth, long seed, byte
         /** One high room with benches. */
         CHURCH,
         /** Tables, chairs and seats, for whatever the map calls it. */
-        COMMON
+        COMMON;
+
+        /** Whether people sit there in the evening, under lanterns. All others have plain lamps in the ceiling. */
+        public boolean cosy() { return this == RESTAURANT || this == CAFE || this == BAR || this == CHURCH; }
     }
 
     /**
@@ -87,6 +90,13 @@ public record Premises(int minX, int minZ, int width, int depth, long seed, byte
 
     int index(int x, int z) { return x < minX || z < minZ || x - minX >= width || z - minZ >= depth ? -1 : (z - minZ) * width + x - minX; }
     byte[] cells(int floor) { return tiers[tier[floor]]; }
+
+    /** Whether the ceiling over a column is the floor of a room, where a lamp can lie in it. */
+    boolean roomOver(int floor, int i) {
+        if (floor + 1 >= heights.length || cells(floor + 1)[i] != HomeShape.INSIDE || cells(floor)[i] != HomeShape.INSIDE) return false;
+        for (int s = 0; s < shafts.size(); s++) if (last(s) > floor) for (int k = 0; k < Shaft.CELLS; k++) if (index(shafts.get(s).cellX(k), shafts.get(s).cellZ(k)) == i) return false;
+        return true;
+    }
 
     /** Whether a stairwell fits: all of it inside, with room to step out on at least one side of its front. */
     public static boolean fits(byte[] cells, int minX, int minZ, int width, int depth, Shaft shaft) {

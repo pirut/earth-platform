@@ -42,7 +42,7 @@ final class Layout {
     boolean needsBath;
     /** Counts up when nothing better was found. In the narrowest houses the stairs always cut a few blocks off, and in slanted ones a corner. */
     int resort;
-    /** Fit for use, but worth a few more tries: a bathroom or bedroom is missing, or a bedroom leads to another. */
+    /** Fit for use, but worth a few more tries: a bathroom or bedroom is missing, a bedroom leads to another, or one is as large as two. */
     boolean flawed;
 
     private final byte[] label, squares;
@@ -431,6 +431,7 @@ final class Layout {
 
     private void rate() {
         int stores = 0, beds = 0, baths = 0, kitchens = 0, lounges = 0, floorSpace = 0;
+        boolean vast = false, large = site.area > SMALL;
         for (int r = 0; r < rooms; r++) {
             Room t = type[r];
             floorSpace += area[r];
@@ -453,6 +454,9 @@ final class Layout {
                 case STORE -> 3;
             };
             float cost = Math.min(off(area[r], ideal), 20);
+            // Two bedrooms are worth more than a hall with a bed in it, but not more than the bathroom of a small home.
+            if (t == Room.BEDROOM && large && area[r] > 34) cost += (area[r] - 34) * .6f;
+            vast |= large && t == Room.BEDROOM && area[r] > 40;
             if (r == 0 && t == Room.BEDROOM) cost += 6 + Math.max(0, area[r] - 26);
             if (t == Room.HALL || t == Room.LANDING) cost = area[r] > ideal ? (area[r] - ideal) * (t == Room.LANDING ? 1.3f : .8f) : 0;
             // Long thin or ragged rooms are hard to furnish.
@@ -479,6 +483,7 @@ final class Layout {
         if (floor == 0) score -= (kitchens == 0 ? 25 : 0) + (lounges == 0 ? 25 : 0) + (baths == 0 ? 9 : 0);
         boolean bath = baths > 0 || floor != 1 && !needsBath && site.shape.floors() > 1;
         flawed = !bath || beds == 0 && !(baths > 0 && washes()) && (floor > 0 || site.shape.floors() == 1);
+        flawed |= vast;
         if (!bath) score -= 22;
         // There are few windows under a slope, and each is missed.
         score -= blinded * (site.slopes(floor) ? 40 : 5);

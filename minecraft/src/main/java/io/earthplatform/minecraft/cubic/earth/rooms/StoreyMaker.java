@@ -1169,7 +1169,7 @@ final class StoreyMaker {
     private boolean lamp(int i, boolean[] lit, byte[] far) {
         if (height > 3) {
             if (!hangs(i)) return false;
-            cells[(layers - 1) * size + i] = HomeCell.light(Mount.CEILING, Side.NORTH);
+            cells[(layers - 1) * size + i] = HomeCell.light(height == layers && p.uses()[floor] != null && !p.uses()[floor].cosy() && p.roomOver(floor, i) ? Mount.INSET : Mount.CEILING, Side.NORTH);
         } else {
             int wall = torch(i);
             if (cells[2 * size + i] != HomeCell.AIR) return false;

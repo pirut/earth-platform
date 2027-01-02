@@ -9,6 +9,7 @@ import io.earthplatform.geography.globe.CityUse;
 import io.earthplatform.minecraft.cubic.earth.rooms.Element;
 import io.earthplatform.minecraft.cubic.earth.rooms.Furniture;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomeCell;
+import io.earthplatform.minecraft.cubic.earth.rooms.HomeFixture;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomePlan;
 import io.earthplatform.minecraft.cubic.earth.rooms.Room;
 import io.earthplatform.minecraft.cubic.earth.rooms.Side;
@@ -82,6 +83,24 @@ class CityInteriorTest {
     }
 
     /** All that is inside the walls of a home, by place. */
+    /** What the game itself makes of steps when something beside them changes. */
+    private static final java.lang.reflect.Method SHAPE;
+    static {
+        try { SHAPE = net.minecraft.world.level.block.StairBlock.class.getDeclaredMethod("getStairsShape", BlockState.class, net.minecraft.world.level.BlockGetter.class, BlockPos.class); }
+        catch (NoSuchMethodException e) { throw new AssertionError(e); }
+        SHAPE.setAccessible(true);
+    }
+
+    private static net.minecraft.world.level.BlockGetter view(Map<BlockPos, BlockState> blocks) {
+        return new net.minecraft.world.level.BlockGetter() {
+            @Override public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos at) { return null; }
+            @Override public BlockState getBlockState(BlockPos at) { return blocks.getOrDefault(at, Blocks.STONE.defaultBlockState()); }
+            @Override public net.minecraft.world.level.material.FluidState getFluidState(BlockPos at) { return getBlockState(at).getFluidState(); }
+            @Override public int getHeight() { return 384; }
+            @Override public int getMinBuildHeight() { return -64; }
+        };
+    }
+
     private record Inside(CityFront.Kit kit, CityBuilding home, HomePlan plan, Map<BlockPos, BlockState> blocks) {
         static Inside of(CityFront.Kit kit, CityBuilding home) {
             HomePlan plan = home.rooms().plan;
@@ -380,6 +399,118 @@ class CityInteriorTest {
         int n = all().size();
         String found = "of " + n + " homes " + curtains + " have curtains, " + pictures + " pictures, " + plants + " plants, " + beds + " beds";
         assertTrue(curtains > .8 * n && pictures > .8 * n && plants > .8 * n && beds > .97 * n, found);
+    }
+
+    /** What sits on the floor as the game's own steps: when a block beside it changes, it must not change too. */
+    static boolean seat(int cell) {
+        return cell >= 0 && HomeCell.element(cell) == Element.FURNITURE && Set.of("SOFA", "WIDE_SOFA", "CHAIR", "ARMCHAIR").contains(HomeCell.furniture(cell).name());
+    }
+
+    /** Whether the game would leave steps as they are. */
+    static boolean stays(net.minecraft.world.level.BlockGetter view, BlockPos at) {
+        BlockState state = view.getBlockState(at);
+        try { return state.getValue(net.minecraft.world.level.block.StairBlock.SHAPE) == SHAPE.invoke(null, state, view, at); }
+        catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+    }
+
+    /** In all homes of the planner's tests, by the game's own rule. */
+    @Test void seatsAtHomeKeepTheirShape() {
+        Street street = new Street(CityFront.DUTCH);
+        CityBuilding shell = street.add(100, 0, 10, 11, 9);
+        int sofas = 0;
+        List<String> changed = new ArrayList<>();
+        for (HomeFixture.Marks marks : HomeFixture.Marks.values()) for (HomeFixture home : HomeFixture.homes(720, marks)) {
+            HomePlan plan = io.earthplatform.minecraft.cubic.earth.rooms.HomePlanner.plan(home.shape());
+            if (!plan.furnished()) continue;
+            CityRooms rooms = new CityRooms(shell, plan);
+            Map<BlockPos, BlockState> blocks = new HashMap<>();
+            Map<BlockPos, Furniture> seats = new HashMap<>();
+            for (int f = 0; f < plan.floors(); f++) for (int z = -90; z < -30; z++) for (int x = 70; x < 130; x++) {
+                int cell = plan.at(x, f, 1, z);
+                if (HomeCell.element(cell) != Element.FURNITURE && HomeCell.element(cell) != Element.STAIR) continue;
+                int y = shell.bottom() + plan.level(f) + 1;
+                BlockPos at = new BlockPos(x, y, z);
+                // Well inside a building that is higher than any of these homes.
+                blocks.put(at, rooms.state(new CityBuilding.Slice(shell, x, z, 999, 999, 0, 0, 0, net.minecraft.core.Direction.NORTH, false, false, false, false, false, 9, 9, 0, 0, 0, false, 0, shell.bottom()), y));
+                if (!seat(cell)) continue;
+                seats.put(at, HomeCell.furniture(cell));
+                if (HomeCell.furniture(cell).name().endsWith("SOFA")) sofas++;
+            }
+            seats.forEach((at, kind) -> { if (!stays(view(blocks), at)) changed.add(marks + " " + home.name() + " " + kind + " at " + at.toShortString()); });
+        }
+        System.out.println(sofas + " blocks of sofas in homes");
+        assertTrue(sofas > 3000, sofas + " blocks of sofas");
+        assertEquals(List.of(), changed, changed.size() + " seats");
+    }
+
+    /** One colour and arms to a sofa that stay when a block beside it changes, a coloured bed, curtains of plain wood at one window of a room, and lanterns out in the country only. */
+    @Test void homesOfTodayAreCalm() throws Exception {
+        Set<Block> plain = Set.of(Blocks.BIRCH_TRAPDOOR, Blocks.SPRUCE_TRAPDOOR, Blocks.DARK_OAK_TRAPDOOR);
+        int arms = 0, sofas = 0, rugs = 0, sunk = 0, beds = 0, doubles = 0;
+        for (Inside in : all()) {
+            // There are no other houses in these streets.
+            assertEquals(in.kit != CityFront.JAPANESE, in.kinds().contains(Blocks.LANTERN) || in.kinds().contains(Blocks.WALL_TORCH), "an old house by itself, in " + in.kit);
+            Map<List<Object>, Integer> curtains = new HashMap<>();
+            for (var e : in.blocks.entrySet()) {
+                BlockPos at = e.getKey();
+                BlockState state = e.getValue();
+                int over = at.getY() - in.home.bottom(), floor = in.plan.floorAt(over), cell = in.plan.at(at.getX(), floor, over - in.plan.level(floor), at.getZ());
+                if (state.is(Blocks.PEARLESCENT_FROGLIGHT)) {
+                    sunk++;
+                    assertFalse(in.blocks.get(at.above()).isAir(), "a lamp in the floor of a room");
+                }
+                if (HomeCell.element(cell) != Element.FURNITURE) continue;
+                var kind = HomeCell.furniture(cell).name();
+                switch (kind) {
+                    case "CURTAIN" -> {
+                        assertTrue(plain.contains(state.getBlock()), state.toString());
+                        curtains.merge(List.of(floor, state.getValue(TrapDoorBlock.FACING)), 1, Integer::sum);
+                    }
+                    case "SOFA", "WIDE_SOFA" -> {
+                        int part = HomeCell.part(cell), last = HomeCell.furniture(cell).parts() - 1;
+                        if (part == 0) sofas++;
+                        if (state.getValue(net.minecraft.world.level.block.StairBlock.SHAPE) != net.minecraft.world.level.block.state.properties.StairsShape.STRAIGHT) arms++;
+                        assertEquals(state.getValue(net.minecraft.world.level.block.StairBlock.SHAPE), SHAPE.invoke(null, state, view(in.blocks), at), kind + " part " + part);
+                    }
+                    case "BED" -> {
+                        assertFalse(Set.of(Blocks.WHITE_BED, Blocks.LIGHT_GRAY_BED, Blocks.GRAY_BED).contains(state.getBlock()));
+                        if (HomeCell.part(cell) != 0) continue;
+                        beds++;
+                        var side = HomeCell.facing(cell).right();
+                        int beside = in.plan.at(at.getX() + side.dx, floor, 1, at.getZ() + side.dz);
+                        if (HomeCell.element(beside) == Element.FURNITURE && HomeCell.furniture(beside) == HomeCell.furniture(cell)) doubles++;
+                    }
+                    case "RUG", "BIG_RUG", "LARGE_RUG" -> rugs++;
+                    default -> { }
+                }
+            }
+        }
+        System.out.println(all().size() + " homes: " + sofas + " sofas, " + doubles + " double beds of " + (beds - doubles) + ", " + sunk + " lamps in ceilings");
+        assertTrue(arms > sofas && sofas > all().size() * 3 / 4 && doubles * 2 > beds - doubles && rugs > 0 && sunk > 0, sofas + " sofas with " + arms + " arms, " + doubles + " of " + (beds - doubles) + " beds, " + sunk + " lamps");
+        // With neighbours a house is one of today.
+        Street street = new Street(CityFront.DUTCH);
+        for (int i = 1; i < 6; i++) street.add(100 + i, i * 14, 10, 11, 9);
+        assertFalse(Inside.of(street.kit, street.add(100, 0, 10, 11, 9)).blocks.values().stream().anyMatch(s -> s.is(Blocks.LANTERN) && s.getValue(net.minecraft.world.level.block.LanternBlock.HANGING)));
+    }
+
+    /** White ceilings, light walls and a fitted carpet upstairs, no cabin. */
+    @Test void suburbanHomesInAmericaAreLight() {
+        Street street = new Street(CityFront.AMERICAN);
+        for (int i = 1; i < 6; i++) street.add(200 + i, i * 14, 10, 11, 9);
+        Set<Block> walls = Set.of(Blocks.WHITE_CONCRETE, Blocks.SMOOTH_SANDSTONE, Blocks.LIGHT_GRAY_CONCRETE);
+        for (int i = 0; i < 6; i++) {
+            Inside in = Inside.of(street.kit, street.add(300 + i, -14 * i, 10, 11, 9));
+            assertTrue(in.plan.floors() > 1);
+            int white = 0, wood = 0;
+            for (var e : in.blocks.entrySet()) {
+                BlockPos at = e.getKey();
+                if (at.getY() != in.level(1) || in.plan.room(at.getX(), 0, at.getZ()) == null || HomeCell.element(in.plan.at(at.getX(), 1, 0, at.getZ())) != Element.EMPTY) continue;
+                if (e.getValue().is(Blocks.WHITE_WOOL) || e.getValue().is(Blocks.PEARLESCENT_FROGLIGHT)) white++;
+                else wood++;
+            }
+            assertTrue(white > 40 && wood == 0, white + " white blocks over the ground floor, " + wood + " others");
+            assertTrue(in.kinds().stream().anyMatch(walls::contains) && !in.kinds().contains(Blocks.WHITE_TERRACOTTA));
+        }
     }
 
     @Test void everyStoreyHasAWindow() {
