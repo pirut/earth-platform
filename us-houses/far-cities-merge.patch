@@ -874,6 +874,19 @@ index 1547146b..7a2142d3 100644
                  assertEquals(2 + 3 * 9, v3.size());
                  // Homes and the other buildings change the views that show their doors, with the old streets.
                  CityEarthGenerator homes = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));
+diff --git a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityTownTest.java b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityTownTest.java
+index 78c906ef..3212b042 100644
+--- a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityTownTest.java
++++ b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityTownTest.java
+@@ -45,7 +45,7 @@ class CityTownTest {
+             List<CitySource.Building> houses = now.nearby(x - 128, z - 128, 256).buildings();
+             assertTrue(houses.size() > 60, houses.size() + "");
+             assertTrue(houses.stream().allMatch(b -> b.height() >= 4 && b.base() == 0));
+-            assertTrue(now.farFingerprint().endsWith(",infill=" + CityInfill.ID + ",far=" + CityGrain.STAMP), now.farFingerprint());
++            assertTrue(now.farFingerprint().endsWith(",infill=" + CityInfill.ID + ",houses=" + CityHouses.STAMP + ",far=" + CityGrain.STAMP), now.farFingerprint());
+             assertFalse(before.farFingerprint().contains("infill"));
+             // They stand in the chunks, and the far levels draw the same ones.
+             var b = houses.stream().max(java.util.Comparator.comparingInt(CitySource.Building::height)).orElseThrow();
 diff --git a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/RoofBench.java b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/RoofBench.java
 index f5cdd1c6..bca1df5c 100644
 --- a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/RoofBench.java

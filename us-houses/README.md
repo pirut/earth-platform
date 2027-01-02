@@ -44,4 +44,4 @@ The host of the height map (download.geoservice.dlr.de) refused TLS connections 
 
 ## Merging with far-cities
 
-`far-cities-merge.patch` is the merge of this branch with `earth-100x/far-cities` (PR 537, dd0ea135), resolved, as a diff against that commit. Six files conflict. `CityHousesTest` and `CityGrainTest` passed on this merge. Since then only one line of colors for Phoenix and the docs have changed in it.
+`far-cities-merge.patch` is the merge of this branch with `earth-100x/far-cities` (PR 537, dd0ea135), resolved, as a diff against that commit. Seven files conflict. `CityHousesTest` and `CityGrainTest` passed on this merge. Since then a line of colors for Phoenix, the stamp in `CityTownTest` and the docs have changed in it.
