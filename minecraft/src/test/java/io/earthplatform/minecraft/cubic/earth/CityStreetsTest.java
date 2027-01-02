@@ -6,6 +6,7 @@ import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Features;
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CitySource.RoadInfo;
+import io.earthplatform.geography.globe.CityUse;
 import io.earthplatform.geography.globe.CityWaterfront;
 import io.earthplatform.geography.globe.MercatorGrid;
 import java.nio.file.Path;
@@ -65,6 +66,10 @@ class CityStreetsTest {
         Landmarks marks;
         int ice = Integer.MAX_VALUE;
         CityStreets.Query map;
+        /** Squares the map was read for, and squares from which something kept was given: x, z, width. Null where no test asks, as some use threads. */
+        List<int[]> read, kept;
+        /** Moves when the houses of {@link #map} are laid again. */
+        int laid;
 
         Town(IntBinaryOperator land, String country, double latitude, boolean streets, Features features) {
             this.land = land;
@@ -93,9 +98,12 @@ class CityStreetsTest {
         @Override public Landmarks.Stamp landmarks(int x0, int z0, int step) { return marks == null ? null : marks.stamp(x0, z0, step, (x, z) -> land(x, z)); }
         @Override public boolean detailedCities() { return shore; }
         @Override public boolean pathless(int x, int z, int step) { return x >= ice; }
+        @Override public int housesLaid() { return laid; }
+        @Override public void housesKept(int laid, int x, int z, int width) { if (kept != null) kept.add(new int[] {x, z, width}); }
 
         /** What the map gives for a square: as in the game, buildings that touch it and roads up to 18 blocks away. */
         Features local(int x0, int z0, int width) {
+            if (read != null) read.add(new int[] {x0, z0, width});
             if (map != null) return map.at(x0, z0, width);
             return new Features(features.buildings().stream().filter(b -> {
                 double[] p = b.rings().getFirst();
@@ -651,6 +659,42 @@ class CityStreetsTest {
                 }
             }
         }
+    }
+
+    /** Whoever is given something kept learns of all the ground that it was made of, not only of what lies close to it. */
+    @Test void whatIsKeptSaysFromHowFarItsHousesCome() {
+        IntBinaryOperator land = (x, z) -> Math.min(69, 64 + Math.max(0, Math.abs(z) - 3));
+        Road shortOne = road(134, 0, 154, 0, "minor", false, true, "Italy"), lower = road(-160, 0, 190, 0, "minor", false, true, "Italy");
+        Road away = road(-160, -120, -160, 0, "minor", false, true, "Italy"), bridge = road(26, -60, 26, 77, "minor", true, true, "Italy");
+        List<Road> roads = List.of(shortOne, lower, away, bridge);
+        // Works, as homes find a place for their doors themselves. They are a little longer along the streets, where their doors then are.
+        List<Building> works = centre(12).stream().map(b -> {
+            double[] at = b.rings().getFirst();
+            return new Building(b.id(), List.of(new double[] {at[0], at[1], at[0] + 42, at[1], at[0] + 42, at[5], at[0], at[5]}), b.height(), 0, "", null, CityUse.INDUSTRIAL);
+        }).toList();
+        var asks = new java.util.LinkedHashMap<String, java.util.function.Consumer<CityStreets>>();
+        asks.put("a short street", streets -> streets.design(shortOne, CityPlan.rank("minor")));
+        asks.put("a long street", streets -> streets.design(lower, CityPlan.rank("minor")));
+        asks.put("the way under a bridge", streets -> assertTrue(streets.field(16, 0, 16).dip(lower, 26, 0) < -1));
+        asks.put("how much is built on", streets -> streets.coverage(144, 0));
+        asks.put("whether there are courts", streets -> streets.centre(128, 0, 16));
+        asks.put("the doors", streets -> assertNotNull(streets.entrances(128, 0, -1)));
+        asks.forEach((what, ask) -> keptSaysWhatItIsMadeOf(new Town(land, "Italy", new Features(works, roads)), what, ask));
+    }
+
+    /** Asks twice: the second time nothing may be read, and all that was read the first time has to be told. */
+    static void keptSaysWhatItIsMadeOf(Town town, String what, java.util.function.Consumer<CityStreets> ask) {
+        town.read = new ArrayList<>();
+        town.kept = new ArrayList<>();
+        ask.accept(town.streets);
+        var made = List.copyOf(town.read);
+        assertFalse(made.isEmpty(), what + " takes no houses");
+        town.read.clear();
+        town.kept.clear();
+        ask.accept(town.streets);
+        assertEquals(0, town.read.size(), what + " was not kept");
+        for (int[] from : made) assertTrue(town.kept.stream().anyMatch(k -> k[0] <= from[0] && k[1] <= from[1] && k[0] + k[2] >= from[0] + from[2] && k[1] + k[2] >= from[1] + from[2]),
+                what + " is made of what stands at " + java.util.Arrays.toString(from) + " and does not say so: " + town.kept.stream().map(java.util.Arrays::toString).toList());
     }
 
     @Test void streetAcrossTheVeryEndOfABridgeMakesWayForTheDeck() throws Exception {

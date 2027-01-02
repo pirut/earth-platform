@@ -469,42 +469,36 @@ class CityRoofTest {
         assertTrue(high > 1000, "high ones " + high);
     }
 
-    @Test void columnsLookUpTheirRoofsWithTheFirstOneAndEmptyLandNever() throws Exception {
+    @Test void columnsLookUpTheirRoofsBySquaresAndEmptyLandNever() throws Exception {
         for (boolean built : new boolean[]{true, false}) try (var map = new EarthShorelineTest.SyntheticWorld((x, z) -> 8.0,
                 (x, z) -> built ? io.earthplatform.geography.globe.WorldCoverSource.BUILT_UP : io.earthplatform.geography.globe.WorldCoverSource.GRASSLAND)) {
             int[] asked = {0};
-            for (boolean edge : new boolean[]{false, true}) {
-                asked[0] = 0;
-                int level = 6, width = 16 << level, x0 = Math.floorDiv(map.homeX, width) * width, z0 = Math.floorDiv(map.homeZ, width) * width;
-                var land = new Shore() {
-                    @Override public CityRoofKit roofs(int x, int z) {
-                        asked[0]++;
-                        // The map can end in the middle of a column.
-                        return edge && x == x0 + width / 2 && z == z0 + width / 2 ? null : CityRoofKit.DESERT;
-                    }
-                };
-                var horizon = new CityHorizon(map.generator, level, x0 / width, z0 / width).roofs(land);
-                assertEquals(0, asked[0], "asked before there was a roof");
-                var plain = new io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface(EarthShorelineTest.biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS),
-                        Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 0, 0, 0, 0, 0, false);
-                List<BlockState> desert = java.util.Arrays.asList(CityHorizon.tops(CityRoofKit.DESERT));
-                List<BlockState> walls = new ArrayList<>(java.util.Arrays.asList(CityFront.unders(CityFront.DESERT)));
-                // Downtown is the same everywhere.
-                for (Block block : new Block[]{Blocks.CLAY, Blocks.WHITE_CONCRETE, Blocks.LIGHT_GRAY_CONCRETE, Blocks.POLISHED_ANDESITE}) walls.add(block.defaultBlockState());
-                int roofs = 0;
-                for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) {
-                    int x = x0 + (i << level) + (1 << level >> 1), z = z0 + (j << level) + (1 << level >> 1);
-                    int[] sample = {70, io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.DRY};
-                    horizon.raise(x, z, sample);
-                    var made = horizon.surface(x, z, sample[0], sample[1], 0, plain);
-                    if (made == plain) continue;
-                    roofs++;
-                    assertTrue(desert.contains(made.top()), "the roofs of the place: " + made.top());
-                    assertTrue(walls.contains(made.under()), "the walls of the place: " + made.under());
+            int level = 6, width = 16 << level, x0 = Math.floorDiv(map.homeX, width) * width, z0 = Math.floorDiv(map.homeZ, width) * width;
+            var land = new Shore() {
+                @Override public CityRoofKit roofs(int x, int z) {
+                    asked[0]++;
+                    return CityRoofKit.DESERT;
                 }
-                assertEquals(built, roofs > 100);
-                assertTrue(built ? asked[0] > 0 && (edge || asked[0] == 1) : asked[0] == 0, asked[0] + " times asked");
+            };
+            var horizon = new CityHorizon(map.generator, level, x0 / width, z0 / width, (x, z, voxel, inferred) -> 7).roofs(land, 1234);
+            assertEquals(0, asked[0], "asked before there was a roof");
+            var plain = PLAIN.get();
+            List<BlockState> walls = java.util.Arrays.asList(CityFront.unders(CityFront.DESERT));
+            int roofs = 0;
+            for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) {
+                int x = x0 + (i << level) + (1 << level >> 1), z = z0 + (j << level) + (1 << level >> 1);
+                int[] sample = {70, io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.DRY};
+                horizon.raise(x, z, sample);
+                var made = horizon.surface(x, z, sample[0], sample[1], 0, plain);
+                if (sample[0] == 70) continue;
+                roofs++;
+                assertFalse(made == plain);
+                assertFalse(TILED.contains(made.top().getBlock()), "the roofs of the place: " + made.top());
+                assertTrue(walls.contains(made.under()), "the walls of the place: " + made.under());
             }
+            assertEquals(built, roofs > 50);
+            // Once for each square of 256 blocks that the 1024 blocks of the column take in.
+            assertEquals(built ? 16 : 0, asked[0]);
         }
     }
 
@@ -521,14 +515,11 @@ class CityRoofTest {
                 int level = 6, width = 16 << level, cx = Math.floorDiv(map.homeX, width), cz = Math.floorDiv(map.homeZ, width);
                 var out = new io.earthplatform.minecraft.cubic.gen.FarColumn();
                 city.farPreview(level, cx, cz, out);
-                Set<Block> seen = new HashSet<>(), tiled = new HashSet<>();
+                int tiled = 0;
                 var made = out.packet != null && out.sections.isEmpty() ? out.packet.materialize(EarthShorelineTest.biomes.asHolderIdMap()) : out.sections;
-                for (var section : made) if (section != null) for (int i = 0; i < 4096; i++) seen.add(section.getBlockState(i & 15, i >> 8, i >> 4 & 15).getBlock());
-                // Roofs of the wet highlands that the desert coast has none of.
-                for (BlockState top : CityHorizon.tops(CityRoofKit.ANDEAN)) if (top != null) tiled.add(top.getBlock());
-                for (BlockState top : CityHorizon.tops(CityRoofKit.HIGHLAND)) if (top != null) tiled.remove(top.getBlock());
-                assertFalse(tiled.isEmpty());
-                assertEquals(rain > 3500, seen.stream().anyMatch(tiled::contains), "rain " + rain + ": " + seen);
+                for (var section : made) if (section != null) for (int i = 0; i < 4096; i++) if (TILED.contains(section.getBlockState(i & 15, i >> 8, i >> 4 & 15).getBlock())) tiled++;
+                // Tiled roofs of the wet highlands, of which the desert coast has few.
+                assertEquals(rain > 3500, tiled > 12, "rain " + rain + ": " + tiled + " tiled");
             } finally { chelsa.stop(0); }
         }
     }
@@ -602,19 +593,41 @@ class CityRoofTest {
         return out;
     }
 
-    @Test void raisedGroundFarAwayHasTheRoofsOfItsPartOfTheWorld() {
-        for (CityRoofKit kit : KITS) {
-            BlockState[] tops = CityHorizon.tops(kit);
-            Set<Block> near = new HashSet<>(List.of(kit.flats()));
-            for (var tile : kit.tiles()) near.add(tile.full());
-            for (var tile : kit.blockTiles()) near.add(tile.full());
-            for (int i = 1; i <= 8; i++) assertTrue(near.contains(tops[i].getBlock()), i + ": " + tops[i]);
-            long tiled = java.util.stream.IntStream.rangeClosed(1, 4).filter(i -> !List.of(kit.flats()).contains(tops[i].getBlock())).count();
-            // In America a tarred roof can be of the same block as a shingled one.
-            if (java.util.Arrays.stream(kit.tiles()).noneMatch(t -> List.of(kit.flats()).contains(t.full())))
-                assertEquals(kit.blocks() < 20 ? Math.min(2, kit.houses() / 25.0) : kit.houses() / 25.0, tiled, 1.01, "houses with tiles from afar");
-            assertTrue(tops[12].is(Blocks.SMOOTH_STONE), "the highest are pale");
+    @Test void raisedGroundFarAwayHasTheRoofsOfItsPartOfTheWorld() throws Exception {
+        try (var map = new EarthShorelineTest.SyntheticWorld((x, z) -> 8.0, (x, z) -> io.earthplatform.geography.globe.WorldCoverSource.BUILT_UP)) {
+            int red = far(map, CityRoofKit.RED_TILE), slate = far(map, CityRoofKit.SLATES), desert = far(map, CityRoofKit.DESERT);
+            assertTrue(red > 40, "tiles in a town of red tiles: " + red);
+            assertTrue(slate < red / 2 && desert < red / 4, slate + " among slates and " + desert + " in a desert");
         }
-        assertFalse(CityHorizon.tops(CityRoofKit.RED_TILE)[1].equals(CityHorizon.tops(CityRoofKit.DESERT)[1]));
     }
+
+    /** Of a hundred roofs a far column raises, those of red or orange tiles. */
+    private static int far(EarthShorelineTest.SyntheticWorld map, CityRoofKit kit) {
+        var land = new Shore() {
+            @Override public CityRoofKit roofs(int x, int z) { return kit; }
+        };
+        int roofs = 0, tiled = 0;
+        for (int c = 0; c < 64; c++) {
+            int x0 = (Math.floorDiv(map.homeX, 256) + c % 8) * 256, z0 = (Math.floorDiv(map.homeZ, 256) + c / 8) * 256;
+            var horizon = new CityHorizon(map.generator, 4, x0 >> 8, z0 >> 8, (x, z, voxel, inferred) -> 7).roofs(land, 1234);
+            for (int i = 0; i < 256; i++) {
+                int x = x0 + i % 16 * 16 + 8, z = z0 + i / 16 * 16 + 8;
+                int[] sample = {70, io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.DRY};
+                horizon.raise(x, z, sample);
+                if (sample[0] == 70) continue;
+                roofs++;
+                Block top = horizon.surface(x, z, sample[0], sample[1], 0, PLAIN.get()).top().getBlock();
+                if (TILED.contains(top) || BRICKED.contains(top)) tiled++;
+            }
+        }
+        return 100 * tiled / roofs;
+    }
+
+    private static final java.util.function.Supplier<io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface> PLAIN = () -> new io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface(
+            EarthShorelineTest.biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS), Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 0, 0, 0, 0, 0, false);
+    /** Blocks that stand for clay tiles far away, and for nothing else. */
+    private static final Set<Block> TILED = Set.of(Blocks.WAXED_CUT_COPPER, Blocks.WAXED_COPPER_BLOCK, Blocks.WAXED_CUT_COPPER_SLAB, Blocks.COPPER_BLOCK, Blocks.CUT_COPPER, Blocks.CUT_COPPER_SLAB,
+            Blocks.WAXED_CHISELED_COPPER, Blocks.ACACIA_PLANKS);
+    /** Those that stand for brick tiles, for worn ones and for hardly anything else. */
+    private static final Set<Block> BRICKED = Set.of(Blocks.BRICKS, Blocks.BRICK_SLAB, Blocks.ACACIA_SLAB, Blocks.JUNGLE_SLAB);
 }

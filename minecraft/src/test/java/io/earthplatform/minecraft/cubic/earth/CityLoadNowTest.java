@@ -252,9 +252,9 @@ class CityLoadNowTest {
         return (T) field.get(city);
     }
     private static Object planned(CityEarthGenerator city, int cx, int cz) throws Exception {
-        var method = CityEarthGenerator.class.getDeclaredMethod("planned", long.class);
+        var method = CityEarthGenerator.class.getDeclaredMethod("known", int.class, int.class);
         method.setAccessible(true);
-        return method.invoke(city, ((long) cx << 32) ^ (cz & 0xffffffffL));
+        return method.invoke(city, cx, cz);
     }
 
     /** With the map of a city away, an edit there fails at once, and does not use up the second all edits share. */
