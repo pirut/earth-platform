@@ -25,7 +25,7 @@ import javax.annotation.Nullable;
  */
 final class CityIndoors {
     /** A column that is a room, and one that is a wall, as {@link HomeShape} has them. */
-    private static final byte ROOM = 1, WALL = 2;
+    static final byte ROOM = 1, WALL = 2;
     /** No taller room than this for one storey, unless it is a hall. */
     private static final int HIGHEST_HALL = 22;
     /** How far along a wall the front door is looked for at once, both ways. */
@@ -107,6 +107,8 @@ final class CityIndoors {
     private int[] heights() {
         if (heights != null) return heights;
         int room = b.room();
+        // Only for its front door, see CityWorship. What hangs over that has none of the ground.
+        if (b.holy != null) return heights = new int[]{Math.min(room, CityHome.STOREY)};
         if (over().isEmpty()) return heights = hall() ? new int[]{room} : storeys(room);
         // No low storey at the top under a tower: its stairs climb from a full one.
         int[] full = room < 2 * CityHome.STOREY ? new int[]{room} : storeys(room);
@@ -258,7 +260,7 @@ final class CityIndoors {
     /** A part of the same block on the same level, or one block higher, that a door could lead to. */
     @Nullable private CityBuilding neighbor(int k) {
         CityBuilding part = lots.get(k).reaches(x0, z0, wide, deep) ? b.terrain().building(lots.get(k).building, b.seed) : null;
-        return part == null || !part.entered || part.base != part.ground || part.bottom() != b.bottom() && part.bottom() != b.bottom() + 1 ? null : part;
+        return part == null || !part.entered || part.holy != null || part.base != part.ground || part.bottom() != b.bottom() && part.bottom() != b.bottom() + 1 ? null : part;
     }
 
     /**
@@ -316,10 +318,12 @@ final class CityIndoors {
     /** The parts of the building that stand on this one and have rooms. */
     private List<CityBuilding> over() {
         if (over != null) return over;
+        // No stairs lead up from the one high room of a church.
+        if (b.holy != null) return over = List.of();
         List<CityBuilding> found = new ArrayList<>();
         for (int k = 0; k < lots.size(); k++) {
             CityBuilding part = lots.get(k).building.base() < 3 ? null : overlapping(k);
-            if (part != null && part.entered && part.base > b.bottom() + 3 && part.base <= b.top + 1) found.add(part);
+            if (part != null && part.entered && part.holy == null && part.base > b.bottom() + 3 && part.base <= b.top + 1) found.add(part);
         }
         // The largest first, as there may be more of them than stairs have room.
         found.sort((a, c) -> a.area() != c.area() ? Double.compare(c.area(), a.area()) : Long.compare(a.id, c.id));
@@ -394,7 +398,7 @@ final class CityIndoors {
         for (int k = 0; k < lots.size(); k++) {
             CityBuilding part = overlapping(k);
             // The one it stands on, not one further down.
-            if (part == null || !part.entered || part.base >= b.base || part.top < b.base - 1 || best != null && part.base <= best.base) continue;
+            if (part == null || !part.entered || part.holy != null || part.base >= b.base || part.top < b.base - 1 || best != null && part.base <= best.base) continue;
             CityIndoors below = of(part);
             if (below.reached() && below.stairs().parts().contains(b.id)) best = part;
         }
@@ -696,7 +700,7 @@ final class CityIndoors {
         return false;
     }
 
-    private CityHome.Footing footing() {
+    CityHome.Footing footing() {
         CityHome.Footing ground = new CityHome.Footing(b);
         for (CityHome.Lot other : lots) {
             if (other.building.base() < 3) ground.shut(other);
@@ -705,6 +709,22 @@ final class CityIndoors {
         for (int i = 0; i < in.length; i++) if (in[i]) ground.shut(x0 + i % wide, z0 + i / wide);
         return ground;
     }
+
+    /** The lowest storey, column by column, as {@link #ROOM} and {@link #WALL}, or null if there is none. */
+    @Nullable byte[] floorplan() { return plain || b.base != b.ground || tiers() == null ? null : tiers[0]; }
+
+    /** A front door in one wall, given by the point of the outline that ends it, or null. */
+    @Nullable CityHome.Front gate(CityHome.Footing ground, int wall) {
+        double[] ring = b.rings.getFirst();
+        int j = (wall + ring.length - 2) % ring.length;
+        return front(ground, List.of(), wall, (ring[wall] + ring[j]) / 2, (ring[wall + 1] + ring[j + 1]) / 2);
+    }
+
+    /** The block inside a front door, as an index of {@link #floorplan}, or -1. */
+    int within(HomePlan door) { return inner(door); }
+
+    /** The wall that looks at the street, or -1. */
+    int street() { return CityHome.street(b.rings.getFirst(), around, lots).wall(); }
 
     @Nullable private CityHome.Front search(@Nullable CityHome.Footing ground, List<CityIndoors> hosts) {
         double[] ring = b.rings.getFirst();
@@ -735,7 +755,7 @@ final class CityIndoors {
         List<CityIndoors> found = new ArrayList<>();
         for (int k = 0; k < lots.size(); k++) {
             CityBuilding part = lots.get(k).reaches(x0, z0, wide, deep) ? b.terrain().building(lots.get(k).building, b.seed) : null;
-            if (part == null || !part.entered || part.base != part.ground || part.bottom() != b.bottom() && part.bottom() != b.bottom() - 1) continue;
+            if (part == null || !part.entered || part.holy != null || part.base != part.ground || part.bottom() != b.bottom() && part.bottom() != b.bottom() - 1) continue;
             // Over a step up to the door a room two blocks high leaves no space for a head.
             if (part.bottom() < b.bottom() && part.room() < 4) continue;
             CityIndoors other = of(part);

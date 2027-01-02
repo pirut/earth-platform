@@ -30,7 +30,8 @@ import static net.minecraft.world.level.block.Blocks.*;
 
 /**
  * The rooms inside one building of a streets-v4 world. <b>Interiors plug in here.</b> Homes, as {@link CityHome} picks them,
- * get the rooms and furniture of the home planner. Flats, offices, shops and the like get the {@link Storeys} that {@link CityIndoors} finds room for.
+ * get the rooms and furniture of the home planner. Flats, offices, shops and the like get the {@link Storeys} that {@link CityIndoors} finds room for,
+ * and places of worship one high {@link CityShrine}.
  *
  * <p>{@link CityBuilding#rooms()} makes one the first time a near cube asks, and {@link RoomPlans} keeps it for the next, so
  * plan the whole building in the constructor and keep {@link #state} to a lookup. Only the storeys of a building that is no home are planned when
@@ -61,6 +62,8 @@ class CityRooms {
     /** The looks its flats take turns with. */
     private final CityDecor[] flats;
     private final CityDecor decor;
+    /** The one high room of a place of worship, which is no storey, or null. */
+    @Nullable final CityShrine shrine;
     /** Fewer houses than this within sight of a home, and it is a farm. */
     private static final int NEIGHBOURS = 3;
     /** The way tubes of light run on a ceiling: along the building. */
@@ -74,17 +77,21 @@ class CityRooms {
     boolean kept;
     long counted;
 
-    CityRooms(CityBuilding building) { this(building, building.home ? building.takeStart().plan() : null); }
+    CityRooms(CityBuilding building) { this(building, building.home ? building.takeStart().plan() : null, building.holy == null ? null : building.worship()); }
 
-    CityRooms(CityBuilding building, @Nullable HomePlan plan) {
+    /** Without the plan of a place of worship, which takes the map and a worker. */
+    CityRooms(CityBuilding building, @Nullable HomePlan plan) { this(building, plan, null); }
+
+    private CityRooms(CityBuilding building, @Nullable HomePlan plan, @Nullable CityWorship worship) {
         this.building = building;
         // With no place for a front door nothing is changed: lights behind walls would help nobody.
         this.plan = plan != null && plan.any() && (plan.furnished() || building.door().any()) ? plan : null;
-        Premises premises = building.entered ? CityIndoors.of(building).premises() : null;
+        Premises premises = building.entered && building.holy == null ? CityIndoors.of(building).premises() : null;
         storeys = premises == null ? null : new Storeys(premises, building::logOnce);
         long look = CityBuilding.mix(building.id ^ building.seed ^ 0x486f6d65L);
-        decor = this.plan == null && !building.entered ? null : CityDecor.of(building.whole().region, this.plan == null ? 0 : building.area() * this.plan.floors(), look,
+        decor = this.plan == null && !building.entered && building.holy == null ? null : CityDecor.of(building.whole().region, this.plan == null ? 0 : building.area() * this.plan.floors(), look,
                 this.plan != null && building.nearby(CityHome.STREET).buildings().size() < NEIGHBOURS);
+        shrine = building.holy == null || this.plan != null ? null : new CityShrine(building, decor, worship);
         entry = premises == null || premises.ways().isEmpty() ? null : premises.ways().getFirst();
         tubes = premises != null && Math.abs(premises.frame().ax()) > .7 ? Direction.EAST : Direction.SOUTH;
         flats = new CityDecor[storeys == null ? 0 : 16];
@@ -98,7 +105,7 @@ class CityRooms {
     }
 
     /** About how much heap this holds. */
-    long bytes() { return 96L + (plan == null ? 0 : plan.bytes()) + (storeys == null ? 0 : storeys.bytes()); }
+    long bytes() { return 96L + (plan == null ? 0 : plan.bytes()) + (storeys == null ? 0 : storeys.bytes()) + (shrine == null ? 0 : shrine.bytes()); }
 
     /** Whether all is planned that a cube reads, given by its first column and its heights. */
     boolean ready(int x0, int z0, int y0, int y1) {
@@ -123,6 +130,7 @@ class CityRooms {
      * @return the block to place; the shell's own leaves it alone
      */
     BlockState state(CityBuilding.Slice s, int y) {
+        if (shrine != null) return shrine.state(s, y);
         if (building.entered) return entered(s, y);
         int above = y - building.bottom();
         // The highest storey can reach up into the roof, which stays as it is.
