@@ -55,6 +55,19 @@ final class FarWaterShader {
             uniform vec4 EarthDepthLinear;
             """ + "#define EARTH_NEAR_HEIGHT " + Cubic.VERTICAL_RADIUS * 16 + ".0\n";
 
+    /**
+     * How far, in pixels on screen, a far water top reaches past its edges: enough to close what rounding leaves open
+     * where merged water meets mid-edge (a screen's 1/256 pixel grid), and little enough that under one pixel of sea
+     * in a hundred is blended twice.
+     */
+    static final double GROW_PIXELS = 1.0 / 256.0;
+
+    /** The reach for the vertex shader, per block of distance: {@link #GROW_PIXELS} for this focal length and screen height. */
+    static float grow(double focal, int height) {
+        double size = Math.abs(focal) * Math.max(1, height);
+        return size > 0.0 ? (float) (GROW_PIXELS * 2.0 / size) : 0.0F;
+    }
+
     private static ShaderInstance base, shader;
     private static boolean failed;
 
