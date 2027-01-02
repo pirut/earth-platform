@@ -121,8 +121,7 @@ final class CityTiles {
         Path file = path.resolve(Integer.toString(x)).resolve(y + ".mvt.gz");
         String savedEdition = null;
         if (Files.exists(file)) {
-            try (var raw = Files.newInputStream(file);
-                 var in = new DataInputStream(new GZIPInputStream(raw))) {
+            try (var in = open(file)) {
                 String version = in.readUTF();
                 if (!VERSION.matcher("/planet/" + version + "/").matches()) throw new IOException("Invalid city edition");
                 savedEdition = version;
@@ -169,6 +168,27 @@ final class CityTiles {
             Files.deleteIfExists(temp);
         }
         return read;
+    }
+
+    private static DataInputStream open(Path file) throws IOException {
+        var raw = Files.newInputStream(file);
+        try { return new DataInputStream(new GZIPInputStream(raw)); }
+        catch (IOException | RuntimeException unreadable) {
+            raw.close();
+            throw unreadable;
+        }
+    }
+
+    /** The bytes of a tile that {@link #at} has given, from its file. */
+    byte[] saved(int x, int y) {
+        Path file = path.resolve(Integer.toString(Math.floorMod(x, 1 << zoom))).resolve(y + ".mvt.gz");
+        try (var in = open(file)) {
+            in.readUTF();
+            int size = in.readInt();
+            byte[] data = bounded(in, MAX_BYTES);
+            if (data.length != size) throw new IOException("Incomplete city snapshot");
+            return data;
+        } catch (IOException unreadable) { throw new MissingTerrainException("City tile " + file + ": " + unreadable); }
     }
 
     private Snapshot snapshot(String edition, byte[] data) throws IOException {

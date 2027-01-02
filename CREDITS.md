@@ -151,9 +151,9 @@ License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); derived from
 
 Source: Eurostat, [apro_cpshr](https://ec.europa.eu/eurostat/databrowser/view/apro_cpshr) (2023), reused under [Eurostat's copyright notice](https://ec.europa.eu/eurostat/help/copyright-notice). Changes: the shares are Earth Platform's own adaptation of Eurostat data (regions added together, crops grouped and rounded). Eurostat is not responsible for this adaptation.
 
-## Building heights far away: WSF 3D (downloaded while you play)
+## Building heights: WSF 3D (downloaded while you play)
 
-**What it gives Earth Platform:** How tall the buildings are in every city on Earth, on a grid of about 90 m, for the distant skyline of worlds with the `streets-v4` city style.
+**What it gives Earth Platform:** How tall the buildings are in every city on Earth, on a grid of about 90 m, for the distant skyline of worlds with the `streets-v4` city style, and for the houses it builds along streets that have none on the map.
 
 **Thank you** to the German Aerospace Center (DLR) and the World Settlement Footprint team for measuring the height of the world's cities and sharing the map openly.
 
