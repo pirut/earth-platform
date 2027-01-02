@@ -48,6 +48,47 @@ public final class FieldShapes implements AutoCloseable {
         public boolean inField() { return name != null; }
     }
 
+    /**
+     * The two field outlines nearest to a point, for what stands between fields. Distances are in metres and negative
+     * inside the field; {@link #FAR} where there is no such field within the reach asked for.
+     *
+     * @param eastWest  whether the nearest stretch of the first field's outline runs east and west
+     * @param gate      whether the point is at the first field's opening, which every outline has
+     * @param otherGate whether it is at the second's
+     * @param within    places just inside the first field's part in the point's tile, the same from everywhere there
+     */
+    public record Border(long id, String name, double metres, long otherId, String otherName, double otherMetres, boolean eastWest,
+                         boolean gate, boolean otherGate, List<Spot> within, List<Spot> otherWithin) {
+        public static final double FAR = Double.MAX_VALUE;
+        public static final Border NONE = new Border(0, null, FAR, 0, null, FAR, true);
+
+        /** One that tells nothing of openings or of what lies inside. */
+        public Border(long id, String name, double metres, long otherId, String otherName, double otherMetres, boolean eastWest) {
+            this(id, name, metres, otherId, otherName, otherMetres, eastWest, false, false, List.of(), List.of());
+        }
+    }
+
+    /** A place on the earth. */
+    public record Spot(double latitude, double longitude) {}
+
+    /** Half the width of a field's opening, and how far from its outline a line may lie and still be open there, metres. */
+    private static final double GATE_HALF = 1, GATE_DEEP = 5;
+
+    /** The fields near the point a thread asks about, kept from one column to the next. */
+    private static final class Near {
+        Shape[] shapes = new Shape[8];
+        int count;
+        final double[] nearest = new double[3];
+
+        void add(Shape shape) {
+            for (int i = 0; i < count; i++) if (shapes[i] == shape) return;
+            if (count == shapes.length) shapes = java.util.Arrays.copyOf(shapes, count * 2);
+            shapes[count++] = shape;
+        }
+    }
+
+    private static final ThreadLocal<Near> NEAR = ThreadLocal.withInitial(Near::new);
+
     private final FieldArchive archive;
     private final int zoom;
 
@@ -127,6 +168,19 @@ public final class FieldShapes implements AutoCloseable {
         final long id;
         final List<Part> parts = new ArrayList<>(1);
 
+        /**
+         * The places inside the part in a tile, or in the nearest tile that has one. A field the tiles cut is asked
+         * tile by tile: the point's own tile is read whatever box was asked for, others may not be.
+         */
+        List<Spot> within(int tx, int ty) {
+            Part near = parts.get(0);
+            for (Part part : parts) {
+                int away = Math.abs(part.tx - tx) + Math.abs(part.ty - ty), best = Math.abs(near.tx - tx) + Math.abs(near.ty - ty);
+                if (away < best || away == best && (part.ty < near.ty || part.ty == near.ty && part.tx < near.tx)) near = part;
+            }
+            return near.within;
+        }
+
         Shape(String name) {
             this.name = name;
             long hash = 0xcbf29ce484222325L;
@@ -140,7 +194,7 @@ public final class FieldShapes implements AutoCloseable {
     }
 
     /** A field's part in one tile, with that tile's place among those read. */
-    private record Part(FieldTile.Field field, int tx, int ty) {}
+    private record Part(FieldTile.Field field, int tx, int ty, List<Spot> within) {}
 
     /** A part as the index finds it, by the cells of its own tile. */
     private record Piece(Shape shape, FieldTile.Field field) {}
@@ -171,7 +225,7 @@ public final class FieldShapes implements AutoCloseable {
                 List<List<Piece>> cells = new ArrayList<>(java.util.Collections.nCopies(CELLS * CELLS, null));
                 for (FieldTile.Field field : tiles.get(t).fields) {
                     Shape shape = shapes.computeIfAbsent(field.name, Shape::new);
-                    shape.parts.add(new Part(field, t % wide, t / wide));
+                    shape.parts.add(new Part(field, t % wide, t / wide, spots(field, x0 + t % wide, y0 + t / wide, world)));
                     Piece piece = new Piece(shape, field);
                     for (int cy = cell(field.minY); cy <= cell(field.maxY); cy++) {
                         for (int cx = cell(field.minX); cx <= cell(field.maxX); cx++) {
@@ -188,6 +242,15 @@ public final class FieldShapes implements AutoCloseable {
         }
 
         private static int cell(double local) { return Math.clamp((int) (local * CELLS / FieldTile.EXTENT), 0, CELLS - 1); }
+
+        private static List<Spot> spots(FieldTile.Field field, int column, int row, long world) {
+            List<Spot> spots = new ArrayList<>(3);
+            for (int i = 0; i < field.within.length; i += 2) {
+                spots.add(new Spot(Mercator.latitude((double) row * FieldTile.EXTENT + field.within[i + 1], world),
+                        ((double) column * FieldTile.EXTENT + field.within[i]) / world * 360 - 180));
+            }
+            return List.copyOf(spots);
+        }
 
         /** The names of the fields in the tiles read, which reach beyond the box. */
         public List<String> names() { return names; }
@@ -223,6 +286,97 @@ public final class FieldShapes implements AutoCloseable {
                         eastWest(piece));
             }
             return Hit.NONE;
+        }
+
+        /**
+         * The two nearest outlines to a point inside the box this area was asked for, looked for no further than
+         * {@code reachMetres}, which is at most {@link #REACH}. Like {@link #at}, the same whatever box was asked for.
+         */
+        public Border border(double latitude, double longitude, double reachMetres) {
+            if (!(latitude >= south && latitude <= north && longitude >= west && longitude <= east))
+                throw new IllegalArgumentException("Point outside the field area");
+            if (index.length == 0 || Math.abs(latitude) > LIMIT) return Border.NONE;
+            double turned = longitude >= 180 ? longitude - 360 : longitude < -180 ? longitude + 360 : longitude;
+            double u = column(turned, world), v = row(latitude, world);
+            int column = tile(u), row = tile(v);
+            double x = u - (double) column * FieldTile.EXTENT, y = v - (double) row * FieldTile.EXTENT;
+            int across = (int) (world / FieldTile.EXTENT);
+            int tx = Math.floorMod(column - x0, across), ty = row - y0;
+            if (tx >= wide || ty < 0 || ty >= high) return Border.NONE;
+            double reach = Math.min(reachMetres, REACH), units = reach / metresPerUnit(latitude, world);
+            // Every field with a part near enough, once; a neighbour may lie wholly in the next tile.
+            Near found = NEAR.get();
+            found.count = 0;
+            for (int dy = (int) Math.floor((y - units) / FieldTile.EXTENT); dy <= (int) Math.floor((y + units) / FieldTile.EXTENT); dy++) {
+                for (int dx = (int) Math.floor((x - units) / FieldTile.EXTENT); dx <= (int) Math.floor((x + units) / FieldTile.EXTENT); dx++) {
+                    if (tx + dx < 0 || tx + dx >= wide || ty + dy < 0 || ty + dy >= high) continue;
+                    double px = x - (double) dx * FieldTile.EXTENT, py = y - (double) dy * FieldTile.EXTENT;
+                    Piece[][] cells = index[(ty + dy) * wide + tx + dx];
+                    for (int cy = cell(py - units); cy <= cell(py + units); cy++) {
+                        for (int cx = cell(px - units); cx <= cell(px + units); cx++) {
+                            if (cells[cy * CELLS + cx] == null) continue;
+                            for (Piece piece : cells[cy * CELLS + cx]) {
+                                FieldTile.Field field = piece.field;
+                                if (px + units >= field.minX && px - units <= field.maxX && py + units >= field.minY && py - units <= field.maxY)
+                                    found.add(piece.shape);
+                            }
+                        }
+                    }
+                }
+            }
+            // By the distance to the outline alone: deep inside one field, another's outline is no further for it. An
+            // outline past reach is left out, whether or not the point is in its field.
+            Shape first = null, second = null;
+            double best = Border.FAR, next = Border.FAR;
+            for (int i = 0; i < found.count; i++) {
+                Shape shape = found.shapes[i];
+                double metres = edge(shape, tx, ty, x, y, latitude, reach);
+                if (metres >= reach) continue;
+                if (first == null || metres < best || metres == best && shape.name.compareTo(first.name) < 0) {
+                    second = first;
+                    next = best;
+                    first = shape;
+                    best = metres;
+                } else if (second == null || metres < next || metres == next && shape.name.compareTo(second.name) < 0) {
+                    second = shape;
+                    next = metres;
+                }
+            }
+            if (first == null) return Border.NONE;
+            double unit = metresPerUnit(latitude, world);
+            return new Border(first.id, first.name, signed(first, tx, ty, x, y, best), second == null ? 0 : second.id,
+                    second == null ? null : second.name, second == null ? next : signed(second, tx, ty, x, y, next),
+                    runsEastWest(found.nearest, first, tx, ty, x, y, units), atGate(first, tx, ty, x, y, unit),
+                    second != null && atGate(second, tx, ty, x, y, unit), first.within(tx, ty), second == null ? List.of() : second.within(tx, ty));
+        }
+
+        private static double signed(Shape shape, int tx, int ty, double x, double y, double metres) {
+            for (Part part : shape.parts) if (part.tx == tx && part.ty == ty && part.field.contains(x, y)) return -metres;
+            return metres;
+        }
+
+        /** Whether a point is at the opening of one of a field's parts: beside the middle of its longest edge. */
+        private static boolean atGate(Shape shape, int tx, int ty, double x, double y, double unit) {
+            for (Part part : shape.parts) {
+                double px = x - (double) (part.tx - tx) * FieldTile.EXTENT - part.field.gateX;
+                double py = y - (double) (part.ty - ty) * FieldTile.EXTENT - part.field.gateY;
+                double along = px * part.field.gateAlongX + py * part.field.gateAlongY;
+                double across = px * part.field.gateAlongY - py * part.field.gateAlongX;
+                if (Math.abs(along) * unit <= GATE_HALF && Math.abs(across) * unit <= GATE_DEEP) return true;
+            }
+            return false;
+        }
+
+        private boolean runsEastWest(double[] nearest, Shape shape, int tx, int ty, double x, double y, double units) {
+            nearest[0] = units * units * 4;
+            nearest[1] = 1;
+            nearest[2] = Double.MAX_VALUE;
+            for (Part part : shape.parts) {
+                // An edge's place in the list counts within its own part: a later part's does not displace an equal one.
+                nearest[2] = -1;
+                part.field.direction(x - (double) (part.tx - tx) * FieldTile.EXTENT, y - (double) (part.ty - ty) * FieldTile.EXTENT, nearest);
+            }
+            return nearest[1] > 0;
         }
 
         /**

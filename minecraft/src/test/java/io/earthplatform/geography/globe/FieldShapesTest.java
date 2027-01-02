@@ -181,6 +181,58 @@ class FieldShapesTest {
         }
     }
 
+    /** The two outlines nearest to a point, the same from both sides of a tile line and whatever box was asked for. */
+    @Test void theTwoNearestOutlinesAreTheSameFromEitherTile(@TempDir Path cache) throws Exception {
+        // One field in the first tile, its neighbour to the east wholly in the second, their outlines 12 units apart.
+        byte[] file = FieldFixture.archive(tiles(
+                new int[] {X, Y}, FieldFixture.tile(one("a", box(3000, 1000, 4090, 3000))),
+                new int[] {X + 1, Y}, FieldFixture.tile(one("b", box(6, 1000, 900, 3000)))), true);
+        try (FieldFixture.Server server = new FieldFixture.Server(file); FieldShapes shapes = open(server, cache)) {
+            FieldShapes.Area both = area(shapes, X, 4000, 1900, X + 1, 100, 2100);
+            for (double[] at : new double[][] {{X, 4092}, {X + 1, 4}}) {
+                double lat = latitude(Y, 2000), lon = longitude((int) at[0], at[1]);
+                FieldShapes.Border border = both.border(lat, lon, 30 * UNIT);
+                FieldShapes.Border alone = area(shapes, (int) at[0], at[1], 2000, (int) at[0], at[1], 2000).border(lat, lon, 30 * UNIT);
+                assertEquals(border, alone);
+                assertEquals((int) at[0] == X ? "a" : "b", border.name());
+                assertEquals((int) at[0] == X ? "b" : "a", border.otherName());
+                assertFalse(border.eastWest(), "the outlines here run north and south");
+                assertEquals(12 * UNIT, border.metres() + border.otherMetres(), 0.05);
+            }
+            // Inside a field its distance is negative, and a neighbour out of reach is not told.
+            FieldShapes.Border inside = both.border(latitude(Y, 2000), longitude(X, 4070), 30 * UNIT);
+            assertEquals(-20 * UNIT, inside.metres(), 0.05);
+            assertNull(inside.otherName());
+            assertEquals(FieldShapes.Border.NONE, area(shapes, X, 2000, 2000, X, 2000, 2000).border(latitude(Y, 2000), longitude(X, 2000), 30 * UNIT));
+        }
+    }
+
+    /** Deep inside one predicted field, the outline of another that laps over it is still the nearest. */
+    /** Pasture is told from places inside a field, so a field the tiles cut needs them too. */
+    @Test void aFieldTheTilesCutStillHasPlacesInside(@TempDir Path cache) throws Exception {
+        var boxes = new java.util.LinkedHashMap<String, int[]>();
+        boxes.put("cut", new int[] {3000, 1000, 6000, 3000});
+        try (var squares = FieldSquares.open(cache, 38.5, -98.5, boxes)) {
+            var border = squares.shapes.area(squares.latitude(2000) - 0.01, squares.longitude(3000) - 0.01,
+                    squares.latitude(2000) + 0.01, squares.longitude(3000) + 0.01).border(squares.latitude(2000), squares.longitude(3002), 8);
+            assertEquals("cut", border.name());
+            assertFalse(border.within().isEmpty(), "places inside");
+        }
+    }
+
+    @Test void anOutlineInsideAnotherFieldIsNotLost(@TempDir Path cache) throws Exception {
+        Map<String, List<int[]>> two = new LinkedHashMap<>();
+        two.put("a", List.of(box(1000, 1000, 3000, 3000)));
+        two.put("b", List.of(box(2000, 1000, 3900, 3000)));
+        byte[] file = FieldFixture.archive(tiles(new int[] {X, Y}, FieldFixture.tile(two)), true);
+        try (FieldFixture.Server server = new FieldFixture.Server(file); FieldShapes shapes = open(server, cache)) {
+            FieldShapes.Border border = area(shapes, X, 1998, 2000, X, 1998, 2000).border(latitude(Y, 2000), longitude(X, 1998), 30 * UNIT);
+            assertEquals("b", border.name());
+            assertEquals(2 * UNIT, border.metres(), 0.05);
+            assertNull(border.otherName(), "a's own outline is far out of reach");
+        }
+    }
+
     @Test void aFieldHigherThanItIsWideRunsNorthAndSouth(@TempDir Path cache) throws Exception {
         byte[] high = FieldFixture.archive(tiles(
                 new int[] {X, Y}, FieldFixture.tile(one("30ABC_0_0-8", box(1000, 500, 1400, 3000)))), true);

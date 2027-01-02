@@ -23,6 +23,8 @@ final class FieldTile {
     private static final int CELLS = 16, SORTED_FROM = 192;
     /** Cells listed for each edge, on average, past which sorting costs more memory than it saves time. */
     private static final int MAX_PER_EDGE = 8;
+    /** How far in from an edge a field is asked what it is, in tile units: some ten metres. */
+    private static final double STEP_IN = 12;
     /** How far off a line, in tile units, a cut ring must reach; less is rounding, in the cut points, of one on it. */
     private static final double ROUNDING = 1e-9;
 
@@ -40,6 +42,13 @@ final class FieldTile {
         final boolean cut;
         /** By cell, where each segment that reaches it starts in {@link #edges}, or null to look at every edge. */
         final int[][] cells;
+        /**
+         * The middle of this part's longest own edge and that edge's direction, a unit long: where what stands round
+         * the field is open, whatever else is. Not a number where the part has no edge of its own.
+         */
+        final double gateX, gateY, gateAlongX, gateAlongY;
+        /** Up to three points just inside this part, by its longest edges, as x, y pairs. */
+        final double[] within;
 
         private Field(String name, List<Ring> parts) {
             this.name = name;
@@ -76,6 +85,59 @@ final class FieldTile {
             cut = onASide;
             edges = Arrays.copyOf(own, n);
             cells = n / 4 < SORTED_FROM ? null : sort(edges);
+            int[] longest = longest(edges);
+            if (longest.length == 0) {
+                gateX = gateY = gateAlongX = gateAlongY = Double.NaN;
+            } else {
+                int i = longest[0];
+                double dx = edges[i + 2] - edges[i], dy = edges[i + 3] - edges[i + 1], length = Math.hypot(dx, dy);
+                gateX = edges[i] + dx / 2;
+                gateY = edges[i + 1] + dy / 2;
+                gateAlongX = length == 0 ? 1 : dx / length;
+                gateAlongY = length == 0 ? 0 : dy / length;
+            }
+            within = within(longest);
+        }
+
+        /** Where the three longest edges start, the longest first; equal ones in the order they were drawn. */
+        private static int[] longest(double[] edges) {
+            int[] found = {-1, -1, -1};
+            double[] squared = {-1, -1, -1};
+            for (int i = 0; i < edges.length; i += 4) {
+                double dx = edges[i + 2] - edges[i], dy = edges[i + 3] - edges[i + 1], length = dx * dx + dy * dy;
+                for (int at = 0; at < 3; at++) {
+                    if (length <= squared[at]) continue;
+                    for (int move = 2; move > at; move--) {
+                        found[move] = found[move - 1];
+                        squared[move] = squared[move - 1];
+                    }
+                    found[at] = i;
+                    squared[at] = length;
+                    break;
+                }
+            }
+            return Arrays.copyOf(found, found[0] < 0 ? 0 : found[1] < 0 ? 1 : found[2] < 0 ? 2 : 3);
+        }
+
+        private double[] within(int[] longest) {
+            double[] found = new double[longest.length * 2];
+            int n = 0;
+            for (int i : longest) {
+                double dx = edges[i + 2] - edges[i], dy = edges[i + 3] - edges[i + 1], length = Math.hypot(dx, dy);
+                if (length == 0) continue;
+                // From the edge's middle, to whichever side is inside: some way in, or less in a narrow field.
+                search:
+                for (double step : new double[] {STEP_IN, STEP_IN / 3, STEP_IN / 10}) {
+                    for (int side = -1; side <= 1; side += 2) {
+                        double x = edges[i] + dx / 2 - side * step * dy / length, y = edges[i + 1] + dy / 2 + side * step * dx / length;
+                        if (!contains(x, y)) continue;
+                        found[n++] = x;
+                        found[n++] = y;
+                        break search;
+                    }
+                }
+            }
+            return Arrays.copyOf(found, n);
         }
 
         private static boolean onASide(double from, double to) { return from == to && (from == 0 || from == EXTENT); }
@@ -105,6 +167,33 @@ final class FieldTile {
         }
 
         private static int cell(double at) { return Math.clamp((int) (at * CELLS / EXTENT), 0, CELLS - 1); }
+
+        /**
+         * Keeps in {@code nearest} the squared distance to the closest of the field's own edges found so far, and
+         * whether that one runs more east and west than north and south, as 1 or 0.
+         */
+        void direction(double x, double y, double[] nearest) {
+            if (cells == null) {
+                for (int i = 0; i < edges.length; i += 4) turned(i, x, y, nearest);
+                return;
+            }
+            double look = Math.sqrt(nearest[0]) + 1;
+            if (x + look < minX || x - look > maxX || y + look < minY || y - look > maxY) return;
+            for (int cy = cell(y - look); cy <= cell(y + look); cy++) {
+                for (int cx = cell(x - look); cx <= cell(x + look); cx++) {
+                    for (int i : cells[cy * CELLS + cx]) turned(i, x, y, nearest);
+                }
+            }
+        }
+
+        /** Of equally near edges the first drawn keeps its say, in whatever order the cells list them. */
+        private void turned(int i, double x, double y, double[] nearest) {
+            double distance = segment(i, x, y, Double.MAX_VALUE);
+            if (distance > nearest[0] || distance == nearest[0] && i >= nearest[2]) return;
+            nearest[0] = distance;
+            nearest[1] = Math.abs(edges[i + 2] - edges[i]) >= Math.abs(edges[i + 3] - edges[i + 1]) ? 1 : 0;
+            nearest[2] = i;
+        }
 
         boolean contains(double x, double y) {
             if (x < minX || x > maxX || y < minY || y > maxY) return false;
