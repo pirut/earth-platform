@@ -323,6 +323,41 @@ class HomePlannerTest {
         assertTrue(table == 0 && sink <= 2 && stove <= 5, table + " homes without a table, " + sink + " without a sink, " + stove + " without a stove");
     }
 
+    /** A door beside the end of the kitchen's row moves the fridge further in, with worktop out to the door, and does not cost the kitchen its fridge. */
+    @Test
+    void aFridgeStandsFurtherInWhereADoorIsBesideTheEndOfTheRow() {
+        Set<Furniture> row = EnumSet.of(Furniture.COUNTER, Furniture.SINK, Furniture.STOVE);
+        Set<Integer> found = new java.util.TreeSet<>();
+        for (int i = 0; i < ENTRY_HOMES.size(); i++) {
+            HomePlan plan = ENTRY_PLANS.get(i);
+            int home = i;
+            each(ENTRY_HOMES.get(i).shape(), plan, (x, f, h, z, cell) -> {
+                if (h != 1 || HomeCell.element(cell) != Element.FURNITURE || HomeCell.furniture(cell) != Furniture.FRIDGE) return;
+                Side side = HomeCell.facing(cell), right = side.right();
+                for (int way : new int[]{-1, 1}) {
+                    int dx = right.dx * way, dz = right.dz * way, out = 1;
+                    // The row goes on behind the fridge, and ends in worktop on this side of it.
+                    if (!unit(plan.at(x - dx, f, 1, z - dz), side, row)) continue;
+                    while (unit(plan.at(x + out * dx, f, 1, z + out * dz), side, EnumSet.of(Furniture.COUNTER))) out++;
+                    if (out > 1 && besideADoor(plan, x + (out - 1) * dx, f, z + (out - 1) * dz)) {
+                        assertFalse(besideADoor(plan, x, f, z), home + " has its fridge beside a door");
+                        found.add(home);
+                    }
+                }
+            });
+        }
+        assertFalse(found.isEmpty(), "in none of the homes");
+    }
+
+    private static boolean unit(int cell, Side side, Set<Furniture> kinds) {
+        return HomeCell.element(cell) == Element.FURNITURE && kinds.contains(HomeCell.furniture(cell)) && HomeCell.facing(cell) == side;
+    }
+
+    private static boolean besideADoor(HomePlan plan, int x, int f, int z) {
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) if (HomeCell.element(plan.at(x + dx, f, 1, z + dz)) == Element.DOOR) return true;
+        return false;
+    }
+
     private static Set<Furniture> kinds(HomeFixture home, HomePlan plan) {
         Set<Furniture> kinds = EnumSet.noneOf(Furniture.class);
         each(home.shape(), plan, (x, f, h, z, cell) -> { if (HomeCell.element(cell) == Element.FURNITURE) kinds.add(HomeCell.furniture(cell)); });
