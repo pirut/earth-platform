@@ -401,8 +401,8 @@ public final class CubicSettings {
 
     /** New worlds use relief v3 unless explicitly set to v1, v2 or off. Saved pins never use this default. */
     static String reliefSetting() { return reliefVersion(newWorldDetailSetting("earthplatform.earth.relief", EarthGenerator.RELIEF_V3)); }
-    /** New worlds use shore v1 unless explicitly set to the experimental v2, or off. */
-    static String shoreSetting() { return shoreVersion(newWorldDetailSetting("earthplatform.earth.shore", EarthGenerator.SHORE_V1)); }
+    /** New worlds use shore v2 unless explicitly set to v1 or off. Saved pins never use this default. */
+    static String shoreSetting() { return shoreVersion(newWorldDetailSetting("earthplatform.earth.shore", EarthGenerator.SHORE_V2)); }
     /** New worlds have the one sea floor unless it is turned off. */
     static String seaFloorSetting() { return seaFloorVersion(newWorldDetailSetting("earthplatform.earth.seaFloor", EarthGenerator.SEA_FLOOR_V1), "-Dearthplatform.earth.seaFloor"); }
     private static String seaFloorVersion(String value, Object in) {
