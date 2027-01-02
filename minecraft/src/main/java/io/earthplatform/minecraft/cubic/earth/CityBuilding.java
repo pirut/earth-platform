@@ -366,12 +366,18 @@ final class CityBuilding {
     }
 
     private Map<Long, CityHome.Front> gates() {
-        if (gates != null) return gates;
-        // The doors of a cathedral come with its whole plan, which the server thread leaves to a worker.
-        if (terrain.roomWorkers() != null) rooms(null, true);
-        else worship();
-        return gates;
+        Map<Long, CityHome.Front> found = gates;
+        if (found == null) {
+            // The doors of a cathedral come with its whole plan, which the server thread leaves to a worker, and which is kept for the cubes that need it next.
+            rooms(null, true);
+            found = gates;
+        }
+        // Not even a plan, if the planner failed.
+        return found == null ? Map.of() : found;
     }
+
+    /** Whether its windows are those of a church. */
+    boolean stained() { return holy != null && kind == CityKind.CHURCH; }
 
     /** The place of worship this is one of the parts of, or null. */
     @Nullable CityBuilding place() { return place; }
@@ -384,8 +390,10 @@ final class CityBuilding {
             WeakReference<CityWorship> other = worship;
             CityWorship made = other == null ? null : other.get();
             if (made == null) {
-                worship = new WeakReference<>(made = new CityWorship(this));
+                made = new CityWorship(this);
+                // Whoever finds the place asks for its doors next, so they come first.
                 gates = made.gates();
+                worship = new WeakReference<>(made);
             }
             return made;
         });
@@ -1110,7 +1118,9 @@ final class CityBuilding {
                 if (rooms != null) return rooms.state(this, y);
             }
             // Far away stairs and slabs would only cost, and could be drawn in another colour.
-            return voxel == 1 && !(purpose == CitySampling.FAR && sloped(y)) ? shell(y) : building.block(this, y, voxel).defaultBlockState();
+            BlockState plain = voxel == 1 && !(purpose == CitySampling.FAR && sloped(y)) ? shell(y) : building.block(this, y, voxel).defaultBlockState();
+            // The coloured windows of a church do not wait for somebody to come near.
+            return voxel == 1 && building.stained() && plain.is(building.palette.glazing) ? CityShrine.pane(this, y).defaultBlockState() : plain;
         }
         @Nullable CompoundTag blockEntity(int y, BlockState placed) {
             CityRooms rooms = building.rooms();

@@ -539,6 +539,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
         var p = grid().tryBlockCentre(x, z);
         return p == null ? Double.NaN : p.longitude();
     }
+    @Override public double[] eastUnit(int x, int z) { return grid().eastUnit(x + .5, z + .5); }
     @Override public double scale(int x, int z) { return grid().groundMetresPerBlock(x, z); }
     @Override public boolean pathless(int x, int z, int step) { return snowedUnder(x, z, step); }
     @Override public BlockState ledge(int x, int z, int step) { return super.ledge(x, z, step); }

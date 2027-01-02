@@ -77,9 +77,12 @@ class CityRooms {
     boolean kept;
     long counted;
 
-    CityRooms(CityBuilding building) { this(building, building.home ? building.takeStart().plan() : null); }
+    CityRooms(CityBuilding building) { this(building, building.home ? building.takeStart().plan() : null, building.holy == null ? null : building.worship()); }
 
-    CityRooms(CityBuilding building, @Nullable HomePlan plan) {
+    /** Without the plan of a place of worship, which takes the map and a worker. */
+    CityRooms(CityBuilding building, @Nullable HomePlan plan) { this(building, plan, null); }
+
+    private CityRooms(CityBuilding building, @Nullable HomePlan plan, @Nullable CityWorship worship) {
         this.building = building;
         // With no place for a front door nothing is changed: lights behind walls would help nobody.
         this.plan = plan != null && plan.any() && (plan.furnished() || building.door().any()) ? plan : null;
@@ -88,7 +91,7 @@ class CityRooms {
         long look = CityBuilding.mix(building.id ^ building.seed ^ 0x486f6d65L);
         decor = this.plan == null && !building.entered && building.holy == null ? null : CityDecor.of(building.whole().region, this.plan == null ? 0 : building.area() * this.plan.floors(), look,
                 this.plan != null && building.nearby(CityHome.STREET).buildings().size() < NEIGHBOURS);
-        shrine = building.holy == null || this.plan != null ? null : new CityShrine(building, decor);
+        shrine = building.holy == null || this.plan != null ? null : new CityShrine(building, decor, worship);
         entry = premises == null || premises.ways().isEmpty() ? null : premises.ways().getFirst();
         tubes = premises != null && Math.abs(premises.frame().ax()) > .7 ? Direction.EAST : Direction.SOUTH;
         flats = new CityDecor[storeys == null ? 0 : 16];

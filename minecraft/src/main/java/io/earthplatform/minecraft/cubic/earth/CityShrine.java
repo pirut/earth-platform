@@ -8,10 +8,8 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.LayeredCauldronBlock;
-import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.level.block.state.properties.SlabType;
 
 import static net.minecraft.world.level.block.Blocks.*;
 
@@ -47,14 +45,15 @@ final class CityShrine {
     private final Look look;
     private final Block[] carpet;
     private final Block filling, flowers;
-    private final long seed;
 
-    CityShrine(CityBuilding building, CityDecor decor) {
+    private static long seed(CityBuilding b) { return CityBuilding.mix((b.place() == null ? b.id : b.place().id) ^ b.seed ^ 0x576f7273686970L); }
+
+    /** @param place the room, or null for a part that has none of its own, as a belfry: that is filled, and asks for nothing */
+    CityShrine(CityBuilding building, CityDecor decor, @Nullable CityWorship place) {
         this.building = building;
-        CityWorship place = building.worship();
-        plan = place.plan;
+        plan = place == null ? null : place.plan;
         inner = plan == null ? new byte[0] : place.inner;
-        seed = CityBuilding.mix(building.id ^ building.seed ^ 0x576f7273686970L);
+        long seed = seed(building);
         int pick = (int) (seed >>> 1 & 0xffff);
         Faith faith = plan == null ? Faith.PLAIN : plan.faith;
         look = faith == Faith.MOSQUE ? MOSQUE : faith == Faith.TEMPLE ? TEMPLE : plan != null && plan.small ? WOOD[pick % WOOD.length] : STONE[pick % STONE.length];
@@ -83,15 +82,17 @@ final class CityShrine {
         if (!shell.is(building.glazing()) && !shell.is(s.building().glazing())) return shell;
         // There is no window in a wall with the room on both sides, and none into what is closed.
         if (i >= 0 && inner[i] != 0 && h <= inner[i]) return filling.defaultBlockState();
-        return plan == null || plan.faith != Faith.CHURCH ? shell : pane(s, h).defaultBlockState();
+        return building.stained() ? pane(s, y).defaultBlockState() : shell;
     }
 
     private Block floor(int i) {
         return switch (plan.zone(i)) { case WAY -> look.way; case CHANCEL -> look.chancel; default -> look.floor; };
     }
 
-    /** Bands of colour, other ones in each window. */
-    private Block pane(CityBuilding.Slice s, int h) {
+    /** Bands of colour, other ones in each window. The same from near and far, as it goes by the wall alone. */
+    static Block pane(CityBuilding.Slice s, int y) {
+        int h = y - s.building().bottom();
+        long seed = seed(s.building());
         Block[] colours = PANES[(int) Math.floorMod(seed >>> 20, (long) PANES.length)];
         long window = CityBuilding.mix(seed + s.face() * 31L + s.along() / 3);
         return colours[(int) Math.floorMod((window >>> 8) + h / 2, (long) colours.length)];
@@ -115,8 +116,8 @@ final class CityShrine {
             // A cabinet with a curtain.
             case ARK -> h < 3 ? BLUE_WOOL : h == 3 ? look.wood : AIR;
             case ARK_SIDE -> h < 4 ? look.wood : AIR;
-            case TABLE -> h == 1 ? SMOOTH_STONE_SLAB : AIR;
-            case TABLE_END -> h == 1 ? SMOOTH_STONE_SLAB : h == 2 ? CANDLE : AIR;
+            case TABLE -> h == 1 ? look.wood : AIR;
+            case TABLE_END -> h == 1 ? look.wood : h == 2 ? CANDLE : AIR;
             case SHRINE -> h == 1 ? POLISHED_GRANITE : h == 2 ? CANDLE : AIR;
             case SHRINE_END -> h == 1 ? POLISHED_GRANITE : h == 2 ? flowers : AIR;
         };
@@ -124,6 +125,6 @@ final class CityShrine {
         if (block == look.seat) return state.setValue(BlockStateProperties.HORIZONTAL_FACING, toward.getOpposite());
         if (block == CANDLE) return state.setValue(BlockStateProperties.CANDLES, 3).setValue(BlockStateProperties.LIT, true);
         if (block == WATER_CAULDRON) return state.setValue(LayeredCauldronBlock.LEVEL, 3);
-        return block == SMOOTH_STONE_SLAB ? state.setValue(SlabBlock.TYPE, SlabType.TOP) : state;
+        return state;
     }
 }

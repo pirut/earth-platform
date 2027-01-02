@@ -40,6 +40,8 @@ final class CityPlan {
         double latitude(int x, int z);
         /** Not a number where nobody knows. */
         default double longitude(int x, int z) { return Double.NaN; }
+        /** Which way true east is in blocks, as a unit vector; true south is a quarter turn clockwise from it. Some maps are turned. */
+        default double[] eastUnit(int x, int z) { return new double[]{1, 0}; }
         default int realm(int x, int z) { return Ecoregions.NO_REALM; }
         default int typicalHeight(int x, int z) { return 0; }
         /** What roofs are like at a place, or null for those of the styles before streets-v4. */

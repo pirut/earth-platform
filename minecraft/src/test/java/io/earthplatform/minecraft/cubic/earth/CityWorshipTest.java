@@ -5,6 +5,7 @@ import static io.earthplatform.minecraft.cubic.earth.CityIndoorsTest.turned;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.BteDymaxionProjection;
 import io.earthplatform.geography.globe.CityKind;
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CityUse;
@@ -12,6 +13,7 @@ import io.earthplatform.minecraft.cubic.earth.CityIndoorsTest.Town;
 import io.earthplatform.minecraft.cubic.earth.CityIndoorsTest.Walk;
 import io.earthplatform.minecraft.cubic.earth.rooms.Sanctuary;
 import io.earthplatform.minecraft.cubic.earth.rooms.Sanctuary.Thing;
+import io.earthplatform.minecraft.cubic.earth.rooms.Sanctuary.Zone;
 import io.earthplatform.minecraft.cubic.earth.rooms.Side;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -19,7 +21,11 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.EmptyBlockGetter;
@@ -32,6 +38,7 @@ import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.FlowerPotBlock;
 import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.StainedGlassBlock;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import org.junit.jupiter.api.BeforeAll;
@@ -151,6 +158,119 @@ class CityWorshipTest {
         }
     }
 
+    /** The map of a world can be turned: in Tokyo on this one, east is up. */
+    @Test void aTurnedMapHasItsOwnEast() {
+        BteDymaxionProjection bte = new BteDymaxionProjection();
+        double[] tokyo = bte.toBlock(35.68, 139.76);
+        double[] east = bte.eastUnit(tokyo[0], tokyo[1]);
+        assertTrue(east[1] < -.9, Arrays.toString(east));
+        for (boolean turned : new boolean[]{false, true}) {
+            Place mosque = new Place(CityKind.MOSQUE, box(0, 0, 30, 30)).part(0, 12, box(0, 0, 30, 30));
+            mosque.town.latitude = 35.68;
+            mosque.town.longitude = 139.76;
+            Place church = basilica(90);
+            if (turned) mosque.town.east = church.town.east = east;
+            // Mecca lies to the west-northwest.
+            assertEquals(turned ? Side.SOUTH : Side.WEST, mosque.worship().plan.toward);
+            assertEquals(turned ? Side.NORTH : Side.SOUTH, church.worship().plan.toward);
+        }
+    }
+
+    /** One looks out of the high windows, over the roofs of the aisles. */
+    @Test void highWindowsHaveTheRoomBehindThem() {
+        for (int angle : new int[]{0, 12}) {
+            Place church = basilica(angle);
+            Sanctuary plan = church.worship().plan;
+            Walk walk = new Walk(church.made());
+            int panes = 0, seen = 0, base = 65 - walk.y0;
+            for (int z = 1; z < walk.d - 1; z++) for (int x = 1; x < walk.w - 1; x++) for (int y = base + 20; y < walk.h; y++) {
+                if (!(walk.blocks[walk.at(x, y, z)].getBlock() instanceof StainedGlassBlock)) continue;
+                panes++;
+                boolean room = false;
+                for (Side side : Side.values()) {
+                    int i = plan.index(walk.x0 + x + side.dx, walk.z0 + z + side.dz);
+                    room |= i >= 0 && plan.top(i) >= y - base;
+                }
+                if (room) seen++;
+            }
+            assertTrue(panes > 200 && seen > .8 * panes, angle + ": " + seen + " of " + panes + " panes");
+            assertEquals("in", faults("at " + angle, church.made()));
+        }
+    }
+
+    /** A nave, a transept and a choir, each a part of its own, with aisles. Nothing stands between the door and the altar. */
+    private static Place cross(int transept, int angle) {
+        int choir = 50 + transept;
+        return new Place(CityKind.CHURCH, turned(box(0, -14, choir + 24, 62), angle)).part(0, 24, turned(box(0, 10, 50, 14), angle)).part(0, 11, turned(box(0, 0, 50, 10), angle))
+                .part(0, 11, turned(box(0, 24, 50, 10), angle)).part(0, 30, turned(box(50, -14, transept, 62), angle)).part(0, 24, turned(box(choir, 10, 24, 14), angle));
+    }
+
+    private static double way(Sanctuary plan, String name) throws Exception {
+        var field = Sanctuary.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.getDouble(plan);
+    }
+
+    @Test void theWayToTheAltarIsFree() throws Exception {
+        for (int transept = 8; transept < 16; transept++) for (int angle : new int[]{0, 17}) {
+            Place church = cross(transept, angle);
+            Sanctuary plan = church.worship().plan;
+            String name = transept + " at " + angle;
+            assertEquals("in", faults(name, church.made()));
+            // The way it found itself can be half a degree off.
+            double ax = way(plan, "ax"), az = way(plan, "az"), cx = 0, cz = 0;
+            assertEquals(1, ax * Math.cos(Math.toRadians(angle)) + az * Math.sin(Math.toRadians(angle)), 1e-3, name);
+            int altar = 0, aisles = 0, left = 0, right = 0;
+            for (int i = 0; i < plan.wide * plan.deep; i++) {
+                int x = plan.x0 + i % plan.wide, z = plan.z0 + i / plan.wide;
+                if (plan.zone(i) == Zone.WAY) assertTrue(plan.thing(i) == Thing.NONE, name + ": a " + plan.thing(i) + " in the way");
+                if (plan.thing(i) == Thing.ALTAR || plan.thing(i) == Thing.ALTAR_END) { altar++; cx += x + .5; cz += z + .5; }
+            }
+            assertTrue(altar > 0, name);
+            cx /= altar; cz /= altar;
+            for (int i = 0; i < plan.wide * plan.deep; i++) {
+                double x = plan.x0 + i % plan.wide + .5 - cx, z = plan.z0 + i / plan.wide + .5 - cz, v = ax * z - az * x;
+                if (plan.thing(i) == Thing.SEAT && Math.abs(v) > 8) aisles++;
+                if (plan.thing(i) == Thing.PILLAR) { if (v < 0) left++; else right++; }
+            }
+            assertTrue(aisles > 40, name + ": " + aisles + " seats in the aisles");
+            assertTrue(left >= 6 && Math.abs(left - right) <= (angle == 0 ? 0 : 4), name + ": pillars " + left + " and " + right);
+            for (double d = 2; d < 50 + transept + 10; d++) {
+                // At an angle the way has steps.
+                boolean free = false;
+                for (int v = angle == 0 ? 0 : -1; v <= (angle == 0 ? 0 : 1); v++) free |= plan.free(plan.index((int) Math.floor(cx - ax * d - az * v), (int) Math.floor(cz - az * d + ax * v)));
+                assertTrue(free, name + ": something before the altar at " + d);
+            }
+        }
+    }
+
+    /** From afar a window has the colour it has from near. */
+    @Test void windowsKeepTheirColour() {
+        int same = 0;
+        for (CityBuilding part : basilica(12).made()) for (int z = (int) part.minZ; z < part.maxZ; z++) for (int x = (int) part.minX; x < part.maxX; x++) {
+            CityBuilding.Slice s = part.sample(x + .5, z + .5, 1);
+            if (s == null || !s.edge()) continue;
+            for (int y = part.bottom(); y < s.roof(); y++) {
+                BlockState near = s.state(y, 1, CitySampling.NEAR), far = s.state(y, 1, CitySampling.FAR);
+                if (!(near.getBlock() instanceof StainedGlassBlock)) continue;
+                assertEquals(near, far);
+                same++;
+            }
+        }
+        assertTrue(same > 200, same + " panes");
+    }
+
+    /** An office that the map has on top of a church gets no stairs from it, as the church has none. */
+    @Test void noStairsLeadOutOfAChurch() {
+        Place church = new Place(CityKind.CHURCH, box(0, 0, 60, 40)).part(0, 6, box(0, 0, 60, 40));
+        Building office = new Building(950, List.of(box(10, 8, 40, 24)), 30, 6, "", null, CityUse.OFFICE);
+        church.town.buildings.add(office);
+        CityBuilding b = church.town.building(office, 1234);
+        assertTrue(b.entered);
+        assertNull(b.rooms().storeys);
+        assertNotNull(church.worship().plan);
+    }
+
     /** Whichever part or thread asks first, and in whatever order the map has them. */
     @Test void everyPartHasTheSamePlan() throws Exception {
         List<String> plans = new ArrayList<>();
@@ -192,10 +312,96 @@ class CityWorshipTest {
             for (int i = 0; i < plan.wide * plan.deep; i++) {
                 assertTrue(allowed.contains(plan.thing(i)), plan.thing(i).toString());
                 if (plan.thing(i) == Thing.SEAT) seats++;
+                if (plan.thing(i) == Thing.TABLE) {
+                    CityBuilding.Slice s = chapel.made()[0].sample(plan.x0 + i % plan.wide + .5, plan.z0 + i / plan.wide + .5, 1);
+                    assertTrue(s.state(chapel.made()[0].bottom() + 1, 1, CitySampling.NEAR).isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO), "a table on nothing");
+                }
             }
             assertTrue(seats >= 8, seats + " seats");
             assertEquals("in", faults(kind + " chapel", chapel.made()));
         }
+    }
+
+    /** Looking for a door, a second thread that comes just when the plan is there finds it too. */
+    @Test void aDoorIsThereAsSoonAsThePlanIs() throws Exception {
+        var field = CityBuilding.class.getDeclaredField("worship");
+        field.setAccessible(true);
+        for (int run = 0; run < 300; run++) {
+            CityBuilding chapel = new Place(CityKind.CHURCH, box(0, 0, 14, 8)).part(0, 7, box(0, 0, 14, 8)).made()[0], place = chapel.place();
+            AtomicReference<Object> found = new AtomicReference<>();
+            CountDownLatch ready = new CountDownLatch(1);
+            Thread other = new Thread(() -> {
+                try {
+                    ready.countDown();
+                    while (field.get(place) == null) Thread.onSpinWait();
+                    found.set(chapel.door().any());
+                } catch (Throwable e) { found.set(e); }
+            });
+            other.start();
+            ready.await();
+            place.worship();
+            other.join();
+            assertEquals(true, found.get(), "run " + run);
+        }
+    }
+
+    /** Whoever asks for the door first leaves the plan for the rooms. */
+    @Test void aDoorAndTheRoomsTakeOnePlan() {
+        Place church = basilica(0);
+        AtomicInteger asked = new AtomicInteger();
+        church.town.asked = asked::incrementAndGet;
+        CityBuilding[] parts = church.made();
+        for (CityBuilding part : parts) part.door();
+        int once = asked.get();
+        assertTrue(once > 0);
+        System.gc();
+        for (CityBuilding part : parts) assertNotNull(part.rooms().shrine);
+        assertEquals(once, asked.get());
+    }
+
+    /** A flat part on top has no room of its own. The server thread gets its blocks at once, also while a worker plans the place. */
+    @Test void aPartWithoutARoomAsksForNothing() throws Exception {
+        Place church = new Place(CityKind.CHURCH, box(0, 0, 40, 20)).part(0, 20, box(0, 0, 40, 20)).part(20, 22, box(4, 4, 8, 8));
+        CityBuilding[] parts = church.made();
+        List<CityBuilding> closed = Arrays.stream(parts).filter(b -> !b.entered).toList();
+        assertEquals(List.of(parts[1]), closed);
+        CountDownLatch planning = new CountDownLatch(1), done = new CountDownLatch(1);
+        AtomicInteger planned = new AtomicInteger();
+        Thread worker = new Thread(() -> { parts[0].rooms(); planned.incrementAndGet(); });
+        AtomicReference<Throwable> wrong = new AtomicReference<>();
+        Thread server = new Thread(() -> {
+            try {
+                for (int round = 0; round < 2; round++) {
+                    for (CityBuilding part : round == 0 ? closed : Arrays.stream(church.made()).filter(b -> !b.entered).toList()) {
+                        int x = (int) part.minX, z = (int) part.minZ;
+                        part.rooms();
+                        for (int dx = 0; dx < 8; dx++) for (int dz = 0; dz < 8; dz++) {
+                            CityBuilding.Slice s = part.sample(x + dx + .5, z + dz + .5, 1);
+                            // Nor is it hollow and dark.
+                            if (s != null) for (int y = part.bottom(); y <= s.roof(); y++) assertFalse(s.state(y, 1, CitySampling.NEAR).isAir());
+                        }
+                    }
+                }
+            } catch (Throwable e) { wrong.set(e); }
+        });
+        church.town.server = server;
+        church.town.asked = () -> {
+            if (Thread.currentThread() == server) throw new MissingTerrainException("the server thread asks for the map");
+            planning.countDown();
+            try { done.await(); } catch (InterruptedException e) { throw new AssertionError(e); }
+        };
+        worker.start();
+        assertTrue(planning.await(20, TimeUnit.SECONDS));
+        server.start();
+        server.join(20_000);
+        boolean waits = server.isAlive();
+        done.countDown();
+        server.join();
+        worker.join();
+        assertFalse(waits, "the server thread waits");
+        assertNull(wrong.get());
+        assertEquals(1, planned.get());
+        assertTrue(church.town.jobs.isEmpty());
     }
 
     /** All doors lead somewhere, also with the ground a block higher at one end. */

@@ -5,8 +5,10 @@ import static org.junit.jupiter.api.Assertions.*;
 import io.earthplatform.minecraft.cubic.earth.rooms.Sanctuary.Faith;
 import io.earthplatform.minecraft.cubic.earth.rooms.Sanctuary.Shape;
 import io.earthplatform.minecraft.cubic.earth.rooms.Sanctuary.Thing;
+import io.earthplatform.minecraft.cubic.earth.rooms.Sanctuary.Zone;
 import java.util.ArrayDeque;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.stream.IntStream;
@@ -34,11 +36,13 @@ class SanctuaryTest {
         }
         int[] room = IntStream.range(0, top.length).filter(i -> top[i] > 0).toArray();
         for (int k = dice.nextInt(20); k > 0; k--) arch[room[dice.nextInt(room.length)]] = true;
+        boolean[] posts = new boolean[top.length];
+        for (int i = 0; i < arch.length; i++) posts[i] = arch[i] && i % 3 > 0;
         int[] doors = IntStream.range(0, 1 + dice.nextInt(3)).map(k -> room[dice.nextInt(room.length)]).toArray();
-        return new Shape(dice.nextInt(1000) - 500, dice.nextInt(1000) - 500, wide, deep, top, arch, ax, az, doors, Faith.values()[seed % 5]);
+        return new Shape(dice.nextInt(1000) - 500, dice.nextInt(1000) - 500, wide, deep, top, arch, posts, ax, az, doors, Faith.values()[seed % 5]);
     }
 
-    @Test void everyFreeBlockIsReachedAndLit() {
+    @Test void everyFreeBlockIsReachedAndLit() throws Exception {
         int[] with = new int[5];
         for (int seed = 0; seed < SHAPES; seed++) {
             Shape shape = shape(seed);
@@ -63,7 +67,8 @@ class SanctuaryTest {
                 int from = s.thing(i) == Thing.STAND ? 2 : s.lamp(i);
                 if (from > 0) { light[i] = 16 - from; lamps.add(i); }
                 if (s.lamp(i) > 0) assertTrue(s.lamp(i) > 2 && s.lamp(i) <= s.top(i), name + ": a lamp in one's way");
-                if (shape.arch()[i]) assertTrue(s.thing(i) == Thing.NONE && s.lamp(i) == 0, name + ": something in an opening");
+                if (shape.arch()[i]) assertTrue((s.thing(i) == Thing.NONE || shape.posts()[i] && s.thing(i) == Thing.PILLAR) && s.lamp(i) == 0, name + ": something in an opening");
+                if (s.zone(i) == Zone.WAY) assertTrue(s.thing(i) != Thing.PILLAR && s.thing(i) != Thing.SEAT, name + ": a " + s.thing(i) + " in the way");
                 any |= s.thing(i) != Thing.NONE;
                 if (s.thing(i) == Thing.SEAT) assertTrue(shape.faith() != Faith.MOSQUE && shape.faith() != Faith.TEMPLE, name + ": seats");
                 if (s.small && shape.faith() == Faith.CHURCH) assertTrue(EnumSet.of(Thing.NONE, Thing.SEAT, Thing.ALTAR, Thing.ALTAR_END).contains(s.thing(i)), name + ": a " + s.thing(i) + " in a chapel");
@@ -75,8 +80,15 @@ class SanctuaryTest {
             }
             for (int i = 0; i < n; i++) if (s.free(i)) {
                 assertTrue(seen[i], name + ": nobody gets to " + i % shape.wide() + ", " + i / shape.wide());
-                assertTrue(light[i] > 1, name + ": dark at " + i % shape.wide() + ", " + i / shape.wide());
+                assertTrue(light[i] > 5, name + ": dark at " + i % shape.wide() + ", " + i / shape.wide());
             }
+        }
+        // What is only for planning is gone.
+        Shape shape = shape(1);
+        assertTrue(new Sanctuary(shape).bytes() >= 2L * shape.top().length);
+        for (var field : Sanctuary.class.getDeclaredFields()) if (List.of("queue", "arch", "posts").contains(field.getName())) {
+            field.setAccessible(true);
+            assertNull(field.get(new Sanctuary(shape)), field.getName());
         }
         for (int k = 0; k < 5; k++) assertTrue(with[k] > SHAPES / 5 / 2, Faith.values()[k] + ": furnished " + with[k]);
     }
@@ -86,7 +98,7 @@ class SanctuaryTest {
         int wide = 62, deep = 21;
         byte[] top = new byte[wide * deep];
         for (int z = 1; z < deep - 1; z++) for (int x = 1; x < wide - 1; x++) top[z * wide + x] = 14;
-        Sanctuary s = new Sanctuary(new Shape(0, 0, wide, deep, top, new boolean[top.length], 1, 0, new int[]{10 * wide + 1}, Faith.CHURCH));
+        Sanctuary s = new Sanctuary(new Shape(0, 0, wide, deep, top, new boolean[top.length], new boolean[top.length], 1, 0, new int[]{10 * wide + 1}, Faith.CHURCH));
         int seats = 0, altar = 0;
         for (int i = 0; i < top.length; i++) {
             int x = i % wide, z = i / wide;

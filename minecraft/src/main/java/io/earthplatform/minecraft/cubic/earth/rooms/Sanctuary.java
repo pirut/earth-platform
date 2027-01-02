@@ -24,17 +24,22 @@ public final class Sanctuary {
     /**
      * @param top   the highest free block over the floor in each column, or 0 where there is no room
      * @param arch  openings in walls inside, which stay free
+     * @param posts those of them in which pillars can stand
      * @param ax    the way people look, as a unit vector
      * @param doors the columns inside the doors
      */
-    public record Shape(int x0, int z0, int wide, int deep, byte[] top, boolean[] arch, double ax, double az, int[] doors, Faith faith) { }
+    public record Shape(int x0, int z0, int wide, int deep, byte[] top, boolean[] arch, boolean[] posts, double ax, double az, int[] doors, Faith faith) { }
 
     /** Smaller ones, in columns, have seats and an altar and nothing more. */
     private static final int CHAPEL = 110;
     /** Seats in a row before the next way, and rows before a way across. */
     private static final int ROW = 9, ROWS = 12;
     /** How high lamps hang, and how far apart. */
-    private static final int LAMP = 5, LAMPS = 8;
+    private static final int LAMP = 5, LAMPS = 6;
+    /** How far a lamp on the floor would light well, in steps. */
+    private static final int GLOW = 10;
+    /** From one pair of pillars to the next, and how far beside the nave there are seats. */
+    private static final int BAY = 6, AISLE = 9;
     private static final Thing[] THINGS = Thing.values();
     private static final Zone[] ZONES = Zone.values();
 
@@ -49,15 +54,16 @@ public final class Sanctuary {
     private final byte[] cells;
 
     private final double ax, az;
-    private final boolean[] arch;
     private final int[] doors, step;
-    private final int[] queue;
+    /** For planning alone. */
+    private boolean[] arch, posts;
+    private int[] queue;
     /** How far apart rows of seats are: every second line along the compass, and a little more across it, so that the steps in the lines leave a way. */
     private final double pitch;
     private double v0;
 
     public Sanctuary(Shape s) {
-        x0 = s.x0; z0 = s.z0; wide = s.wide; deep = s.deep; faith = s.faith; ax = s.ax; az = s.az; arch = s.arch;
+        x0 = s.x0; z0 = s.z0; wide = s.wide; deep = s.deep; faith = s.faith; ax = s.ax; az = s.az; arch = s.arch; posts = s.posts;
         top = s.top.clone();
         cells = new byte[top.length];
         queue = new int[top.length];
@@ -74,9 +80,15 @@ public final class Sanctuary {
         if (count > 0) {
             furnish();
             clear();
-            // Where no lamp can hang it is closed, and that can cut off what is behind it.
-            if (light()) { close(); clear(); }
+            // Where no lamp can hang it is closed, and that can cut off what is behind it. What is then in the way can be a light itself, so they start again.
+            while (light()) {
+                close();
+                clear();
+                for (int i = 0; i < cells.length; i++) cells[i] &= ~64;
+            }
         }
+        arch = posts = null;
+        queue = null;
     }
 
     // What is where -------------------------------------------------------------------------------------------------------------------------
@@ -134,6 +146,10 @@ public final class Sanctuary {
         for (int k = 0; k < length; k++) sides[k] = Math.min(side(a + k, 1), side(a + k, -1));
         Arrays.sort(sides);
         double half = sides[length / 2];
+        // The same through openings, into the aisles.
+        for (int k = 0; k < length; k++) sides[k] = Math.min(aisle(a + k, 1, half + AISLE), aisle(a + k, -1, half + AISLE));
+        Arrays.sort(sides);
+        double aisles = sides[length / 2];
         boolean narrow = small || length < 9 || half < 2.5;
         double way = half >= 7 ? 1.1 : .6;
         // What people look at, and how far from the wall behind it.
@@ -148,6 +164,8 @@ public final class Sanctuary {
             else if (v < way && u >= a - .5) lay(i, Zone.WAY);
         }
         boolean[] kept = doorways();
+        // Left and right of the way at once, and in one line with those between the seats.
+        for (int i = 0; i < top.length; i++) if (!small && posts[i] && top[i] > 0 && !kept[i] && Math.abs(v(i)) > way + 1 && Math.floorMod((int) Math.floor(end - ring - u(i)), BAY) == 2) put(i, Thing.PILLAR);
         // A slanted wall has steps, and some of them stand further in.
         double wall = pitch < 2.01 ? b : b - .7;
         switch (faith) {
@@ -174,7 +192,7 @@ public final class Sanctuary {
             double v = Math.abs(v(i));
             int k = (int) Math.floor(end - ring - u(i));
             if (k < 1 || v > half + .6) continue;
-            if (seats ? Math.floor(v - way) == row && k % 6 == 2 : Math.floorMod((int) Math.floor(v), 8) == 5 && k % 8 == 3) put(i, Thing.PILLAR);
+            if (seats ? Math.floor(v - way) == row && k % BAY == 2 : Math.floorMod((int) Math.floor(v), 8) == 5 && k % 8 == 3) put(i, Thing.PILLAR);
         }
         if (!seats) return;
         double front = end - ring - (narrow ? 0 : 1), behind = a + (narrow ? 1.5 : Math.clamp(length * .08, 3, 8));
@@ -183,8 +201,8 @@ public final class Sanctuary {
             if (top[i] < 3 || arch[i] || kept[i] || cells[i] != 0) continue;
             double u = u(i), v = Math.abs(v(i));
             int k = (int) Math.floor((front - u) / pitch);
-            if (u > front || u < behind || front - u - k * pitch >= 1 || k % (ROWS + 1) == ROWS || v < way || v > half + .1 - margin || Math.hypot(u - desk, v) < 3.5) continue;
-            if (half < 9 || (v - way) % (row + 2) < row) put(i, Thing.SEAT);
+            if (u > front || u < behind || front - u - k * pitch >= 1 || k % (ROWS + 1) == ROWS || v < way || v > half + .1 - margin && (v < half || v > aisles - 1 || beside(i)) || Math.hypot(u - desk, v) < 3.5) continue;
+            if (half < 9 || v > half || (v - way) % (row + 2) < row) put(i, Thing.SEAT);
         }
     }
 
@@ -195,6 +213,19 @@ public final class Sanctuary {
         if (least == 0) return 0;
         for (int i; (i = at(u, way * (v + 1))) >= 0 && top[i] >= least && !arch[i]; ) v++;
         return v + .5;
+    }
+
+    /** The same through openings and under lower ceilings, up to some distance. */
+    private double aisle(double u, int way, double most) {
+        double v = 0;
+        for (int i; v < most && (i = at(u, way * (v + 1))) >= 0 && top[i] >= 4; ) v++;
+        return v + .5;
+    }
+
+    /** Whether there is an opening next to a column, where people walk. */
+    private boolean beside(int i) {
+        for (int dz = -wide; dz <= wide; dz += wide) for (int dx = -1; dx <= 1; dx++) if (arch[i + dz + dx]) return true;
+        return false;
     }
 
     /** Things side by side across the middle line, with others at both ends. */
@@ -334,7 +365,7 @@ public final class Sanctuary {
 
     /** How many dark columns a lamp at some height lights well, and marks them if it is to hang there. */
     private int shine(int lamp, int height, boolean[] lit, int[] dist, boolean mark) {
-        int reach = 13 - height, count = 0, dark = 0;
+        int reach = GLOW - height, count = 0, dark = 0;
         queue[count++] = lamp;
         dist[lamp] = 0;
         for (int k = 0; k < count; k++) {

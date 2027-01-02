@@ -60,8 +60,8 @@ final class CityWorship {
             return;
         }
         raised.sort(Comparator.comparingInt((CityBuilding p) -> p.base).thenComparing(p -> p.top).thenComparing(p -> p.id));
-        byte[] top = new byte[wide * deep], roofs = new byte[top.length], sill = new byte[top.length];
-        boolean[] built = new boolean[top.length], wet = new boolean[top.length], wall = new boolean[top.length], arch = new boolean[top.length];
+        byte[] top = new byte[wide * deep], roofs = new byte[top.length], sill = new byte[top.length], walls = new byte[top.length];
+        boolean[] built = new boolean[top.length], wet = new boolean[top.length], wall = new boolean[top.length], arch = new boolean[top.length], posts = new boolean[top.length];
         int highest = highest(all);
         // Where parts overlap a column is that of the highest one, as in a cube.
         CityBuilding.Slice[] slices = new CityBuilding.Slice[top.length];
@@ -83,26 +83,33 @@ final class CityWorship {
             // Nothing of a building stands in open water, so there is a hole.
             if (building.terrain().cleared(x, z, s.roof())) { wet[at] = true; continue; }
             built[at] = true;
-            int roof = s.roof();
+            int roof = s.roof(), upper = 0;
             for (CityBuilding on : raised) {
                 if (on.bottom() > roof + 1) break;
                 CityBuilding.Slice above = on.column(x + .5, z + .5, 1);
                 if (above == null) continue;
                 // A wide part that stands on this one opens up into its roof. What hangs in the room otherwise is where it ends.
-                if (on.entered && above.inset() >= 1.05 && Math.min(on.depth, on.reach) >= 4) roof = Math.max(roof, above.roof());
-                else roof = Math.min(roof, on.bottom());
+                boolean opened = on.entered && Math.min(on.depth, on.reach) >= 4;
+                if (opened && above.inset() >= 1.05) roof = Math.max(roof, above.roof());
+                else {
+                    roof = Math.min(roof, on.bottom());
+                    // Its own wall closes off the room beside it all the way up, windows and all.
+                    if (opened) upper = Math.max(upper, above.roof());
+                }
             }
             int high = roof - building.bottom();
             roofs[at] = (byte) Math.clamp(high, 0, HIGHEST);
+            walls[at] = (byte) Math.clamp(Math.max(high, upper - building.bottom()), 0, HIGHEST);
             if (!wall[at]) top[at] = (byte) Math.clamp(high < 6 ? high - 1 : high - 2, 0, highest);
         }
         for (int i = wide + 1; i < top.length - wide - 1; i++) if (wet[i]) for (int dz = -wide; dz <= wide; dz += wide) for (int dx = -1; dx <= 1; dx++) top[i + dz + dx] = 0;
         double[] axis = axis(ground);
-        open(top, roofs, sill, built, wall, arch, axis);
+        double[] way = towards(top, axis);
+        open(top, roofs, sill, built, wall, arch, posts, way);
         // No room is higher than what stands beside it, or one would look out over that; the last block of a roof can be a slab.
-        for (int i = wide; i < top.length - wide; i++) if (top[i] > 0) for (int side : new int[]{i - wide, i + 1, i + wide, i - 1}) top[i] = (byte) Math.clamp(roofs[side] - 1, 0, top[i]);
+        for (int i = wide; i < top.length - wide; i++) if (top[i] > 0) for (int side : new int[]{i - wide, i + 1, i + wide, i - 1}) top[i] = (byte) Math.clamp(walls[side] - 1, 0, top[i]);
         inner = sill;
-        plan = gates(ground, top, arch, axis);
+        plan = gates(ground, top, arch, posts, way);
     }
 
     /** What the map has of the place: its parts, those of a surveyed tower, or the one outline it is. */
@@ -142,14 +149,9 @@ final class CityWorship {
         return HIGHEST;
     }
 
-    /** Opens walls that have the place on both sides, up to under the lower ceiling, with pillars between the openings. */
-    private void open(byte[] top, byte[] roofs, byte[] sill, boolean[] built, boolean[] wall, boolean[] arch, double[] axis) {
+    /** Opens walls that have the place on both sides, up to under the lower ceiling. Pillars can stay in those that go the way people look. */
+    private void open(byte[] top, byte[] roofs, byte[] sill, boolean[] built, boolean[] wall, boolean[] arch, boolean[] posts, double[] way) {
         byte[] rooms = top.clone();
-        double first = Double.MAX_VALUE, last = -first, left = first, right = -first;
-        for (int i = 0; i < top.length; i++) if (built[i]) {
-            double u = axis[0] * (i % wide) + axis[1] * (i / wide), v = axis[0] * (i / wide) - axis[1] * (i % wide);
-            first = Math.min(first, u); last = Math.max(last, u); left = Math.min(left, v); right = Math.max(right, v);
-        }
         for (int z = 2; z < deep - 2; z++) for (int x = 2; x < wide - 2; x++) {
             int i = z * wide + x;
             if (!wall[i]) continue;
@@ -162,17 +164,17 @@ final class CityWorship {
                 int next = i + dz * wide + dx;
                 if (rooms[next] > 0) { low = Math.min(low, rooms[next]); high = Math.max(high, rooms[next]); roof = Math.min(roof, roofs[next]); }
                 // Which way the wall goes.
-                else if (wall[next]) { alongU += Math.abs(axis[0] * dx + axis[1] * dz); alongV += Math.abs(axis[0] * dz - axis[1] * dx); }
+                else if (wall[next]) { alongU += Math.abs(way[0] * dx + way[1] * dz); alongV += Math.abs(way[0] * dz - way[1] * dx); }
             }
             if (high == 0) continue;
             sill[i] = (byte) roof;
             boolean step = high - low >= 3;
-            double at = Math.abs(alongU > alongV ? axis[0] * x + axis[1] * z - (first + last) / 2 : axis[0] * z - axis[1] * x - (left + right) / 2);
-            if (low < 3 || step && (int) at % 5 == 3) continue;
+            if (low < 3) continue;
             int open = Math.min(step ? low - 1 : low, roofs[i] - 1);
             if (open < 2) continue;
             top[i] = (byte) open;
             arch[i] = step;
+            posts[i] = step && alongU > 1.5 * alongV;
         }
     }
 
@@ -208,18 +210,19 @@ final class CityWorship {
 
     /**
      * The way people look: in a mosque towards Mecca, in a church that lies east and west to the east, and otherwise along the building, away from the
-     * street.
+     * street. East is the true one, as some maps are turned.
      */
     private double[] towards(byte[] top, double[] axis) {
         double ax = axis[0], az = axis[1];
+        int x = (int) Math.floor((building.minX + building.maxX) / 2), z = (int) Math.floor((building.minZ + building.maxZ) / 2);
+        double[] unit = building.terrain().eastUnit(x, z);
         if (building.kind == CityKind.MOSQUE) {
-            int x = (int) Math.floor((building.minX + building.maxX) / 2), z = (int) Math.floor((building.minZ + building.maxZ) / 2);
             double longitude = building.terrain().longitude(x, z);
             if (!Double.isNaN(longitude)) {
                 double a = Math.toRadians(building.terrain().latitude(x, z)), d = MECCA_LONGITUDE - Math.toRadians(longitude);
                 double east = Math.sin(d) * Math.cos(MECCA_LATITUDE), south = Math.sin(a) * Math.cos(MECCA_LATITUDE) * Math.cos(d) - Math.cos(a) * Math.sin(MECCA_LATITUDE);
                 // The side of the building that looks there best.
-                double along = east * ax + south * az, across = south * ax - east * az;
+                double dx = east * unit[0] - south * unit[1], dz = east * unit[1] + south * unit[0], along = dx * ax + dz * az, across = dz * ax - dx * az;
                 return Math.abs(along) >= Math.abs(across) ? new double[]{Math.copySign(1, along) * ax, Math.copySign(1, along) * az} : new double[]{-Math.copySign(1, across) * az, Math.copySign(1, across) * ax};
             }
         }
@@ -233,7 +236,8 @@ final class CityWorship {
         }
         double along = spread(counts[0], all), across = spread(counts[1], all);
         if (Math.abs(along - across) < .1 * along ? Math.abs(ax) < Math.abs(az) : across > along) { double keep = ax; ax = -az; az = keep; }
-        if (building.kind == CityKind.CHURCH && Math.abs(ax) > .77) return ax > 0 ? new double[]{ax, az} : new double[]{-ax, -az};
+        double east = ax * unit[0] + az * unit[1];
+        if (building.kind == CityKind.CHURCH && Math.abs(east) > .77) return east > 0 ? new double[]{ax, az} : new double[]{-ax, -az};
         // By the outline of the whole place, as one of its parts can lie behind another.
         int street = CityIndoors.of(building).street();
         double[] out = street < 0 ? new double[]{-ax, -az} : outward(building.rings.getFirst(), street);
@@ -258,11 +262,10 @@ final class CityWorship {
     private record Spot(Part part, int wall, double worth) { }
 
     /** Finds a door for each room, the main one opposite of what people look at, and plans what is behind them. */
-    @Nullable private Sanctuary gates(List<Part> ground, byte[] top, boolean[] arch, double[] axis) {
+    @Nullable private Sanctuary gates(List<Part> ground, byte[] top, boolean[] arch, boolean[] posts, double[] way) {
         int[] room = new int[top.length], sizes = new int[top.length + 1];
         int rooms = rooms(top, room, sizes);
         if (rooms == 0) return null;
-        double[] way = towards(top, axis);
         double first = Double.MAX_VALUE, last = -first, sum = 0;
         int n = 0, main = 1;
         for (int k = 2; k <= rooms; k++) if (sizes[k] > sizes[main]) main = k;
@@ -311,7 +314,7 @@ final class CityWorship {
             }
         }
         if (doors.isEmpty()) return null;
-        Sanctuary made = new Sanctuary(new Sanctuary.Shape(x0, z0, wide, deep, top, arch, way[0], way[1], doors.values().stream().mapToInt(Integer::intValue).sorted().toArray(), faith()));
+        Sanctuary made = new Sanctuary(new Sanctuary.Shape(x0, z0, wide, deep, top, arch, posts, way[0], way[1], doors.values().stream().mapToInt(Integer::intValue).sorted().toArray(), faith()));
         // A room too low for a lamp is closed, and then there is no door to it.
         gates.keySet().removeIf(part -> made.top(doors.get(part)) == 0);
         return gates.isEmpty() ? null : made;

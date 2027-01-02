@@ -48,7 +48,12 @@ class CityIndoorsTest {
         @Override public int land(int x, int z) { return x < edge ? 64 : 64 + rise; }
         /** Up to where from the west there is open water, in which no building stands. */
         int wet = Integer.MIN_VALUE;
-        double longitude = Double.NaN;
+        double longitude = Double.NaN, latitude = 52;
+        /** Which way east is, where the map is turned. */
+        double[] east = {1, 0};
+        @Override public double[] eastUnit(int x, int z) { return east; }
+        /** Told whenever somebody asks for the map. */
+        Runnable asked = () -> { };
         CityRoofKit roofs;
         @Override public CityRoofKit roofs(int x, int z) { return roofs; }
         /** What the thread that is the server gives its planning to. */
@@ -57,12 +62,15 @@ class CityIndoorsTest {
         @Override public java.util.concurrent.Executor roomWorkers() { return Thread.currentThread() == server ? jobs::add : null; }
         @Override public int water(int x, int z) { return -100; }
         @Override public boolean cleared(int x, int z, int top) { return x < wet; }
-        @Override public double latitude(int x, int z) { return 52; }
+        @Override public double latitude(int x, int z) { return latitude; }
         @Override public double longitude(int x, int z) { return longitude; }
         @Override public double scale(int x, int z) { return 1; }
         @Override public boolean detailedCities() { return true; }
         @Override public boolean streetCities() { return streets; }
-        @Override public CitySource.Features nearby(int x0, int z0, int width) { return new CitySource.Features(buildings, roads); }
+        @Override public CitySource.Features nearby(int x0, int z0, int width) {
+            asked.run();
+            return new CitySource.Features(buildings, roads);
+        }
         @Override public List<Building> parts(Building mapped) { return parts.getOrDefault(mapped.id(), List.of()); }
         // A part of a church asks for the whole of it while it is made.
         @Override public CityBuilding building(Building feature, long seed) {

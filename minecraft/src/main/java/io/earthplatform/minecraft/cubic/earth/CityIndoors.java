@@ -318,6 +318,8 @@ final class CityIndoors {
     /** The parts of the building that stand on this one and have rooms. */
     private List<CityBuilding> over() {
         if (over != null) return over;
+        // No stairs lead up from the one high room of a church.
+        if (b.holy != null) return over = List.of();
         List<CityBuilding> found = new ArrayList<>();
         for (int k = 0; k < lots.size(); k++) {
             CityBuilding part = lots.get(k).building.base() < 3 ? null : overlapping(k);
@@ -396,7 +398,7 @@ final class CityIndoors {
         for (int k = 0; k < lots.size(); k++) {
             CityBuilding part = overlapping(k);
             // The one it stands on, not one further down.
-            if (part == null || !part.entered || part.base >= b.base || part.top < b.base - 1 || best != null && part.base <= best.base) continue;
+            if (part == null || !part.entered || part.holy != null || part.base >= b.base || part.top < b.base - 1 || best != null && part.base <= best.base) continue;
             CityIndoors below = of(part);
             if (below.reached() && below.stairs().parts().contains(b.id)) best = part;
         }
