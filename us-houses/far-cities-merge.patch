@@ -1,0 +1,892 @@
+diff --git a/docs/CITIES.md b/docs/CITIES.md
+index 721290c7..ed25e97f 100644
+--- a/docs/CITIES.md
++++ b/docs/CITIES.md
+@@ -68,7 +68,8 @@ In `streets-v4` a town has the roofs of its part of the world. The city tiles ca
+ | The Netherlands to Romania, Denmark, Sweden | nearly all houses and most larger buildings, steep | orange-red and brown-red tile, some slate |
+ | Britain, Ireland, northern France | the same | dark slate, some brown |
+ | The Mediterranean, southern France | nearly all houses, low | round clay tile |
+-| United States, Canada | low houses only; rows and blocks are flat | dark shingle; flat ones are tarred |
++| Canada, and the North of the United States | low houses only; rows and blocks are flat | dark shingle; flat ones are tarred |
++| The rest of the United States | the same, lower where it is warm | by its [part of the country](US-HOUSES.md): brown, tan, terracotta and gray in the Southwest |
+ | Japan, China, Korea | low houses | dark tile; flat ones are pale concrete |
+ | Towns of the Andes | most | clay tile |
+ | The desert from Morocco to Afghanistan | hardly any | sand and clay |
+@@ -77,7 +78,7 @@ In `streets-v4` a town has the roofs of its part of the world. The city tiles ca
+ 
+ Most towers are pale gray, beige, white or glass, and about one in twelve is dark. A slim old tower in a town of pitched roofs, and a church up to 60 m high, are of stone under a pointed roof and not office towers. If the map names a wall colour, the closest block is used.
+ 
+-Far away the roofs keep the colour they have close up. Levels 1–3 draw the same buildings; from level 4 on, the raised ground of a town takes the usual roofs of its country.
++Far away the roofs keep the colour they have close up. Levels 1–3 draw the same buildings; from level 4 on, the raised ground of a town takes the usual roofs of its country, or of its part of the United States.
+ 
+ Left before and right after, close up and at far level 4: Edam, Rothenburg, Park Slope in New York, and Tokyo. [More places](images/roofs).
+ 
+@@ -109,7 +110,8 @@ All else is a rule:
+ | Sweden, Norway, Finland | red and white boards, cream, ocher | brown boards, gray |
+ | Northern France | limestone and white plaster | timber, brick |
+ | The Mediterranean | cream, peach, limestone | ocher, orange, pink |
+-| United States, Canada | town houses in rows: brownstone and red brick; other houses white, cream, gray, brick | limestone, pale gray; blue, ocher |
++| Canada | town houses in rows: brownstone and red brick; other houses white, cream, gray, brick | limestone, pale gray; blue, ocher |
++| United States | by its [part of the country](US-HOUSES.md): stucco in the Southwest, brick in the South, siding in the North, boards in the Northwest | no strong colours |
+ | Japan | white, cream and pale gray render, pale tiles on larger buildings | brown boards, gray |
+ | Australia | red brick, sandstone, cream | white, dark brick, gray |
+ | Morocco | red earth | cream, white |
+@@ -118,10 +120,10 @@ All else is a rule:
+ 
+ - **Windows** stand in a grid laid out from the middle of each wall, the same from both ends, with a lintel over each. The corner blocks stay wall, and a height that is left over under the roof has no windows. A round building has its grid right round it. Larger buildings and town houses have a sill of nearly the wall's own colour. Homes have one or two panes to a window, offices more glass, and industrial halls a few wide windows above head height.
+ - **Shops** have large panes at street level under a band. A building counts as one if the map says so, and so do two in five of the larger buildings without a use on the map.
+-- **Town houses** are narrow homes under flat roofs in the United States and Canada. They have a cornice along the street, and plain walls without windows where the next house stands, also where they rise above it. The ground floor lies two blocks up, with steps to the front door, if they fit before the whole front: a street is within 22 m and in sight, the ground is nearly level and dry, no neighbour, road or sidewalk is in the way, and nothing hangs low over them. Otherwise the door is level.
++- **Town houses** are narrow homes under flat roofs in Canada and the United States, but not where stucco or boards are usual. They have a cornice along the street, and plain walls without windows where the next house stands, also where they rise above it. The ground floor lies two blocks up, with steps to the front door, if they fit before the whole front: a street is within 22 m and in sight, the ground is nearly level and dry, no neighbour, road or sidewalk is in the way, and nothing hangs low over them. Otherwise the door is level.
+ - **Rooms** are planned after the front, so none is cut and each front door can be reached from the street.
+ 
+-Towers, churches, old towers and villas on warm coasts keep the walls they had. Far levels 1–3 draw walls of the same block as close up. At level 1 blocks of flats and offices have the windows of the same grid, in a solid gray block; smaller buildings and levels 2 and 3 have none. From level 4 on, the raised ground of a town takes the usual walls of its country.
++Towers, churches, old towers and villas on warm coasts keep the walls they had. Far levels 1–3 draw walls of the same block as close up. At level 1 blocks of flats and offices have the windows of the same grid, in a solid gray block; smaller buildings and levels 2 and 3 have none. From level 4 on, the raised ground of a town takes the usual walls of its country, or of its part of the United States.
+ 
+ Worlds already made with the experimental `streets-v4` get these fronts in new chunks. Chunks that are saved stay as they are, so there can be an edge between the two.
+ 
+diff --git a/docs/US-HOUSES.md b/docs/US-HOUSES.md
+new file mode 100644
+index 00000000..61d24248
+--- /dev/null
++++ b/docs/US-HOUSES.md
+@@ -0,0 +1,72 @@
++# Houses in the United States
++
++In `streets-v4` a house in the United States looks like those of its part of the country: low and of stucco in Phoenix, brick in Atlanta, boards in Seattle. Before, one rule served the whole country and Canada, and five houses in six had two storeys or more. `CityHouses` has the list. Styles before `streets-v4` and all other countries are as they were. The far fingerprint has `houses=v1`.
++
++## What is known about a house
++
++| From | What it gives | What it does not |
++| --- | --- | --- |
++| City tiles (OpenStreetMap through OpenFreeMap) | outline, height, base, use for some, colour for a few | storeys, `roof:*`, material. A house nobody measured has the height 5, like one that is 5 m high |
++| Ecoregions (RESOLVE 2017, bundled, 0.05°) | climate and landscape: Sonoran Desert, Puget lowland, Californian chaparral | what people build there |
++| ESA WorldCover, CHELSA climate | built-up land, rain, warmth | anything about a house |
++| Elevation (Mapterhorn and others) | the ground | the height of a house |
++| DLR WSF 3D | the mean height of 90 m cells, for far levels from 4 on and for houses nobody mapped | one storey from two: a cell holds houses, garages and sheds |
++| [RECS 2020](https://www.eia.gov/consumption/residential/data/2020/), U.S. Energy Information Administration, public domain | storeys, walls and roof of 18,496 homes, by state | where in the state |
++
++No map data was added. Of RECS only the shares below are in the code, as numbers; nothing is downloaded and no record is bundled. It is a sample, so a share of a state with few records can be off by several points.
++
++Detached houses in RECS 2020, weighted, in percent:
++
++| States | One storey | Brick | Wood | Siding | Stucco, block | Tiled roof | Shingles | Metal roof |
++| --- | --- | --- | --- | --- | --- | --- | --- | --- |
++| Arizona, Nevada | 77 | 9 | 14 | 5 | 70 | 48 | 41 | 2 |
++| New Mexico | 76 | 11 | 5 | 5 | 73 | 6 | 61 | 15 |
++| California | 67 | 2 | 19 | 4 | 74 | 28 | 62 | 2 |
++| Florida | 86 | 14 | 8 | 8 | 69 | 16 | 69 | 9 |
++| Texas and Louisiana, hot and humid part | 73 | 57 | 14 | 19 | 5 | 3 | 81 | 9 |
++| The South from Texas to North Carolina | 69 | 47 | 13 | 32 | 4 | 2 | 81 | 11 |
++| Maine to Virginia | 31 | 14 | 18 | 60 | 3 | 1 | 85 | 7 |
++| Ohio to the Dakotas | 54 | 19 | 13 | 63 | 4 | 1 | 89 | 6 |
++| Colorado to Idaho | 55 | 17 | 22 | 42 | 16 | 4 | 82 | 8 |
++| Washington, Oregon, Alaska | 50 | 1 | 53 | 40 | 3 | 2 | 82 | 8 |
++
++## The rule
++
++| Kind | Where | Storeys: one in 100 | Walls | Roofs |
++| --- | --- | --- | --- | --- |
++| Desert | Sonoran and Mojave Desert | 77 | stucco in tan, sand, pale pink, off-white, light gray | low; brown, terracotta, tan, gray; 18 in 100 flat with a parapet |
++| Adobe | New Mexico, west Texas | 76 | brown and tan adobe, pale stucco | half of them flat, sandy |
++| California | chaparral, Central Valley, Bay Area | 67 | pale stucco, some gray | low; brown, gray, terracotta, dark |
++| Florida | the peninsula, and Hawaii | 86 | white, cream, off-white, pale pink | low and mostly hipped; light gray, brown, tan, some tile |
++| Gulf | New Orleans to south Texas | 73 | cream, tan and white, a third brick | gray, brown, dark |
++| South | Texas to North Carolina and Kentucky | 69 | half brick, white and cream | dark, brown, gray |
++| Northeast | Virginia to Maine | 31 | white, gray, cream, pale blue and tan siding, some brick | dark shingles, as before |
++| Midwest | Ohio to the Plains | 54 | the same | the same |
++| Mountain | Rockies, Great Basin, Palouse | 55 | tan and gray siding, brown boards, brick, stucco | dark, brown, gray |
++| Northwest | Cascades to the coast, Alaska | 50 | brown and cedar boards, gray, tan and pale blue siding | dark, brown, gray |
++
++- **Borders** do not show. A house goes by a point up to 40 km from it, 20 km on average, that its own number picks, and has the kind that is usual there. So two kinds mix over tens of kilometres, house by house. The parts of a larger building go by one number for a square of 48 blocks.
++- **Height.** A height on the map is always kept. Without one the kind says how many have one storey. If five or more buildings in the 128 blocks round it were measured, they come first: among low ones 95 in 100 houses are low, among those of two storeys 10 in 100. In the Northeast and Midwest 45 buildings or more in such a square are taken for a terrace, as before; in Phoenix they are houses with sheds.
++- **Strong colours**, the purple, ocher and orange walls of before, are gone. Dark red boards are left in the North and Northwest, for one house in fifty. A colour on the map still wins.
++- **Wide houses** with a garage wing count as houses up to 420 m² of ground, not up to 420 m² of the box round them.
++- **Larger buildings** have the walls and flat roofs of the kind too. Where most houses have one storey, so do most shops and halls without a height.
++- **Warm coasts.** Houses in Miami now go by the Florida kind, like those behind them. Larger buildings there keep the forms of the waterfront.
++- **Far away** levels 1 to 3 draw the same buildings, with the same heights. From level 4 on, each cell takes the walls and roofs of a kind picked as above.
++
++## What is still wrong
++
++- No garage doors, and no drives that lead to one.
++- All roofs are steps of half a block, so a low roof looks coarse, and a low slope on a wide house looks nearly flat.
++- Houses in one street are more mixed than in a real tract, where a builder repeated three or four plans.
++- Hawaii has the walls and roofs of Florida and too many low houses (62 in 100 in RECS). Row houses of Baltimore and Philadelphia, adobe in Santa Fe's old town and Victorian houses in San Francisco have no kind of their own.
++- Whether a house is flat-roofed is not in RECS. The shares of flat roofs are a guess.
++- Half the houses of a 96-block square share a wall, so a small place can have far more brick than its state.
++
++## Other countries
++
++They are unchanged. Judged by the rules, not by counting, these look most wrong, worst first:
++
++1. **Australia, New Zealand, South Africa.** Most houses there have one storey. The common rule gives one house in six. New Zealand's are of boards, and get brick.
++2. **Canada** keeps the old rule of the United States, with its purple and ocher houses and brick blocks. British Columbia and the prairies have stucco and siding.
++3. **Mexico, Central America, Brazil and Argentina** outside the centres: mostly one storey under a flat or low roof, and get two.
++4. **Africa south of the Sahara:** the same, except where the height map fills in streets without houses.
+diff --git a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityBuilding.java b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityBuilding.java
+index c29282a3..ca347542 100644
+--- a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityBuilding.java
++++ b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityBuilding.java
+@@ -104,6 +104,8 @@ final class CityBuilding {
+     private static final int BALCONY = 1, GLASS = 2, MEDITERRANEAN = 3, MODERN = 4, COTTAGE = 5;
+     // What is left of a building: a low solid block with sloping sides, as the tombs of a desert, broken walls, or low steps.
+     private static final int MASTABA = 1, WALLS = 2, MOUND = 3;
++    /** Square metres of the box round it up to which a building in the United States can be a house, see {@link CityHouses}. */
++    private static final int LARGE_LOT = 700;
+     /** Square metres, without its courtyards, over which a ruin is a platform or a pyramid, not a house that lost its roof. */
+     private static final int LARGE_RUIN = 2000;
+     private static final Palette DESERT_RUIN = new Palette(SANDSTONE, CUT_SANDSTONE, SANDSTONE, SANDSTONE, SANDSTONE, SANDSTONE);
+@@ -592,10 +594,17 @@ final class CityBuilding {
+         boolean nominal = h == 5 && feature.base() == 0;
+         // A detailed world prefers a surveyed roof height to a guess from the lot and its neighbours.
+         int surveyed = detailed && nominal ? terrain.surveyedHeight(feature) : 0;
+-        coastal = detailed && terrain.warmCoast(x, z);
+         CityPlan.Looks looks = streets ? terrain.looks(x, z) : null;
+-        kit = looks == null ? null : looks.roofs();
+         boolean guessed = nominal && surveyed == 0;
++        boolean dwelling = feature.base() == 0 && (use == CityUse.HOME || use == CityUse.UNKNOWN);
++        long number = CityHouses.number(hash);
++        CityHouses houses = CityHouses.of(terrain, looks, x, z, area <= LARGE_LOT ? number : CityHouses.number(x, z, seed));
++        // With its garage and porch a wide house fills little of the box round it, and is a house all the same.
++        if (houses != null && dwelling && area > 420 && area <= LARGE_LOT && area() <= 420) area = 420;
++        // Houses on the warm coasts of the United States are like those behind them. Larger buildings have the forms of the waterfront.
++        coastal = detailed && terrain.warmCoast(x, z)
++                && !(houses != null && feature.base() == 0 && area <= 420 && (guessed || (surveyed > 0 ? surveyed : h) <= 12));
++        kit = houses != null && !coastal ? houses.roofs : looks == null ? null : looks.roofs();
+         CityRoof slopes = null;
+         int storeys = 0;
+         if (surveyed > 0) h = Math.max(3, surveyed);
+@@ -604,14 +613,19 @@ final class CityBuilding {
+                 && Math.max(depth, reach)*scale*5 < h;
+         if (kit != null && !coastal) {
+             int about = guessed ? area > 75 ? terrain.typicalHeight(x, z) : 0 : h;
++            // Most houses of the United States have one storey, which the heights over five metres would not show.
++            int measured = guessed && houses != null && area > 75 ? terrain.measuredHeight(x, z) : 0;
++            boolean own = guessed && houses != null && measured < 11 && (area <= 420 ? dwelling : houses.low >= 60 && use != CityUse.HOME)
++                    && !(measured == 0 && about >= 11 && houses.rows());
++            if (own) about = measured;
+             slopes = slopes(feature, hash, area, guessed ? 0 : h, about);
+             if (guessed) {
+                 // A room to live in is three blocks high, and nothing is left between the highest one and the roof.
+                 int over = slopes == null ? 1 : slopes.rise;
+-                storeys = storeys(hash, area, about, over, CityHome.STOREY);
++                storeys = own ? houses.storeys(number, area, measured) : storeys(hash, area, about, over, CityHome.STOREY);
+                 if (lived(feature, storeys, storeys <= 3 && area <= 420)) h = storeys * CityHome.STOREY + over;
+                 else {
+-                    storeys = storeys(hash, area, about, over + 1, 3);
++                    if (!own) storeys = storeys(hash, area, about, over + 1, 3);
+                     h = storeys * 3 + over + 1;
+                 }
+                 if (slopes != null && h >= 36 && use != CityUse.WORSHIP) {
+@@ -656,7 +670,7 @@ final class CityBuilding {
+         home = streets && feature.base() == 0 && !tower && !belfry && !(coastal && !house)
+                 && lived(feature, guessed ? storeys : CityHome.storeys(h), house);
+         region = looks == null ? null : looks.fronts();
+-        CityFront.Kit fronts = kit == null || coastal || belfry || tower || nave && !house ? null : region;
++        CityFront.Kit fronts = kit == null || coastal || belfry || tower || nave && !house ? null : houses != null ? houses.fronts : region;
+         // Town houses under flat roofs stand in a row. Some places have a look of their own for them.
+         row = fronts != null && fronts.rows() != null && home && slopes == null && h >= 8 && Math.min(depth, reach)*2*scale <= 11;
+         base = ground + feature.base();
+diff --git a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityEarthGenerator.java b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityEarthGenerator.java
+index 6944be37..8e8e291a 100644
+--- a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityEarthGenerator.java
++++ b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityEarthGenerator.java
+@@ -207,7 +207,7 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
+             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
+             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
+             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
+-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v2,infill=" + io.earthplatform.geography.globe.CityInfill.ID + ",far=" + CityGrain.STAMP;
++            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,turbines=v1,skyline=" + heights.stamp() + ",streets=v2,infill=" + io.earthplatform.geography.globe.CityInfill.ID + ",houses=" + CityHouses.STAMP + ",far=" + CityGrain.STAMP;
+         };
+     }
+     @Override public void prepareNear(int x, int z, boolean awaited) {
+@@ -622,6 +622,11 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
+         return new CityPlan.Looks(roofs, onlyFronts != null ? onlyFronts : CityFront.kit(country, p.latitude(), roofs), country);
+     }
+ 
++    @Override public CityHouses houses(int x, int z, long number) {
++        var p = onlyFronts == null && streetCities() ? grid().tryBlockCentre(x, z) : null;
++        return p == null ? null : CityHouses.at(Ecoregions.get(), p.latitude(), p.longitude(), number);
++    }
++
+     /** By square of {@link CityGrain#DISTRICT} blocks. {@link #CUT} where the map ends or jumps within it. */
+     private final HydroCache<CityGrain.District> farDistricts = new HydroCache<>(4096);
+     private static final CityGrain.District CUT = new CityGrain.District(null, false, false, false, false);
+@@ -660,7 +665,11 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
+     }
+ 
+     /** A fixed neighbourhood around the lot, independent of the camera, zoom and request order. */
+-    @Override public int typicalHeight(int x, int z) {
++    @Override public int typicalHeight(int x, int z) { return heights(x, z) & 0xffff; }
++    @Override public int measuredHeight(int x, int z) { return heights(x, z) >>> 16; }
++
++    /** The {@link #measuredHeight} of a place over its {@link #typicalHeight}. */
++    private int heights(int x, int z) {
+         int west = x & ~127, north = z & ~127;
+         int laid = housesLaid();
+         long key = town(west, north, laid);
+@@ -673,6 +682,9 @@ public class CityEarthGenerator extends EarthGenerator implements CityPlan.Terra
+         int[] measured = neighbours.stream().filter(b -> b.base() == 0 && b.height() > 5)
+                 .mapToInt(CitySource.Building::height).sorted().toArray();
+         int median = measured.length >= 5 ? measured[measured.length / 2] : neighbours.size() >= 45 ? 11 : 0;
++        // Five metres is what the map has where it knows nothing.
++        int[] low = neighbours.stream().filter(b -> b.base() == 0 && b.height() != 5).mapToInt(CitySource.Building::height).sorted().toArray();
++        if (low.length >= 5) median |= low[low.length / 2] << 16;
+         districts.put(key, median);
+         return median;
+     }
+diff --git a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityFront.java b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityFront.java
+index 447e9480..5a7c4bd4 100644
+--- a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityFront.java
++++ b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityFront.java
+@@ -71,6 +71,14 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window,
+     private static final Look BROWN_WOOD = new Look(SPRUCE_PLANKS, DARK_OAK_PLANKS, SPRUCE_PLANKS, DARK_OAK_PLANKS);
+     private static final Look ADOBE = new Look(PACKED_MUD, SMOOTH_SANDSTONE, PACKED_MUD, MUD_BRICKS);
+     private static final Look ADOBE_RED = new Look(TERRACOTTA, WHITE_TERRACOTTA, TERRACOTTA, PACKED_MUD);
++    // Stucco and siding of the United States, pale or earthy, with trim close to the wall's own colour.
++    private static final Look STUCCO_TAN = new Look(STRIPPED_BIRCH_WOOD, SMOOTH_SANDSTONE, STRIPPED_BIRCH_WOOD, SMOOTH_SANDSTONE);
++    private static final Look STUCCO_WHITE = new Look(SMOOTH_QUARTZ, CALCITE, CALCITE, WHITE_CONCRETE);
++    private static final Look STUCCO_PINK = new Look(WHITE_TERRACOTTA, SMOOTH_SANDSTONE, WHITE_TERRACOTTA, SMOOTH_SANDSTONE);
++    private static final Look STUCCO_TAUPE = new Look(LIGHT_GRAY_TERRACOTTA, SMOOTH_SANDSTONE, LIGHT_GRAY_TERRACOTTA, SMOOTH_SANDSTONE);
++    private static final Look SIDING_BLUE = new Look(CLAY, WHITE_CONCRETE, CLAY, SMOOTH_QUARTZ);
++    private static final Look SIDING_TAN = new Look(BIRCH_PLANKS, SMOOTH_QUARTZ, BIRCH_PLANKS, SMOOTH_QUARTZ);
++    private static final Look CEDAR = new Look(JUNGLE_PLANKS, SMOOTH_QUARTZ, JUNGLE_PLANKS, DARK_OAK_PLANKS);
+     /** White or cream plaster between dark beams. */
+     private static final Look TIMBER = new Look(WHITE_TERRACOTTA, DARK_OAK_PLANKS, WHITE_TERRACOTTA, DARK_OAK_PLANKS, DARK_OAK_PLANKS);
+     private static final Look TIMBER_WHITE = new Look(CALCITE, SPRUCE_PLANKS, CALCITE, SPRUCE_PLANKS, SPRUCE_PLANKS);
+@@ -105,6 +113,27 @@ record CityFront(Look look, Kind kind, boolean shop, double bay, double window,
+     static final Kit AMERICAN = new Kit(set(usual(WHITE_PAINT, CREAM, BRICK_WHITE, GRAY, WHITE), BLUE, BRICK_DARK, OCHER, BROWN_WOOD),
+             set(usual(BRICK, BRICK_BROWN, BRICK_RED, BRICK_DARK), LIMESTONE, GRAY, WHITE),
+             set(usual(BRICK_BROWN, BROWNSTONE, BRICK_RED_SAND, BROWNSTONE_WARM, BRICK, BROWNSTONE_GRAY), LIMESTONE, PALE_GRAY, BRICK_DARK), STONE_BRICKS, false);
++    // The parts of the United States, see CityHouses. A strong colour is one of five rare looks at most, so one house in fifty.
++    /** The larger buildings where stucco is usual. */
++    private static final Look[][] STUCCO_BLOCKS = set(usual(CREAM, STUCCO_PINK, STUCCO_TAN, STUCCO_WHITE), GRAY, BRICK, STUCCO_TAUPE);
++    static final Kit US_DESERT = new Kit(set(usual(STUCCO_TAN, STUCCO_PINK, CREAM, PALE_GRAY, PEACH, STUCCO_WHITE), STUCCO_TAUPE, BRICK_DARK, WHITE_PAINT, ADOBE),
++            STUCCO_BLOCKS, null, SMOOTH_STONE, true);
++    static final Kit US_ADOBE = new Kit(set(usual(ADOBE, STUCCO_PINK, STUCCO_TAN, ADOBE, STUCCO_TAUPE, CREAM), BRICK_WHITE, WHITE, ADOBE_RED, PALE_GRAY),
++            set(usual(STUCCO_PINK, STUCCO_TAN, ADOBE, CREAM), GRAY, BRICK), null, SMOOTH_STONE, false);
++    static final Kit US_CALIFORNIA = new Kit(set(usual(CREAM, STUCCO_WHITE, STUCCO_PINK, WHITE_PAINT, STUCCO_TAN, WHITE, GRAY), BROWN_WOOD, STUCCO_TAUPE, SIDING_BLUE, BRICK_RED, ADOBE),
++            STUCCO_BLOCKS, null, SMOOTH_STONE, true);
++    static final Kit US_FLORIDA = new Kit(set(usual(WHITE_PAINT, CREAM, STUCCO_WHITE, STUCCO_PINK, WHITE, STUCCO_TAN), SIDING_BLUE, BRICK_RED, PALE_GRAY, GRAY),
++            set(usual(CREAM, STUCCO_WHITE, STUCCO_PINK, WHITE), GRAY, BRICK), null, SMOOTH_STONE, true);
++    static final Kit US_GULF = new Kit(set(usual(CREAM, BRICK_WHITE, WHITE_PAINT, BRICK_DARK, STUCCO_TAN, STUCCO_WHITE), BRICK_RED, GRAY, SIDING_BLUE, PALE_GRAY),
++            set(usual(CREAM, BRICK, STUCCO_TAN, STUCCO_WHITE), GRAY, BRICK_DARK), null, SMOOTH_STONE, true);
++    static final Kit US_SOUTH = new Kit(set(usual(BRICK_WHITE, WHITE_PAINT, BRICK_DARK, CREAM, BRICK, GRAY), BRICK_RED, SIDING_TAN, SIDING_BLUE, BROWN_WOOD),
++            AMERICAN.blocks, AMERICAN.rows, STONE_BRICKS, false);
++    static final Kit US_NORTH = new Kit(set(usual(WHITE_PAINT, GRAY, CREAM, BRICK_WHITE, SIDING_BLUE, WHITE, SIDING_TAN), BROWN_WOOD, BRICK_DARK, PALE_GRAY, CEDAR, RED_WOOD),
++            AMERICAN.blocks, AMERICAN.rows, STONE_BRICKS, false);
++    static final Kit US_MOUNTAIN = new Kit(set(usual(SIDING_TAN, BROWN_WOOD, GRAY, BRICK_WHITE, CREAM, STUCCO_TAUPE, WHITE_PAINT), CEDAR, SIDING_BLUE, BRICK_DARK, STUCCO_TAN),
++            set(usual(BRICK, STUCCO_TAN, BRICK_BROWN, CREAM), GRAY, LIMESTONE), AMERICAN.rows, STONE_BRICKS, false);
++    static final Kit US_NORTHWEST = new Kit(set(usual(BROWN_WOOD, GRAY, CEDAR, SIDING_TAN, SIDING_BLUE, WHITE_PAINT, STUCCO_TAUPE, CREAM), BRICK_WHITE, PALE_GRAY, WHITE, STUCCO_TAN, RED_WOOD),
++            set(usual(GRAY, BRICK, STUCCO_TAN, PALE_GRAY), BRICK_BROWN, CREAM), null, STONE_BRICKS, false);
+     static final Kit LATIN = new Kit(set(usual(WHITE_PAINT, CREAM, PEACH, WHITE), OCHER, PINK, BLUE, ORANGE),
+             set(usual(CREAM, WHITE, PEACH, PALE_GRAY), BRICK, OCHER, GRAY), null, SMOOTH_STONE, false);
+     static final Kit ANDEAN = new Kit(set(usual(WHITE, ADOBE, CREAM, PEACH), BRICK_RED, OCHER, BLUE),
+diff --git a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityGrain.java b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityGrain.java
+index e14ca3ca..197dd7dc 100644
+--- a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityGrain.java
++++ b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityGrain.java
+@@ -52,6 +52,9 @@ final class CityGrain {
+         @Nullable static District at(CityPlan.Terrain terrain, int x, int z, boolean whole, boolean guessed) {
+             CityPlan.Looks looks = terrain.looks(x, z);
+             if (looks == null) return null;
++            // The houses of the United States are of a kind for each part of it, which mix where two meet, here from square to square.
++            CityHouses houses = CityHouses.of(terrain, looks, x, z, CityHouses.number(x, z, 0));
++            if (houses != null) looks = new CityPlan.Looks(houses.roofs, houses.fronts, looks.country());
+             return new District(looks, looks.country() != null && CityStreets.bricks(looks.country(), terrain.latitude(x, z)), terrain.dry(x, z), whole, guessed);
+         }
+ 
+@@ -181,7 +184,7 @@ final class CityGrain {
+         bare = CityPlots.bare(looks.country());
+         old = !CityStreets.setts(looks.country()) ? null : district.bricks ? TILED : LAID;
+         dry = district.dry;
+-        grid = looks.roofs() == CityRoofKit.AMERICAN;
++        grid = looks.roofs() == CityRoofKit.AMERICAN || CityHouses.in(looks.country());
+         int width = 16 << level;
+         // A voxel past the edge asks for the one beside it as well.
+         firstX = Math.floorDiv(x0 - 2 * voxel, QUARTER) - 1;
+diff --git a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityHouses.java b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityHouses.java
+new file mode 100644
+index 00000000..bb5ce81b
+--- /dev/null
++++ b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityHouses.java
+@@ -0,0 +1,133 @@
++package io.earthplatform.minecraft.cubic.earth;
++
++import javax.annotation.Nullable;
++
++/**
++ * What the buildings of one part of the United States are like, for streets-v4, where one country has the stucco of Phoenix, the
++ * brick of Atlanta and the siding of Boston. The map gives an outline and seldom more, so this goes by the land: by its ecoregion, which
++ * follows climate and landscape, and between the forests of the east, which reach from Maine to Georgia, by where it is.
++ *
++ * <p>How many of a hundred houses have one storey, and about how many have which walls and roofs, is from the detached houses of the
++ * 2020 Residential Energy Consumption Survey (U.S. Energy Information Administration, public domain).
++ */
++enum CityHouses {
++    DESERT(77, CityRoofKit.US_DESERT, CityFront.US_DESERT),
++    ADOBE(76, CityRoofKit.US_ADOBE, CityFront.US_ADOBE),
++    CALIFORNIA(67, CityRoofKit.US_CALIFORNIA, CityFront.US_CALIFORNIA),
++    FLORIDA(86, CityRoofKit.US_FLORIDA, CityFront.US_FLORIDA),
++    GULF(73, CityRoofKit.US_GULF, CityFront.US_GULF),
++    SOUTH(69, CityRoofKit.US_SOUTH, CityFront.US_SOUTH),
++    NORTHEAST(31, CityRoofKit.AMERICAN, CityFront.US_NORTH),
++    MIDWEST(54, CityRoofKit.AMERICAN, CityFront.US_NORTH),
++    MOUNTAIN(55, CityRoofKit.US_WEST, CityFront.US_MOUNTAIN),
++    NORTHWEST(50, CityRoofKit.US_WEST, CityFront.US_NORTHWEST);
++
++    /** Moves with what these look like from afar, see {@link CityEarthGenerator#farFingerprint}. */
++    static final String STAMP = "v1";
++    /** As {@link CityRegions#at} names it. */
++    private static final String COUNTRY = "United States of America";
++    /** A house is like those up to so many metres away, mostly half as much, so that two kinds mix over tens of kilometres and no border shows. */
++    static final double BLUR = 40_000;
++    /** Metres in a degree of latitude. */
++    private static final double DEGREE = 111_320;
++    /** Blocks along the side of the squares in which larger buildings, and cells seen from afar, are of one kind. */
++    private static final int SQUARE = 48;
++
++    /** How many of a hundred houses of unknown height have one storey. */
++    final int low;
++    final CityRoofKit roofs;
++    final CityFront.Kit fronts;
++
++    CityHouses(int low, CityRoofKit roofs, CityFront.Kit fronts) { this.low = low; this.roofs = roofs; this.fronts = fronts; }
++
++    /** Whether houses go by these kinds in a country. */
++    static boolean in(@Nullable String country) { return COUNTRY.equals(country); }
++
++    /** The kind of one building, or null outside the United States and in styles before streets-v4. */
++    @Nullable static CityHouses of(CityPlan.Terrain terrain, @Nullable CityPlan.Looks looks, int x, int z, long number) {
++        return looks != null && in(looks.country()) ? terrain.houses(x, z, number) : null;
++    }
++
++    /** The number of a house of its own. */
++    static long number(long hash) { return CityBuilding.mix(hash ^ 0x486f75736573L); }
++
++    /** One number for the buildings of a square, for the parts of a large one, and for what is seen from afar. */
++    static long number(int x, int z, long seed) {
++        return CityBuilding.mix(((long) Math.floorDiv(x, SQUARE) << 32 ^ Math.floorDiv(z, SQUARE) & 0xffffffffL) ^ seed ^ 0x486f75736573L);
++    }
++
++    /**
++     * The kind of a building at a place in the United States. It goes by a point near it, which its number picks.
++     *
++     * @param number the building's own
++     */
++    static CityHouses at(@Nullable Ecoregions land, double latitude, double longitude, long number) {
++        double turn = (number >>> 40) * (Math.PI * 2 / (1 << 24)), off = (number >>> 16 & 0xffffff) / (double) (1 << 24) * BLUR;
++        double north = Math.sin(turn) * off / DEGREE, east = Math.cos(turn) * off / (DEGREE * Math.max(.1, Math.cos(Math.toRadians(latitude))));
++        // Over the sea or a lake it takes a point closer by.
++        for (double part = 1; part > .1 && land != null; part /= 2) {
++            int region = land.ecoregion(latitude + north*part, longitude + east*part);
++            if (region != 0) return kind(region, latitude + north*part, longitude + east*part);
++        }
++        int region = land == null ? 0 : land.ecoregion(latitude, longitude);
++        // A town on the shore can lie where the map of ecoregions has the sea.
++        for (double far = .1; region == 0 && land != null && far < .5; far *= 2)
++            for (int way = 0; way < 8 && region == 0; way++) region = land.ecoregion(latitude + far*Math.sin(way*Math.PI/4), longitude + far*Math.cos(way*Math.PI/4));
++        return kind(region, latitude + north, longitude + east);
++    }
++
++    /** The kind that is usual at a point, by the number of its ecoregion, or 0 if none is known. */
++    static CityHouses kind(int region, double latitude, double longitude) {
++        switch (region) {
++            // Sonoran and Mojave desert, and that of Baja California.
++            case 426, 431, 433, 435: return DESERT;
++            // Chihuahuan desert
++            case 428: if (longitude < -103.3) return longitude < -109 ? DESERT : ADOBE; break;
++            // Colorado Plateau, Arizona Mountains, the south end of the Rockies
++            case 429: return latitude < 37 ? ADOBE : MOUNTAIN;
++            case 346: return longitude > -109 ? ADOBE : MOUNTAIN;
++            case 353: return latitude < 36.5 ? ADOBE : MOUNTAIN;
++            // Great Basin: Las Vegas lies just south of it
++            case 430: return latitude < 37 ? DESERT : MOUNTAIN;
++            // Western shortgrass prairie, from Denver to Midland
++            case 402: if (longitude < -102) { if (latitude > 37) return MOUNTAIN; if (longitude < -103.3) return ADOBE; } break;
++            // Central Valley, chaparral, and the coast's redwoods down to San Francisco
++            case 385, 422, 423, 424, 425: return CALIFORNIA;
++            case 359: return latitude < 39.5 ? CALIFORNIA : NORTHWEST;
++            // Blue Mountains, Great Basin montane, Rockies, Okanogan, Sierra Nevada, Wasatch, Montana valleys, Palouse, Snake and Columbia, Wyoming Basin
++            case 348, 356, 361, 362, 366, 367, 368, 394, 398, 434, 438: return MOUNTAIN;
++            case 396: if (longitude < -104) return MOUNTAIN; break;
++            // The coast from Oregon to Alaska, its mountains and valleys
++            case 349, 351, 352, 354, 357, 358, 360, 364, 365, 403: return NORTHWEST;
++            // Gulf coastal grasslands and the south of Texas
++            case 384, 436, 437: return GULF;
++            // The pale walls and light roofs of Hawaii
++            case 623, 636, 639, 640, 641: return FLORIDA;
++            default: break;
++        }
++        // Alaska, then the forests and prairies east of the Rockies.
++        if (latitude > 50) return NORTHWEST;
++        if (latitude < 30.6) return longitude > -83.5 ? FLORIDA : longitude > -96 ? GULF : SOUTH;
++        // Kentucky is like Tennessee, Missouri and Virginia are more like their northern neighbours.
++        if (latitude < (longitude > -82 ? 36.7 : longitude > -89 ? 38.5 : 36.8)) return SOUTH;
++        return longitude > -80.5 ? NORTHEAST : MIDWEST;
++    }
++
++    /**
++     * The storeys of a house the map has no height for.
++     *
++     * @param number the house's own
++     * @param area   of the box round it, in square metres
++     * @param usual  the usual height round it in metres, as measured, or 0 if few are
++     */
++    int storeys(long number, double area, int usual) {
++        if (area < 46) return 1;
++        int roll = (int) Math.floorMod(CityBuilding.mix(number), 100L);
++        // The ridge of a house with one storey is four or five metres high, and that of one with two seven or eight.
++        int one = usual == 0 || usual == 6 ? low : usual < 6 ? Math.max(low, 95) : Math.min(low, 10);
++        return roll < one ? 1 : roll >= 97 && area > 200 ? 3 : 2;
++    }
++
++    /** Whether houses stand in rows where many are close together, so that they have two storeys there even if nobody measured one. */
++    boolean rows() { return this == NORTHEAST || this == MIDWEST; }
++}
+diff --git a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityPlan.java b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityPlan.java
+index 4011dc0f..1d6bb8fb 100644
+--- a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityPlan.java
++++ b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityPlan.java
+@@ -42,6 +42,8 @@ final class CityPlan {
+         double latitude(int x, int z);
+         default int realm(int x, int z) { return Ecoregions.NO_REALM; }
+         default int typicalHeight(int x, int z) { return 0; }
++        /** The middle one of the heights that were measured round a place, low ones too, or 0 if there are few. */
++        default int measuredHeight(int x, int z) { return 0; }
+         /** What roofs are like at a place, or null for those of the styles before streets-v4. */
+         @Nullable default CityRoofKit roofs(int x, int z) { return null; }
+         /** What walls and windows are like there, given what {@link #roofs} said. */
+@@ -51,6 +53,8 @@ final class CityPlan {
+             CityRoofKit roofs = roofs(x, z);
+             return roofs == null ? null : new Looks(roofs, fronts(x, z, roofs));
+         }
++        /** The kind of a building in the United States, see {@link CityHouses#of}, or null if all are like the {@link #looks} of the place. */
++        @Nullable default CityHouses houses(int x, int z, long number) { return null; }
+         /** What far districts are like in the square of the world a place lies in, or null where there are no {@link #roofs}. The same whoever asks. */
+         @Nullable default CityGrain.District district(int x, int z) {
+             return CityGrain.District.at(this, CityGrain.District.middle(x), CityGrain.District.middle(z), true, false);
+diff --git a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityRoofKit.java b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityRoofKit.java
+index fcc16509..3eda1faa 100644
+--- a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityRoofKit.java
++++ b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/earth/CityRoofKit.java
+@@ -40,6 +40,9 @@ record CityRoofKit(double pitch, int houses, int blocks, int tallest, int hips,
+     static final Tile METAL = new Tile(POLISHED_ANDESITE, POLISHED_ANDESITE_STAIRS, POLISHED_ANDESITE_SLAB);
+     static final Tile PALE = new Tile(POLISHED_DIORITE, POLISHED_DIORITE_STAIRS, POLISHED_DIORITE_SLAB);
+ 
++    /** Pale tan concrete tiles or shingles. */
++    static final Tile TAN = new Tile(SMOOTH_SANDSTONE, SMOOTH_SANDSTONE_STAIRS, SMOOTH_SANDSTONE_SLAB);
++
+     private static final Block[] TAR = {GRAY_CONCRETE, GRAY_CONCRETE, DEEPSLATE_BRICKS, SMOOTH_STONE};
+     private static final Block[] GRAVEL = {SMOOTH_STONE, POLISHED_ANDESITE, GRAY_CONCRETE, ANDESITE};
+     private static final Block[] LIGHT = {SMOOTH_STONE, LIGHT_GRAY_CONCRETE, SMOOTH_SANDSTONE, CALCITE};
+@@ -51,6 +54,15 @@ record CityRoofKit(double pitch, int houses, int blocks, int tallest, int hips,
+     static final CityRoofKit NORTHERN = new CityRoofKit(1, 90, 40, 12, 10, true, tiles(BRICK, SLATE, SHINGLE, RED, CLAY), tiles(BRICK, SLATE, SHINGLE), GRAVEL);
+     static final CityRoofKit SOUTHERN = new CityRoofKit(.5, 90, 65, 14, 25, true, tiles(CLAY, CLAY, BRICK, WORN), tiles(CLAY, BRICK, WORN), LIGHT);
+     static final CityRoofKit AMERICAN = new CityRoofKit(.5, 95, 0, 7, 30, true, tiles(SHINGLE, SLATE, SHINGLE, WOOD, BROWN), tiles(SHINGLE), TAR);
++    // The parts of the United States, see CityHouses. A third is the slope of most roofs where it never snows.
++    private static final double LOW = 1/3.0;
++    static final CityRoofKit US_DESERT = new CityRoofKit(LOW, 82, 0, 7, 45, false, tiles(WORN, BROWN, CLAY, TAN, METAL, BROWN, WORN), tiles(WORN, BROWN), LIGHT);
++    static final CityRoofKit US_ADOBE = new CityRoofKit(LOW, 50, 0, 7, 15, false, tiles(BROWN, METAL, WORN, TAN), tiles(WORN), SAND);
++    static final CityRoofKit US_CALIFORNIA = new CityRoofKit(LOW, 92, 0, 7, 35, false, tiles(BROWN, SHINGLE, CLAY, METAL, BROWN, SLATE, WORN), tiles(CLAY, WORN), LIGHT);
++    static final CityRoofKit US_FLORIDA = new CityRoofKit(LOW, 92, 0, 7, 65, false, tiles(METAL, BROWN, TAN, METAL, CLAY, SHINGLE, PALE), tiles(CLAY, TAN), LIGHT);
++    static final CityRoofKit US_GULF = new CityRoofKit(.5, 96, 0, 7, 50, false, tiles(BROWN, SHINGLE, METAL, BROWN, SLATE, METAL), tiles(METAL), LIGHT);
++    static final CityRoofKit US_SOUTH = new CityRoofKit(.5, 96, 0, 7, 35, true, tiles(SHINGLE, BROWN, SLATE, METAL, SHINGLE, WOOD), tiles(SHINGLE), TAR);
++    static final CityRoofKit US_WEST = new CityRoofKit(.5, 96, 0, 7, 15, true, tiles(SHINGLE, BROWN, WOOD, SLATE, METAL, SHINGLE), tiles(SHINGLE), TAR);
+     static final CityRoofKit LATIN = new CityRoofKit(.5, 60, 10, 7, 20, false, tiles(CLAY, BRICK, CLAY, WORN), tiles(CLAY, BRICK), LIGHT);
+     static final CityRoofKit HIGHLAND = new CityRoofKit(.5, 25, 0, 7, 10, false, tiles(CLAY, BRICK, METAL), tiles(BRICK), LIGHT);
+     static final CityRoofKit ANDEAN = new CityRoofKit(.5, 75, 50, 10, 10, false, tiles(CLAY, BRICK, WORN, BRICK), tiles(BRICK, CLAY, WORN), LIGHT);
+diff --git a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/CubicSettingsWorldDetailPinTest.java b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/CubicSettingsWorldDetailPinTest.java
+index cb7ad16b..e2a7a2c1 100644
+--- a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/CubicSettingsWorldDetailPinTest.java
++++ b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/CubicSettingsWorldDetailPinTest.java
+@@ -337,10 +337,10 @@ class CubicSettingsWorldDetailPinTest {
+         assertTrue(switched.farFingerprint().contains("shore=v1"));
+         var tokens = java.util.List.of(city.farFingerprint().split(","));
+         for (String token : new String[]{"cityStyle=streets-v4", "shore=v2.7", "cityHeights=city-heights-3dep-v1",
+-                "roadRules=v1", "countries=EPC3", "homes=v2", "roofs=v1", "fronts=v1", "interiors=v1", "kinds=v1", "turbines=v1", "skyline=wsf3d-v02-1", "streets=v2", "infill=v1", "far=v1"})
++                "roadRules=v1", "countries=EPC3", "homes=v2", "roofs=v1", "fronts=v1", "interiors=v1", "kinds=v1", "turbines=v1", "skyline=wsf3d-v02-1", "streets=v2", "infill=v1", "houses=v1", "far=v1"})
+             assertEquals(1, java.util.Collections.frequency(tokens, token), token);
+         assertEquals(open(plain).farFingerprint().replace("cityStyle=horizon-v3", "cityStyle=streets-v4")
+-                .replace("shore=v1", "shore=v2.7").replace("skyline=v1", "homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,turbines=v1,skyline=wsf3d-v02-1") + ",streets=v2,infill=v1,far=v1", city.farFingerprint());
++                .replace("shore=v1", "shore=v2.7").replace("skyline=v1", "homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,turbines=v1,skyline=wsf3d-v02-1") + ",streets=v2,infill=v1,houses=v1,far=v1", city.farFingerprint());
+         assertEquals(open(plain).credits() + ". Distant building heights: " + BuildingHeightSource.ATTRIBUTION + " (heights modified)", city.credits());
+         assertArrayEquals(saved, Files.readAllBytes(streets.resolve("generator.properties")));
+ 
+diff --git a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityFrontTest.java b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityFrontTest.java
+index fa585576..addc480a 100644
+--- a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityFrontTest.java
++++ b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityFrontTest.java
+@@ -49,6 +49,7 @@ class CityFrontTest {
+         KITS.put(CityFront.CHINESE, CityRoofKit.CHINESE);
+         KITS.put(CityFront.JAPANESE, CityRoofKit.JAPANESE);
+         KITS.put(CityFront.AUSTRALIAN, CityRoofKit.AUSTRALIAN);
++        for (CityHouses houses : CityHouses.values()) KITS.put(houses.fronts, houses.roofs);
+     }
+ 
+     /** Land that rises to the south, with one street {@code street} blocks north of the front walls at z = 0. */
+@@ -668,7 +669,7 @@ class CityFrontTest {
+             assertEquals(0, house(new Land(CityFront.AMERICAN, 5, 0), id).stoop());
+             assertEquals(0, house(new Land(CityFront.AMERICAN, 40, 0), id).stoop());
+             assertEquals(0, house(new Land(CityFront.AMERICAN, 14, .4), id).stoop());
+-            for (CityFront.Kit kit : KITS.keySet()) if (kit != CityFront.AMERICAN) assertEquals(0, house(new Land(kit), id).stoop());
++            for (CityFront.Kit kit : KITS.keySet()) if (kit.rows() == null) assertEquals(0, house(new Land(kit), id).stoop());
+         }
+     }
+ 
+@@ -716,7 +717,9 @@ class CityFrontTest {
+         Set<String> known = EarthCountries.all().stream().map(EarthCountries.Country::name).collect(Collectors.toSet()), wrong = new HashSet<>(CityFront.countries());
+         wrong.removeAll(known);
+         assertTrue(wrong.isEmpty(), "not in EPC3: " + wrong);
+-        for (CityRoofKit roofs : new HashSet<>(KITS.values())) assertNotNull(CityFront.kit("", 10, roofs));
++        // Those of a part of the United States are never looked up by country.
++        for (CityRoofKit roofs : new HashSet<>(KITS.values())) if (roofs == CityRoofKit.AMERICAN || java.util.Arrays.stream(CityHouses.values()).noneMatch(houses -> houses.roofs == roofs))
++            assertNotNull(CityFront.kit("", 10, roofs));
+         assertNotNull(CityFront.kit("", 10, CityRoofKit.HIGHLAND));
+     }
+ 
+diff --git a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityHousesTest.java b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityHousesTest.java
+new file mode 100644
+index 00000000..c5053e3d
+--- /dev/null
++++ b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityHousesTest.java
+@@ -0,0 +1,284 @@
++package io.earthplatform.minecraft.cubic.earth;
++
++import io.earthplatform.geography.globe.CityFixture;
++import io.earthplatform.geography.globe.CitySource.Building;
++import io.earthplatform.geography.globe.CityUse;
++import io.earthplatform.geography.globe.WorldCoverSource;
++import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.HashMap;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Random;
++import java.util.Set;
++import net.minecraft.world.level.biome.Biomes;
++import net.minecraft.world.level.block.Block;
++import net.minecraft.world.level.block.Blocks;
++import net.minecraft.world.level.block.state.BlockState;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.io.TempDir;
++
++import static org.junit.jupiter.api.Assertions.*;
++
++/** Houses of the United States look like their part of it. */
++class CityHousesTest {
++    @BeforeAll static void bootstrap() throws Exception { CityStyleFixtureTest.bootstrap(); }
++
++    @TempDir Path save;
++
++    private static final Set<Block> BRICKS = Set.of(Blocks.BRICKS, Blocks.MUD_BRICKS, Blocks.TERRACOTTA),
++            DARK = Set.of(Blocks.DEEPSLATE_TILES, Blocks.DEEPSLATE_BRICKS, Blocks.DARK_OAK_PLANKS),
++            STRONG = Set.of(Blocks.YELLOW_TERRACOTTA, Blocks.ORANGE_TERRACOTTA, Blocks.RED_TERRACOTTA, Blocks.PINK_TERRACOTTA, Blocks.LIGHT_BLUE_TERRACOTTA,
++                    Blocks.MAGENTA_TERRACOTTA, Blocks.PURPLE_TERRACOTTA, Blocks.LIME_TERRACOTTA, Blocks.GREEN_TERRACOTTA, Blocks.MANGROVE_PLANKS);
++
++    private static double[] box(double x, double z, double w, double d) { return new double[]{x, z, x + w, z, x + w, z + d, x, z + d}; }
++
++    private interface Look { void at(CityEarthGenerator city, EarthShorelineTest.SyntheticWorld map) throws Exception; }
++
++    private void town(double latitude, double longitude, CityEarthGenerator.Style style, Look look) throws Exception {
++        // A map without anything on it, so that no height is known.
++        int tx = (int) ((longitude + 180) / 360 * 16384), ty = (int) ((1 - Math.log(Math.tan(Math.PI/4 + Math.toRadians(latitude)/2)) / Math.PI) / 2 * 16384);
++        for (int j = -1; j < 2; j++) for (int i = -1; i < 2; i++) CityFixture.write(save, tx + i, ty + j, new byte[0]);
++        try (var map = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, latitude, longitude, (x, z) -> 100, (x, z) -> WorldCoverSource.BUILT_UP)) {
++            look.at(new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(latitude, longitude), map.tiles, map.cover, null, null, null, null, save, false, style), map);
++        }
++    }
++
++    /** Plain houses of every size that the map has no height for, in rows round the middle of a town. */
++    private static List<Building> plots(int homeX, int homeZ) {
++        List<Building> out = new ArrayList<>();
++        for (int i = 0; i < 900; i++) out.add(new Building(700 + i * 37L, List.of(box(homeX + i % 30 * 28 - 420, homeZ + i / 30 * 28 - 420, 10 + i % 4 * 3, 9 + i % 3 * 3)), 5, 0, "", null, CityUse.UNKNOWN));
++        return out;
++    }
++
++    /** Written without what this change brought, so that it can be run on the code before it. */
++    @Test void housesAreAsHighAndOfTheStuffThatIsUsualThere() throws Exception {
++        List<String> wrong = new ArrayList<>();
++        record Town(String name, double latitude, double longitude, int low, int high, int mostBrick, int mostDark) {}
++        for (Town t : List.of(new Town("Phoenix", 33.4864, -112.1934, 70, 84, 6, 3), new Town("Las Vegas", 36.17, -115.14, 70, 84, 6, 3), new Town("Albuquerque", 35.08, -106.65, 65, 84, 15, 6),
++                new Town("Los Angeles", 34.20, -118.47, 60, 75, 6, 35), new Town("Orlando", 28.54, -81.38, 78, 92, 6, 25), new Town("Houston", 29.695, -95.495, 65, 80, 50, 45),
++                new Town("Atlanta", 33.75, -84.40, 62, 76, 70, 75), new Town("Levittown", 40.7259, -73.5143, 25, 38, 30, 90), new Town("Chicago", 41.85, -87.70, 47, 61, 30, 90),
++                new Town("Seattle", 47.685, -122.38, 43, 57, 15, 75)))
++            town(t.latitude, t.longitude, CityEarthGenerator.Style.STREETS_V4, (city, map) -> {
++                int low = 0, bricks = 0, dark = 0, strong = 0, all = 0;
++                for (Building plot : plots(map.homeX, map.homeZ)) {
++                    CityBuilding b = new CityBuilding(plot, 1234, city);
++                    assertTrue(b.house && b.home, "a house");
++                    all++;
++                    if (b.height - b.rise < 7) low++;
++                    if (BRICKS.contains(b.wall)) bricks++;
++                    if (DARK.contains(b.roofMaterial)) dark++;
++                    if (STRONG.contains(b.wall)) strong++;
++                }
++                low = low * 100 / all; bricks = bricks * 100 / all; dark = dark * 100 / all;
++                if (low < t.low || low > t.high) wrong.add(t.name + ": " + low + " in 100 have one storey");
++                if (bricks > t.mostBrick) wrong.add(t.name + ": " + bricks + " in 100 are of brick");
++                if (dark > t.mostDark) wrong.add(t.name + ": " + dark + " in 100 have a dark roof");
++                if (strong * 40 > all) wrong.add(t.name + ": " + strong + " of " + all + " in strong colours");
++            });
++        assertEquals(List.of(), wrong);
++    }
++
++    @Test void strongColoursAreRareInEveryKind() {
++        for (CityHouses houses : CityHouses.values()) {
++            CityFront.Look[][] homes = houses.fronts.homes();
++            for (CityFront.Look look : homes[0]) assertFalse(STRONG.contains(look.wall()), houses + " " + look);
++            long strong = Arrays.stream(homes[1]).filter(look -> STRONG.contains(look.wall())).count();
++            // One house in ten has a rare look.
++            assertTrue(strong * 4 <= homes[1].length, houses + " has " + strong + " strong ones of " + homes[1].length);
++            for (CityFront.Look[] set : houses.fronts.blocks()) for (CityFront.Look look : set) assertFalse(STRONG.contains(look.wall()), houses + " " + look);
++        }
++    }
++
++    /** What roofs are made of has to be known to the views from afar, which have a list of it. */
++    @Test void roofsAreOfWhatOtherRoofsAre() {
++        Set<Block> known = new HashSet<>();
++        for (CityRoofKit kit : List.of(CityRoofKit.RED_TILE, CityRoofKit.SLATES, CityRoofKit.NORTHERN, CityRoofKit.SOUTHERN, CityRoofKit.AMERICAN, CityRoofKit.LATIN, CityRoofKit.AFRICAN,
++                CityRoofKit.DESERT, CityRoofKit.CHINESE, CityRoofKit.JAPANESE, CityRoofKit.AUSTRALIAN)) blocks(kit, known);
++        // On the cottages of warm coasts.
++        known.add(CityRoofKit.PALE.full());
++        for (CityHouses houses : CityHouses.values()) {
++            Set<Block> own = new HashSet<>();
++            blocks(houses.roofs, own);
++            own.removeAll(known);
++            assertEquals(Set.of(), own, houses.toString());
++        }
++    }
++
++    private static void blocks(CityRoofKit kit, Set<Block> out) {
++        for (CityRoofKit.Tile tile : kit.tiles()) out.add(tile.full());
++        for (CityRoofKit.Tile tile : kit.blockTiles()) out.add(tile.full());
++        out.addAll(List.of(kit.flats()));
++    }
++
++    /** The share of each kind among many houses at a point. */
++    private static double[] shares(double latitude, double longitude) {
++        double[] out = new double[CityHouses.values().length];
++        for (int i = 0; i < 1500; i++) out[CityHouses.at(Ecoregions.get(), latitude, longitude, CityHouses.number(CityBuilding.mix(i))).ordinal()] += 1 / 1500.0;
++        return out;
++    }
++
++    @Test void kindsMixOverTensOfKilometres() {
++        // From Phoenix north to Flagstaff, and from Georgia to Ohio, where the kinds are told apart by latitude alone.
++        for (double[] way : new double[][]{{33.4, -112.1, 35.4, -111.7}, {36.5, -86, 40.2, -86}, {39, -83.2, 39, -77.5}}) {
++            double[] last = null, first = shares(way[0], way[1]), end = shares(way[2], way[3]);
++            int from = 0;
++            for (int i = 1; i < first.length; i++) if (first[i] > first[from]) from = i;
++            assertTrue(first[from] > .99 && end[from] < .01, "from " + CityHouses.values()[from] + " " + first[from] + " to " + end[from]);
++            double length = Math.hypot((way[2] - way[0]) * 111.3, (way[3] - way[1]) * 111.3 * Math.cos(Math.toRadians(way[0]))), mixed = 0;
++            int steps = (int) (length / 2);
++            for (int s = 0; s <= steps; s++) {
++                double[] here = shares(way[0] + (way[2] - way[0]) * s / steps, way[1] + (way[3] - way[1]) * s / steps);
++                if (last != null) for (int i = 0; i < here.length; i++) assertTrue(Math.abs(here[i] - last[i]) < .12, "a jump of " + (here[i] - last[i]) + " of " + CityHouses.values()[i] + " in 2 km");
++                if (here[from] > .05 && here[from] < .95) mixed += 2;
++                last = here;
++            }
++            assertTrue(mixed >= 40, CityHouses.values()[from] + " ends within " + mixed + " km");
++        }
++    }
++
++    @Test void citiesHaveTheirOwnKind() {
++        Map<CityHouses, double[][]> cities = new HashMap<>();
++        cities.put(CityHouses.DESERT, new double[][]{{33.45, -112.07}, {32.22, -110.97}, {36.17, -115.14}, {33.83, -116.5}});
++        cities.put(CityHouses.ADOBE, new double[][]{{35.08, -106.65}, {31.76, -106.49}, {35.69, -105.94}});
++        cities.put(CityHouses.CALIFORNIA, new double[][]{{34.20, -118.45}, {32.8, -117.1}, {37.75, -122.45}, {38.58, -121.5}});
++        cities.put(CityHouses.FLORIDA, new double[][]{{25.76, -80.25}, {27.96, -82.47}, {28.54, -81.38}, {24.56, -81.79}, {21.3, -157.85}});
++        cities.put(CityHouses.GULF, new double[][]{{29.77, -95.5}, {27.75, -97.4}, {29.97, -90.08}});
++        cities.put(CityHouses.SOUTH, new double[][]{{33.75, -84.4}, {32.8, -96.8}, {36.16, -86.78}, {34.73, -92.3}, {35.47, -97.5}});
++        cities.put(CityHouses.NORTHEAST, new double[][]{{40.73, -73.51}, {42.36, -71.1}, {39.95, -75.17}, {44.48, -73.2}});
++        cities.put(CityHouses.MIDWEST, new double[][]{{41.85, -87.7}, {44.95, -93.25}, {41.25, -96}, {39.96, -83.0}});
++        cities.put(CityHouses.MOUNTAIN, new double[][]{{39.7, -104.95}, {40.75, -111.88}, {43.6, -116.2}, {45.78, -108.5}});
++        cities.put(CityHouses.NORTHWEST, new double[][]{{47.68, -122.35}, {45.52, -122.65}, {61.2, -149.9}});
++        cities.forEach((kind, places) -> { for (double[] place : places) assertTrue(shares(place[0], place[1])[kind.ordinal()] > .6, kind + " at " + place[0] + ", " + place[1] + ": " + Arrays.toString(shares(place[0], place[1]))); });
++        // Without the map of ecoregions there is still an answer.
++        assertEquals(CityHouses.NORTHEAST, CityHouses.at(null, 41.5, -73, 7));
++    }
++
++    @Test void onlyTheUnitedStatesAndOnlyTheNewestStyle() throws Exception {
++        // Toronto, Windsor across the river from Detroit, Tijuana.
++        for (double[] place : new double[][]{{43.65, -79.38}, {42.28, -83.02}, {32.50, -116.98}, {51.5, -.12}})
++            town(place[0], place[1], CityEarthGenerator.Style.STREETS_V4, (city, map) -> {
++                CityPlan.Looks looks = city.looks(map.homeX, map.homeZ);
++                assertNull(CityHouses.of(city, looks, map.homeX, map.homeZ, 5), looks.country());
++                for (Building plot : plots(map.homeX, map.homeZ).subList(400, 460)) {
++                    CityBuilding b = new CityBuilding(plot, 1234, city);
++                    assertTrue(b.tile == null || Arrays.asList(looks.roofs().tiles()).contains(b.tile), b.tile + " in " + looks.country());
++                    assertTrue(Arrays.stream(looks.fronts().homes()).flatMap(Arrays::stream).anyMatch(look -> look.wall() == b.wall), b.wall + " in " + looks.country());
++                }
++            });
++        for (var style : List.of(CityEarthGenerator.Style.V1, CityEarthGenerator.Style.WATERFRONT_V2, CityEarthGenerator.Style.HORIZON_V3))
++            town(33.4864, -112.1934, style, (city, map) -> {
++                assertNull(city.houses(map.homeX, map.homeZ, 5));
++                assertNull(city.looks(map.homeX, map.homeZ));
++                assertFalse(city.farFingerprint().contains("houses="), city.farFingerprint());
++            });
++    }
++
++    @Test void aHouseIsTheSameWhicheverIsMadeFirstAndFromAnyDistance() throws Exception {
++        town(34.55, -112.0, CityEarthGenerator.Style.STREETS_V4, (city, map) -> {
++            List<Building> plots = new ArrayList<>(plots(map.homeX, map.homeZ));
++            Map<Long, List<Object>> first = new HashMap<>();
++            Set<CityHouses> kinds = new HashSet<>();
++            for (Building plot : plots) {
++                CityBuilding b = new CityBuilding(plot, 1234, city);
++                first.put(b.id, Arrays.asList(b.wall, b.tile, b.height, b.rise, b.facade));
++                kinds.add(CityHouses.of(city, city.looks(map.homeX, map.homeZ), map.homeX, map.homeZ, CityHouses.number(CityBuilding.mix(plot.id() ^ 1234))));
++                // One outline and one height for every size of voxel, so what shows is as high as voxels allow.
++                double x = (b.minX + b.maxX) / 2, z = (b.minZ + b.maxZ) / 2;
++                for (int voxel : new int[]{2, 4, 8}) {
++                    CityBuilding.Slice far = b.sample(x, z, voxel);
++                    assertNotNull(far);
++                    assertTrue(far.roof() <= b.top && far.roof() >= b.top - b.rise - 1, "as high at " + voxel + ": " + far.roof() + " of " + b.top);
++                }
++            }
++            assertTrue(kinds.size() >= 2, "two kinds meet here: " + kinds);
++            Collections.shuffle(plots, new Random(3));
++            var again = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(34.55, -112.0), map.tiles, map.cover, null, null, null, null, save, false, CityEarthGenerator.Style.STREETS_V4);
++            for (Building plot : plots) {
++                CityBuilding b = new CityBuilding(plot, 1234, again);
++                assertEquals(first.get(b.id), Arrays.asList(b.wall, b.tile, b.height, b.rise, b.facade));
++            }
++        });
++    }
++
++    @Test void theHorizonHasTheRoofsAndWallsOfTheHouses() throws Exception {
++        // Where two kinds meet. What a kit looks like from afar is for CityGrainTest.
++        Known border = new Known(null, 0, 0, false) {
++            @Override public CityHouses houses(int x, int z, long number) { return (number & 1) == 0 ? CityHouses.DESERT : CityHouses.NORTHEAST; }
++        };
++        Set<CityHouses> seen = new HashSet<>();
++        for (int i = 0; i < 100; i++) {
++            int x = CityGrain.District.middle(i % 10 * CityGrain.DISTRICT), z = CityGrain.District.middle(i / 10 * CityGrain.DISTRICT);
++            CityHouses houses = border.houses(x, z, CityHouses.number(x, z, 0));
++            seen.add(houses);
++            CityPlan.Looks looks = border.district(x + 100, z - 100).looks();
++            assertSame(houses.roofs, looks.roofs());
++            assertSame(houses.fronts, looks.fronts());
++        }
++        assertEquals(2, seen.size());
++    }
++
++    /** Land where everything is as it is told. */
++    private static class Known implements CityPlan.Terrain {
++        final CityHouses houses;
++        final int measured, typical;
++        final boolean coast;
++        Known(CityHouses houses, int measured, int typical, boolean coast) { this.houses = houses; this.measured = measured; this.typical = typical; this.coast = coast; }
++        @Override public int land(int x, int z) { return 64; }
++        @Override public int water(int x, int z) { return -100; }
++        @Override public double latitude(int x, int z) { return 30; }
++        @Override public double scale(int x, int z) { return 1; }
++        @Override public boolean detailedCities() { return true; }
++        @Override public boolean horizonCities() { return true; }
++        @Override public boolean streetCities() { return true; }
++        @Override public boolean warmCoast(int x, int z) { return coast; }
++        @Override public int typicalHeight(int x, int z) { return typical; }
++        @Override public int measuredHeight(int x, int z) { return measured; }
++        @Override public CityPlan.Looks looks(int x, int z) { return new CityPlan.Looks(CityRoofKit.AMERICAN, CityFront.AMERICAN, "United States of America"); }
++        @Override public CityHouses houses(int x, int z, long number) { return houses; }
++        CityBuilding add(long id, int height, CityUse use, double... outline) { return new CityBuilding(new Building(id, List.of(outline), height, 0, "", null, use), 1234, this); }
++        int low() {
++            int low = 0;
++            for (int id = 0; id < 500; id++) { CityBuilding b = add(id * 13, 5, CityUse.UNKNOWN, box(id * 40, 0, 16, 12)); if (b.height - b.rise < 7) low++; }
++            return low / 5;
++        }
++    }
++
++    @Test void housesAreAsHighAsWasMeasuredRoundThem() {
++        for (CityHouses houses : CityHouses.values()) {
++            assertEquals(houses.low, new Known(houses, 0, 0, false).low(), 6, houses + " where nothing was measured");
++            assertTrue(new Known(houses, 4, 6, false).low() >= 90, houses + " among low houses");
++            assertTrue(new Known(houses, 8, 8, false).low() <= 16, houses + " among houses of two storeys");
++            assertEquals(0, new Known(houses, 14, 14, false).low(), houses + " among blocks of flats");
++            // Many buildings close together are a terrace in the Northeast, and houses with sheds and garages in Phoenix.
++            assertEquals(houses.rows() ? 0 : houses.low, new Known(houses, 0, 11, false).low(), 6, houses + " close together");
++        }
++    }
++
++    @Test void housesOnAWarmCoastAreLikeThoseBehindItAndLargerBuildingsAreNot() {
++        Known shore = new Known(CityHouses.FLORIDA, 0, 0, true), inland = new Known(CityHouses.FLORIDA, 0, 0, false);
++        for (int id = 0; id < 200; id++) {
++            CityBuilding here = shore.add(id, 5, CityUse.HOME, box(0, 0, 16, 12)), there = inland.add(id, 5, CityUse.HOME, box(0, 0, 16, 12));
++            assertEquals(there.facade, here.facade);
++            assertEquals(List.of(there.height, there.rise, there.roofMaterial), List.of(here.height, here.rise, here.roofMaterial));
++            assertNull(shore.add(id, 40, CityUse.HOME, box(0, 0, 40, 30)).facade, "a hotel keeps the look of the waterfront");
++        }
++    }
++
++    @Test void aHouseWithAGarageWingIsAHouse() {
++        // 300 square metres in a box of 480.
++        double[] plan = {0, 0, 24, 0, 24, 9, 9, 9, 9, 20, 0, 20};
++        Known desert = new Known(CityHouses.DESERT, 0, 0, false);
++        int houses = 0;
++        for (int id = 0; id < 100; id++) {
++            CityBuilding b = desert.add(id, 5, CityUse.UNKNOWN, plan);
++            if (b.house && b.home && b.height <= 13) houses++;
++        }
++        assertEquals(100, houses);
++    }
++}
+diff --git a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityRoofTest.java b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityRoofTest.java
+index 725b1c30..9d5ae6ba 100644
+--- a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityRoofTest.java
++++ b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityRoofTest.java
+@@ -34,7 +34,8 @@ class CityRoofTest {
+ 
+     private static final List<CityRoofKit> KITS = List.of(CityRoofKit.RED_TILE, CityRoofKit.SLATES, CityRoofKit.NORTHERN, CityRoofKit.SOUTHERN, CityRoofKit.AMERICAN,
+             CityRoofKit.LATIN, CityRoofKit.HIGHLAND, CityRoofKit.ANDEAN, CityRoofKit.AFRICAN, CityRoofKit.DESERT, CityRoofKit.INDIAN, CityRoofKit.TROPICAL,
+-            CityRoofKit.CHINESE, CityRoofKit.JAPANESE, CityRoofKit.AUSTRALIAN);
++            CityRoofKit.CHINESE, CityRoofKit.JAPANESE, CityRoofKit.AUSTRALIAN, CityRoofKit.US_DESERT, CityRoofKit.US_ADOBE, CityRoofKit.US_CALIFORNIA,
++            CityRoofKit.US_FLORIDA, CityRoofKit.US_GULF, CityRoofKit.US_SOUTH, CityRoofKit.US_WEST);
+ 
+     /** Flat land in one part of the world. */
+     private static class Land implements CityPlan.Terrain {
+diff --git a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CitySkylineTest.java b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CitySkylineTest.java
+index 298b5861..877c03a6 100644
+--- a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CitySkylineTest.java
++++ b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CitySkylineTest.java
+@@ -418,7 +418,7 @@ class CitySkylineTest {
+             assertEquals(plain.farFingerprint(), v3.farFingerprint());
+             assertEquals(plain.credits(), v3.credits());
+             CityEarthGenerator v4 = streets(land, map);
+-            assertTrue(v4.farFingerprint().endsWith(",skyline=" + CitySkyline.STAMP + ",streets=v2,infill=v1,far=" + CityGrain.STAMP), v4.farFingerprint());
++            assertTrue(v4.farFingerprint().endsWith(",skyline=" + CitySkyline.STAMP + ",streets=v2,infill=v1,houses=v1,far=" + CityGrain.STAMP), v4.farFingerprint());
+             assertTrue(v4.credits().contains(BuildingHeightSource.ATTRIBUTION + " (heights modified)"));
+         }
+     }
+diff --git a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityStyleFixtureTest.java b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityStyleFixtureTest.java
+index 1547146b..7a2142d3 100644
+--- a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityStyleFixtureTest.java
++++ b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/CityStyleFixtureTest.java
+@@ -307,7 +307,7 @@ class CityStyleFixtureTest {
+                 // CityRoofTest has those.
+                 streets.regionalRoofs = false;
+                 var v4 = digests(streets);
+-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,turbines=v1,skyline=") + ",streets=v2,infill=v1,far=v1", v4.remove("stamp"));
++                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v2,roofs=v1,fronts=v1,interiors=v1,kinds=v1,turbines=v1,skyline=") + ",streets=v2,infill=v1,houses=v1,far=v1", v4.remove("stamp"));
+                 assertEquals(2 + 3 * 9, v3.size());
+                 // Homes and the other buildings change the views that show their doors, with the old streets.
+                 CityEarthGenerator homes = withoutStreets(city(map, town, CityEarthGenerator.Style.STREETS_V4));
+diff --git a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/RoofBench.java b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/RoofBench.java
+index f5cdd1c6..bca1df5c 100644
+--- a/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/RoofBench.java
++++ b/minecraft/src/test/java/io/earthplatform/minecraft/cubic/earth/RoofBench.java
+@@ -48,7 +48,10 @@ class RoofBench {
+             new Place("sydney", -33.8975, 151.1790), new Place("cusco", -13.5170, -71.9760),
+             // Streets that had no houses or few, and two towns that are mapped well.
+             new Place("giza", 30.0087, 31.1715), new Place("cairo", 30.0421, 31.2543), new Place("delhi", 28.6490, 77.2838), new Place("jakarta", -6.3079, 106.7410),
+-            new Place("kinshasa", -4.3731, 15.3176), new Place("lagos", 6.5300, 3.3540), new Place("istanbul", 41.0160, 28.9440));
++            new Place("kinshasa", -4.3731, 15.3176), new Place("lagos", 6.5300, 3.3540), new Place("istanbul", 41.0160, 28.9440),
++            // The parts of the United States.
++            new Place("phoenix", 33.4864, -112.1934), new Place("los-angeles", 34.1950, -118.4700), new Place("miami", 25.7450, -80.3350),
++            new Place("houston", 29.7170, -95.4340), new Place("levittown", 40.7170, -73.5060), new Place("seattle", 47.6850, -122.3800));
+ 
+     @Test void draw() throws Exception {
+         if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
