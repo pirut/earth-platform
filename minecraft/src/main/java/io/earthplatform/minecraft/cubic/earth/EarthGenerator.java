@@ -205,6 +205,8 @@ public class EarthGenerator extends SurfaceGenerator {
     @Nullable private FaintRivers faintRivers;
     /** Tells the streams drained from the elevation that sink into lava, or null likewise. */
     @Nullable private SunkStreams sunkStreams;
+    /** Tells water that only one of the two maps has, on steep ground with no stream, or null likewise. */
+    @Nullable private LoneWater loneWater;
     /** Finds what of the water of either map is the same shadow as those mountainsides, or null likewise. */
     @Nullable private volatile SlopeWater bothSlopes;
     /** The surface water record {@link #coverSlopes} and {@link #bothSlopes} go by. */
@@ -723,6 +725,8 @@ public class EarthGenerator extends SurfaceGenerator {
         if (faint != null) faint.shed();
         SunkStreams sunken = sunkStreams;
         if (sunken != null) sunken.shed();
+        LoneWater lone = loneWater;
+        if (lone != null) lone.shed();
         LakeLevels lakes = lakeLevels;
         if (lakes != null) lakes.shed();
         SlopeWater slopes = coverSlopes;
@@ -976,6 +980,7 @@ public class EarthGenerator extends SurfaceGenerator {
             RiverPixels pixels = new RiverPixels();
             faintRivers = new FaintRivers(pixels);
             sunkStreams = new SunkStreams(pixels);
+            loneWater = new LoneWater(pixels);
         }
         findLakes();
         java.util.function.IntSupplier land = cover.arrivalCounter(), seen = record == null ? () -> 0 : record.arrivalCounter(),
@@ -2114,7 +2119,8 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean surveyed = surveyedRivers && voxel <= RIVER_VOXEL && EstonianRivers.contains(grid, x + 0.5, z + 0.5, voxel);
         if (surveyed) return isSteepCliffShadow(steep, rel, glacial, fallingReach, true, false, false);
         // Probe cheap connected local water BEFORE touching RiverMap/Drainage, and never call rivers.drained()
-        // above RIVER_VOXEL where far-LOD workers do not prefetch rivers.
+        // above RIVER_VOXEL where far-LOD workers do not prefetch rivers. LoneWater does so at levels 4 and 5, once the
+        // ground under the water allows it: nothing was fetched ahead there, so the worker traces the rivers it asks for on demand.
         boolean nearbyGentle = hasNearbyGentleWater(dem, memo, x, z, voxel, gx, gz);
         if (nearbyGentle) return isSteepCliffShadow(steep, rel, glacial, fallingReach, false, false, true);
         boolean drainageBacked = false;
@@ -3651,9 +3657,9 @@ public class EarthGenerator extends SurfaceGenerator {
         return code;
     }
 
-    /** Preview cover omits rivers, stray-water rejection and shore v2's waterline; horizon-v3 cities, relief v3 and shore v2 must keep those answers separate. */
+    /** Preview cover omits rivers, stray-water rejection and shore v2's waterline; horizon-v3 cities, relief v3, shore v2 and lone water must keep those answers separate. */
     private long coverKey(int x, int z, int voxel) {
-        long mode = quick() && (reliefV3 || shoreV2 != null || this instanceof CityEarthGenerator city && city.horizonCities()) ? 1L << 58 : 0;
+        long mode = quick() && (reliefV3 || shoreV2 != null || loneWater != null || this instanceof CityEarthGenerator city && city.horizonCities()) ? 1L << 58 : 0;
         return (mode | (long) (x & 0x7FFFFFF) << 31 | (long) (z & 0x7FFFFFF) << 4 | Integer.numberOfTrailingZeros(voxel) & 15) ^ arrivalMark();
     }
 
@@ -3664,7 +3670,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // L0 previews are not quick(), and fine full-cover reads can replace buildings with rivers
         // or stray water with land. Never fill the full-cover memo with this raw answer.
         // Nor does shore v2's cover, whose waterline moves pixels.
-        if ((voxel & (voxel - 1)) == 0 && voxel > Math.max(RIVER_VOXEL, STRAY_VOXEL) && shoreV2(voxel) == null) {
+        if ((voxel & (voxel - 1)) == 0 && voxel > (loneWater == null ? Math.max(RIVER_VOXEL, STRAY_VOXEL) : LAKE_VOXEL) && shoreV2(voxel) == null) {
             CoverMemo memo = coverMemo();
             long key = coverKey(x, z, voxel);
             int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
@@ -3903,6 +3909,14 @@ public class EarthGenerator extends SurfaceGenerator {
             if (voxel <= STRAY_VOXEL && !quick()) {
                 if (point == null) point = new GeoPoint(lat, lon);
                 code = strayWater(x, z, point);
+            }
+            // As far as lakes are. Farther off hardly any of it shows, and every shore in sight would take the finest tiles. The ground under a
+            // patch is asked before the river map, which is traced from many files, so level country is not asked for that. Nothing coarser
+            // may stand in for it: the survey's relief leaves out a lone rock or tower on a plain.
+            if (code == WorldCoverSource.WATER && loneWater != null && voxel <= LAKE_VOXEL && !quick()) {
+                double latitude = lat, longitude = lon;
+                Integer land = certain(() -> loneWater.cover(latitude, longitude));
+                if (land != null) code = land;
             }
             if (code == WorldCoverSource.WATER) return code;
         }
@@ -5384,8 +5398,8 @@ public class EarthGenerator extends SurfaceGenerator {
         @Override public boolean reservoir(int x, int z) { return land.wet(x, z) && land.reservoir(x, z); }
     }
 
-    /** What {@link FaintRivers} and {@link SunkStreams} read. Its answers are kept, so each is certain or throws; the rivers of a refused file are missing from the ground for the whole session, and so here. */
-    private final class RiverPixels implements SunkStreams.Site {
+    /** What {@link FaintRivers}, {@link SunkStreams} and {@link LoneWater} read. Its answers are kept, so each is certain or throws; the rivers of a refused file are missing from the ground for the whole session, and so here. */
+    private final class RiverPixels implements SunkStreams.Site, LoneWater.Site {
         private static final double SIDE = 1.0 / io.earthplatform.geography.globe.SurfaceWaterSource.PIXELS_PER_DEGREE;
 
         private static double latitude(double row) { return io.earthplatform.geography.globe.SurfaceWaterSource.NORTH - row * SIDE; }
@@ -5404,21 +5418,31 @@ public class EarthGenerator extends SurfaceGenerator {
             double[] at = grid.toBlock(latitude(row + 0.5), longitude(Math.floorMod(column, io.earthplatform.geography.globe.SurfaceWaterSource.ACROSS) + 0.5));
             return levels.metres(at[0], at[1]);
         }
+        @Override public double metres(int column, int row, int part) {
+            double[] at = grid.toBlock(latitude(row + (part / 3 + 0.5) / 3), longitude(Math.floorMod(column, io.earthplatform.geography.globe.SurfaceWaterSource.ACROSS) + (part % 3 + 0.5) / 3));
+            return levels.metres(at[0], at[1]);
+        }
+        @Override public double partEast(int row) { return Math.PI / 180 * 6_371_008.8 * SIDE / 3 * Math.cos(Math.toRadians(latitude(row + 0.5))); }
         @Override public boolean surveyed(int column, int row) { return IcelandicRivers.covers(latitude(row + 0.5), longitude(column + 0.5)); }
         @Override public boolean mapped(int column, int row, double metres) { return IcelandicRivers.near(latitude(row + 0.5), longitude(column + 0.5), metres); }
     }
 
     /**
-     * Whether the river map's water at a point is ground: among buildings ({@link FaintRivers}), or where a stream sinks into lava
-     * ({@link SunkStreams}). The cover asks, so that the banks, the far levels and all else that reads it hold it for ground alike.
+     * Whether the river map's water at a point is ground: among buildings ({@link FaintRivers}), where a stream sinks into lava
+     * ({@link SunkStreams}), or on a steep slope where no other map has it ({@link LoneWater}). The cover asks, so that the banks, the far levels and all else that reads it hold it for ground alike.
      * Where a server refused the data to tell by it stays water, for now, as in {@link #shadedSlope}. So it does without a network,
      * where the river was drawn from a traced square on disk whose record is not there any more.
      */
     private boolean falseRiver(double latitude, double longitude) {
         if (faintRivers == null) return false;
+        Boolean ground = certain(() -> faintRivers.ground(latitude, longitude) || sunkStreams.ground(latitude, longitude) || loneWater.river(latitude, longitude));
+        return ground != null && ground;
+    }
+
+    /** An answer that hangs on data of a server, or null where that is refused or not to be had for now, so that what is made without it is made anew. */
+    @Nullable private <T> T certain(java.util.function.Supplier<T> answer) {
         try {
-            Boolean ground = unlessRefused(() -> faintRivers.ground(latitude, longitude) || sunkStreams.ground(latitude, longitude));
-            return ground != null && ground;
+            return unlessRefused(answer);
         } catch (MissingTerrainException missing) {
             if (Thread.currentThread().isInterrupted()) throw missing;
             var silent = missing.trouble();
@@ -5426,7 +5450,7 @@ public class EarthGenerator extends SurfaceGenerator {
             else if (silent != null && silent.why() == HostBackoff.Why.SILENT && HostBackoff.lastHeard() < silent.since())
                 lacksForSilence(silent);
             else throw missing;
-            return false;
+            return null;
         }
     }
 
@@ -5465,7 +5489,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** An answer the maps give, or null where a server refused the file it takes: noted with {@link #lacks}, so that what is made without it is made anew once it has come. */
-    @Nullable private Boolean unlessRefused(java.util.function.BooleanSupplier ask) {
+    @Nullable private <T> T unlessRefused(java.util.function.Supplier<T> ask) {
         int asOf = mapArrivals.getAsInt();
         return unlessRefused(ask, () -> lacksMap(asOf));
     }
@@ -5473,12 +5497,13 @@ public class EarthGenerator extends SurfaceGenerator {
     /** The same for an answer that takes the land cover alone, which every world that has it can wait for. */
     @Nullable final Boolean unlessCoverRefused(java.util.function.BooleanSupplier ask) {
         int asOf = cover.arrivalCounter().getAsInt();
-        return unlessRefused(ask, () -> lacksCover(asOf));
+        return unlessRefused(ask::getAsBoolean, () -> lacksCover(asOf));
     }
 
-    @Nullable private Boolean unlessRefused(java.util.function.BooleanSupplier ask, Runnable lacking) {
+    /** The shared part: what is lacking is noted, by the arrivals its caller read before it asked. */
+    @Nullable private <T> T unlessRefused(java.util.function.Supplier<T> ask, Runnable lacking) {
         try {
-            return ask.getAsBoolean();
+            return ask.get();
         } catch (LakeLevels.Interrupted interrupted) {
             throw new MissingTerrainException("Interrupted while waiting for Earth data");
         } catch (RefusedDataException refused) {
