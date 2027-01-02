@@ -14,3 +14,13 @@ Before = the head of PR 511 (d7a00c4a). After = earth-100x/field-edges. Real FTW
 | punjab | 30.791, 75.782 | low earth banks round fields |
 
 `kansas-belt-forced-above.png` gives EVERY edge a shelter belt, only to show what one looks like. The real share is 14 edges in 100.
+
+## After review round 1 (9bffd8d8)
+
+Drawn from generated blocks, not game screenshots.
+
+- `round1-normandy-above.png`: a40aa674 beside the fix.
+- `round1-kansas-belt-above.png`: a shelter belt as it comes now, beside a40aa674.
+- `round1-plains-pasture-above.png`: fenced pasture at two places in eastern Kansas.
+
+The magenta blocks in the earlier drawings were a fault of the drawing script, which had no texture for bark blocks such as `oak_wood`. The game draws them normally.
